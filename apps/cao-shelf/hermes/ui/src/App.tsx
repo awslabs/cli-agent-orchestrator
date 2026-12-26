@@ -1,12 +1,15 @@
 import { Badge, Button, EmptyState, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
-import { groupByTier, loadTiers, TIER_KEY, type TierKey, type TierVisibility, tierItems } from 'shelf-core-ui/logic/shelf'
+import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { PageOwner, useOwner } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, useOwner, usePanel } from './owner'
+import { useShelfNow } from './clock'
+import { getHost, restTargets, routeKey } from './machines'
+import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
 import { SessionCard } from './components/SessionCard'
@@ -34,35 +37,13 @@ const hostTimer: PollTimer = {
   },
 }
 
-const CLOCK_MS = 15000
-
-/** `Date.now()`, refreshed every `ms` on the host's interval timer (stopped when the page unloads). */
-function useClock(ms: number): number {
-  const [t, setT] = useState(() => Date.now())
-  useEffect(() => ctxSetInterval(() => setT(Date.now()), ms), [ms])
-  return t
-}
-
 function ShelfPage() {
-  const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
-  // the page owner's notice: a result that comes after the page switched kind is still shown
-  const { notice, announce: setNotice } = useOwner()
-  const [needsNotice, setNeedsNotice] = useState('')
+  // the page owner's notice and tier choice: a result that comes after the page switched kind is
+  // still shown, and the machines page shows the same tiers
+  const { notice, announce: setNotice, tiers, toggleTier: toggle } = useOwner()
   const [startOpen, setStartOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const prevNeeds = useRef<Set<string> | null>(null)
-
-  const toggle = (k: TierKey) =>
-    setTiers(t => {
-      const next = { ...t, [k]: !t[k] }
-      try {
-        localStorage.setItem(TIER_KEY, JSON.stringify(next))
-      } catch {
-        /* storage unavailable: the choice lasts for this page view */
-      }
-      return next
-    })
+  const [historyOpen, toggleHistory] = usePanel('all-history')
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // a full read every time, as the page did before it used the shared poll
@@ -75,27 +56,8 @@ function ShelfPage() {
   const visible = sessions.filter(s => tiers[s.tier])
   const needsYou = (shelf && shelf.counts && shelf.counts.by_tier.needs_you) || 0
 
-  // A session that moves into "needs you" is said once in the live region. The sentence is its own
-  // text, apart from the action notices, and is cleared on the next read without a new one, so a
-  // session that leaves the tier and comes back changes the region again and is said again.
-  useEffect(() => {
-    if (!shelf) return
-    const now = new Set(sessions.filter(s => s.tier === 'needs_you').map(s => s.name))
-    const fresh = prevNeeds.current ? [...now].filter(n => !prevNeeds.current!.has(n)) : []
-    setNeedsNotice(fresh.length > 0 ? `${fresh.join(', ')} needs you` : '')
-    prevNeeds.current = now
-  }, [shelf, sessions])
-
-  // The page's clock, on the host's interval timer: the backend's time as of the last read, moved
-  // on by this page's own elapsed time, so history ages keep moving while the page stays open.
-  const tickMs = useClock(CLOCK_MS)
-  const generatedAt = shelf ? shelf.generated_at : undefined
-  const now = useMemo(() => {
-    if (!generatedAt) return new Date(tickMs).toISOString()
-    const base = Date.parse(generatedAt)
-    if (Number.isNaN(base)) return new Date(tickMs).toISOString()
-    return new Date(Math.max(base, tickMs - (receivedAt - base))).toISOString()
-  }, [generatedAt, receivedAt, tickMs])
+  const needsNotice = useNeedsNotice(shelf)
+  const now = useShelfNow(shelf ? shelf.generated_at : undefined, receivedAt)
   const cao = (shelf && shelf.cao) || ({} as ShelfResponse['cao'])
   const everRead = Boolean(shelf && shelf.last_good_at)
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead
@@ -184,7 +146,10 @@ function ShelfPage() {
                 {rows.map(session => (
                   // keyed by the CAO address too: a session of the same name on another CAO is a new card,
                   // so an open history drawer does not keep the old server's rows
-                  <SessionCard key={`${cao.base_url}/${session.name}`} session={session} onNotice={setNotice} />
+                  // (and its drawer, held by the page owner, is that CAO's)
+                  <CaoScope key={`${cao.base_url}/${session.name}`} base={cao.base_url}>
+                    <SessionCard session={session} onNotice={setNotice} />
+                  </CaoScope>
                 ))}
               </section>
             )
@@ -193,7 +158,7 @@ function ShelfPage() {
         {shelf ? (
           // history and settings are the backend's own data, so they stay on while CAO is down
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" aria-expanded={historyOpen} onClick={() => setHistoryOpen(v => !v)}>
+            <Button variant="outline" size="sm" aria-expanded={historyOpen} onClick={toggleHistory}>
               {`All history${shelf.history_total == null ? '' : ` (${shelf.history_total} closed helpers)`}`}
             </Button>
             <Button variant="outline" size="sm" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}>
@@ -219,7 +184,16 @@ function Page() {
   const machines = useMachines()
   const kind = usePageKind(machines)
   if (kind === undefined) return <ReadingMachines />
-  return kind === 'several' ? <MachinesPage machines={machines || []} timer={hostTimer} /> : <ShelfPage />
+  if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
+  // the drawers of the one-machine page are held under the route pluginCtx.rest() goes to, when
+  // the page knows it: the same route's section shows them open after a switch to several machines
+  const one = machines && machines.length === 1 ? machines[0] : null
+  const scope = one && restTargets(getHost(), one.route) ? routeKey(one) : ''
+  return (
+    <PanelScopeContext.Provider value={scope}>
+      <ShelfPage />
+    </PanelScopeContext.Provider>
+  )
 }
 
 export default {

@@ -6,7 +6,7 @@ import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
 import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
-import { SectionContext, usePageOwner } from '../owner'
+import { SectionContext, usePageOwner, usePanel } from '../owner'
 import { resultUnknown } from '../rpc'
 import { AnswerBox } from './AnswerBox'
 import { HistoryDrawer } from './HistoryDrawer'
@@ -34,7 +34,8 @@ export function SessionCard({ session, onNotice }: {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
-  const [hist, setHist] = useState(false)
+  // held by the page owner, so a poll that moves this card to another tier keeps it open
+  const [hist, toggleHist] = usePanel(`history\n${session.name}`)
   const conductor = session.conductor
   const stale = session.tier === 'stale'
   const waiting = [conductor as Terminal | null, ...(session.helpers || [])].filter(
@@ -88,7 +89,7 @@ export function SessionCard({ session, onNotice }: {
         <div className="flex items-center gap-1">
           {/* history is a read, so it stays on while CAO is down; the backend reads the inbox again
               when its cache is older than 15 s, and then the drawer shows that read error */}
-          <Button variant="ghost" size="xs" aria-expanded={hist} onClick={() => setHist(h => !h)}>
+          <Button variant="ghost" size="xs" aria-expanded={hist} onClick={toggleHist}>
             {`History${session.history_count == null ? '' : ` (${session.history_count})`}`}
           </Button>
           <Button

@@ -10,9 +10,11 @@ import { JSDOM } from 'jsdom'
 
 register('./hooks.mjs', import.meta.url)
 
-const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true })
+// an http origin, so the page's localStorage (the tier choice) works as in the desktop app
+const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'http://localhost/' })
 globalThis.window = dom.window
 globalThis.document = dom.window.document
+Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const { act } = await import('react')
@@ -206,6 +208,7 @@ function twoMachines(extraA = {}, extraB = {}) {
 
 beforeEach(() => {
   root = null
+  localStorage.clear()
 })
 
 afterEach(async () => {
@@ -1298,4 +1301,170 @@ test('5058557026: a stop whose DELETE CAO did not answer reports "not known" for
   await click(buttonIn(section('vm-1'), 'Stop…'))
   await click(button('Stop session'))
   assert.ok(text().includes('Build VM: pay: not known whether it stopped (CAO did not answer the stop (cao_timeout); the next read shows if it ended)'), text())
+})
+
+// ------------------------------------------------- PR #2036 on the machines page (after the rebase)
+const LOCAL = { connectionId: 'local', profile: 'default' }
+const tierIn = (el, tier) => el && el.querySelector(`[data-tier="${tier}"]`)
+const cardIn = (el, name) => el && el.querySelector(`[data-session="${name}"]`)
+const regionIn = (el, label) => el && el.querySelector(`[role=region][aria-label="${label}"]`)
+const HIST = id => ({
+  session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 1,
+  closed: [{ terminal_id: id, label: null, rows: 1, first_at: READ_AT, last_at: READ_AT, last_status: 'delivered' }],
+  external_senders: []
+})
+const withCounts = (data, byStatus) => ({ ...data, counts: { ...data.counts, terminals: 1, by_status: byStatus } })
+
+test('2036 tiers: one choice for every section and the one-machine page, remembered as before', async () => {
+  const both = data => shelf(up(data), [session('pay'), session('old', { tier: 'stale' })])
+  const machines = twoMachines({ shelf: () => both('2.a') }, { shelf: () => both('2.b') })
+  await mount({ machines, focused: LOCAL, restRoutes: { 'GET /shelf': () => both('2.r') } })
+  assert.equal(button('Show stale') === undefined, true, 'the tier buttons replace Show stale')
+  for (const id of ['local', 'vm-1']) {
+    assert.equal(tierIn(section(id), 'stale').getAttribute('aria-pressed'), 'false', `${id}: stale off by default`)
+    assert.equal(cardIn(section(id), 'old') === null, true, `${id}: no stale card`)
+  }
+  await click(tierIn(section('vm-1'), 'stale'))
+  for (const id of ['local', 'vm-1']) {
+    assert.equal(tierIn(section(id), 'stale').getAttribute('aria-pressed'), 'true', `${id}: the same choice`)
+    assert.equal(cardIn(section(id), 'old').dataset.stale, 'true', `${id}: the stale card, dimmed`)
+    assert.ok(section(id).textContent.includes('Stale, over 24 h, dimmed'))
+  }
+  assert.equal(JSON.parse(localStorage.getItem('cao-shelf:tiers')).stale, true, 'stored under the same key')
+  delete machines['vm-1']
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  assert.ok(cardIn(document.body, 'old'), 'shows stale too: the same choice')
+})
+
+test('2036 history: the drawer, its rows and All history of machine B go to B only', async () => {
+  const machines = twoMachines(
+    { history: () => assert.fail('A got B\'s history'), 'history.rows': () => assert.fail('A got B\'s rows'), 'history.all': () => assert.fail('A got B\'s All history') },
+    {
+      shelf: () => ({ ...shelf(up('2.b'), [session('pay', { history_count: 1 })]), history_total: 1 }),
+      history: () => HIST('0b0b0b0b'),
+      'history.rows': () => ({ rows: [{ id: 3, created_at: READ_AT, status: 'delivered', text: 'done on B' }] }),
+      'history.all': () => ({ closed: [{ session: 'pay', terminal_id: '0b0b0b0b', rows: 1, last_at: READ_AT }], complete: true })
+    }
+  )
+  await mount({ machines, focused: LOCAL })
+  const mark = calls.length
+  await click(buttonIn(section('vm-1'), 'History (1)'))
+  assert.ok(regionIn(section('vm-1'), 'History of pay').textContent.includes('helper 0b0b'))
+  await click(buttonIn(section('vm-1'), 'inbox rows'))
+  assert.ok(section('vm-1').textContent.includes('done on B'))
+  await click(buttonIn(section('vm-1'), 'All history (1 closed helpers)'))
+  assert.ok(regionIn(section('vm-1'), 'All history').textContent.includes('in pay'))
+  assert.deepEqual(callsTo('vm-1', mark).filter(c => c.method !== `${RPC}shelf`).map(c => c.method),
+    [`${RPC}history`, `${RPC}history.rows`, `${RPC}history.all`])
+  assert.deepEqual(rpc.filter(c => c.machine === 'vm-1' && c.method === `${RPC}history.rows`).map(c => c.params),
+    [{ name: 'pay', terminal_id: '0b0b0b0b' }])
+  assert.deepEqual(actionsOn('local'), [], 'machine A got nothing')
+  assert.deepEqual(rest.filter(r => r.path.includes('history')), [], 'and nothing went over REST')
+})
+
+test('2036 drawers are held by the page owner: a tier move, a roster change and a switch to one machine on the same route keep them open', async () => {
+  let tier = 'live'
+  const machines = twoMachines({
+    shelf: () => ({ ...shelf(up('2.a'), [session('pay', { tier, history_count: 1 })]), history_total: 1 }),
+    history: () => HIST('0a0a0a0a'),
+    'history.all': () => ({ closed: [], complete: true })
+  })
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => ({ ...shelf(up('2.a'), [session('pay', { tier, history_count: 1 })]), history_total: 1 }),
+      'GET /sessions/pay/history': () => HIST('0a0a0a0a'),
+      'GET /history': () => ({ closed: [], complete: true })
+    }
+  })
+  await click(buttonIn(section('local'), 'History (1)'))
+  await click(buttonIn(section('local'), 'All history (1 closed helpers)'))
+  tier = 'needs_you'
+  await polls()
+  assert.ok(regionIn(section('local'), 'History of pay'), 'the drawer stays when its card moves to another tier')
+  machines['vm-2'] = { label: 'Spare', backend: { shelf: () => shelf(up('2.c'), []) } }
+  await tick(30000)
+  assert.ok(section('vm-2'), 'a machine joined')
+  assert.ok(regionIn(section('local'), 'History of pay'), 'the drawer stays when the roster changes')
+  assert.ok(regionIn(section('local'), 'All history'), 'and All history')
+  delete machines['vm-1']
+  delete machines['vm-2']
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  const drawer = document.querySelector('[role=region][aria-label="History of pay"]')
+  assert.ok(drawer && drawer.textContent.includes('helper 0a0a'), 'the same route\'s drawer is open, read over REST')
+  assert.ok(document.querySelector('[role=region][aria-label="All history"]'), 'and All history')
+  assert.ok(rest.some(r => r.path === '/sessions/pay/history'))
+})
+
+test('2036 Settings: open on the one-machine page, it holds the page kind until it closes; the machines page says where it is', async () => {
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), [session('pay')]) } } }
+  let config = { cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay')]),
+      'GET /config': () => config,
+      'PUT /config': body => { config = body; return body }
+    }
+  })
+  await click(button('Settings'))
+  const form = () => document.querySelector('form[aria-label=Settings]')
+  const url = [...form().querySelectorAll('label')].find(l => l.textContent === 'CAO address')
+  await type(document.getElementById(url.htmlFor), 'http://localhost:9890')
+  machines['vm-1'] = { label: 'Build VM', backend: { shelf: () => shelf(up('2.b'), []) } }
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'still the one-machine page')
+  assert.equal(document.getElementById(url.htmlFor).value, 'http://localhost:9890', 'the edit is kept')
+  await act(async () => form().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.equal(rest.filter(r => r.path === '/config' && r.method === 'PUT').length, 1)
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Settings saved.'))
+  await click(button('Close'))
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'the machines page after Settings closed')
+  assert.equal(button('Settings') === undefined, true, 'no Settings there')
+  assert.ok(document.querySelector('[data-testid=settings-note]').textContent.includes('only when one machine is connected'))
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Settings saved.'), 'the notice is the owner\'s')
+})
+
+test('2036 header and live region: one NEEDS YOU count for every machine, one live region that names the machine', async () => {
+  let vmTier = 'live'
+  const needs = (v, sessions) => {
+    const d = shelf(up(v), sessions)
+    d.counts.by_tier = { needs_you: sessions.filter(x => x.tier === 'needs_you').length, live: sessions.filter(x => x.tier === 'live').length, parked: 0, stale: 0 }
+    return d
+  }
+  const machines = twoMachines(
+    { shelf: () => needs('2.a', [session('pay', { tier: 'needs_you' }), session('docs')]) },
+    { shelf: () => needs('2.b', [session('pay', { tier: vmTier })]) }
+  )
+  await mount({ machines })
+  assert.equal(document.querySelectorAll('[data-testid=needs-you-count]').length, 1, 'one count for the page')
+  assert.equal(document.querySelector('[data-testid=needs-you-count]').textContent, 'NEEDS YOU: 1')
+  assert.equal(document.querySelectorAll('[data-testid=live-region]').length, 1, 'one live region')
+  assert.equal(document.querySelector('[data-testid=needs-notice]') === null, true, 'the first read says nothing')
+  vmTier = 'needs_you'
+  await polls()
+  assert.equal(document.querySelector('[data-testid=needs-you-count]').textContent, 'NEEDS YOU: 2', 'both machines counted')
+  assert.equal(document.querySelector('[data-testid=needs-notice]').textContent, 'Build VM: pay needs you')
+  await polls()
+  assert.equal(document.querySelector('[data-testid=needs-notice]') === null, true, 'cleared on the next read')
+  delete machines['vm-1']
+  machines['vm-2'] = { label: 'Spare', backend: { shelf: () => needs('2.c', []) } }
+  await tick(30000)
+  assert.equal(document.querySelector('[data-testid=needs-you-count]').textContent, 'NEEDS YOU: 1', 'a machine that left is not counted')
+})
+
+test('2036 each section has its machine\'s terminal status line', async () => {
+  const machines = twoMachines(
+    { shelf: () => withCounts(shelf(up('2.a'), [session('pay')]), { processing: 1, waiting_user_answer: 0, idle: 0, error: 0, completed: 0, unknown: 0 }) },
+    { shelf: () => withCounts(shelf(up('2.b'), [session('pay')]), { processing: 0, waiting_user_answer: 0, idle: 1, error: 0, completed: 0, unknown: 0 }) }
+  )
+  await mount({ machines })
+  assert.ok(section('local').querySelector('[data-testid=honest-line]').textContent.startsWith('1 terminal: 1 processing'))
+  assert.ok(section('vm-1').querySelector('[data-testid=honest-line]').textContent.includes('1 idle. Idle is not running.'))
 })

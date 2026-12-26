@@ -84,8 +84,8 @@ over REST only (`restOnly` in `ui/src/rpc.ts`): a gateway call there would run a
 own profile. Each call goes out only while `pluginCtx.rest` still goes to that route.
 
 One page owner (`ui/src/owner.tsx`) sits above the one-machine page and the machines page and
-never unmounts. It holds the notice, each machine's view, the dialog holds and the open **Stop**
-dialog, so an operation in flight is not dropped when a section goes away or the page switches
+never unmounts. It holds the notice, each machine's view, the dialog holds, the open **Stop**
+dialog, the tier choice and which History drawers are open on which route, so an operation in flight is not dropped when a section goes away or the page switches
 between one machine and several. The page decides which of the two it shows from the current
 list of machines each time it draws, except while a dialog holds it.
 
@@ -357,8 +357,19 @@ page shows the result and the reason, for example `skipped, it changed since the
 
 Hermes Desktop can connect to more than one machine: this computer, an SSH host, a remote
 gateway. When two or more machines are connected, the page shows one section for each
-machine. A section has the machine's name, a status line and that machine's sessions.
+machine. A section has the machine's name, a status line, that machine's tier buttons and
+terminal counts, its sessions and its **All history** button.
 
+- The tier buttons count that machine's sessions. The choice is one for the page: a tier you
+  turn on or off in one section is on or off in every section, and on the page with one machine
+  (it is stored as before).
+- **History** on a card, its inbox rows and **All history** read that machine's backend only.
+- The title's **NEEDS YOU: *N*** counts the sessions that need you on every machine shown. The
+  page has one live region; when a session starts to need you it says so with the machine's name,
+  for example `Build VM: pay needs you`.
+- **Settings** is on the page only when one machine is connected. Each machine keeps its own
+  settings, and the plugin reads and saves them over REST only, which reaches only the focused
+  agent's machine. The machines page says so at the bottom.
 - Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
   machine's name, for example `Build VM: Message delivered to the conductor of pay.`
 - A session of the same name on two machines shows in each machine's section.
@@ -366,8 +377,12 @@ machine. A section has the machine's name, a status line and that machine's sess
   it shows **Reading CAO…** and reads nothing.
 - When the focus moves to a chat in another Hermes profile on a machine, that machine's
   section starts again for the new profile. It shows nothing of the old profile.
-- While a **Start session** or **Stop** dialog is open, the page does not switch between one
-  machine and several. It switches at the next check after you close the dialog.
+- While a **Start session** or **Stop** dialog or **Settings** is open, the page does not switch
+  between one machine and several. It switches at the next check after you close it.
+- An open **History** drawer or **All history** stays open when a read moves its session to another
+  tier or the list of machines changes. When the page switches between one machine and several, it
+  stays open for the focused agent's machine and profile, the one the page with one machine reads.
+  Other drawers close; open them again in their machine's section.
 - A **Stop** dialog stays open when its machine stops answering, its session leaves the list or
   the machine leaves the page. **Stop session** is then off and the dialog says why. A stop already
   sent still shows its result. The page sends nothing to a machine that left or cannot be read.

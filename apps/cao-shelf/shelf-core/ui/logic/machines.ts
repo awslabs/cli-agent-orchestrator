@@ -25,6 +25,9 @@ export const MACHINE_TEXT = {
   caoDown: 'CAO unreachable',
   caoNotReachable: 'CAO is not reachable.',
   noSessions: 'No sessions on this machine.',
+  tiersHidden: 'The tiers that hold sessions are hidden.',
+  settingsOneMachine:
+    'Settings are on this page only when one machine is connected. Each machine keeps its own settings.',
   lastRead: 'Showing the last read. CAO is not answering, so actions are off.',
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',

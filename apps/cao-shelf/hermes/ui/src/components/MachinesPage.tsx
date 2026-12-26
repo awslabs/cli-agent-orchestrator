@@ -1,5 +1,5 @@
-import { Button, EmptyState } from '@hermes/plugin-sdk'
-import { useMemo, useState } from 'react'
+import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
+import { useCallback, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from 'shelf-core-ui/logic/machines'
@@ -8,7 +8,7 @@ import { getCtx } from '../ctx'
 import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
 import { useOwner } from '../owner'
 import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
-import { MachineSection } from './MachineSection'
+import { MachineSection, type SectionSummary } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
 
 const PAGE = 'flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)'
@@ -26,7 +26,6 @@ export function ReadingMachines() {
 /** The page when Hermes Desktop has two or more machines connected: one section per machine, each
  *  read from that machine's own backend, and a Start dialog with a Machine field. */
 export function MachinesPage({ machines, timer }: { machines: HostMachine[]; timer: PollTimer }) {
-  const [showStale, setShowStale] = useState(false)
   const [start, setStart] = useState<{ default: string } | null>(null)
   // the page owner holds the notice and why each route's actions are off (null: on; a route that
   // has not reported yet is not startable): both outlive this page and its sections
@@ -34,6 +33,23 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine, route and door
   const [kept] = useState(() => new Map<string, ShelfApi>())
+  // each section's NEEDS YOU count and its "needs you" sentence, by route
+  const [summaries, setSummaries] = useState<Readonly<Record<string, SectionSummary>>>({})
+  const onSummary = useCallback((key: string, summary: SectionSummary | undefined) => {
+    setSummaries(prev => {
+      if (summary === undefined) {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      const was = prev[key]
+      return was && was.needs === summary.needs && was.said === summary.said ? prev : { ...prev, [key]: summary }
+    })
+  }, [])
+  const shown = machines.map(m => summaries[routeKey(m)]).filter((x): x is SectionSummary => Boolean(x))
+  const needsYou = shown.reduce((n, x) => n + x.needs, 0)
+  const said = shown.map(x => x.said).filter(Boolean)
 
   // One adapter per machine and route, kept across reads of the machines: a change on one machine
   // (its label, its reach, its route) does not give another machine a new adapter, so that
@@ -75,11 +91,14 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   return (
     <div className={PAGE}>
       <div className="flex items-center justify-between gap-2">
-        <div className="text-base font-medium">CAO Shelf</div>
+        <div className="flex items-center gap-2 text-base font-medium">
+          CAO Shelf
+          {/* one count for the page: the sessions that need you on every machine shown */}
+          {needsYou > 0 ? (
+            <Badge variant="warn" data-testid="needs-you-count">{`NEEDS YOU: ${needsYou}`}</Badge>
+          ) : null}
+        </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setShowStale(v => !v)}>
-            {showStale ? 'Hide stale' : 'Show stale'}
-          </Button>
           <Button
             size="sm"
             disabled={noStart}
@@ -90,7 +109,11 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
           </Button>
         </div>
       </div>
-      {notice ? <div className="text-(--ui-text-secondary)">{notice}</div> : null}
+      {/* one live region for the page, as on the one-machine page; each sentence names its machine */}
+      <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
+        {notice ? <div>{notice}</div> : null}
+        {said.length > 0 ? <div data-testid="needs-notice">{said.join(' ')}</div> : null}
+      </div>
       {machines.map(m => {
         const key = routeKey(m)
         // keyed by the route: another profile on the same machine is a new section, so no card,
@@ -102,12 +125,14 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
             machine={m}
             api={apis.get(key) ?? null}
             timer={timer}
-            showStale={showStale}
             onReason={report}
             onNotice={announce}
+            onSummary={onSummary}
           />
         )
       })}
+      {/* Settings are read and saved over REST, which reaches only the focused agent's route */}
+      <div className="text-(--ui-text-tertiary)" data-testid="settings-note">{MACHINE_TEXT.settingsOneMachine}</div>
       {start ? (
         <StartDialog
           machines={choices}

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, machineNotice } from 'shelf-core-ui/logic/machines'
+import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
 import type { Session } from 'shelf-core-ui/types'
 import { ShelfContext } from './context'
 import { StopDialog } from './components/StopDialog'
@@ -33,6 +34,14 @@ export interface PageOwnerValue {
   hold: () => () => void
   /** Opens a machine section's Stop dialog, owned here. */
   openStop: (op: StopOperation) => void
+  /** The tiers the page shows (#2036's tier toggles): one choice, stored as before, for the
+   *  one-machine page and every machine section. */
+  tiers: TierVisibility
+  toggleTier: (k: TierKey) => void
+  /** The open drawers and panels (a session's History, All history), by route and name: see
+   *  `usePanel`. */
+  panels: ReadonlySet<string>
+  setPanel: (key: string, open: boolean) => void
 }
 
 const PageOwnerContext = createContext<PageOwnerValue | null>(null)
@@ -63,6 +72,36 @@ export interface SectionValue {
 
 export const SectionContext = createContext<SectionValue | null>(null)
 
+/** The route the drawers and panels below it read from: a machine section's route key, or, on the
+ *  one-machine page, the key of the route `pluginCtx.rest()` goes to when the page knows it ('' when
+ *  it does not). */
+export const PanelScopeContext = createContext('')
+
+/** The scope of the cards of one CAO address below the current one: a session's History drawer is
+ *  the drawer of that CAO's session, so after the address changes (Settings) the old one is closed
+ *  with the old card, as it was before the owner held it. */
+export function CaoScope({ base, children }: { base: string; children: ReactNode }) {
+  const outer = useContext(PanelScopeContext)
+  return <PanelScopeContext.Provider value={`${outer}\n${base}`}>{children}</PanelScopeContext.Provider>
+}
+
+/** Whether a drawer or panel (`id`, for example `history\npay`) is open, and its toggle. It is held
+ *  by the page owner under the route it reads from, so a poll that moves its card to another tier,
+ *  a change of the roster, or a switch between one machine and several on the same route does not
+ *  close it. Outside the owner it is the component's own state. */
+export function usePanel(id: string): [boolean, () => void] {
+  const owner = useContext(PageOwnerContext)
+  const key = `${useContext(PanelScopeContext)}\n${id}`
+  const [own, setOwn] = useState(false)
+  const open = owner ? owner.panels.has(key) : own
+  const setPanel = owner?.setPanel
+  const toggle = useCallback(() => {
+    if (setPanel) setPanel(key, !open)
+    else setOwn(v => !v)
+  }, [setPanel, key, open])
+  return [open, toggle]
+}
+
 /** Why a route's actions are off now, from the owner's reasons; a route not on the page is off. */
 export function reasonOf(reasons: Readonly<Record<string, string | null>>, key: string): string | null {
   return key in reasons ? reasons[key] : `${MACHINE_TEXT.unreachable}.`
@@ -73,6 +112,28 @@ export function PageOwner({ children }: { children: ReactNode }) {
   const [reasons, setReasons] = useState<Record<string, string | null>>({})
   const [holds, setHolds] = useState(0)
   const [stop, setStop] = useState<StopOperation | null>(null)
+  const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
+  const [panels, setPanels] = useState<ReadonlySet<string>>(() => new Set())
+
+  const toggleTier = useCallback((k: TierKey) =>
+    setTiers(t => {
+      const next = { ...t, [k]: !t[k] }
+      try {
+        localStorage.setItem(TIER_KEY, JSON.stringify(next))
+      } catch {
+        /* storage unavailable: the choice lasts for this page view */
+      }
+      return next
+    }), [])
+
+  const setPanel = useCallback((key: string, open: boolean) =>
+    setPanels(prev => {
+      if (prev.has(key) === open) return prev
+      const next = new Set(prev)
+      if (open) next.add(key)
+      else next.delete(key)
+      return next
+    }), [])
 
   const report = useCallback((key: string, reason: string | null | undefined) => {
     setReasons(prev => {
@@ -107,7 +168,11 @@ export function PageOwner({ children }: { children: ReactNode }) {
     holding: holds > 0,
     hold,
     openStop,
-  }), [notice, reasons, report, holds, hold, openStop])
+    tiers,
+    toggleTier,
+    panels,
+    setPanel,
+  }), [notice, reasons, report, holds, hold, openStop, tiers, toggleTier, panels, setPanel])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
