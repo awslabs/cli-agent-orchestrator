@@ -1,7 +1,7 @@
 """Lifecycle tests for the Kimi Code managed runtime home.
 
-**Review C regression.** A worker's ``KIMI_CODE_HOME`` is a snapshot of the
-operator's ``credentials/``, MCP configuration and Kimi state. It used to be
+**Review C regression.** A worker's ``KIMI_CODE_HOME`` holds copies of the operator's
+MCP configuration and Kimi state, and links to the login (once copied too). It used to be
 built under a random ``/tmp/cao_kimi_<random>/kimi-home`` whose path existed only
 in the live provider instance (``self._temp_dir``). After a cao-server restart the
 provider is reconstructed from terminal metadata, where ``provider_variant`` is
@@ -94,8 +94,7 @@ class TestReviewCRestartCleanup:
 
         home = _expected_home(cao_home, "term-restart")
         assert home.is_dir(), "the launch must build the deterministic managed home"
-        copied = home / "credentials" / "auth.json"
-        copied.write_text('{"token": "copied-secret"}', encoding="utf-8")
+        assert (home / "credentials" / "auth.json").is_file()
 
         # Simulated restart: no provider instance survives, and the surviving DB
         # row records only the launch variant.
@@ -106,9 +105,8 @@ class TestReviewCRestartCleanup:
         ):
             assert manager.cleanup_provider("term-restart") is True
 
-        assert not copied.exists()
         assert not home.exists()
-        # The source home is the operator's real state: never removed.
+        # The home links to the operator's login; cleanup must not follow the link.
         assert (source / "credentials" / "auth.json").is_file()
 
     def test_restart_cleanup_removes_a_home_it_never_built(self, tmp_path, monkeypatch):
@@ -305,6 +303,25 @@ class TestManagedHomeBuildPath:
 
         assert (home / "credentials" / "auth.json").read_text() == '{"token": "fresh"}'
         assert "stale" not in (home / "mcp.json").read_text(encoding="utf-8")
+
+    def test_rebuild_and_cleanup_over_a_linked_login_keep_the_source(self, tmp_path, monkeypatch):
+        """A crashed worker leaves links behind; removing them must not follow them."""
+
+        cao_home = tmp_path / "cao"
+        monkeypatch.setattr(kimi_cli_module, "CAO_HOME_DIR", cao_home)
+        source = _source_home(tmp_path, token="fresh")
+        home = _expected_home(cao_home, "term-linked")
+
+        _code_provider("term-linked", source)._build_kimi_code_command()
+        assert (home / "credentials").is_symlink()
+
+        relaunched = _code_provider("term-linked", source)
+        relaunched._build_kimi_code_command()
+        assert (home / "credentials").is_symlink()
+        relaunched.cleanup()
+
+        assert not home.exists()
+        assert (source / "credentials" / "auth.json").read_text() == '{"token": "fresh"}'
 
     def test_build_refuses_a_symlinked_managed_root(self, tmp_path, monkeypatch):
         """A redirected managed root must fail the launch, never write through it."""

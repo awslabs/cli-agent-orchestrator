@@ -217,6 +217,18 @@ A newly isolated home can show Grok's `Help improve Grok` telemetry choice.
 The banner is non-blocking and is ignored by CAO's status and response
 extraction logic.
 
+Grok also loads hooks from the user's Claude Code and Cursor setup, and while any
+such hook exists it asks for directory trust in every folder. CAO therefore turns
+those hooks off in the isolated config: `[compat.claude]` and `[compat.cursor]` get
+`hooks = false`, and user extensions that bundle hooks (found with
+`grok inspect --json`) are listed in `[plugins] disabled`. Such an extension's skills
+are off in the worker too. The user's own Grok sessions are not affected.
+
+The isolated config also sets `login_shell_capture = false` under `[toolset.bash]`.
+Otherwise Grok replays a snapshot of your login shell before each command, which with
+a large zsh setup can take over a minute. Commands inherit `PATH` and exports from the
+worker's terminal, but not your aliases and shell functions.
+
 CAO never automatically accepts Grok's directory-trust screen. Accepting it
 would enable project-local MCP, LSP, and hook configuration under the terminal
 user's privileges; selecting No quits Grok. If that screen is detected, CAO

@@ -70,6 +70,7 @@ from cli_agent_orchestrator.providers.kimi_runtime_home import (
     NEVER_COPY,
     PRESERVE_DIRS,
     PRESERVE_FILES,
+    SHARED_DIRS,
     TRUST_DIR_NAME,
     KimiCodeRuntimeHomeBuilder,
     RuntimeHomeError,
@@ -1342,7 +1343,7 @@ def _make_source_home(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     for name in PRESERVE_FILES:
         (root / name).write_text(f"# {name}\n")
-    for name in PRESERVE_DIRS:
+    for name in (*PRESERVE_DIRS, *SHARED_DIRS):
         (root / name).mkdir()
         (root / name / "entry.txt").write_text("x")
     (root / "bin").mkdir()
@@ -1396,7 +1397,7 @@ class TestKimiRuntimeHomeBuilder:
         result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "temp").build()
         linked = result.home / "bin"
         assert linked.is_symlink()
-        assert result.linked_dirs == ["bin"]
+        assert result.linked_dirs == ["credentials", "oauth", "bin"]
 
     def test_home_dir_is_private(self, tmp_path):
         source = _make_source_home(tmp_path / "src")
@@ -1548,25 +1549,14 @@ class TestKimiRuntimeHomeSymlinks:
         assert sorted(p.name for p in external.iterdir()) == before_target
         assert external.stat().st_mtime_ns == before_mtime
 
-    def test_symlinked_credentials_are_materialised_and_private(self, tmp_path):
-        """A credential-bearing link gets explicit treatment, not traversal."""
-
+    def test_symlinked_credentials_link_straight_to_the_target(self, tmp_path):
         external = tmp_path / "external-creds"
         external.mkdir()
-        secret = external / "token.json"
-        secret.write_text("{}")
-        os.chmod(secret, 0o644)
 
-        source, builder = self._builder_with_link(tmp_path, "credentials", external)
+        _, builder = self._builder_with_link(tmp_path, "credentials", external)
         result = builder.build()
 
-        copied = result.home / "credentials" / "token.json"
-        assert copied.is_file()
-        assert not (result.home / "credentials").is_symlink()
-        # Never widen: a 0644 source becomes 0600 inside the runtime home.
-        assert stat.S_IMODE(os.stat(copied).st_mode) == 0o600
-        assert stat.S_IMODE(os.stat(result.home / "credentials").st_mode) == 0o700
-        assert result.symlinked_dirs == {"credentials": str(external)}
+        assert os.readlink(result.home / "credentials") == str(external)
 
     def test_symlink_to_non_directory_is_skipped(self, tmp_path):
         """A link to a file is not a directory to preserve."""
@@ -1686,7 +1676,7 @@ class TestKimiRuntimeHomeSymlinks:
         result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "temp").build()
 
         assert (result.home / "bin").is_symlink()
-        assert result.linked_dirs == ["bin"]
+        assert result.linked_dirs == ["credentials", "oauth", "bin"]
         assert "bin" not in result.copied_dirs
 
 
@@ -1729,6 +1719,8 @@ class TestA4WorkspaceTrustSnapshot:
     def _source_with_trust(root: Path, *, record: str = "wd_project_example") -> Path:
         root.mkdir(parents=True, exist_ok=True)
         (root / "config.toml").write_text('theme = "dark"\n')
+        for name in SHARED_DIRS:
+            (root / name).mkdir()
         trust = root / TRUST_DIR_NAME
         trust.mkdir(mode=0o700)
         os.chmod(trust, 0o700)
@@ -1846,6 +1838,8 @@ class TestA4WorkspaceTrustSnapshot:
         os.symlink(external, source / TRUST_DIR_NAME, target_is_directory=True)
 
         external_before = self._snapshot(external)
+        for name in SHARED_DIRS:
+            (source / name).mkdir()
         source_before = self._snapshot(source)
 
         with caplog.at_level(logging.WARNING):
@@ -2231,6 +2225,8 @@ class TestA41TrustBound:
         os.mkfifo(trust / "wd_fifo")
         for i in range(MAX_TRUST_ENTRIES + 16):
             (trust / f"d{i:05d}").mkdir()
+        for name in SHARED_DIRS:
+            (source / name).mkdir()
 
         before = {
             str(p.relative_to(source)): (
