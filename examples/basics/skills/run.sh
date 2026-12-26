@@ -119,7 +119,7 @@ cao skills add "${DECOY_SRC}" >/dev/null
 step "load_skill retrieval path returns the complete body"
 BODY="$("${PYTHON_BIN}" "${HERE}/fixture/show_skill_body.py")" \
     || fail "show_skill_body.py could not load the installed skill"
-echo "${BODY}" | grep -q "Checklist applied" \
+grep -q "Checklist applied" <<<"${BODY}" \
     || fail "loaded body does not contain the skill's output contract"
 
 # --- Step 6: a profile declares the skill; the scoped catalog contains it ----
@@ -129,9 +129,9 @@ step "profile ${PROFILE_NAME} scopes the runtime catalog to the skill"
 cao install "${HERE}/profiles/${PROFILE_NAME}.md" >/dev/null
 CATALOG="$("${PYTHON_BIN}" "${HERE}/fixture/show_scoped_catalog.py")" \
     || fail "show_scoped_catalog.py could not load the installed profile"
-echo "${CATALOG}" | grep -q -- "- \*\*${SKILL_NAME}\*\*" \
+grep -q -- "- \*\*${SKILL_NAME}\*\*" <<<"${CATALOG}" \
     || fail "scoped catalog does not advertise ${SKILL_NAME}"
-if echo "${CATALOG}" | grep -q -- "- \*\*${DECOY_NAME}\*\*"; then
+if grep -q -- "- \*\*${DECOY_NAME}\*\*" <<<"${CATALOG}"; then
     fail "scoped catalog advertises the decoy ${DECOY_NAME} — the profile's skills filter did not engage"
 fi
 
@@ -139,10 +139,10 @@ fi
 step "fixture task applies the skill guidance to sample_note.md"
 APPLY_OUTPUT="$("${PYTHON_BIN}" "${HERE}/fixture/apply_checklist.py")" \
     || fail "apply_checklist.py failed — see its error above"
-echo "${APPLY_OUTPUT}" | grep -q "^Checklist applied: 4/4 items$" \
+grep -q "^Checklist applied: 4/4 items$" <<<"${APPLY_OUTPUT}" \
     || fail "fixture task did not report the checklist as applied"
 for EXPECTED_FINDING in "used but never imported" "mutable default argument" "bare 'except:'" "missing type hints"; do
-    echo "${APPLY_OUTPUT}" | grep -q "${EXPECTED_FINDING}" \
+    grep -q "${EXPECTED_FINDING}" <<<"${APPLY_OUTPUT}" \
         || fail "fixture task did not report the expected finding: ${EXPECTED_FINDING}"
 done
 
@@ -241,7 +241,7 @@ except Exception:
     raise SystemExit
 print(((data.get("conductor") or {}).get("last_output")) or "")
 ' || true)"
-    echo "${LAST_OUTPUT}" | grep -q "Checklist applied:" \
+    grep -q "Checklist applied:" <<<"${LAST_OUTPUT}" \
         || fail "live session output does not contain the skill's contract line"
 fi
 
