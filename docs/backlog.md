@@ -4,7 +4,95 @@ The backlog records long-lived work in a workplace. Each item has an approval,
 a frozen check, and a projection that the server refreshes. Requests record
 operator intent. The server marks an item done when its frozen check passes.
 
-## Enable and run it
+## Set it up with three commands
+
+`cao workplace init`, `cao-server` and `cao launch` set it up. Two more commands put a
+first item on the list. Use your own terminal, not an agent's.
+
+You need:
+
+- a [provider](../README.md) that is installed and signed in, such as Kiro CLI or Claude Code;
+- a profile for the conductor, the agent that works through the list. This page uses
+  `code_supervisor`; install it with `cao install code_supervisor`;
+- a project folder that you control.
+
+1. In the project folder, choose a name for the workplace:
+
+   ```bash
+   cao workplace init demo
+   ```
+
+   It shows which settings it wants to change and asks before it writes them.
+
+2. When it says that it is waiting, start the server in a second terminal. If a
+   server already runs without these settings, restart it.
+
+   ```bash
+   cao-server
+   ```
+
+   Setup then registers the folder and prints the next commands.
+
+3. Back in the first terminal, put a first item on the list and approve it. The check
+   says when the item is done: here, when the project folder has a file `hello.txt`.
+
+   ```bash
+   cao backlog add first:hello --workplace demo --title "Write hello.txt" \
+     --check '{"kind":"artifact_present@1","path":"hello.txt"}'
+   cao backlog approve first:hello --workplace demo
+   ```
+
+   Both answer `pending`. The server applies them about 2 seconds later, and
+   `cao backlog list --workplace demo` then shows the item as `ready`.
+
+4. Start the conductor. Setup prints this line for your folder and provider:
+
+   ```bash
+   cao launch --agents code_supervisor --working-directory /path/to/project --workplace demo --provider claude_code
+   ```
+
+   It asks you to confirm, starts the agent and makes it the workplace's conductor.
+   `--provider NAME` picks the program that runs the agent. Without it, CAO uses the
+   profile's provider, or Kiro CLI. When setup finds exactly one provider on this
+   machine, it fills in the name.
+
+5. Say this to the conductor:
+
+   > For workplace demo, use `backlog_list` to find the next approved item, start it with
+   > `backlog_start`, and tell me what needs my approval.
+
+What to know about `cao workplace init`:
+
+- `--dry-run` shows the plan and changes nothing. `--root DIR` names another folder.
+- The settings count for everything in this CAO home. It turns on `tasks.enabled`,
+  `backlog.enabled`, `backlog.attempts.enabled` and `backlog.mcp.enabled`, and it sets
+  `backlog.wake.mode` to `dry_run` when that is absent or `off`. It turns on the event
+  journal only when `events.enabled` isn't set. A journal that you turned off stays off.
+- A second question offers real wakes: when the conductor ends a turn, CAO
+  [hands it ready work](#handing-work-to-the-conductor). Both questions default to no.
+- It asks at a terminal, and refuses a pipe and an agent's terminal. This is advisory,
+  like the other operator commands.
+- It never starts or stops a server. It waits up to 3 minutes for one on this machine.
+  If it stops before the folder is registered, run the command it prints. Running it
+  again is safe.
+- It refuses a `settings.json` that is a link or isn't valid, and leaves it as it is.
+
+What to know about `cao launch --workplace`:
+
+- It always asks, also with `--auto-approve` or `--yolo`. It uses the workplace's folder
+  unless you pass `--working-directory`.
+- It starts nothing while a live conductor is bound, and prints how to replace that one.
+  If it can't find that conductor's session, it names the conductor before it asks. Answer
+  no if that conductor still runs.
+- If two launches run at the same time, both agents start and the later one becomes the
+  conductor.
+- If the agent starts but can't be bound, it keeps running, and the command to bind it is
+  printed.
+
+To turn the backlog off, run `cao config set backlog.enabled false` and restart the
+server. Your list stays saved.
+
+## Enable and run it by hand
 
 Set both flags in the server's settings.json and restart.
 
@@ -912,6 +1000,14 @@ and comes back starts a new episode with a count of zero.
 
 This works for a conductor that runs Claude Code. Other providers have no such
 hook in CAO yet.
+
+The short way: answer yes to the second question of
+[`cao workplace init`](#set-it-up-with-three-commands), then start the conductor with
+`cao launch --agents code_supervisor --workplace SLUG --provider claude_code`. CAO passes
+the hook to that one agent and writes no Claude Code settings file. If the managed
+settings files on this machine block such a hook, the launch says so and passes none.
+
+To set it up by hand, or for a conductor that you start another way:
 
 1. Set the mode and restart the server. This comes first, because the
    `cao conductor` commands exist only while attempts are on:

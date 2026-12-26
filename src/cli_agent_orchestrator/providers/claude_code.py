@@ -32,6 +32,7 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.stop_hook import stop_hook_settings
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
@@ -916,6 +917,7 @@ class ClaudeCodeProvider(BaseProvider):
         resume_session_id: Optional[str] = None,
         session_id: Optional[str] = None,
         ephemeral: bool = False,
+        stop_hook_workplace: Optional[str] = None,
     ):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
@@ -927,6 +929,8 @@ class ClaudeCodeProvider(BaseProvider):
         # launch's ephemeral binding, never from the profile: the launch also
         # cuts tool_mapping.EPHEMERAL_ALWAYS_DISALLOWED.
         self._ephemeral = ephemeral is True
+        # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
+        self._stop_hook_workplace = stop_hook_workplace
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1083,6 +1087,10 @@ class ClaudeCodeProvider(BaseProvider):
             # exclusive with --resume, same as the two ids are mutually
             # exclusive on self.
             command_parts.extend(["--session-id", self._session_id])
+
+        # For every profile branch, and for this process only: no settings file is written.
+        if self._stop_hook_workplace:
+            command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
 
         # Route based on profile state
         native = getattr(profile, "native_agent", None) if profile else None

@@ -549,7 +549,9 @@ class TestCoordinatesAreShapeGated:
         """Every injection of this CAO's coordinates goes through a known writer:
         the shape-gated resolver, and each herdr backend's launch environment
         (both build the env of the terminal process CAO itself creates, the same
-        disposition as ``CAO_TERMINAL_ID`` there). A new direct caller of
+        disposition as ``CAO_TERMINAL_ID`` there). The Stop hook's command is the
+        fourth: it passes only the host and the port, quoted, to CAO's own hook
+        program, which has to reach this server. A new direct caller of
         ``cao_server_env()`` is another place the gate can be bypassed, so it has
         to update this list on purpose."""
         import ast
@@ -582,6 +584,7 @@ class TestCoordinatesAreShapeGated:
             "utils/mcp_resolution.py": 1,
             "backends/herdr_backend.py": 1,
             "backends/herdr_app_backend.py": 1,
+            "utils/stop_hook.py": 1,
         }
 
 

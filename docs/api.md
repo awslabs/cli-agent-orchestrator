@@ -486,6 +486,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   the ops MCP `launch_session` send. It is lineage only, recorded as the new
   launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
   and it is ignored unless it names a local terminal.
+- `POST /sessions` accepts an optional `stop_hook_workplace` in the JSON body, a workplace
+  slug that `cao launch --workplace` sends. The new Claude Code agent then gets the
+  [Stop hook](backlog.md#handing-work-to-the-conductor) for that workplace. The request is
+  refused with 400 for another provider, for a launch that names a calling terminal
+  (`caller_id`, `launched_from_terminal_id` or `caller_ceiling`), and when this install has
+  no `cao-stop-hook` program.
 - `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
   that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
   the new terminal's creator, which lets that terminal `send_message` to it, and the

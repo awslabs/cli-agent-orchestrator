@@ -271,6 +271,7 @@ from cli_agent_orchestrator.utils.skills import (
     load_skill_content,
     validate_skill_name,
 )
+from cli_agent_orchestrator.utils.stop_hook import find_stop_hook
 from cli_agent_orchestrator.utils.terminal import ensure_session_prefix, validate_tmux_name
 
 logger = logging.getLogger(__name__)
@@ -620,6 +621,9 @@ class CreateSessionBody(_CreateMessageBody):
     # for this launch. Never a caller identity, never a ceiling key, and ignored
     # unless it names a local terminal row (terminal_service._resolve_spawn_parent).
     launched_from_terminal_id: Optional[str] = Field(default=None, max_length=64)
+    # `cao launch --workplace` (#1648): give this Claude Code conductor the backlog's Stop hook.
+    # Operator only. The server builds the command; the request names only the workplace.
+    stop_hook_workplace: Optional[str] = Field(default=None, pattern=r"^[a-z0-9-]{1,64}$")
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -630,6 +634,18 @@ class CreateSessionBody(_CreateMessageBody):
             self.initial_message_orchestration_type,
         )
         return self
+
+
+def _check_stop_hook(
+    body: CreateSessionBody, provider: Optional[str], agent_profile: str, caller_id: Optional[str]
+) -> None:
+    if caller_id or body.launched_from_terminal_id or body.caller_ceiling is not None:
+        raise ValueError("stop_hook_workplace is for an operator's own launch")
+    provider = provider or resolve_provider(agent_profile, fallback_provider="kiro_cli")
+    if provider != ProviderType.CLAUDE_CODE.value:
+        raise ValueError(f"stop_hook_workplace needs claude_code (got provider '{provider}')")
+    if find_stop_hook() is None:
+        raise ValueError("stop_hook_workplace: this CAO install has no cao-stop-hook program")
 
 
 RESUME_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}\Z")
@@ -5353,6 +5369,9 @@ async def create_session(
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
         if caller_id is not None:
             optional_kwargs["caller_id"] = caller_id
+        if body and body.stop_hook_workplace is not None:
+            _check_stop_hook(body, provider, agent_profile, caller_id)
+            optional_kwargs["stop_hook_workplace"] = body.stop_hook_workplace
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider

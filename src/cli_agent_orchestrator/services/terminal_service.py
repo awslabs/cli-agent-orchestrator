@@ -1860,6 +1860,7 @@ def _request_fingerprint(
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> str:
     """Fingerprint the create-terminal request an idempotency key stands for.
 
@@ -2071,6 +2072,8 @@ def _request_fingerprint(
         parts.extend(["inject_memory_at_start", "1"])
     if memory_pack is not None:
         parts.extend(["memory_pack", json.dumps(memory_pack, sort_keys=True)])
+    if stop_hook_workplace is not None:
+        parts.extend(["stop_hook_workplace", stop_hook_workplace])
     return hashlib.sha256(
         "\x00".join(_fingerprint_component(part) for part in parts).encode("utf-8")
     ).hexdigest()
@@ -2438,6 +2441,7 @@ async def create_terminal(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2743,6 +2747,7 @@ async def create_terminal(
             spawn_primitive=spawn_primitive,
             launched_from_terminal_id=launched_from_terminal_id,
             lineage_run_id=lineage_run_id,
+            stop_hook_workplace=stop_hook_workplace,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2792,6 +2797,7 @@ async def _create_terminal_unguarded(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -2830,6 +2836,7 @@ async def _create_terminal_unguarded(
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
             memory_pack=memory_pack,
+            stop_hook_workplace=stop_hook_workplace,
         )
         # Issue #944: look up, store and delete under the fingerprint-scoped
         # key, never the bare one. A different request under the same key
@@ -3646,6 +3653,8 @@ async def _create_terminal_unguarded(
             and ephemeral_state.bound_terminal_id == terminal_id
         ):
             provider_launch_options["ephemeral"] = True
+        if stop_hook_workplace is not None:
+            provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This

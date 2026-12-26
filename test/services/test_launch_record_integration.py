@@ -115,6 +115,40 @@ class TestLaunchRecordOnCreate:
         assert record["target_kind"] == "installed"
         assert record["ended_at"] is None
 
+    @pytest.mark.parametrize("extra", [{}, {"stop_hook_workplace": "demo"}])
+    @pytest.mark.asyncio
+    @_patch_create_terminal_collaborators
+    async def test_the_stop_hook_reaches_the_provider_only_when_set(
+        self,
+        mock_load_profile,
+        mock_gen_id,
+        mock_gen_session,
+        mock_gen_window,
+        mock_tmux,
+        mock_db_create,
+        mock_provider_manager,
+        mock_fifo_dir,
+        mock_fifo_manager,
+        mock_status_monitor,
+        mock_delete_terminals_by_session,
+        extra,
+    ):
+        _wire_common_mocks(
+            mock_load_profile,
+            mock_gen_id,
+            mock_gen_session,
+            mock_gen_window,
+            mock_tmux,
+            mock_db_create,
+            mock_provider_manager,
+            mock_fifo_dir,
+        )
+
+        await create_terminal("claude_code", "developer", new_session=True, **extra)
+
+        sent = mock_provider_manager.create_provider.call_args.kwargs
+        assert {k: v for k, v in sent.items() if k == "stop_hook_workplace"} == extra
+
     @pytest.mark.asyncio
     @_patch_create_terminal_collaborators
     async def test_workflow_env_var_classifies_as_workflow(

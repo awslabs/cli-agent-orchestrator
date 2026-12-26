@@ -43,6 +43,7 @@ cao --version           # Show version
 | `cao skills` | Skills management |
 | `cao terminal` | Terminal management |
 | `cao workflow` | Workflow management |
+| `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
@@ -77,6 +78,7 @@ cao launch [MESSAGE] --agents PROFILE [OPTIONS]
 | `--working-directory TEXT` | Working directory (default: current directory) |
 | `--memory` | Also launch a memory_manager terminal |
 | `--env KEY=VALUE` | Forward environment variable to session (repeatable) |
+| `--workplace NAME` | Make the new agent the conductor of this [backlog workplace](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands). Always asks first |
 
 ### Examples
 

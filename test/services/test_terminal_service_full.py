@@ -2386,6 +2386,7 @@ class TestIdempotencyKeyRequestFingerprint:
             ("initial_message", "a different task"),
             ("initial_message_orchestration_type", OrchestrationType.HANDOFF),
             ("inject_memory_at_start", True),
+            ("stop_hook_workplace", "demo"),
         ],
     )
     @pytest.mark.asyncio
