@@ -118,6 +118,11 @@ curl -s "http://localhost:9889/terminals/<terminal-id>/output?mode=last"
 ```
 
 `mode=full` returns the raw pane text (`> MOCK: hello map` then the `❯` prompt).
+`mode=screen` returns the backend's rendered current screen as plain text (no ANSI
+escapes, trailing blank lines stripped). It reads the visible viewport directly from
+the backend, not the StatusMonitor buffer. On tmux this is the exact visible pane;
+on herdr CLI it is the 50 most recent rendered lines; on herdr app it is
+`terminal.read` with `lines=0` (screen only).
 `GET /terminals/<terminal-id>` re-detects the status; `GET /sessions/cao-<id>/terminals`
 lists every terminal with `provider`, `status` and `identity_verified`.
 
@@ -144,6 +149,11 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `logs/terminal/<terminal-id>.log` in the CAO home. After the terminal is deleted, its
   saved screen is `logs/terminal/<terminal-id>.scrollback`
   (`services/terminal_service.py:6931-6932`).
+- **`mode=screen` is not history either.** It is the visible viewport at the instant of
+  the request, as rendered plain text. For a TUI with a differential renderer (Claude
+  Code), this is the whole screen; `mode=full` holds the last `state_buffer_max` bytes
+  of the raw stream, which for such a TUI can be cursor moves plus only the cells that
+  changed, without the frame that drew the rest of the screen.
 - **The inbox delivers one pending message per idle cycle.** Several corrections sent
   to a busy worker are acted on one by one, each after a full turn, and a "stop" lands
   only after the worker has acted. Send one consolidated message
@@ -336,7 +346,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   ([vibe-cli.md](../vibe-cli.md#known-limitations)).
 - **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` returns
   the rolling buffer of raw pane output, and captures the pane, which holds only Vibe's
-  visible rows, only when that buffer is empty (`terminal_service.get_output`). The
+  visible rows, only when that buffer is empty (`terminal_service.get_output`).
+  `mode=screen` captures only the visible rows, as plain text, every time. The
   journal is under `logs/vibe/<terminal-id>/sessions/` in the CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
   start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
   in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).

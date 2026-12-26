@@ -496,11 +496,21 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   sets one. Omitted, the profile's engine applies, else `v2`. An ephemeral Kiro helper
   runs on v3 only: an explicit `v2` is refused with `kiro_ephemeral_engine:v2`; omit
   the engine, or use `v3` (`kas`). See [Kiro v3 (preview)](kiro-cli.md#kiro-v3-preview).
-- `GET /terminals/{terminal_id}/output?mode=full` returns the StatusMonitor
-  rolling buffer (most recent `state_buffer_max` bytes of streamed output —
-  server setting, 32KB by default, see [Configuration](configuration.md)),
+- `GET /terminals/{terminal_id}/output?mode=full` (default) returns the
+  StatusMonitor rolling buffer (most recent `state_buffer_max` bytes of streamed
+  output — server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/output?mode=screen` returns the backend's
+  rendered current screen as plain text (no ANSI escapes), with trailing blank
+  lines stripped. It reads directly from the backend's visible viewport, never
+  from the StatusMonitor buffer — it is what the terminal is showing right now,
+  not a history. On tmux this is `capture-pane -S 0` (the visible pane, no
+  scrollback); on herdr CLI it is an approximation (the 50 most recent rendered
+  lines); on herdr app it is `terminal.read` with `lines=0` (screen only, plain
+  text). Takes the same read, write or admin scope as `mode=full`. Clients that
+  need to show the user what the terminal is displaying (e.g. the CAO Shelf
+  "Needs you" card) can use this mode.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns

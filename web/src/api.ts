@@ -1255,7 +1255,7 @@ export const api = {
   /** One terminal's record, including its status (the phone agent screen). */
   getTerminal: (id: string) =>
     fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
-  getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
+  getTerminalOutput: (id: string, mode: 'full' | 'last' | 'screen' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
   sendInput: (id: string, message: string, refuseIfWaiting = false) =>
     fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST' }),
