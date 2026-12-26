@@ -1862,6 +1862,7 @@ class UpdateFlowRequest(BaseModel):
 
 def _reconcile_memory_at_startup() -> None:
     """Apply bounded memory repair and keep server startup resilient."""
+    memory_reconciliation = None
     try:
         from cli_agent_orchestrator.services import memory_reconciliation
 
@@ -1876,9 +1877,14 @@ def _reconcile_memory_at_startup() -> None:
                 report.summary_text(),
             )
         else:
+            error_detail = (
+                memory_reconciliation.format_repair_error(exc)
+                if memory_reconciliation is not None
+                else type(exc).__name__
+            )
             logger.error(
                 "automatic memory repair failed (%s); run `cao memory repair --apply`",
-                type(exc).__name__,
+                error_detail,
             )
 
 

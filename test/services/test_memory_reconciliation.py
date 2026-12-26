@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier
@@ -26,6 +27,7 @@ from cli_agent_orchestrator.services.memory_reconciliation import (
     RepairAction,
     RepairRecord,
     RepairReport,
+    _MetadataIdentityAppeared,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -432,7 +434,7 @@ def test_in_base_project_parent_symlink_is_unsafe_and_apply_does_not_relock(
 
     def track_flock(lock_fd: Any, operation: int) -> None:
         lock_path = Path(lock_fd.name).resolve()
-        if operation == fcntl.LOCK_EX:
+        if operation & fcntl.LOCK_EX:
             assert lock_path not in held_locks
             held_locks.add(lock_path)
         elif operation == fcntl.LOCK_UN:
@@ -874,7 +876,7 @@ def test_foreign_path_duplicate_clears_in_one_repair_run(tmp_path: Path, engine:
 def test_replanned_topic_lock_blocks_concurrent_store(
     tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A replanned topic's lock is held from the initial acquisition (review P2-1).
+    """Each phase holds one topic lock at a time, and Phase 2 re-acquires it.
 
     Topic X's stale duplicate row sits on topic Y's canonical path, so Y
     plans a row-state conflict and is repaired only by the second-pass
@@ -1078,3 +1080,785 @@ def test_concurrent_store_and_repair_converge_without_duplicate_identity(
     assert "concurrent append" in topic.read_text(encoding="utf-8")
     index = base / "global" / "wiki" / "index.md"
     assert index.read_text(encoding="utf-8").count("[concurrent]") == 1
+
+
+def test_apply_handles_more_notes_than_rlimit_nofile(tmp_path: Path) -> None:
+    """Repair succeeds when note count exceeds the process soft NOFILE limit (#1996)."""
+    import subprocess
+    import sys
+
+    script = """
+import resource, sys, uuid
+from pathlib import Path
+from sqlalchemy import create_engine
+from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+base = Path(sys.argv[1]) / "memory"
+db_path = Path(sys.argv[1]) / "metadata.db"
+engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+Base.metadata.create_all(engine)
+
+soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+target_soft = 128
+resource.setrlimit(resource.RLIMIT_NOFILE, (target_soft, hard))
+topic_dir = base / "global" / "wiki" / "global"
+topic_dir.mkdir(parents=True, exist_ok=True)
+count = target_soft + 32
+for i in range(count):
+    (topic_dir / f"note-{i:04d}.md").write_text(
+        f"# note-{i:04d}\\n"
+        f"<!-- id: {uuid.uuid4()} | scope: global | type: reference | tags: bulk -->\\n\\n"
+        f"## 2026-07-15T01:00:00Z\\nBody {i}\\n",
+        encoding="utf-8",
+    )
+
+report = MemoryReconciliationService(base, engine).apply()
+assert report.counts["repaired"] == count, report.summary_text()
+assert report.counts["failed"] == 0, report.summary_text()
+engine.dispose()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_repair_index_batch_reparses_topic_replaced_after_lock_release(
+    tmp_path: Path, engine: Any
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    candidate = service._candidate_from_record(service.plan().records[0])
+    parsed = service._parse_candidate(candidate, ())
+    assert not isinstance(parsed, RepairRecord)
+    stale_fp = service._file_fingerprint(topic_path)
+    assert stale_fp is not None
+
+    index = base / "global" / "wiki" / "index.md"
+    tmp_file = topic_path.parent / ".raced-topic.tmp"
+    tmp_file.write_text(topic_path.read_text(encoding="utf-8") + "\nnew\n", encoding="utf-8")
+    tmp_file.replace(topic_path)
+
+    skipped = service._repair_index_batch([parsed], {parsed.identity: stale_fp})
+    assert skipped == {}
+    index_text = index.read_text(encoding="utf-8")
+    assert "[raced-topic](global/raced-topic.md)" in index_text
+    assert "tags:one,two" in index_text
+    current = service._parse_candidate(candidate, ())
+    assert not isinstance(current, RepairRecord)
+    assert f"~{current.index_token_estimate}tok" in index_text
+
+
+def test_repair_index_batch_preserves_row_timestamps_for_replaced_lenient_topic(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import datetime, timezone
+
+    from sqlalchemy.orm import sessionmaker
+
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_parser_lenient", lambda: True)
+    base = tmp_path / "memory"
+    memory_id = str(uuid.uuid4())
+    topic_path = base / "global" / "wiki" / "global" / "lenient-raced.md"
+    topic_path.parent.mkdir(parents=True, exist_ok=True)
+    topic_path.write_text(
+        f"# lenient-raced\n"
+        f"<!-- id: {memory_id} | scope: global | type: reference | tags: one -->\n"
+        "old body\n",
+        encoding="utf-8",
+    )
+    row_created = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    row_updated = datetime(2024, 6, 7, 8, 9, 10, tzinfo=timezone.utc)
+    session_factory = sessionmaker(bind=engine)
+    with session_factory() as session:
+        session.add(
+            MemoryMetadataModel(
+                id=memory_id,
+                key="lenient-raced",
+                scope="global",
+                scope_id=None,
+                memory_type="reference",
+                tags="one",
+                file_path=str(topic_path),
+                token_estimate=10,
+                created_at=row_created,
+                updated_at=row_updated,
+            )
+        )
+        session.commit()
+
+    service = MemoryReconciliationService(base, engine)
+    rows_by_identity, _ = service._row_maps(service._load_rows())
+    candidate = service._candidate_from_record(service.plan().records[0])
+    parsed = service._parse_candidate(
+        candidate, rows_by_identity.get(MemoryIdentity("lenient-raced", "global", None), ())
+    )
+    assert not isinstance(parsed, RepairRecord)
+    stale_fp = service._file_fingerprint(topic_path)
+    assert stale_fp is not None
+
+    tmp_file = topic_path.parent / ".lenient-raced.tmp"
+    tmp_file.write_text(
+        topic_path.read_text(encoding="utf-8").replace("old body", "new body"),
+        encoding="utf-8",
+    )
+    tmp_file.replace(topic_path)
+
+    skipped = service._repair_index_batch(
+        [parsed],
+        {parsed.identity: stale_fp},
+        rows_by_identity,
+    )
+    assert skipped == {}
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "2024-06-07T08:09:10Z" in index_text
+
+
+def test_apply_index_batch_preserves_row_timestamps_for_replaced_lenient_topic(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    monkeypatch.setattr(settings_service, "is_memory_parser_lenient", lambda: True)
+    base = tmp_path / "memory"
+    memory_id = str(uuid.uuid4())
+    topic_path = base / "global" / "wiki" / "global" / "lenient-apply.md"
+    topic_path.parent.mkdir(parents=True, exist_ok=True)
+    topic_path.write_text(
+        f"# lenient-apply\n"
+        f"<!-- id: {memory_id} | scope: global | type: reference | tags: one -->\n"
+        "old body\n",
+        encoding="utf-8",
+    )
+    row_created = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    row_updated = datetime(2024, 6, 7, 8, 9, 10, tzinfo=timezone.utc)
+    with sessionmaker(bind=engine)() as session:
+        session.add(
+            MemoryMetadataModel(
+                id=memory_id,
+                key="lenient-apply",
+                scope="global",
+                scope_id=None,
+                memory_type="reference",
+                tags="one",
+                file_path=str(topic_path),
+                token_estimate=10,
+                created_at=row_created,
+                updated_at=row_updated,
+            )
+        )
+        session.commit()
+
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def racing_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        tmp_file = topic_path.parent / ".lenient-apply.tmp"
+        tmp_file.write_text(
+            topic_path.read_text(encoding="utf-8").replace("old body", "new body"),
+            encoding="utf-8",
+        )
+        tmp_file.replace(topic_path)
+        return real_batch(topics, expected_fingerprints, rows_by_identity)
+
+    monkeypatch.setattr(service, "_repair_index_batch", racing_batch)
+    report = service.apply()
+
+    assert report.counts["failed"] == 0
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "2024-06-07T08:09:10Z" in index_text
+
+
+def test_repair_index_batch_reports_skipped_when_replaced_topic_is_unparsable(
+    tmp_path: Path, engine: Any
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    candidate = service._candidate_from_record(service.plan().records[0])
+    parsed = service._parse_candidate(candidate, ())
+    assert not isinstance(parsed, RepairRecord)
+    stale_fp = service._file_fingerprint(topic_path)
+    assert stale_fp is not None
+    topic_path.write_text("# wrong-heading\n", encoding="utf-8")
+
+    skipped = service._repair_index_batch([parsed], {parsed.identity: stale_fp})
+    assert parsed.identity in skipped
+    assert skipped[parsed.identity].status == "skipped"
+    assert skipped[parsed.identity].finding is not None
+
+
+def test_apply_index_batch_reparses_compile_rewrite(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "compiled-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def racing_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        # Simulate a background compile replacing the topic after Phase 1
+        # released its topic lock; compile never updates index.md.
+        tmp = topic_path.parent / ".compiled-topic.tmp"
+        tmp.write_text(
+            topic_path.read_text(encoding="utf-8").replace("old", "compiled output"),
+            encoding="utf-8",
+        )
+        tmp.replace(topic_path)
+        return real_batch(topics, expected_fingerprints, rows_by_identity)
+
+    monkeypatch.setattr(service, "_repair_index_batch", racing_batch)
+    report = service.apply()
+
+    assert report.counts["failed"] == 0
+    assert report.records[0].status == "repaired"
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "[compiled-topic](global/compiled-topic.md)" in index_text
+    current = service._parse_candidate(service._candidate_from_record(report.records[0]), ())
+    assert not isinstance(current, RepairRecord)
+    assert f"~{current.index_token_estimate}tok" in index_text
+
+
+def test_apply_index_batch_reports_skipped_when_replaced_topic_is_unparsable(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="old")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def corrupting_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        topic_path.write_text("# wrong-heading\n", encoding="utf-8")
+        return real_batch(topics, expected_fingerprints, rows_by_identity)
+
+    monkeypatch.setattr(service, "_repair_index_batch", corrupting_batch)
+    report = service.apply()
+
+    assert report.counts["skipped"] == 1
+    assert report.records[0].status == "skipped"
+    assert not (base / "global" / "wiki" / "index.md").exists()
+
+
+def test_apply_keeps_projection_of_topic_that_becomes_unparsable_during_index_batch(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities
+
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="PR #42")
+    service = MemoryReconciliationService(base, engine)
+    service.apply()
+    (base / "global" / "wiki" / "index.md").unlink()
+    real_batch = service._repair_index_batch
+
+    def corrupting_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        topic_path.write_text("# wrong-heading\nPR #42\n", encoding="utf-8")
+        return real_batch(topics, expected_fingerprints, rows_by_identity)
+
+    monkeypatch.setattr(service, "_repair_index_batch", corrupting_batch)
+    report = service.apply()
+
+    assert [record.status for record in report.records] == ["skipped"]
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
+    assert rows == [("raced-topic", "pr:42")]
+
+
+def test_apply_omits_topic_deleted_before_projection_reads(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities, settings_service
+
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    monkeypatch.setattr(settings_service, "is_memory_content_links_enabled", lambda: True)
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "kept-note", body="PR #42")
+    deleted_path = _write_topic(base, "global", None, "deleted-note", body="PR #7")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def deleting_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        skipped = real_batch(topics, expected_fingerprints, rows_by_identity)
+        deleted_path.unlink()
+        return skipped
+
+    monkeypatch.setattr(service, "_repair_index_batch", deleting_batch)
+    report = service.apply()
+
+    assert report.counts["failed"] == 0
+    with engine.connect() as conn:
+        rows = conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall()
+    assert rows == [("kept-note", "pr:42")]
+
+
+def test_apply_does_not_report_topic_forgotten_before_index_batch_as_unreadable(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "kept-note")
+    forgotten_path = _write_topic(base, "global", None, "forgotten-note")
+    service = MemoryReconciliationService(base, engine)
+    real_batch = service._repair_index_batch
+
+    def forgetting_batch(
+        topics: Any, expected_fingerprints: Any = None, rows_by_identity: Any = None
+    ) -> Any:
+        forgotten_path.unlink()
+        return real_batch(topics, expected_fingerprints, rows_by_identity)
+
+    monkeypatch.setattr(service, "_repair_index_batch", forgetting_batch)
+    report = service.apply()
+
+    assert not report.has_unresolved
+    index_text = (base / "global" / "wiki" / "index.md").read_text(encoding="utf-8")
+    assert "[kept-note]" in index_text
+    assert "[forgotten-note]" not in index_text
+
+
+@pytest.mark.parametrize("deleted_during", ["plan", "phase1", "phase2"])
+def test_repair_does_not_report_topic_forgotten_before_it_is_read(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch, deleted_during: str
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    kept_path = _write_topic(base, "global", None, "kept-note")
+    forgotten_path = _write_topic(base, "global", None, "zz-forgotten-note")
+    if deleted_during == "phase2":
+        # A stale kept-note row on this path defers the topic to Phase 2.
+        _seed_duplicate_global_rows(
+            base,
+            engine,
+            "kept-note",
+            canonical_path=str(kept_path),
+            stale_paths=(str(forgotten_path),),
+        )
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    delete_on_lock = {"phase1": 1, "phase2": 2}.get(deleted_during)
+    locks = 0
+
+    def forgetting_load_rows() -> Any:
+        # plan() lists the topics, then loads rows, then reads each topic.
+        if deleted_during == "plan":
+            forgotten_path.unlink(missing_ok=True)
+        return real_load_rows()
+
+    @contextmanager
+    def forgetting_lock(path: Path):
+        nonlocal locks
+        with real_topic_lock(path) as contended:
+            if path == forgotten_path:
+                locks += 1
+                if locks == delete_on_lock:
+                    forgotten_path.unlink()
+            yield contended
+
+    monkeypatch.setattr(service, "_load_rows", forgetting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", forgetting_lock)
+    report = service.apply()
+
+    assert not forgotten_path.exists()
+    assert not report.has_unresolved
+    assert [record.identity.key for record in report.records if record.identity] == ["kept-note"]
+
+
+def test_apply_waits_for_a_topic_lock_another_writer_holds(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "busy-note", tags="old")
+    lock_path = topic_path.parent / f".{topic_path.stem}.lock"
+    service = MemoryReconciliationService(base, engine)
+    real_flock = fcntl.flock
+    repair_is_waiting = threading.Event()
+
+    def observed_flock(fd: Any, operation: int) -> None:
+        if operation == fcntl.LOCK_EX and getattr(fd, "name", None) == str(lock_path):
+            repair_is_waiting.set()
+        real_flock(fd, operation)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, lock_path.open("w") as writer:
+        real_flock(writer, fcntl.LOCK_EX)
+        monkeypatch.setattr(fcntl, "flock", observed_flock)
+        repair = pool.submit(service.apply)
+        try:
+            assert repair_is_waiting.wait(timeout=10), "repair did not wait for the held lock"
+            with pytest.raises(FutureTimeoutError):
+                repair.result(timeout=0.2)
+            assert _rows(engine) == []
+            _write_topic(base, "global", None, "busy-note", tags="new")
+        finally:
+            real_flock(writer, fcntl.LOCK_UN)
+        report = repair.result(timeout=10)
+
+    assert not report.has_unresolved
+    assert [row.tags for row in _rows(engine)] == ["new"]
+
+
+def test_apply_reports_added_heading_after_metadata_race_retry(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "undated-note")
+    lines = topic_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    topic_path.write_text(
+        "".join(line for line in lines if not line.startswith("## ")), encoding="utf-8"
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+    calls = 0
+
+    def racing_metadata(topic: Any, action: RepairAction) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _MetadataIdentityAppeared("row appeared")
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", racing_metadata)
+    report = service.apply(add_headings=True)
+
+    assert calls == 2
+    assert topic_path.with_suffix(".md.bak").exists()
+    record = report.records[0]
+    assert record.status == "repaired"
+    assert record.actions[0] == RepairAction.INDEX_WITH_FALLBACK_DATES
+    assert record.finding is not None and "backed-up heading was added" in record.finding.message
+
+
+def test_startup_repair_error_logs_oserror_errno(
+    monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    import errno
+    import logging
+    import os
+
+    from cli_agent_orchestrator.api import main as api_main
+    from cli_agent_orchestrator.services import memory_reconciliation
+
+    def fail_emfile() -> None:
+        raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+
+    monkeypatch.setattr(memory_reconciliation, "reconcile_memory_startup", fail_emfile)
+    with caplog.at_level(logging.ERROR):
+        api_main._reconcile_memory_at_startup()
+
+    assert f"errno {errno.EMFILE}" in caplog.text
+    assert os.strerror(errno.EMFILE) in caplog.text
+
+
+def test_failed_record_includes_oserror_errno() -> None:
+    import errno
+    import os
+
+    record = RepairRecord(
+        identity=MemoryIdentity("alpha", "global"),
+        file_path="/tmp/alpha.md",
+        actions=(RepairAction.UPDATE_METADATA,),
+        status="planned",
+    )
+    failed = MemoryReconciliationService._failed_record(
+        record, OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+    )
+    assert failed.actions == (RepairAction.UPDATE_METADATA, RepairAction.FAILED)
+    assert failed.status == "failed"
+    assert failed.finding is not None
+    assert f"errno {errno.EMFILE}" in failed.finding.message
+    assert os.strerror(errno.EMFILE) in failed.finding.message
+
+
+@pytest.mark.parametrize("trigger", ["contended", "fingerprint", "row_appeared"])
+def test_apply_reloads_rows_under_topic_lock_for_all_race_triggers(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    topic_path = _write_topic(base, "global", None, "raced-topic", body="v1")
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    real_fp = service._file_fingerprint
+    load_calls = 0
+    fp_calls = 0
+
+    def counting_load_rows() -> list[Any]:
+        nonlocal load_calls
+        load_calls += 1
+        return real_load_rows()
+
+    def insert_row_mid_race() -> None:
+        with sessionmaker(bind=engine)() as db:
+            db.add(
+                MemoryMetadataModel(
+                    id=str(uuid.uuid4()),
+                    key="raced-topic",
+                    memory_type="reference",
+                    scope="global",
+                    scope_id=None,
+                    file_path=str(topic_path),
+                    tags="",
+                )
+            )
+            db.commit()
+
+    @contextmanager
+    def maybe_contended_lock(path: Path):
+        with real_topic_lock(path) as contended:
+            if trigger == "row_appeared":
+                insert_row_mid_race()
+            yield True if trigger == "contended" else contended
+
+    def maybe_changed_fp(path: Path):
+        nonlocal fp_calls
+        fp_calls += 1
+        fp = real_fp(path)
+        if trigger == "fingerprint" and fp_calls == 2 and fp is not None:
+            return (fp[0], fp[1], fp[2] + 1, fp[3])
+        return fp
+
+    monkeypatch.setattr(service, "_load_rows", counting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", maybe_contended_lock)
+    monkeypatch.setattr(service, "_file_fingerprint", maybe_changed_fp)
+
+    report = service.apply()
+    # plan() + apply() initial load + one reload under the topic lock.
+    assert load_calls == 3
+    assert report.counts["failed"] == 0
+
+
+def test_apply_resyncs_mentions_changed_or_deleted_during_entity_rebuild(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+
+    from cli_agent_orchestrator.services import memory_entities
+
+    monkeypatch.setenv("CAO_MEMORY_ENTITIES", "1")
+    monkeypatch.setattr(memory_entities, "configuration", lambda: (True, {}))
+    base = tmp_path / "memory"
+    updated_path = _write_topic(base, "global", None, "updated-note", body="plain text")
+    deleted_path = _write_topic(base, "global", None, "deleted-note", body="PR #42")
+    service = MemoryReconciliationService(base, engine)
+    real_rebuild = memory_entities.rebuild
+
+    def racing_rebuild(db_engine: Any, topics: Any, preserved: Any = None) -> None:
+        # Simulate concurrent store() updating updated-note and forget() removing
+        # deleted-note between Phase 3 reads and rebuild()'s DELETE+INSERT.
+        updated_tmp = updated_path.parent / ".updated-note.tmp"
+        updated_tmp.write_text(
+            updated_path.read_text(encoding="utf-8").replace("plain text", "PR #42"),
+            encoding="utf-8",
+        )
+        updated_tmp.replace(updated_path)
+        deleted_path.unlink()
+        real_rebuild(db_engine, topics, preserved=preserved)
+
+    real_forget_topic = memory_entities.forget_topic
+    lock_held_during_forget: list[bool] = []
+
+    def checking_forget_topic(db_engine: Any, scope: str, scope_id: str | None, key: str) -> None:
+        if key == "deleted-note":
+            lock_path = deleted_path.parent / f".{deleted_path.stem}.lock"
+            with lock_path.open("r+") as lock_fd:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    lock_held_during_forget.append(True)
+                else:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    lock_held_during_forget.append(False)
+        real_forget_topic(db_engine, scope, scope_id, key)
+
+    monkeypatch.setattr(memory_entities, "rebuild", racing_rebuild)
+    monkeypatch.setattr(memory_entities, "forget_topic", checking_forget_topic)
+    service.apply()
+
+    assert lock_held_during_forget == [True]
+    with engine.connect() as conn:
+        rows = set(conn.execute(text("SELECT key, entity_id FROM memory_mentions")).fetchall())
+    assert rows == {("updated-note", "pr:42")}
+
+
+def test_phase2_failed_record_keeps_replanned_actions(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+
+    def selective_boom(topic: Any, action: Any) -> None:
+        if topic.identity.key == "y-victim":
+            raise RuntimeError("metadata write failed")
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", selective_boom)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        service.apply()
+
+    y_records = [
+        r for r in caught.value.report.records if r.identity and r.identity.key == "y-victim"
+    ]
+    assert len(y_records) == 1
+    assert RepairAction.CREATE_METADATA in y_records[0].actions
+    assert y_records[0].actions[-1] == RepairAction.FAILED
+    assert RepairAction.CONFLICT not in y_records[0].actions
+
+
+def test_phase2_metadata_identity_appeared_retries_replan(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_repair_metadata = service._repair_metadata
+    injected = {"done": False}
+
+    def racing_metadata(topic: Any, action: RepairAction) -> None:
+        if (
+            topic.identity.key == "y-victim"
+            and action == RepairAction.CREATE_METADATA
+            and not injected["done"]
+        ):
+            injected["done"] = True
+            with sessionmaker(bind=engine)() as db:
+                db.add(
+                    MemoryMetadataModel(
+                        id=str(uuid.uuid4()),
+                        key="y-victim",
+                        memory_type="reference",
+                        scope="global",
+                        scope_id=None,
+                        file_path=str(topic.file_path),
+                        tags="",
+                    )
+                )
+                db.commit()
+        real_repair_metadata(topic, action)
+
+    monkeypatch.setattr(service, "_repair_metadata", racing_metadata)
+    report = service.apply()
+
+    assert injected["done"] is True
+    assert report.counts["failed"] == 0
+    y_records = [r for r in report.records if r.identity and r.identity.key == "y-victim"]
+    assert len(y_records) == 1
+    assert y_records[0].status == "repaired"
+    assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
+
+
+def test_phase2_contended_reload_refreshes_rows(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    topic_x = _write_topic(base, "global", None, "x-shared")
+    topic_y = _write_topic(base, "global", None, "y-victim", body="original")
+    _seed_duplicate_global_rows(
+        base,
+        engine,
+        "x-shared",
+        canonical_path=str(topic_x),
+        stale_paths=(str(topic_y),),
+    )
+    service = MemoryReconciliationService(base, engine)
+    real_load_rows = service._load_rows
+    real_topic_lock = service._topic_lock
+    load_calls = 0
+    y_locks = 0
+
+    def counting_load_rows() -> list[Any]:
+        nonlocal load_calls
+        load_calls += 1
+        return real_load_rows()
+
+    @contextmanager
+    def contesting_lock(path: Path):
+        nonlocal y_locks
+        with real_topic_lock(path) as contended:
+            if path.name == "y-victim.md":
+                y_locks += 1
+                if y_locks == 2:
+                    yield True
+                    return
+            yield contended
+
+    monkeypatch.setattr(service, "_load_rows", counting_load_rows)
+    monkeypatch.setattr(service, "_topic_lock", contesting_lock)
+    report = service.apply()
+
+    assert y_locks == 2
+    assert load_calls == 4
+    assert report.counts["failed"] == 0
+    assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
+
+
+def test_apply_marks_records_failed_when_index_batch_raises(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    _write_topic(base, "global", None, "index-fails")
+    service = MemoryReconciliationService(base, engine)
+
+    def fail_batch(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("index lock failed")
+
+    monkeypatch.setattr(service, "_repair_index_batch", fail_batch)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        service.apply()
+
+    records = [
+        r
+        for r in caught.value.report.records
+        if r.identity is not None and r.identity.key == "index-fails"
+    ]
+    assert len(records) == 1
+    assert records[0].status == "failed"
+    assert RepairAction.REBUILD_INDEX in records[0].actions
+    assert records[0].actions[-1] == RepairAction.FAILED
+    assert records[0].finding is not None
+    assert records[0].finding.kind == "unexpected_error"
+    assert "RuntimeError" in records[0].finding.message
