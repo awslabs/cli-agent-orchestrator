@@ -174,8 +174,9 @@ function readRoutes(host: HermesHost, source: HermesRosterSource, cache: RouteCa
     )
 }
 
-/** The machines when Hermes has two or more connections and can route a call to each; null when
- *  it has one (or cannot route), so the page stays the one-machine page. `cache` holds each
+/** The machines when Hermes has two or more connections (one or more with `one`) and can route a
+ *  call to each; else null, so the page stays the one-machine page. `one` is for a page that keeps
+ *  its kind while a dialog is open: it still gets the current roster. `cache` holds each
  *  machine's last routes, read again here. A machine whose routes take longer than
  *  `ROUTES_WAIT_MS` keeps its last ones (none on the first read), and `onLate` gets the machines
  *  again each time one of those answers: a machine that hangs does not hold up another. */
@@ -183,12 +184,13 @@ export async function readMachines(
   host: HermesHost | undefined,
   cache: RouteCache = newRouteCache(),
   onLate?: (machines: HostMachine[]) => void,
+  one = false,
 ): Promise<HostMachine[] | null> {
   if (!host?.agents || !host.profileRoutes || !host.requestProfile) return null
   const read = ++cache.reads
   const roster = await host.agents()
   const sources = Array.isArray(roster?.sources) ? roster.sources : []
-  if (sources.length < 2) return null
+  if (sources.length < (one ? 1 : 2)) return null
   // a machine that is not connected is not asked: it has no backend to call yet
   const reads = sources.filter(s => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
     .map(s => ({ id: s.connectionId, done: readRoutes(host, s, cache, read) }))

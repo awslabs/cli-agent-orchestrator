@@ -899,3 +899,22 @@ test('a machine becomes unreachable while its Stop dialog is open: the dialog st
   await click(button('Cancel'))
   assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'once it closes, the old card goes')
 })
+
+test('the chosen machine leaves the roster (two to one) while Start is open: the dialog stays, the machine is not offered or started', async () => {
+  const machines = twoMachines({}, { start: () => assert.fail('started on a machine that left') })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  delete machines['vm-1']
+  await tick(30000)
+  assert.ok(dialog(), 'the Start dialog is still open')
+  assert.deepEqual(startOptions(), ['local'], 'the machine that left is not offered')
+  assert.equal(button('Start').disabled, true)
+  await click(button('Start'))
+  assert.deepEqual(rpc.filter(c => c.method === `${RPC}start`), [])
+  assert.equal(section('vm-1') === null, true, 'its section is gone')
+  // the other machine still starts
+  await choose(machineSelect(), 'local')
+  assert.equal(machineSelect().value, 'local')
+})

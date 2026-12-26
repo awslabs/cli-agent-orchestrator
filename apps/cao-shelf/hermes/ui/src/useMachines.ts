@@ -15,7 +15,8 @@ export type Machines = HostMachine[] | null | undefined
 
 // Dialogs open now. While one is open the page keeps its kind (one machine or several): the other
 // kind is another component tree, so switching would unmount the dialog, and a Start in flight
-// would lose its answer. The first read after the dialog closes switches it.
+// would lose its answer. The first read after the dialog closes switches it. Meanwhile the machines
+// page still gets the current roster (one machine too), so a machine that left is not offered.
 let openDialogs = 0
 
 /** Call in a dialog: while it is open, the page does not switch between one machine and several. */
@@ -72,7 +73,7 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     }
     const read = () => {
       const n = ++issued
-      readMachines(host, known, late => apply(n, late)).then(
+      readMachines(host, known, late => apply(n, late), openDialogs > 0).then(
         next => apply(n, next),
         () => {
           /* the roster did not answer: keep the last list, or show the one-machine page */
