@@ -182,7 +182,7 @@ repository. A red one says which job failed:
   exists. Delete it, and run the proof again. If it held a deploy key that still works,
   treat that key as leaked and rotate it ("Rotating the key", section 2).
 - **The proof job:** check first that the environment admits `main` ("Deployment branches
-  and tags", section 2); otherwise the environment secret is missing or does not work, so
+  and tags", section 2). If it does, the environment secret is missing or does not work, so
   put in a new key ("Rotating the key", section 2).
 
 The first job is there because a job in an environment gets the repository or
