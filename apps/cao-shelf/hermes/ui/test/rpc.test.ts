@@ -2,8 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
-  CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RPC_PREFIX, RPC_TIMEOUT_MS,
-  isMissingMethod, makeRpcApi, toRpcShelfError, withRestFallback,
+  CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
+  RPC_TIMEOUT_MS, isMissingMethod, makeRpcApi, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 
 function recorder(result: unknown = { ok: true }) {
@@ -216,5 +216,101 @@ describe('withRestFallback', () => {
     await expect(api.shelf(null)).rejects.toBe(other)
     expect(rpcCall).toHaveBeenCalledTimes(2)
     expect(restCall).not.toHaveBeenCalled()
+  })
+
+  describe('a refusal is asked again later', () => {
+    // a gateway that refuses until it is "restarted", then serves; a clock the test moves
+    function restartable(refusal: unknown) {
+      let served = false
+      let clock = 1000
+      const rpcCall = vi.fn(async () => (served ? { from: 'rpc' } : refusal))
+      const restCall = vi.fn(async () => ({ from: 'rest' }))
+      const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+      const rpc = makeRpcApi(async (...a: Parameters<typeof rpcCall>) => {
+        const out = await rpcCall(...a)
+        if (out instanceof Error) throw out
+        return out
+      })
+      return {
+        rpcCall, restCall, rpc, rest,
+        restart: () => { served = true },
+        later: (ms: number) => { clock += ms },
+        now: () => clock,
+      }
+    }
+
+    for (const [name, refusal] of [['-32601', missing], ['runtime_elsewhere', elsewhere]] as const) {
+      it(`${name} on a machine REST does not reach: the gateway is asked again after RETRY_RPC_MS, and serves after a restart`, async () => {
+        const g = restartable(refusal)
+        const api = withRestFallback(g.rpc, g.rest, () => false, g.now)
+        await expect(api.shelf(null)).rejects.toBeTruthy()
+        g.restart()
+        g.later(RETRY_RPC_MS - 1)
+        await expect(api.shelf(null)).rejects.toBeTruthy() // still within the hold: no call
+        expect(g.rpcCall).toHaveBeenCalledTimes(1)
+        g.later(1)
+        expect(await api.shelf(null)).toEqual({ from: 'rpc' })
+        expect(g.rpcCall).toHaveBeenCalledTimes(2)
+        expect(await api.shelf(null)).toEqual({ from: 'rpc' }) // RPC is the door again
+        expect(g.restCall).not.toHaveBeenCalled()
+      })
+
+      it(`${name} on the route REST goes to: REST meanwhile, then back to the gateway once it serves`, async () => {
+        const g = restartable(refusal)
+        const api = withRestFallback(g.rpc, g.rest, () => true, g.now)
+        expect(await api.shelf(null)).toEqual({ from: 'rest' })
+        g.later(RETRY_RPC_MS)
+        expect(await api.shelf(null)).toEqual({ from: 'rest' }) // asked again, still refuses: REST
+        expect(g.rpcCall).toHaveBeenCalledTimes(2)
+        g.restart()
+        g.later(RETRY_RPC_MS)
+        expect(await api.shelf(null)).toEqual({ from: 'rpc' })
+        expect(g.restCall).toHaveBeenCalledTimes(2)
+      })
+    }
+
+    it('never calls the two doors at once: no RPC retry while a REST call runs, no REST while an RPC call runs', async () => {
+      let clock = 0
+      let restOpen = 0
+      let rpcOpen = 0
+      let overlap = false
+      const releaseRest: Array<() => void> = []
+      const releaseRpc: Array<() => void> = []
+      const restCall = vi.fn(() => {
+        restOpen += 1
+        if (rpcOpen > 0) overlap = true
+        return new Promise(resolve => releaseRest.push(() => { restOpen -= 1; resolve({ from: 'rest' }) }))
+      })
+      const rpcCall = vi.fn(() => {
+        rpcOpen += 1
+        if (restOpen > 0) overlap = true
+        return new Promise((_resolve, reject) => releaseRpc.push(() => { rpcOpen -= 1; reject(missing) }))
+      })
+      const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+      const api = withRestFallback(makeRpcApi(rpcCall), rest, () => true, () => clock)
+      // two RPC calls in flight; the first is refused while the second still runs: no REST yet
+      const a = api.shelf(null)
+      const b = api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })
+      await Promise.resolve()
+      releaseRpc[0]()
+      await expect(a).rejects.toMatchObject({ code: METHOD_NOT_FOUND })
+      expect(restCall).not.toHaveBeenCalled()
+      releaseRpc[1]()
+      const bAnswer = b.then(x => x, x => x)
+      await vi.waitFor(() => expect(restCall).toHaveBeenCalledTimes(1)) // the last one falls back
+      releaseRest[0]()
+      expect(await bAnswer).toEqual({ from: 'rest' })
+      // a REST call runs when the hold ends: the next call stays on REST, the gateway is not asked
+      const c = api.shelf(null)
+      await vi.waitFor(() => expect(restCall).toHaveBeenCalledTimes(2))
+      clock += RETRY_RPC_MS
+      const d = api.shelf(null)
+      await vi.waitFor(() => expect(restCall).toHaveBeenCalledTimes(3))
+      expect(rpcCall).toHaveBeenCalledTimes(2)
+      releaseRest[1]()
+      releaseRest[2]()
+      await Promise.all([c, d])
+      expect(overlap).toBe(false)
+    })
   })
 })

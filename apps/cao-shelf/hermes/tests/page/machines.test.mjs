@@ -768,3 +768,38 @@ test('a REST fallback is bound to its route: after the focus moves to another pr
   await tick(5000)
   assert.deepEqual(rest.slice(before), [], 'no REST call is made for the default section')
 })
+
+/** Runs every pending poll (any one-shot timer of a section; not the reads of the machines). */
+async function polls() {
+  for (const t of ticks.filter(t => t.stops === 0 && t.ms !== 30000 && t.ms !== 4000)) await act(async () => t.fn())
+  await flush()
+}
+
+/** Moves the page's clock (Date.now) on by `ms` for the rest of the test. */
+function later(ms) {
+  const real = Date.now
+  Date.now = () => real() + ms
+  return () => { Date.now = real }
+}
+
+test('a refusing gateway is asked again after a while: after a restart the section reads it, without reopening the page', async () => {
+  const machines = { local: twoMachines().local, 'vm-1': { label: 'Build VM' }, 'vm-2': refusing('Other VM') }
+  await mount({ machines })
+  assert.equal(status('vm-1'), 'The CAO Shelf plugin is not enabled on this machine.')
+  assert.equal(status('vm-2'), ELSEWHERE)
+  // "hermes gateway restart" on both: the plugin's methods are served now
+  machines['vm-1'].backend = twoMachines()['vm-1'].backend
+  machines['vm-2'] = { label: 'Other VM', backend: { shelf: () => shelf(up('2.c'), [session('ops')]) } }
+  await polls()
+  assert.equal(status('vm-1'), 'The CAO Shelf plugin is not enabled on this machine.', 'within the hold: not asked yet')
+  const restore = later(31000)
+  try {
+    await polls()
+    await polls()
+  } finally {
+    restore()
+  }
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
+  assert.equal(status('vm-2'), 'http://127.0.0.1:9889 · 2.c')
+  assert.deepEqual(rest, [], 'never over REST: these machines are not the one pluginCtx.rest() goes to')
+})
