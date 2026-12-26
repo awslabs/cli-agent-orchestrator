@@ -1,7 +1,7 @@
 """The Kiro v3 ``/tools`` and ``/mcp list`` attestation parsers (#1167 Phase 1, gate G8).
 
-Fixtures are kiro-cli 2.35.1 v3 panes captured in the #1167 measurements, with
-the scratch path redacted at the same width. Every row of the design's D14
+Most fixtures are kiro-cli 2.35.1 v3 panes captured in the #1167 measurements,
+with the scratch path redacted at the same width. Every row of the design's D14
 table gives its verdict here; v2's panels and the slash palette refuse. A
 ``/tools`` list longer than the pane is drawn by ``kiro_tools_panel`` as
 kiro-cli 3.0.0's TUI draws it, one screen per Down.
@@ -196,9 +196,37 @@ def test_a_write_grant_without_a_read_atom_passes_the_read_tag_code_brings():
     assert excinfo.value.code == "kiro_v3_tools_mismatch"
 
 
-def test_the_typed_palettes_are_recognized_and_tab_is_not():
-    assert palette_shows_only(_screen("typed_tools"), "/tools")
-    assert palette_shows_only(_screen("typed_mcp"), "/mcp")
+@pytest.mark.parametrize("command", ["/tools", "/mcp"])
+def test_the_kiro_2_35_1_typed_palettes_are_recognized(command):
+    assert palette_shows_only(_screen(f"typed_{command[1:]}"), command)
+
+
+@pytest.fixture
+def kiro_3_14_mcp_palette():
+    # The pane text was copied from the live screen with spacing reconstructed.
+    return (FIXTURES / "kiro_cli_tui_3_14_0_v3_typed_mcp.txt").read_text(encoding="utf-8")
+
+
+def test_the_kiro_3_14_typed_mcp_palette_is_recognized(kiro_3_14_mcp_palette):
+    assert palette_shows_only(kiro_3_14_mcp_palette, "/mcp")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (" (tab for sub-commands)", " (tab for commands)"),
+        (" (tab for sub-commands)", " (tab for sub-commands) now"),
+        ("esc to cancel · ↵ to select", "❯ /mcp list\n esc to cancel · ↵ to select"),
+        ("esc to cancel · ↵ to select", ""),
+    ],
+    ids=["unknown-ending", "extra-text", "selected-row", "missing-footer"],
+)
+def test_the_kiro_3_14_mcp_palette_refuses_other_layouts(kiro_3_14_mcp_palette, before, after):
+    assert before in kiro_3_14_mcp_palette
+    assert not palette_shows_only(kiro_3_14_mcp_palette.replace(before, after), "/mcp")
+
+
+def test_tab_and_unrelated_screens_are_not_the_tools_palette():
     assert not palette_shows_only(_screen("palette_tools_tab"), "/tools")
     assert not palette_shows_only(_screen("typed_mcp"), "/tools")
     assert not palette_shows_only(_screen("idle"), "/tools")

@@ -78,7 +78,7 @@ _MCP_EDIT_HINT = re.compile(r"^\s*To edit local configs:")
 #: highlighted-free completion row and nothing else, so Enter opens the panel
 #: and can never pick ``trust-all`` (Tab would select it).
 _TYPED_TOOLS = re.compile(r"^\s*/tools\s{2,}List available tools\b")
-_TYPED_MCP = re.compile(r"^\s*/mcp\s{2,}Show MCP server status\s*$")
+_TYPED_MCP = re.compile(r"^\s*/mcp\s{2,}Show MCP server status(?: \(tab for sub-commands\))?\s*$")
 _PALETTE_SELECTED = re.compile(r"^\s*❯\s")
 _PALETTE_FOOTER = re.compile(r"^\s*esc to cancel · ↵ to select\s*$")
 
