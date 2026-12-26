@@ -96,8 +96,8 @@ def mcp_enabled(settings: object, local_installation: bool) -> bool:
 
 
 # Slice 3 (3a-1): wakes. Every `backlog.wake.*` key is validated from 3a-1 on, so a settings file
-# written for a later part fails closed the same way here. `message` (3b) and `needs_you_feed` (3d)
-# are validated and not used yet.
+# written for a later part fails closed the same way here. `needs_you_feed` (3d) is validated and
+# not used yet.
 WAKE_INTEGERS = {
     "max_per_episode": (3, (1, 10)),
     "spacing_seconds": (1_800, (60, 86_400)),
@@ -107,7 +107,7 @@ WAKE_INTEGERS = {
 }
 WAKE_BOOLEANS = ("message", "needs_you_feed")
 # The delivery paths this binary contains: `hook` from 3c, `message` from 3b.
-BUILT_PATHS: frozenset[str] = frozenset({"hook"})
+BUILT_PATHS: frozenset[str] = frozenset({"hook", "message"})
 
 
 def _wake_block(settings: object) -> dict | None:

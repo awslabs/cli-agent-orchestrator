@@ -435,6 +435,14 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
                 raise HTTPException(400, "valid Idempotency-Key required") from None
             return engine.wake_claim(slug, key, request.query_params.get("caller_id", ""))
 
+        if engine.wakes.sends:
+            # 3b. Without messages there is nothing to take back, so there is no route.
+
+            @router.post(WPATH + "/wakes/withdraw", dependencies=[WRITE])
+            def wake_withdraw(request: Request, workplace: str):
+                _operator(request)
+                return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
+
         @router.get(WPATH + "/needs-you", dependencies=[READ])
         def needs_you(request: Request, workplace: str):
             _read_access(request)

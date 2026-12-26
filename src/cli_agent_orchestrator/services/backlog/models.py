@@ -109,7 +109,7 @@ StatusReason = Literal[
     "task_done",
 ]
 Observed = Literal["live", "ended", "missing"]
-# Slice 3 (3a-1): why a wake pass wrote no wake. 3b adds the message path's reasons.
+# Slice 3 (3a-1): why a wake pass wrote no wake. The last three are the message path's (3b).
 SkipReason = Literal[
     "pass_error",
     "db_busy",
@@ -117,6 +117,9 @@ SkipReason = Literal[
     "conductor_unbound",
     "conductor_spacing",
     "no_wake_ready",
+    "outstanding_message",
+    "wake_failing",
+    "wake_stalled",
 ]
 # Slice 3 (3a-2): why a ready item is late. The first wins when both hold.
 LateReason = Literal["woken_not_started", "ready_too_long"]

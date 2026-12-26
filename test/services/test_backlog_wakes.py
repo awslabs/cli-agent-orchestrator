@@ -83,10 +83,10 @@ def test_a_wake_value_that_is_not_an_object_is_invalid_settings(value):
     assert wake_reason(found, "effective", ON_MCP, BUILT) is None
 
 
-def test_this_binary_builds_the_hook_path_only():
+def test_this_binary_builds_both_delivery_paths():
     from cli_agent_orchestrator.utils.backlog_mode import BUILT_PATHS
 
-    assert BUILT_PATHS == {"hook"}
+    assert BUILT_PATHS == {"hook", "message"}
 
 
 @pytest.mark.parametrize(

@@ -10,7 +10,12 @@ import click
 from pydantic import ValidationError
 from requests import RequestException
 
-from cli_agent_orchestrator.cli.main import _attempts_visible, _backlog_mode, _wakes_visible
+from cli_agent_orchestrator.cli.main import (
+    _attempts_visible,
+    _backlog_mode,
+    _messages_visible,
+    _wakes_visible,
+)
 from cli_agent_orchestrator.constants import API_BASE_URL
 from cli_agent_orchestrator.services.backlog.models import DIGEST_ADAPTER, SLUG_ADAPTER
 from cli_agent_orchestrator.utils import api_http
@@ -480,13 +485,38 @@ def close_attempt(workplace, request_key, key, attempt_id):
     _submit(workplace, request_key, "close_attempt", key=key, attempt_id=digest)
 
 
-@backlog.command()
+class _Wakes(click.Command):
+    """``--withdraw`` exists only while the CLI's settings switch messages on."""
+
+    def get_params(self, ctx):
+        found = super().get_params(ctx)
+        return found if _messages_visible() else [p for p in found if p.name != "withdraw"]
+
+
+@_operator
+def _withdraw(workplace, as_json):
+    value = _call("POST", _path(workplace) + "/wakes/withdraw")
+    if as_json:
+        _show(value, True)
+    elif value["withdrawn"]:
+        click.echo("The waiting message was taken back.")
+    else:
+        click.echo("No message is waiting to be typed.")
+
+
+@backlog.command(cls=_Wakes)
 @workplace_option
 @click.option("--preview", is_flag=True, help="Show what a wake pass would do now; writes nothing.")
+@click.option("--withdraw", is_flag=True, help="Take back a message that waits to be typed.")
 @click.option("--after", type=click.IntRange(min=0), metavar="CREATED_AT")
 @json_option
-def wakes(workplace, preview, after, as_json):
+def wakes(workplace, preview, after, as_json, withdraw=False):
     """Show the wake ledger, or preview the next wake pass."""
+    if withdraw:
+        if preview or after is not None:
+            raise click.ClickException("--preview and --after can't be used with --withdraw")
+        _withdraw(workplace, as_json)
+        return
     if preview and after is not None:
         raise click.ClickException("--after pages the ledger; it can't be used with --preview")
     if preview:
