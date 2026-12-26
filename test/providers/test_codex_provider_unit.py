@@ -2063,6 +2063,7 @@ class TestCodexProviderCodexConfig:
         assert effort_idx < parts.index("check_for_update_on_startup=false")
 
     def test_no_effort_with_no_agent_profile_omits_reasoning_override(self):
+        """Pins existing behavior: no-profile launches without effort omit the override."""
         provider = CodexProvider("tid", "sess", "win", None, effort=None)
         command = provider._build_codex_command()
 
