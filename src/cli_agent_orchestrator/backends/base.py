@@ -27,6 +27,10 @@ class InputNotSentError(TerminalBackendError):
     """
 
 
+class TerminalReplyTimeoutError(TerminalBackendError):
+    """The backend request was sent, but its reply did not arrive in time."""
+
+
 class TerminalNotFoundError(TerminalBackendError):
     """Raised when a terminal/pane cannot be found or resolved."""
 

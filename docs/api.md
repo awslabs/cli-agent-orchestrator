@@ -196,14 +196,15 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
-With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), three read
-routes are added. None of them writes anything, and nothing is delivered. Items in the list
-and `show` also gain `late` (null, or `reason`, `since` and `simulated`).
+With `backlog.wake.mode` set to `"dry_run"` or `"on"` (see [wakes](backlog.md#wakes)), three
+read routes and the claim are added. Items in the list and `show` also gain `late` (null, or
+`reason`, `since` and `simulated`).
 
 | Method | Path | Result |
 |---|---|---|
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
-| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass or claim would pick in `would_send` |
+| POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"`, `"reason": "error"` (the claim failed) or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or

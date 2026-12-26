@@ -238,6 +238,7 @@ ALLOWED: Dict[str, str] = {
     "security/mcp_tool_gate.py::caller_is_bound": READS_OWN_IDENTITY,
     "services/vault/reader.py::_resolve_injection_policy": READS_OWN_IDENTITY,
     "utils/orchestration.py::_current_terminal_id": READS_OWN_IDENTITY,
+    "hooks/stop_hook.py::run": READS_OWN_IDENTITY,
     # -- removal of an identity from a session's inherited env --------------
     "clients/tmux.py::_forwarded_server_env": (
         "names the key only to keep the server's own id out of the env every new "
@@ -269,6 +270,7 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_backend.py::_build_env_args": 1,
     "cli/commands/backlog.py::guarded": 1,
     "cli/commands/task.py::_user_actor": 1,
+    "hooks/stop_hook.py::run": 1,
     "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
     "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,

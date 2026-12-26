@@ -10,8 +10,9 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from itertools import groupby
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -30,6 +31,7 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.constants import (
     EAGER_INBOX_DELIVERY,
+    INBOX_LATE_MESSAGE_SECONDS,
     INBOX_MAX_DELIVERY_ATTEMPTS,
     INBOX_RECONCILE_GRACE_SECONDS,
     INBOX_SUBMIT_CONFIRM_TIMEOUT,
@@ -85,6 +87,45 @@ def _short_reason(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     reason = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
     return reason if len(reason) <= 200 else reason[:197] + "..."
+
+
+# A first character that a receiver's TUI can read as "this is a command": a
+# slash command, a shell command, or a Kiro prompt call.
+_COMMAND_PREFIXES = ("/", "!", "@")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _age_text(seconds: float) -> str:
+    """``seconds`` in its two largest units, rounded down: "12 min", "3 h 12 min", "2 d 4 h"."""
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h {minutes} min"
+    days, hours = divmod(hours, 24)
+    return f"{days} d {hours} h"
+
+
+def _text_to_type(message: InboxMessage, now: datetime) -> str:
+    """The stored text, with a note in front when the message is late (issue #1904).
+
+    Made for each typing and never stored, so a retry or a restart cannot add
+    a second note. It does not start with ``[CAO ``: that would make an agent's
+    message look like one of CAO's own notices. It adds no line break: Claude
+    Code folds a paste with more than two, a one-line message with the sender
+    suffix has two, and a folded paste gets no second Enter. A message that
+    starts like a command is typed as stored, or the note would make it prose.
+    """
+    text = message.message
+    age = (now - message.created_at).total_seconds()
+    if age < INBOX_LATE_MESSAGE_SECONDS or text.lstrip().startswith(_COMMAND_PREFIXES):
+        return text
+    sent = message.created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"[Late message: sent {sent}, {_age_text(age)} ago] {text}"
 
 
 OutcomeCallback = Callable[[int, DeliveryOutcome, Optional[str]], None]
@@ -427,6 +468,15 @@ class InboxService:
         # second process on the same database (which utils/server_lock.py
         # refuses to start). The paths below that put a message back to PENDING
         # only ever touch rows claimed here.
+        #
+        # The late notes (#1904) are made before the claim: a failure here must
+        # not strand a claimed message, and it costs only the note.
+        now = _utc_now()
+        to_type: Dict[int, str] = {}
+        try:
+            to_type = {m.id: _text_to_type(m, now) for m in messages}
+        except Exception as exc:  # noqa: BLE001 - the stored text is still deliverable
+            logger.warning(f"Could not check messages to {terminal_id} for lateness: {exc}")
         messages = [
             message
             for message in messages
@@ -457,6 +507,11 @@ class InboxService:
         for sender_id, group in groupby(messages, key=lambda m: m.sender_id):
             batch = list(group)
             combined = "\n".join(m.message for m in batch)
+            # What is typed differs from the stored text only for a late message
+            # (#1904); any other dispatch is exactly the call it was before.
+            typed = "\n".join(to_type.get(m.id, m.message) for m in batch)
+            typed_text = typed if typed != combined else None
+            late_text: Dict[str, Any] = {} if typed_text is None else {"typed_text": typed_text}
             try:
                 pre_dispatch_status = (
                     status_monitor.get_status(terminal_id) if native_confirm else None
@@ -480,6 +535,7 @@ class InboxService:
                         terminal_id,
                         combined,
                         orchestration_type=OrchestrationType.SEND_MESSAGE,
+                        **late_text,
                     )
                 else:
                     boundary = terminal_service.dispatch_input(
@@ -488,6 +544,7 @@ class InboxService:
                         registry=registry,
                         sender_id=sender_id,
                         orchestration_type=OrchestrationType.SEND_MESSAGE,
+                        **late_text,
                     )
                 # Name the trigger when the caller supplied one: an event-driven
                 # delivery and a reconciliation-sweep delivery are otherwise
@@ -559,6 +616,7 @@ class InboxService:
                                 sender_id=sender_id,
                                 native=native_confirm,
                                 pre_dispatch_status=pre_dispatch_status,
+                                typed_text=typed_text,
                             )
                 except Exception as exc:  # noqa: BLE001 - the paste already landed
                     logger.warning(
@@ -992,6 +1050,7 @@ class InboxService:
         sender_id: str | None,
         native: bool = False,
         pre_dispatch_status: TerminalStatus | None = None,
+        typed_text: str | None = None,
     ) -> bool:
         """Confirm the receiver began processing this delivery; re-submit if not.
 
@@ -1026,6 +1085,9 @@ class InboxService:
         already working), False when it stayed unconfirmed. The message is left
         DELIVERED either way: it HAS been typed into the pane, so reverting it to
         PENDING would let the reconcile sweep paste it a second time.
+
+        ``typed_text`` is what was typed when that was not ``message`` (a late
+        message): the composer is compared with it.
         """
 
         def picked_up(since: int) -> bool:
@@ -1058,6 +1120,7 @@ class InboxService:
                         registry=registry,
                         sender_id=sender_id,
                         orchestration_type=OrchestrationType.SEND_MESSAGE,
+                        typed_text=typed_text,
                     )
                 )
             except Exception:

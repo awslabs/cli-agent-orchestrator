@@ -21,6 +21,7 @@ cao --version           # Show version
 | `cao-server` | API server (default port 9889) |
 | `cao-mcp-server` | MCP server |
 | `cao-ops-mcp-server` | Ops MCP server |
+| `cao-stop-hook` | Claude Code Stop hook for [backlog wakes](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#handing-work-to-the-conductor) |
 
 ## Command Overview
 

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
+from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -1633,6 +1634,20 @@ class ClaudeCodeProvider(BaseProvider):
         if outer_timeout is None:
             outer_timeout = get_server_settings()["provider_init_timeout"]
         outer_deadline = time.monotonic() + outer_timeout
+        read_retry_available = True
+
+        async def read_history(**options: Any) -> str:
+            nonlocal read_retry_available
+            read = get_backend().get_history
+            try:
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+            except TerminalReplyTimeoutError:
+                # herdr-app waits up to 10 seconds each for the terminal lookup and screen read.
+                if not read_retry_available or outer_deadline - time.monotonic() < 20:
+                    raise
+                read_retry_available = False
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
         # Fresh launch only: the banner was seen, so the idle-gap clock runs even
@@ -1664,9 +1679,7 @@ class ClaudeCodeProvider(BaseProvider):
                     )
                 return  # no new prompt within the idle gap — startup settled
 
-            output = await asyncio.to_thread(
-                get_backend().get_history, self.session_name, self.window_name
-            )
+            output = await read_history()
             if not output:
                 await asyncio.sleep(1.0)
                 continue
@@ -1686,12 +1699,7 @@ class ClaudeCodeProvider(BaseProvider):
                 and asked_for_bypass
                 and re.search(BYPASS_PROMPT_PATTERN, clean_output)
             ):
-                viewport = await asyncio.to_thread(
-                    get_backend().get_history,
-                    self.session_name,
-                    self.window_name,
-                    visible_only=True,
-                )
+                viewport = await read_history(visible_only=True)
                 bypass_cursor_on = self._bypass_dialog_cursor_option(viewport)
                 if bypass_cursor_on is None:
                     mismatch = self._bypass_dialog_mismatch(viewport)

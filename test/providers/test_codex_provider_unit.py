@@ -2050,6 +2050,25 @@ class TestCodexProviderCodexConfig:
         parts = shlex.split(command)
         assert parts.count('model_reasoning_effort="high"') == 1
 
+    def test_a_per_launch_effort_applies_with_no_agent_profile(self):
+        assert CodexProvider.honors_effort(None, None) is True
+
+        provider = CodexProvider("tid", "sess", "win", None, effort="high")
+        command = provider._build_codex_command()
+
+        parts = shlex.split(command)
+        assert parts.count('model_reasoning_effort="high"') == 1
+        effort_idx = parts.index('model_reasoning_effort="high"')
+        assert effort_idx > 0 and parts[effort_idx - 1] == "-c"
+        assert effort_idx < parts.index("check_for_update_on_startup=false")
+
+    def test_no_effort_with_no_agent_profile_omits_reasoning_override(self):
+        """Pins existing behavior: no-profile launches without effort omit the override."""
+        provider = CodexProvider("tid", "sess", "win", None, effort=None)
+        command = provider._build_codex_command()
+
+        assert "model_reasoning_effort=" not in command
+
 
 class TestCodexProviderStatusDetection:
     def test_get_status_idle(self):
