@@ -808,7 +808,7 @@ test('a refusing gateway is asked again after a while: after a restart the secti
 
 // A URL (or cloud) connection that is not the window's primary: Hermes sends a sessionless call there
 // without the route's profile (NousResearch/hermes-agent#170968), so it runs as the gateway's own.
-const OTHER_PROFILE = 'Hermes Desktop sends this page\'s calls on this connection to the profile its gateway runs as'
+const OTHER_PROFILE = 'The desktop app sends this page\'s calls on this connection to the profile its gateway runs as'
 test('a named profile on a secondary URL connection is never called; its default route, a local one and a primary one are', async () => {
   const opsBackend = { shelf: () => assert.fail('the ops profile on a secondary URL connection was called') }
   const machines = {
