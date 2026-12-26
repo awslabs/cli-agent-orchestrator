@@ -14,8 +14,10 @@ and the `vibe` entries, which were checked against commit
 session-store retention facts, which were checked against commits
 `b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
-subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
-which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
+subdirectory is kept), the dispatch-status, `mode=full` and `mode=last` facts,
+which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`, and the
+`mode=screen` facts, which were checked against the change that added them (pull
+request #2047).
 
 ## What exists
 
