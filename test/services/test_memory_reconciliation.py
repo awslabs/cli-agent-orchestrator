@@ -1862,3 +1862,63 @@ def test_apply_marks_records_failed_when_index_batch_raises(
     assert records[0].finding is not None
     assert records[0].finding.kind == "unexpected_error"
     assert "RuntimeError" in records[0].finding.message
+
+
+def test_apply_drops_record_when_topic_deleted_before_index_fingerprint(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "vanished-after-repair")
+    service = MemoryReconciliationService(base, engine)
+    real_fingerprint = service._file_fingerprint
+    calls = 0
+
+    def delete_on_post_repair_fingerprint(path: Path) -> tuple[int, int, int, int] | None:
+        nonlocal calls
+        if path == topic:
+            calls += 1
+            if calls == 3:
+                topic.unlink()
+                return None
+        return real_fingerprint(path)
+
+    monkeypatch.setattr(service, "_file_fingerprint", delete_on_post_repair_fingerprint)
+    report = service.apply()
+
+    assert calls == 3
+    assert [
+        r for r in report.records if r.identity and r.identity.key == "vanished-after-repair"
+    ] == []
+
+
+def test_apply_marks_record_failed_when_post_repair_fingerprint_missing(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "stat-fails-after-repair")
+    service = MemoryReconciliationService(base, engine)
+    real_fingerprint = service._file_fingerprint
+    calls = 0
+
+    def none_on_post_repair_fingerprint(path: Path) -> tuple[int, int, int, int] | None:
+        nonlocal calls
+        if path == topic:
+            calls += 1
+            if calls == 3:
+                return None
+        return real_fingerprint(path)
+
+    monkeypatch.setattr(service, "_file_fingerprint", none_on_post_repair_fingerprint)
+    with pytest.raises(MemoryReconciliationError) as caught:
+        service.apply()
+
+    assert calls == 3
+    records = [
+        r
+        for r in caught.value.report.records
+        if r.identity is not None and r.identity.key == "stat-fails-after-repair"
+    ]
+    assert len(records) == 1
+    assert records[0].status == "failed"
+    assert RepairAction.REBUILD_INDEX in records[0].actions
+    assert records[0].actions[-1] == RepairAction.FAILED

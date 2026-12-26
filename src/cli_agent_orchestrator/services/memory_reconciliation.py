@@ -1632,6 +1632,19 @@ class MemoryReconciliationService:
                                     rebuild_topics.append(parsed)
                                     rebuild_fingerprints[parsed.identity] = fingerprint
                                     rebuild_result_indexes.append(len(results) - 1)
+                                else:
+                                    content_topics.pop(parsed.identity, None)
+                                    refreshed = self._parse_candidate(candidate, identity_rows)
+                                    if isinstance(refreshed, RepairRecord):
+                                        results[-1] = refreshed
+                                    else:
+                                        results[-1] = self._failed_record(
+                                            current,
+                                            OSError(
+                                                f"could not stat {parsed.file_path.name} "
+                                                "after repair"
+                                            ),
+                                        )
                             break
                 except Exception as exc:
                     results.append(self._failed_record(attempt_record, exc))
