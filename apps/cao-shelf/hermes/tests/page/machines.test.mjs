@@ -894,10 +894,10 @@ test('a machine becomes unreachable while its Stop dialog is open: the dialog st
   await tick(30000)
   assert.ok(dialog(), 'the Stop dialog is still open')
   assert.equal(button('Stop session').disabled, true)
-  assert.equal(section('vm-1').querySelectorAll('button').length > 0, true, 'the card stays under the dialog')
-  assert.equal(buttonIn(section('vm-1'), 'Stop…').disabled, true, 'no new action on the card')
+  // the page owner holds the dialog, so the section shows what the machine is now: no old card
+  assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'no old card, no action on it')
   await click(button('Cancel'))
-  assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'once it closes, the old card goes')
+  assert.equal(dialog() === null, true)
 })
 
 test('the chosen machine leaves the roster (two to one) while Start is open: the dialog stays, the machine is not offered or started', async () => {
@@ -929,4 +929,232 @@ test('an ask on a machine whose answer does not come: the page says it may have 
   assert.equal(section('vm-1').querySelector('input[placeholder="Ask the conductor"]').value, '', 'the text is cleared')
   assert.equal(buttonIn(section('vm-1'), 'Ask').disabled, true, 'Ask is off until a new message is typed')
   assert.equal(actionsOn('vm-1').filter(c => c.method === `${RPC}ask`).length, 1)
+})
+
+// ---------------------------------------------------------------- round 3 review of PR #2040
+// The lifecycle class: dialogs, notices and timers must not live in parts of the page that unmount
+// when a poll, the roster or the page kind changes. One page-level owner holds them (ui/src/owner.tsx).
+
+/** Runs the live timers of `ms` only (a stopped interval does not fire in Hermes). */
+async function live(ms) {
+  for (const t of ticks.filter(t => t.ms === ms && t.stops === 0)) await act(async () => t.fn())
+  await flush()
+}
+const callsTo = (id, from = 0, method = null) => calls.slice(from).filter(c => c.machine === id && (method === null || c.method === `${RPC}${method}`))
+const planOf = (name, working = false) => ({ plan_id: 'p1', sessions: [{ name, last_active: 't', working, terminals: [] }] })
+
+test('5058556950: a machine that cannot be read makes no prompt read, also under an open Stop dialog or after it leaves', async () => {
+  const waiting = () => shelf(up('2.b'), [session('ap', { helpers: [waiter] })])
+  const machines = twoMachines({}, { shelf: waiting, prompt: promptOf(['Delete? [y/n]']), 'stop.plan': () => planOf('ap', true) })
+  await mount({ machines })
+  assert.ok(section('vm-1').textContent.includes('Delete? [y/n]'))
+  // its poll fails: the last read stays on screen with its actions off, and the question is not read
+  machines['vm-1'].backend.shelf = () => { throw new Error('socket closed') }
+  await live(5000)
+  assert.ok(status('vm-1').startsWith('The CAO Shelf API on this machine is not answering'), status('vm-1'))
+  let mark = calls.length
+  await live(10000)
+  assert.deepEqual(callsTo('vm-1', mark, 'prompt'), [], 'no prompt read while its poll fails')
+  // it answers again; a Stop dialog opens; then it waits to be connected: still no prompt read
+  machines['vm-1'].backend.shelf = waiting
+  await polls() // the poll's backoff timer
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  assert.ok(dialog())
+  machines['vm-1'].error = 'connect-on-demand'
+  await tick(30000)
+  assert.ok(dialog(), 'the Stop dialog stays')
+  mark = calls.length
+  await live(10000)
+  await live(5000)
+  assert.deepEqual(callsTo('vm-1', mark), [], 'no call to a machine that is not connected')
+  // it leaves the roster: still nothing
+  delete machines['vm-1']
+  await tick(30000)
+  await live(10000)
+  assert.deepEqual(callsTo('vm-1', mark), [], 'no call to a machine that left')
+})
+
+test('5058556967: an open Stop dialog follows its machine\'s view: off on a poll error, CAO down, and a reconnect without a fresh read', async () => {
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay'), 'stop.execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] }) })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  assert.equal(button('Stop session').disabled, false)
+  // the poll fails
+  machines['vm-1'].backend.shelf = () => { throw new Error('socket closed') }
+  await live(5000)
+  assert.equal(button('Stop session').disabled, true, 'off while its poll fails')
+  assert.equal(button('Stop session').title, 'The CAO Shelf API is not answering.')
+  // the poll answers: CAO is down
+  machines['vm-1'].backend.shelf = () => ({ ...shelf(DOWN, [session('pay')]), last_good_at: READ_AT, stale_snapshot: true })
+  await live(10000)
+  assert.equal(status('vm-1'), 'CAO unreachable: connection refused')
+  assert.equal(button('Stop session').disabled, true, 'off while its CAO is down')
+  // CAO is up again
+  machines['vm-1'].backend.shelf = () => shelf(up('2.b'), [session('pay')])
+  await live(5000)
+  assert.equal(button('Stop session').disabled, false, 'on again with a fresh read')
+  // it cannot be reached, then it connects again before a fresh read answers
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(button('Stop session').disabled, true)
+  const fresh = deferred()
+  machines['vm-1'].reachable = true
+  machines['vm-1'].backend.shelf = () => fresh.promise
+  await tick(30000)
+  assert.equal(status('vm-1'), 'Reading CAO…')
+  assert.equal(button('Stop session').disabled, true, 'off until a fresh read answers')
+  await click(button('Stop session'))
+  assert.deepEqual(callsTo('vm-1', 0, 'stop.execute'), [])
+  await act(async () => fresh.resolve(shelf(up('2.b'), [session('pay')])))
+  await flush()
+  assert.equal(button('Stop session').disabled, false)
+  await click(button('Stop session'))
+  assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
+  assert.ok(text().includes('Build VM: pay: stopped'))
+})
+
+test('5058556978: a poll that moves the session to another tier, then drops it, keeps the Stop dialog and its answer', async () => {
+  const stopped = deferred()
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay'), 'stop.execute': () => stopped.promise })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  machines['vm-1'].backend.shelf = () => shelf(up('2.b'), [session('pay', { tier: 'needs_you' })])
+  await live(5000)
+  assert.ok(dialog(), 'the dialog stays when the session moves to another tier')
+  machines['vm-1'].backend.shelf = () => shelf(up('2.b'), [])
+  await live(5000)
+  assert.ok(!section('vm-1').textContent.includes('pay'), 'the card is gone')
+  assert.ok(dialog(), 'the dialog stays when the session leaves the shelf')
+  assert.ok(dialog().textContent.includes('Stop pay?'), 'with the session it opened for')
+  await act(async () => stopped.resolve({ results: [{ name: 'pay', outcome: 'stopped' }] }))
+  await flush()
+  assert.equal(dialog() === null, true)
+  assert.ok(text().includes('Build VM: pay: stopped'), 'the answer is shown')
+})
+
+test('5058557012: a roster read that answers while a dialog is open is the roster: one machine left, or none', async () => {
+  const machines = twoMachines()
+  await mount({ machines })
+  const agents = host.agents
+  const roster = deferred()
+  host.agents = () => roster.promise
+  await tick(30000) // a read begins before the dialog opens
+  await click(button('Start session'))
+  delete machines['vm-1']
+  await act(async () => roster.resolve(await agents()))
+  await flush()
+  host.agents = agents
+  assert.ok(dialog(), 'the Start dialog stays')
+  assert.equal(section('vm-1') === null, true, 'the machine that left has no section')
+  assert.deepEqual(startOptions(), ['local'], 'and is not offered')
+  let mark = calls.length
+  await live(5000)
+  assert.deepEqual(callsTo('vm-1', mark), [], 'and is not polled')
+  // the roster is empty
+  delete machines.local
+  await tick(30000)
+  assert.ok(dialog(), 'the Start dialog stays')
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'no machine section')
+  assert.deepEqual(startOptions(), [], 'nothing is offered')
+  mark = calls.length
+  await live(5000)
+  assert.deepEqual(calls.slice(mark), [], 'nothing is polled')
+})
+
+test('5058557043: two to one while an Ask and an Answer run: both answers are shown on the page that follows', async () => {
+  const asked = deferred()
+  const answered = deferred()
+  const machines = twoMachines({
+    shelf: () => shelf(up('2.a'), [session('pay', { helpers: [waiter] })]),
+    prompt: promptOf(['Deploy? [y/n]']),
+    ask: () => asked.promise,
+    answer: () => answered.promise
+  })
+  await mount({ machines, restRoutes: { 'GET /shelf': () => shelf(up('2.r'), [session('pay')]) } })
+  await type(section('local').querySelector('input[placeholder="Ask the conductor"]'), 'status?')
+  await click(buttonIn(section('local'), 'Ask'))
+  await click(buttonIn(section('local'), 'Approve'))
+  delete machines['vm-1']
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'one machine: the one-machine page')
+  await act(async () => asked.resolve({ delivery: 'delivered' }))
+  await flush()
+  assert.ok(text().includes('MacBook: Message delivered to the conductor of pay.'), text())
+  await act(async () => answered.resolve({ delivered: true }))
+  await flush()
+  assert.ok(text().includes('MacBook: helper-a: answered'), text())
+})
+
+test('5054721599: one to two while an Ask runs on the one-machine page: its answer is shown', async () => {
+  const asked = deferred()
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), []) } } }
+  await mount({
+    machines,
+    restRoutes: { 'GET /shelf': () => shelf(up('2.r'), [session('pay')]), 'POST /sessions/pay/ask': () => asked.promise }
+  })
+  await type(document.querySelector('input[placeholder="Ask the conductor"]'), 'status?')
+  await click(button('Ask'))
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'two machines: the machines page')
+  await act(async () => asked.resolve({ delivery: 'delivered' }))
+  await flush()
+  assert.ok(text().includes('Message delivered to the conductor of pay.'), text())
+})
+
+test('5055321340: the machine cannot be reached while its Stop runs, comes back without the session: the dialog and its answer stay', async () => {
+  const stopped = deferred()
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay'), 'stop.execute': () => stopped.promise })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  machines['vm-1'].reachable = true
+  machines['vm-1'].backend.shelf = () => shelf(up('2.b'), [])
+  await tick(30000)
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b', 'a fresh read: the session is gone')
+  assert.ok(dialog(), 'the dialog stays')
+  await act(async () => stopped.resolve({ results: [{ name: 'pay', outcome: 'stopped' }] }))
+  await flush()
+  assert.ok(text().includes('Build VM: pay: stopped'))
+  assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
+  assert.deepEqual(callsTo('local', 0, 'stop.execute'), [])
+})
+
+test('the class as a sequence: Stop runs, the poll drops the session, the roster goes 2, 1, 0, 2, the stop finishes', async () => {
+  const stopped = deferred()
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay'), 'stop.execute': () => stopped.promise })
+  const both = { ...machines }
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  machines['vm-1'].backend.shelf = () => shelf(up('2.b'), [])
+  await live(5000)
+  assert.ok(dialog(), 'the poll dropped the session: the dialog stays')
+  delete machines['vm-1']
+  await tick(30000)
+  const vmLeft = calls.length
+  assert.equal(section('vm-1') === null, true)
+  assert.ok(dialog(), 'two to one: the dialog stays')
+  assert.equal(button('Stop session').disabled, true, 'its Stop is off: the machine left')
+  delete machines.local
+  await tick(30000)
+  const localLeft = calls.length
+  assert.ok(dialog(), 'one to none: the dialog stays')
+  await live(5000)
+  await live(10000)
+  assert.deepEqual(callsTo('vm-1', vmLeft), [], 'no call to the machine that left')
+  assert.deepEqual(callsTo('local', localLeft), [], 'no call to the machine that left')
+  Object.assign(machines, both)
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'none to two: both sections, read again')
+  assert.ok(dialog(), 'the dialog stays')
+  await act(async () => stopped.resolve({ results: [{ name: 'pay', outcome: 'stopped' }] }))
+  await flush()
+  assert.equal(dialog() === null, true)
+  assert.ok(text().includes('Build VM: pay: stopped'), 'the answer is shown')
+  assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
 })

@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ctxSetInterval } from './ctx'
 import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines } from './machines'
+import { usePageOwner } from './owner'
 
 /** The machines are read again this often (ms), on the host's interval timer. */
 export const MACHINES_MS = 30000
@@ -9,47 +10,26 @@ export const MACHINES_MS = 30000
  *  one-machine page, as it did before it read them. A later read can still show several. */
 export const FIRST_READ_MS = 4000
 
-/** `undefined` until the first read of the machines answers, `null` with one machine (or a Desktop
- *  without the multi-machine door), else the machines. */
+/** `undefined` until the first read of the machines answers, `null` on a Desktop without the
+ *  multi-machine door, else the machines of the current roster (one, or none, too). */
 export type Machines = HostMachine[] | null | undefined
 
-// Dialogs open now. While one is open the page keeps its kind (one machine or several): the other
-// kind is another component tree, so switching would unmount the dialog, and a Start in flight
-// would lose its answer. The first read after the dialog closes switches it. Meanwhile the machines
-// page still gets the current roster (one machine too), so a machine that left is not offered.
-let openDialogs = 0
+/** What the page shows: `undefined` until the machines are known, `one` (the one-machine page) or
+ *  `several` (a section per machine). */
+export type PageKind = 'one' | 'several' | undefined
 
-/** Call in a dialog: while it is open, the page does not switch between one machine and several. */
-export function useHoldPageKind(): void {
-  useEffect(() => {
-    openDialogs += 1
-    return () => {
-      openDialogs -= 1
-    }
-  }, [])
+/** The page kind, decided at each render from the current roster: several for two or more
+ *  machines, else one. While the page owner holds (a dialog is open) the page keeps the kind it has,
+ *  since the other kind is another component tree and would unmount the dialog; the roster itself is
+ *  never held, so a machine that left has no section, no poll and no Start choice meanwhile. */
+export function usePageKind(machines: Machines): PageKind {
+  const holding = usePageOwner()?.holding ?? false
+  const want: PageKind = machines === undefined ? undefined : machines !== null && machines.length >= 2 ? 'several' : 'one'
+  const [kind, setKind] = useState<PageKind>(want)
+  const next = kind === undefined || !holding ? want : kind
+  if (next !== kind) setKind(next)
+  return next
 }
-
-/** A machine section's hold, for its dialogs. `hold` is called while a dialog is open and gives back
- *  the release: the section keeps its cards under the dialog, and the page keeps the section, even
- *  when the machine cannot be read or leaves the roster, so an action in flight keeps its answer.
- *  `off` is why a new action there is off now (the machine cannot be read), else null. */
-export interface SectionHoldValue {
-  hold: () => () => void
-  off: string | null
-}
-
-export const SectionHoldContext = createContext<SectionHoldValue | null>(null)
-
-/** Call in a dialog of a machine section: holds the section while the dialog is open. Gives back
- *  why a new action is off now, or null (also on the one-machine page, which has no sections). */
-export function useHoldSection(): string | null {
-  const section = useContext(SectionHoldContext)
-  const hold = section?.hold
-  useEffect(() => (hold ? hold() : undefined), [hold])
-  return section?.off ?? null
-}
-
-const several = (m: Machines) => Array.isArray(m)
 
 /** The page's machines, read now and every `MACHINES_MS`. A failed read keeps the last list (the
  *  one-machine page if no read has answered). A read that answers after a newer one is dropped.
@@ -66,14 +46,11 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     const apply = (read: number, next: HostMachine[] | null) => {
       if (dead || read < shown) return
       shown = read
-      setMachines(prev => {
-        if (prev !== undefined && openDialogs > 0 && several(prev) !== several(next)) return prev
-        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next
-      })
+      setMachines(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
     }
     const read = () => {
       const n = ++issued
-      readMachines(host, known, late => apply(n, late), openDialogs > 0).then(
+      readMachines(host, known, late => apply(n, late)).then(
         next => apply(n, next),
         () => {
           /* the roster did not answer: keep the last list, or show the one-machine page */

@@ -1,11 +1,12 @@
 import { Badge, Button, Input, StatusDot } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useContext, useState } from 'react'
 import { helperName } from 'shelf-core-ui/format'
 import { deliveryText } from 'shelf-core-ui/logic/answers'
 import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
 import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { SectionContext, usePageOwner } from '../owner'
 import { resultUnknown } from '../rpc'
 import { AnswerBox } from './AnswerBox'
 import { HistoryDrawer } from './HistoryDrawer'
@@ -26,6 +27,10 @@ export function SessionCard({ session, onNotice }: {
   onNotice: (msg: string) => void
 }) {
   const { api, disabledReason } = useShelfCtx()
+  // in a machine section the page owner holds the Stop dialog, so a poll or a roster change that
+  // takes this card away does not take the dialog or its answer with it
+  const section = useContext(SectionContext)
+  const owner = usePageOwner()
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
@@ -54,7 +59,11 @@ export function SessionCard({ session, onNotice }: {
   const stop = () => {
     setBusy(true)
     api.stopPlan({ scope: 'named', sessions: [session.name] })
-      .then(res => setPlan(res as unknown as Record<string, unknown>))
+      .then(res => {
+        const planned = res as unknown as Record<string, unknown>
+        if (section && owner) owner.openStop({ key: section.key, label: section.label, api, session, plan: planned })
+        else setPlan(planned)
+      })
       .catch(err => onNotice(messageOf(err)))
       .finally(() => setBusy(false))
   }

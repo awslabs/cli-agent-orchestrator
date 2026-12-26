@@ -6,7 +6,7 @@ import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-co
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { ShelfContext } from '../context'
-import { useHoldPageKind } from '../useMachines'
+import { useHoldPage } from '../owner'
 
 /** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
  *  is false while the route cannot start a session (its CAO is not read yet, or not answering). */
@@ -29,7 +29,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   machines?: StartMachine[]
   defaultMachine?: string
 }) {
-  useHoldPageKind()
+  useHoldPage()
   const ctx = useContext(ShelfContext)
   const [machineId, setMachineId] = useState(defaultMachine || machines?.find(m => m.ready)?.id || '')
   // never another machine in its place: a chosen machine that can no longer start turns Start off

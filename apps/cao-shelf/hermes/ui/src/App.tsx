@@ -5,7 +5,8 @@ import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { groupByTier, loadTiers, TIER_KEY, type TierKey, type TierVisibility, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
-import { useMachines } from './useMachines'
+import { usePageKind, useMachines } from './useMachines'
+import { PageOwner, useOwner } from './owner'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
 import { SessionCard } from './components/SessionCard'
@@ -44,7 +45,8 @@ function useClock(ms: number): number {
 
 function ShelfPage() {
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
-  const [notice, setNotice] = useState('')
+  // the page owner's notice: a result that comes after the page switched kind is still shown
+  const { notice, announce: setNotice } = useOwner()
   const [needsNotice, setNeedsNotice] = useState('')
   const [startOpen, setStartOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -211,11 +213,13 @@ function ShelfPage() {
 
 /** One machine (or a Desktop without the multi-machine door): the page as it always was. Two or
  *  more connected machines: a section for each, each read from that machine's own backend. Until
- *  the first read of the machines answers, a placeholder that reads nothing. */
+ *  the first read of the machines answers, a placeholder that reads nothing. The page owner
+ *  (`owner.tsx`) is around it, so what is in flight outlives a change of kind. */
 function Page() {
   const machines = useMachines()
-  if (machines === undefined) return <ReadingMachines />
-  return machines ? <MachinesPage machines={machines} timer={hostTimer} /> : <ShelfPage />
+  const kind = usePageKind(machines)
+  if (kind === undefined) return <ReadingMachines />
+  return kind === 'several' ? <MachinesPage machines={machines || []} timer={hostTimer} /> : <ShelfPage />
 }
 
 export default {
@@ -227,7 +231,7 @@ export default {
       id: 'page',
       area: ROUTES_AREA,
       data: { path: '/cao-shelf' },
-      render: () => <Page />,
+      render: () => <PageOwner><Page /></PageOwner>,
     })
     ctx.register({
       id: 'nav',

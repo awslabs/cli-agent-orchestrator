@@ -120,20 +120,26 @@ describe('readMachines', () => {
     ])
   })
 
-  it('is null with one machine, or when the host cannot route a call', async () => {
+  it('is the current roster, one machine or none too; null only when the host cannot route a call', async () => {
+    // with one machine the page is the one-machine page: no route is read, as before
     const one = fakeHost({ agents: vi.fn(async () => ({ sources: [src('local')] })) })
-    expect(await readMachines(one)).toBeNull()
+    expect((await readMachines(one))?.map(m => m.id)).toEqual(['local'])
     expect(one.profileRoutes).not.toHaveBeenCalled()
-    expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({})) }))).toBeNull()
+    expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({ sources: [] })) }))).toEqual([])
+    expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({})) }))).toEqual([])
     expect(await readMachines(fakeHost({ requestProfile: undefined }))).toBeNull()
     expect(await readMachines(fakeHost({ profileRoutes: undefined }))).toBeNull()
     expect(await readMachines(undefined)).toBeNull()
   })
 
-  it('with one, a single machine is listed too (a page that keeps its kind while a dialog is open)', async () => {
-    const one = fakeHost({ agents: vi.fn(async () => ({ sources: [src('local')] })) })
-    expect((await readMachines(one, newRouteCache(), undefined, true))?.map(m => [m.id, m.reach])).toEqual([['local', 'ready']])
-    expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({ sources: [] })) }), newRouteCache(), undefined, true)).toBeNull()
+  it('one machine left keeps its last routes (a page that keeps its kind while a dialog is open)', async () => {
+    const cache = newRouteCache()
+    const host = fakeHost()
+    await readMachines(host, cache)
+    host.agents = vi.fn(async () => ({ sources: [src('local')] }))
+    const calls = vi.mocked(host.profileRoutes!).mock.calls.length
+    expect((await readMachines(host, cache))?.map(m => [m.id, m.reach])).toEqual([['local', 'ready']])
+    expect(vi.mocked(host.profileRoutes!).mock.calls.length).toBe(calls)
   })
 
   it('shows every machine as not reachable when the routes cannot be read', async () => {

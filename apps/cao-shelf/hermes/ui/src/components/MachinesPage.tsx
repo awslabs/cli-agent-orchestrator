@@ -1,11 +1,12 @@
 import { Button, EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from 'shelf-core-ui/logic/machines'
 import { makeApi } from '../api'
 import { getCtx } from '../ctx'
 import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
+import { useOwner } from '../owner'
 import { makeRpcApi, withRestFallback } from '../rpc'
 import { MachineSection } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
@@ -26,40 +27,22 @@ export function ReadingMachines() {
  *  read from that machine's own backend, and a Start dialog with a Machine field. */
 export function MachinesPage({ machines, timer }: { machines: HostMachine[]; timer: PollTimer }) {
   const [showStale, setShowStale] = useState(false)
-  const [notice, setNotice] = useState('')
   const [start, setStart] = useState<{ default: string } | null>(null)
-  // why each route's actions are off (null: on); a route that has not reported yet is not startable
-  const [reasons, setReasons] = useState<Record<string, string | null>>({})
+  // the page owner holds the notice and why each route's actions are off (null: on; a route that
+  // has not reported yet is not startable): both outlive this page and its sections
+  const { notice, announce, reasons, report } = useOwner()
   const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine and route
   const [kept] = useState(() => new Map<string, ShelfApi>())
-  // the routes whose section has a dialog open, with the machine it opened on: such a section stays
-  // until its dialog closes, also when the machine leaves the roster (it is then not reachable, and
-  // Start does not offer it)
-  const [held, setHeld] = useState<Record<string, { machine: HostMachine; n: number }>>({})
-  const onHold = useCallback((key: string, machine: HostMachine, delta: 1 | -1) => {
-    setHeld(prev => {
-      const n = (prev[key]?.n ?? 0) + delta
-      const next = { ...prev }
-      if (n > 0) next[key] = { machine: prev[key]?.machine ?? machine, n }
-      else delete next[key]
-      return next
-    })
-  }, [])
-  const shown = useMemo(() => {
-    const keys = new Set(machines.map(routeKey))
-    const gone = Object.entries(held).filter(([key]) => !keys.has(key))
-      .map(([, h]) => ({ id: h.machine.id, label: h.machine.label, route: h.machine.route, reach: 'unreachable' as const }))
-    return gone.length ? [...machines, ...gone] : machines
-  }, [machines, held])
 
   // One adapter per machine and route, kept across reads of the machines: a change on one machine
   // (its label, its reach, its route) does not give another machine a new adapter, so that
-  // machine's poll is not restarted. A new route gets a new adapter.
+  // machine's poll is not restarted. A new route gets a new adapter. Only the machines of the
+  // current roster have one: a machine that left has no section, no poll and no Start choice.
   const apis = useMemo(() => {
     const host = getHost()
     const next = new Map<string, ShelfApi>()
-    for (const m of shown) {
+    for (const m of machines) {
       if (!m.route || !host?.requestProfile) continue
       const key = routeKey(m)
       const route = m.route
@@ -68,19 +51,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     kept.clear()
     next.forEach((api, key) => kept.set(key, api))
     return next
-  }, [shown, kept, rest])
-
-  const onReason = useCallback((key: string, reason: string | null | undefined) => {
-    setReasons(prev => {
-      if (reason === undefined) {
-        if (!(key in prev)) return prev
-        const next = { ...prev }
-        delete next[key]
-        return next
-      }
-      return prev[key] === reason && key in prev ? prev : { ...prev, [key]: reason }
-    })
-  }, [])
+  }, [machines, kept, rest])
 
   const choices: StartMachine[] = machines.flatMap(m => {
     const key = routeKey(m)
@@ -114,7 +85,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
         </div>
       </div>
       {notice ? <div className="text-(--ui-text-secondary)">{notice}</div> : null}
-      {shown.map(m => {
+      {machines.map(m => {
         const key = routeKey(m)
         // keyed by the route: another profile on the same machine is a new section, so no card,
         // read or action state of the old route carries over
@@ -126,9 +97,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
             api={apis.get(key) ?? null}
             timer={timer}
             showStale={showStale}
-            onReason={onReason}
-            onHold={onHold}
-            onNotice={setNotice}
+            onReason={report}
+            onNotice={announce}
           />
         )
       })}
@@ -137,7 +107,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
           machines={choices}
           defaultMachine={start.default}
           onClose={() => setStart(null)}
-          onNotice={setNotice}
+          onNotice={announce}
         />
       ) : null}
     </div>

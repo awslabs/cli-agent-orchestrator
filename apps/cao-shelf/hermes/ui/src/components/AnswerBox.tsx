@@ -1,9 +1,10 @@
 import { Button, Input } from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 import { ctxSetInterval } from '../ctx'
+import { SectionContext } from '../owner'
 
 const PROMPT_REFRESH_MS = 10000
 
@@ -27,8 +28,13 @@ export function AnswerBox({ terminal, onNotice }: {
   const shown = useRef('')
   const typed = useRef('')
   typed.current = answer
+  // in a machine section the question is read only while the machine's view is available: a
+  // machine whose poll fails, whose CAO is down or that is not connected is not called (a
+  // connect-on-demand source would be dialled again). The one-machine page reads as before.
+  const paused = Boolean(useContext(SectionContext)) && Boolean(disabledReason)
 
   useEffect(() => {
+    if (paused) return
     let gone = false
     setPrompt(null)
     const read = () => {
@@ -58,7 +64,7 @@ export function AnswerBox({ terminal, onNotice }: {
       gone = true
       stop()
     }
-  }, [api, terminal.id, terminal.last_active, reads])
+  }, [api, terminal.id, terminal.last_active, reads, paused])
 
   const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
 

@@ -4,7 +4,7 @@ import { OUTCOME } from 'shelf-core-ui/logic/stops'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
-import { useHoldPageKind, useHoldSection } from '../useMachines'
+import { useHoldPage } from '../owner'
 
 interface PlanSession {
   name: string
@@ -13,16 +13,16 @@ interface PlanSession {
   terminals: Array<{ role: string; label?: string; id: string; status: string }>
 }
 
-export function StopDialog({ session, plan, onClose, onNotice }: {
+/** `off`: why its machine takes no stop now (the page owner's view of the route it opened on; null:
+ *  it does). The one-machine page passes none, as before. */
+export function StopDialog({ session, plan, onClose, onNotice, off = null }: {
   session: Session
   plan: Record<string, unknown>
   onClose: () => void
   onNotice: (msg: string) => void
+  off?: string | null
 }) {
-  useHoldPageKind()
-  // on the machines page: the section stays while this is open; a machine that cannot be read
-  // takes no new stop
-  const off = useHoldSection()
+  useHoldPage()
   const { api } = useShelfCtx()
   const row = ((plan.sessions as PlanSession[] | undefined) || []).find(s => s.name === session.name)
   const [busy, setBusy] = useState(false)

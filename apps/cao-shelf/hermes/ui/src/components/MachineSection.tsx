@@ -1,5 +1,5 @@
 import { EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, machineNotice, machineView } from 'shelf-core-ui/logic/machines'
@@ -7,7 +7,7 @@ import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { ShelfContext } from '../context'
 import { type HostMachine, getHost, retainRoute } from '../machines'
-import { SectionHoldContext } from '../useMachines'
+import { SectionContext } from '../owner'
 import { toRpcShelfError } from '../rpc'
 import { SessionCard } from './SessionCard'
 
@@ -15,18 +15,18 @@ const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected))
 
 /** One machine's part of the page: its name, its status line and its sessions. It has its own
  *  poll and its own `ShelfContext`, so Ask, Answer, Stop and the reads of its cards call this
- *  machine's backend only. The page mounts one per route (`routeKey`). */
-export function MachineSection({ routeKey, machine, api, timer, showStale, onReason, onHold, onNotice }: {
+ *  machine's backend only. The page mounts one per route (`routeKey`) of the current roster, and
+ *  only while the route is on it: what must outlive the section (the notice, an open Stop dialog)
+ *  is the page owner's (`owner.tsx`). */
+export function MachineSection({ routeKey, machine, api, timer, showStale, onReason, onNotice }: {
   routeKey: string
   machine: HostMachine
   api: ShelfApi | null
   timer: PollTimer
   showStale: boolean
-  /** Told why this route's actions are off (null: on; undefined: gone), so Start offers only
-   *  routes that can start. */
+  /** Told why this route's actions are off (null: on; undefined: gone), so Start offers, and an
+   *  open Stop dialog of this route stops, only while its view is available. */
   onReason: (key: string, reason: string | null | undefined) => void
-  /** Told when a dialog of this section opens (+1) or closes (-1), so the page keeps the section. */
-  onHold: (key: string, machine: HostMachine, delta: 1 | -1) => void
   onNotice: (msg: string) => void
 }) {
   const enabled = machine.reach === 'ready' && api !== null
@@ -60,30 +60,8 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
     now: new Date().toISOString(),
   } : null), [api, view.disabledReason, announce, refresh])
 
-  // While a dialog of this section is open, its cards stay (the last ones shown), so the dialog and
-  // an action in flight keep their answer; the context's reason keeps new actions off meanwhile.
-  const [holds, setHolds] = useState(0)
-  // the machine a hold opens on, read when the dialog opens: the hold must keep one identity while
-  // the section shows (a new hold per new machine object would release and take it again)
-  const machineNow = useRef(machine)
-  useEffect(() => { machineNow.current = machine })
-  const hold = useCallback(() => {
-    const on = machineNow.current
-    setHolds(n => n + 1)
-    onHold(routeKey, on, 1)
-    let done = false
-    return () => {
-      if (done) return
-      done = true
-      setHolds(n => n - 1)
-      onHold(routeKey, on, -1)
-    }
-  }, [routeKey, onHold])
-  const sectionHold = useMemo(() => ({ hold, off: enabled ? null : view.disabledReason }), [hold, enabled, view.disabledReason])
-  const showing = shelf && view.showSessions ? shelf : null
-  const [lastShown, setLastShown] = useState<ShelfResponse | null>(null)
-  if (showing && showing !== lastShown) setLastShown(showing)
-  const cards = showing ?? (holds > 0 ? lastShown : null)
+  const cards = shelf && view.showSessions ? shelf : null
+  const sectionValue = useMemo(() => ({ key: routeKey, label }), [routeKey, label])
 
   const sessions = (cards && cards.sessions) || []
   const visible = sessions.filter(s => showStale || s.tier !== 'stale')
@@ -105,7 +83,7 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
       ) : null}
       {ctx && cards ? (
         groups ? (
-          <SectionHoldContext.Provider value={sectionHold}>
+          <SectionContext.Provider value={sectionValue}>
           <ShelfContext.Provider value={ctx}>
             {tierItems(cards).filter(([tier]) => showStale || tier !== 'stale').map(([tier, tierLabel]) => {
               const rows = groups[tier]
@@ -120,7 +98,7 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
               )
             })}
           </ShelfContext.Provider>
-          </SectionHoldContext.Provider>
+          </SectionContext.Provider>
         ) : (
           <EmptyState title={MACHINE_TEXT.noSessions} />
         )
