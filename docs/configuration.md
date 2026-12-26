@@ -641,8 +641,8 @@ way. `backlog.mcp.enabled` (default off; only the exact value `true`) lets
 agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
 installation ([agents and MCP](backlog.md#agents-and-mcp)). The
-`backlog.wake` block (default off) turns on the [wake dry run](backlog.md#wakes);
-it needs effective attempts. With a mode of `dry_run` or `on`, a bad value in it,
+`backlog.wake` block (default off) turns on [wakes](backlog.md#wakes), as a dry run or for real;
+it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. With a mode of `dry_run` or `on`, a bad value in it,
 an unknown mode, or a `wake` value that isn't an object reports
 `"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,
