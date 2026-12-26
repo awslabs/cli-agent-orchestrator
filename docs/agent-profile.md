@@ -307,9 +307,17 @@ This local, read-only command returns one JSON object. Copy only the decoded
 lookup name as Python literals. `profile_provider` reports the profile's declared
 provider. If it differs from the step provider, check the installation for the
 provider you chose. Review `allowedTools`, `delegateTools` and `permissionMode`.
-The preview omits the caller's delegation ceiling. At launch, CAO refuses the
-step if the worker's `allowedTools` exceed that ceiling. Otherwise, CAO keeps
-the worker's `allowedTools` and caps its `delegateTools` at the caller's ceiling.
+The preview shows the worker's own policy. The way you start the workflow
+determines whether a caller's delegation ceiling also applies.
+
+- When a CAO terminal starts the run, CAO checks the worker against that
+  terminal's recorded ceiling at launch. If the worker's `allowedTools` exceed
+  it, CAO refuses the step. Otherwise, CAO keeps those grants and caps the
+  worker's `delegateTools` at the terminal's ceiling.
+- When you run `cao workflow run` from an operator shell without
+  `CAO_TERMINAL_ID`, the CLI sends no caller ID. No caller ceiling applies.
+  The worker's own policy still applies.
+
 A null mode uses CAO's launch defaults for that provider, which can bypass
 confirmation prompts.
 Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.

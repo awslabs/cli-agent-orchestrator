@@ -231,9 +231,14 @@ branch. Warn when a provider relies on a prompt, uses its own
 profile or ignores tool restrictions. Mark unknown enforcement explicitly.
 A null `permissionMode` uses CAO's launch defaults for the provider, which can
 bypass confirmation prompts. Show the requested permissions as previewed.
-Explain that CAO refuses the step at launch if the worker's `allowedTools`
-exceed the caller's delegation ceiling. Otherwise, CAO caps the worker's
-`delegateTools` at that ceiling.
+Explain which launch path the plan assumes.
+
+- If a CAO terminal starts the workflow, CAO refuses the step at launch if the
+  worker's `allowedTools` exceed that terminal's delegation ceiling. Otherwise,
+  CAO caps the worker's `delegateTools` at that ceiling.
+- If an operator runs `cao workflow run` from a shell without `CAO_TERMINAL_ID`,
+  the worker's policy applies with no extra caller cap.
+
 The summary grants no approval.
 
 Ask **before** step d, not after it: step d learns the plan identifier by *attempting* the run, and if
