@@ -2161,6 +2161,23 @@ class TestGetTerminalOutput:
         assert data["output"] == "Last response"
         assert data["mode"] == "last"
 
+    def test_get_output_screen_mode(self, client):
+        """GET /terminals/{id}/output?mode=screen returns rendered screen."""
+        with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:
+            mock_svc.get_output.return_value = "visible screen"
+
+            response = client.get("/terminals/abcd1234/output?mode=screen")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["output"] == "visible screen"
+        assert data["mode"] == "screen"
+
+    def test_get_output_unknown_mode_is_422(self, client):
+        """An unrecognised mode is rejected by FastAPI's enum validation."""
+        response = client.get("/terminals/abcd1234/output?mode=bogus")
+        assert response.status_code == 422
+
     def test_get_output_terminal_not_found(self, client):
         """GET /terminals/{id}/output returns 404 for nonexistent terminal."""
         with patch("cli_agent_orchestrator.api.main.terminal_service") as mock_svc:

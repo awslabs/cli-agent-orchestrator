@@ -826,6 +826,47 @@ class TestHerdrBackendCommands:
         requested = int(cmd[cmd.index("--lines") + 1])
         assert requested == HERDR_PANE_READ_MAX_LINES == backend.max_history_lines
 
+    @patch("subprocess.run")
+    def test_get_history_visible_only_requests_bounded_recent_read(self, mock_run, backend):
+        """visible_only=True approximates the viewport with a small recent read."""
+        ws = [{"label": "cao-test", "workspace_id": "w1"}]
+        tabs = [{"tab_id": "tab-0", "workspace_id": "w1", "label": "window-0"}]
+        panes = [{"tab_id": "tab-0", "pane_id": "w1-1", "workspace_id": "w1"}]
+
+        mock_run.side_effect = [
+            _completed(_make_workspace_list_response(ws)),
+            _completed(_make_tab_list_response(tabs)),
+            _completed(_make_pane_list_response(panes)),
+            _completed(stdout="screen content"),
+        ]
+
+        result = backend.get_history("cao-test", "window-0", visible_only=True)
+
+        assert result == "screen content"
+        cmd = mock_run.call_args_list[-1][0][0]
+        assert "--source" in cmd and cmd[cmd.index("--source") + 1] == "recent"
+        assert "--lines" in cmd and cmd[cmd.index("--lines") + 1] == "50"
+
+    @patch("subprocess.run")
+    def test_get_history_visible_only_with_strip_escapes(self, mock_run, backend):
+        """visible_only + strip_escapes produces plain text via --format text."""
+        ws = [{"label": "cao-test", "workspace_id": "w1"}]
+        tabs = [{"tab_id": "tab-0", "workspace_id": "w1", "label": "window-0"}]
+        panes = [{"tab_id": "tab-0", "pane_id": "w1-1", "workspace_id": "w1"}]
+
+        mock_run.side_effect = [
+            _completed(_make_workspace_list_response(ws)),
+            _completed(_make_tab_list_response(tabs)),
+            _completed(_make_pane_list_response(panes)),
+            _completed(stdout="plain screen"),
+        ]
+
+        result = backend.get_history("cao-test", "window-0", visible_only=True, strip_escapes=True)
+
+        assert result == "plain screen"
+        cmd = mock_run.call_args_list[-1][0][0]
+        assert "--format" in cmd and cmd[cmd.index("--format") + 1] == "text"
+
     def test_max_history_lines_is_herdrs_documented_read_clamp(self, backend):
         """The cap get_output clips its ladder to must be the number herdr
         enforces, not CAO's tmux floor: ``lines.min(1000)`` in herdr v0.9.5

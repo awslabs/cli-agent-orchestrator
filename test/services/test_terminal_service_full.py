@@ -3697,6 +3697,47 @@ class TestGetOutput:
 
         assert result == "full terminal output"
 
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_screen_reads_backend_visible_only(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """SCREEN reads the backend with visible_only=True, never the buffer."""
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_backend.get_history.return_value = "line1\nline2\n\n\n"
+
+        result = get_output("test1234", OutputMode.SCREEN)
+
+        assert result == "line1\nline2"
+        mock_backend.get_history.assert_called_once_with(
+            "cao-session",
+            "developer-abcd",
+            visible_only=True,
+            strip_escapes=True,
+        )
+        mock_status_monitor.get_buffer.assert_not_called()
+
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.get_terminal_metadata")
+    def test_get_output_screen_preserves_leading_and_inner_blanks(
+        self, mock_get_metadata, mock_backend, mock_status_monitor
+    ):
+        """SCREEN drops trailing blank lines but keeps leading/inner layout."""
+        mock_get_metadata.return_value = {
+            "tmux_session": "cao-session",
+            "tmux_window": "developer-abcd",
+        }
+        mock_backend.get_history.return_value = "\nheader\n\nbody\n\n"
+
+        result = get_output("test1234", OutputMode.SCREEN)
+
+        assert result == "\nheader\n\nbody"
+
     @patch("cli_agent_orchestrator.services.terminal_service.provider_manager")
     @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
     @patch("cli_agent_orchestrator.backends.registry._backend")

@@ -1186,12 +1186,17 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
 class OutputMode(str, Enum):
     """Output mode for terminal history retrieval.
 
-    FULL: Returns complete terminal output (scrollback buffer)
+    FULL: Returns the StatusMonitor rolling buffer (most recent streamed
+        bytes), falling back to a backend pane capture when empty
     LAST: Returns only the last agent response (extracted by provider)
+    SCREEN: Returns the backend's rendered current screen as plain text
+        (visible viewport only, no scrollback, no ANSI escapes). Reads
+        directly from the backend, never from the StatusMonitor buffer.
     """
 
     FULL = "full"
     LAST = "last"
+    SCREEN = "screen"
 
 
 # Providers that accept a runtime skill_prompt kwarg and append it to the
@@ -8187,6 +8192,15 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
     on-disk ``{id}.log`` (LogWriter) or the delete-time ``{id}.scrollback``
     snapshot when complete history is required.
 
+    ``SCREEN`` mode returns the backend's rendered current screen as plain text.
+    It reads directly from the backend with ``visible_only=True`` and
+    ``strip_escapes=True``, never from the StatusMonitor buffer. Trailing
+    blank lines are dropped; leading and inner layout is preserved. On tmux
+    this is the exact visible pane; on herdr CLI it is an approximation (the
+    50 most recent rendered lines); on herdr app it is ``terminal.read`` with
+    ``lines=0`` (screen only). Clients that need what the terminal is showing
+    right now (e.g. a Shelf "Needs you" card) can use this mode.
+
     For ``LAST`` mode, if the provider declares ``extraction_retries > 0``,
     retries extraction with 10 s delays between attempts.  This handles
     TUI-based providers (e.g. Antigravity CLI's renderer) whose notification
@@ -8213,6 +8227,18 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
             raise ValueError(f"Terminal '{terminal_id}' not found")
+
+        if mode == OutputMode.SCREEN:
+            screen = get_backend().get_history(
+                metadata["tmux_session"],
+                metadata["tmux_window"],
+                visible_only=True,
+                strip_escapes=True,
+            )
+            lines = screen.split("\n")
+            while lines and not lines[-1].strip():
+                lines.pop()
+            return "\n".join(lines)
 
         # Get output from StatusMonitor buffer (instant, no tmux call)
         full_output = status_monitor.get_buffer(terminal_id)
