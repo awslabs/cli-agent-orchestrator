@@ -207,7 +207,8 @@ To install by hand, do the same steps. The `rm` line removes the folder of an ol
 install. First check that the folder holds only `plugin.js`, and maybe `.hermes-package.json`
 and `.inputs-sha256`. The `plugin.js` must be a link to a CAO Shelf `desktop/plugin.js`, or a
 copy whose `.hermes-package.json` names `cao-shelf`. The installer makes the same check.
-If you skip it, `ln` makes a link inside the old folder, and the page does not load.
+If you skip the check, the `rm` line can delete your own files. If you skip the `rm` line,
+`ln` makes a link inside the old folder, and the page does not load.
 
 ```bash
 mkdir -p ~/.hermes/plugins ~/.hermes/desktop-plugins
