@@ -216,15 +216,19 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     (web / "index.html").write_text("<!doctype html><title>rig</title>", encoding="utf-8")
     port = _free_port()
     iso.env.update({"HERMES_DASHBOARD_SESSION_TOKEN": TOKEN, "HERMES_WEB_DIST": str(web)})
+    # a log file, not a pipe: a full pipe would block the server on write
+    log_path = iso.root / "dashboard.log"
+    log = log_path.open("wb")
     server = subprocess.Popen(
         ["env", "-i", *(f"{k}={v}" for k, v in iso.env.items()), "hermes", "dashboard"]
         + ["--port", str(port), "--host", "127.0.0.1", "--skip-build", "--no-open"],
         cwd=iso.root,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
+        stdout=log,
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
+    log.close()
     try:
         deadline = time.monotonic() + 120
         while True:
@@ -232,8 +236,10 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
                 code, body = _get(port, "/api/plugins/cao-shelf/status")
                 break
             except OSError:
-                assert server.poll() is None, server.stdout.read().decode() if server.stdout else ""
-                assert time.monotonic() < deadline, "the Hermes dashboard did not start"
+                assert server.poll() is None, log_path.read_text(errors="replace")
+                assert time.monotonic() < deadline, "the Hermes dashboard did not start:\n" + (
+                    log_path.read_text(errors="replace")
+                )
                 time.sleep(1)
         assert code == 200 and body["host"] == "hermes"
         code, body = _get(port, "/api/plugins/cao-shelf/config")
