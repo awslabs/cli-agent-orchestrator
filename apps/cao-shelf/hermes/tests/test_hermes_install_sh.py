@@ -20,6 +20,10 @@ STUB = r"""#!/usr/bin/env bash
 # stub hermes: each call is logged; `plugins enable|disable` fail when STUB_FAIL names them
 set -u
 echo "$*" >>"$STUB_STATE/calls.log"
+if [ "${1:-}" = --profile ]; then
+  [ "${2:-}" = default ] || { echo "stub: profile ${2:-} is not the root" >&2; exit 9; }
+  shift 2
+fi
 case "${1:-}" in
   --version) echo "Hermes Agent v1.0.3 (stub)" ;;
   plugins)
@@ -100,7 +104,7 @@ def test_install_links_the_plugin_and_the_desktop_folder_and_enables_it(rig: Rig
     assert rig.desktop.is_symlink()
     assert rig.desktop.resolve() == HERMES_DIR / "desktop"
     assert (rig.state / "enabled").exists()
-    assert "plugins enable cao-shelf" in rig.calls()
+    assert "--profile default plugins enable cao-shelf" in rig.calls()
     assert "Reload desktop plugins" in out.stdout
     assert not rig.data.exists(), "no --cao-url: no settings are written"
 
@@ -118,7 +122,7 @@ def test_dry_run_prints_the_commands_and_changes_nothing(rig: Rig) -> None:
     assert out.returncode == 0, out.stderr
     assert not rig.hermes_home.exists()
     assert "+ ln -sfn" in out.stdout
-    assert "+ hermes plugins enable cao-shelf" in out.stdout
+    assert "+ hermes --profile default plugins enable cao-shelf" in out.stdout
     assert rig.calls() == ["--version"], "only the version check runs"
 
 
@@ -147,7 +151,7 @@ def test_a_cao_url_that_is_not_loopback_http_is_refused_before_any_change(
     assert out.returncode == 2
     assert "CAO address is refused" in out.stderr
     assert not rig.hermes_home.exists()
-    assert "plugins enable cao-shelf" not in rig.calls()
+    assert not any("plugins enable" in c for c in rig.calls())
 
 
 def test_an_older_per_file_install_is_replaced_by_the_folder_link(rig: Rig) -> None:
@@ -165,6 +169,8 @@ def test_a_hermes_copy_of_this_package_is_replaced_by_the_folder_link(rig: Rig) 
     (rig.desktop / ".hermes-package.json").write_text(
         json.dumps({"package": "cao-shelf", "source": "/x"}), encoding="utf-8"
     )
+    # Hermes copies the whole desktop/ folder, build stamp included
+    (rig.desktop / ".inputs-sha256").write_text("abc\n", encoding="utf-8")
     out = rig.run()
     assert out.returncode == 0, out.stderr
     assert rig.desktop.is_symlink()
@@ -177,6 +183,8 @@ def test_a_hermes_copy_of_this_package_is_replaced_by_the_folder_link(rig: Rig) 
         {"plugin.js": "x", ".hermes-package.json": json.dumps({"package": "other"})},
         {"plugin.js": "x", ".hermes-package.json": "not json"},
         {"notes.txt": "mine"},
+        {"plugin.js": "x", ".notes": "mine"},
+        {".inputs-sha256": "abc", "plugin.js": "x"},
     ],
 )
 def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
@@ -190,7 +198,24 @@ def test_a_desktop_folder_with_files_that_are_not_ours_is_left_alone(
     assert out.returncode == 2
     assert "holds other files" in out.stderr
     assert rig.snapshot() == before
-    assert "plugins enable cao-shelf" not in rig.calls()
+    assert not any("plugins enable" in c for c in rig.calls())
+
+
+def test_a_double_dot_file_beside_an_old_link_keeps_the_folder(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+    (rig.desktop / "..notes").write_text("mine", encoding="utf-8")
+    out = rig.run()
+    assert out.returncode == 2
+    assert "holds other files" in out.stderr
+    assert (rig.desktop / "..notes").exists()
+
+
+def test_an_empty_desktop_folder_is_replaced_by_the_folder_link(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink()
 
 
 def test_a_plugin_path_that_is_not_a_link_is_left_alone(rig: Rig) -> None:
@@ -254,7 +279,7 @@ def test_uninstall_disables_and_removes_the_links_and_keeps_the_settings(rig: Ri
     assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
     out = rig.run("--uninstall")
     assert out.returncode == 0, out.stderr
-    assert "plugins disable cao-shelf" in rig.calls()
+    assert "--profile default plugins disable cao-shelf" in rig.calls()
     assert not (rig.state / "enabled").exists()
     assert not rig.plugin_link.exists() and not rig.plugin_link.is_symlink()
     assert not rig.desktop.exists() and not rig.desktop.is_symlink()
@@ -278,6 +303,22 @@ def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -
     assert out.returncode == 0, out.stderr
     assert rig.plugin_link.is_symlink()
     assert "not a link to" in out.stderr
+    assert rig.calls() == ["--version"], "another checkout's install stays enabled"
+
+
+def test_uninstall_removes_the_older_per_file_link_and_keeps_other_files(rig: Rig) -> None:
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert not rig.desktop.exists()
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(HERMES_DIR / "desktop" / "plugin.js")
+    (rig.desktop / "mine.txt").write_text("mine", encoding="utf-8")
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert not (rig.desktop / "plugin.js").is_symlink()
+    assert (rig.desktop / "mine.txt").exists()
 
 
 def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:

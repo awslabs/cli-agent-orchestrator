@@ -1,9 +1,9 @@
 """install.sh against a real Hermes Agent, isolated the way the Hermes desktop rig isolates a run.
 
 ``HERMES_HOME`` alone does not isolate a Hermes process: profiles and the gateway lock are found
-from the platform home too (PROPOSAL.md §6.4.1). So every Hermes command here runs with the seven
-variables of ``scripts/desktop_rig/seed.py`` (``isolated_env``) pointing into a temporary root, and
-with ``env -i``, so nothing of the developer's own environment reaches it.
+from the platform home too (PROPOSAL.md §6.4.1). So every Hermes command here runs with the six
+folder variables of ``scripts/desktop_rig/seed.py`` (``isolated_env``) pointing into a temporary
+root, plus PATH and LANG, and with ``env -i``, so nothing of the developer's own environment reaches it.
 
 Needs a Hermes Agent checkout with its environment: set ``HERMES_AGENT_DIR`` to the checkout whose
 ``.venv/bin/hermes`` runs (``uv sync --frozen`` in it). Without it the test is skipped, or fails when
@@ -37,7 +37,8 @@ TOKEN = "cao-shelf-rig-token"
 
 def _agent_dir() -> Path:
     raw = os.environ.get("HERMES_AGENT_DIR", "")
-    agent = Path(raw).expanduser() if raw else None
+    # absolute: the commands run from the temporary root, where a relative path means another folder
+    agent = Path(raw).expanduser().resolve() if raw else None
     if agent is None or not (agent / ".venv" / "bin" / "hermes").is_file():
         reason = "HERMES_AGENT_DIR is not set to a Hermes Agent checkout with .venv/bin/hermes"
         if os.environ.get("CAO_SHELF_NO_SKIPS") == "1":
@@ -103,19 +104,42 @@ class Isolated:
         return list(json.loads(out.stdout.strip().splitlines()[-1]))
 
 
-def _live_snapshot() -> list[str]:
-    """What the safety invariant compares: the developer's real Hermes home, before and after."""
-    real = Path.home() / ".hermes"
+def _live_snapshot(real: Path | None = None) -> list[str]:
+    """What the safety invariant compares: the developer's real Hermes home, before and after.
+
+    Entry names with link targets, and the hash of the root's and each profile's config.yaml and
+    of active_profile, so a repointed link or an edited config shows as a change."""
+    real = Path.home() / ".hermes" if real is None else real
     if not real.exists():
         return []
-    names = []
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "-"
+
+    names = [f"active_profile:{digest(real / 'active_profile')}"]
     for sub in ("profiles", "plugins", "desktop-plugins"):
         folder = real / sub
-        names += [f"{sub}/{p.name}" for p in sorted(folder.iterdir())] if folder.is_dir() else []
-    config = real / "config.yaml"
-    if config.is_file():
-        names.append(f"config.yaml:{config.stat().st_size}:{config.stat().st_mtime_ns}")
+        for p in sorted(folder.iterdir()) if folder.is_dir() else []:
+            target = f"@{os.readlink(p)}" if p.is_symlink() else ""
+            names.append(f"{sub}/{p.name}{target}")
+    homes = [real, *(sorted((real / "profiles").iterdir()) if (real / "profiles").is_dir() else [])]
+    names += [f"{h.name}/config.yaml:{digest(h / 'config.yaml')}" for h in homes]
     return names
+
+
+def test_the_live_snapshot_sees_a_repointed_link_and_an_edited_config(tmp_path: Path) -> None:
+    real = tmp_path / ".hermes"
+    (real / "plugins").mkdir(parents=True)
+    (real / "profiles" / "work").mkdir(parents=True)
+    (real / "profiles" / "work" / "config.yaml").write_text("a: 1\n", encoding="utf-8")
+    (real / "plugins" / "x").symlink_to(tmp_path / "one")
+    before = _live_snapshot(real)
+    (real / "plugins" / "x").unlink()
+    (real / "plugins" / "x").symlink_to(tmp_path / "two")
+    assert _live_snapshot(real) != before
+    before = _live_snapshot(real)
+    (real / "profiles" / "work" / "config.yaml").write_text("a: 2\n", encoding="utf-8")
+    assert _live_snapshot(real) != before
 
 
 @pytest.fixture
@@ -147,6 +171,15 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     out = iso.run("hermes", "--version")
     assert out.returncode == 0, out.stderr
 
+    # a saved active profile: Hermes follows it even with HERMES_HOME on the root, so the installer
+    # must enable in the root profile, where its links are
+    out = iso.run("hermes", "profile", "create", "work")
+    assert out.returncode == 0, out.stdout + out.stderr
+    out = iso.run("hermes", "profile", "use", "work")
+    assert out.returncode == 0, out.stdout + out.stderr
+    work_config = iso.hermes_home / "profiles" / "work" / "config.yaml"
+    work_before = work_config.read_bytes() if work_config.exists() else b""
+
     # an older per-file install, as the README described before the installer
     old = iso.hermes_home / "desktop-plugins" / "cao-shelf"
     old.mkdir(parents=True)
@@ -155,6 +188,8 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     out = iso.run("bash", str(INSTALL), "--cao-url", "http://127.0.0.1:9")
     assert out.returncode == 0, out.stdout + out.stderr
     assert "cao-shelf" in iso.enabled()
+    work_after = work_config.read_bytes() if work_config.exists() else b""
+    assert work_after == work_before, "the installer changed the active named profile"
     assert (iso.hermes_home / "plugins" / "cao-shelf").resolve() == HERMES_DIR
     assert old.is_symlink() and old.resolve() == HERMES_DIR / "desktop"
 

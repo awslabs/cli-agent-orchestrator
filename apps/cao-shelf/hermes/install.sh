@@ -78,8 +78,9 @@ run() { # print the command; run it unless --dry-run
   [ "$DRY_RUN" = 1 ] || "$@"
 }
 
-hermes_cmd() { # a hermes command; exit 5 when it fails
-  if ! run hermes "$@" </dev/null; then
+hermes_cmd() { # a hermes command on the root profile; exit 5 when it fails
+  # --profile default: with HERMES_HOME on the root, Hermes still follows a saved active_profile.
+  if ! run hermes --profile default "$@" </dev/null; then
     die 5 "hermes $* failed"
   fi
 }
@@ -89,15 +90,23 @@ is_our_link() { # is_our_link PATH TARGET
   [ -L "$1" ] && [ "$(cd "$1" 2>/dev/null && pwd -P)" = "$2" ]
 }
 
-# The desktop folder is safe to replace when it holds nothing of the user's: an older per-file
-# install (plugin.js is a link) or a copy Hermes made of this package (its .hermes-package.json
-# names cao-shelf), with no other files.
+# A file path that resolves to TARGET (after all links).
+resolves_to() { # resolves_to PATH TARGET
+  [ "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")" = "$2" ]
+}
+
+# The desktop folder is safe to replace when it holds nothing of the user's: an empty folder, an
+# older per-file install (plugin.js is a link) or a copy Hermes made of this package (its
+# .hermes-package.json names cao-shelf), with no other files.
 desktop_is_replaceable() {
-  local f
-  for f in "$DESKTOP_DIR"/* "$DESKTOP_DIR"/.[!.]*; do
-    [ -e "$f" ] || [ -L "$f" ] || continue
+  local f entries
+  shopt -s dotglob nullglob
+  entries=("$DESKTOP_DIR"/*)
+  shopt -u dotglob nullglob
+  [ "${#entries[@]}" -gt 0 ] || return 0
+  for f in "${entries[@]}"; do
     case "$(basename "$f")" in
-      plugin.js | .hermes-package.json) ;;
+      plugin.js | .hermes-package.json | .inputs-sha256) ;;
       *) return 1 ;;
     esac
   done
@@ -123,16 +132,19 @@ check_tools() {
 
 uninstall() {
   check_tools
-  if [ -L "$PLUGIN_LINK" ] || [ -e "$PLUGIN_LINK" ]; then
-    hermes_cmd plugins disable "$NAME"
-  fi
   if is_our_link "$PLUGIN_LINK" "$HERE"; then
+    hermes_cmd plugins disable "$NAME"
     run rm "$PLUGIN_LINK"
   elif [ -e "$PLUGIN_LINK" ] || [ -L "$PLUGIN_LINK" ]; then
     echo "install.sh: left $PLUGIN_LINK: it is not a link to $HERE" >&2
   fi
   if is_our_link "$DESKTOP_DIR" "$HERE/desktop"; then
     run rm "$DESKTOP_DIR"
+  elif [ -d "$DESKTOP_DIR" ] && [ ! -L "$DESKTOP_DIR" ] && [ -L "$DESKTOP_DIR/plugin.js" ] &&
+    resolves_to "$DESKTOP_DIR/plugin.js" "$HERE/desktop/plugin.js"; then
+    # the older per-file install: remove our link, and the folder when nothing else is in it
+    run rm "$DESKTOP_DIR/plugin.js"
+    [ "$DRY_RUN" = 1 ] || rmdir "$DESKTOP_DIR" 2>/dev/null || true
   elif [ -e "$DESKTOP_DIR" ] || [ -L "$DESKTOP_DIR" ]; then
     echo "install.sh: left $DESKTOP_DIR: it is not a link to $HERE/desktop" >&2
   fi
