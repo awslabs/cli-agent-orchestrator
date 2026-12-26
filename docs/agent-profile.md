@@ -306,10 +306,12 @@ This local, read-only command returns one JSON object. Copy only the decoded
 `step_args` into the Python `step()` call. It quotes the chosen provider and the
 lookup name as Python literals. `profile_provider` reports the profile's declared
 provider. If it differs from the step provider, check the installation for the
-provider you chose. Review `allowedTools`, `delegateTools` and `permissionMode`. The preview
-omits the caller's delegation ceiling, which can further restrict tool grants at
-launch. A null mode uses CAO's launch defaults for that provider, which can
-bypass confirmation prompts.
+provider you chose. Review `allowedTools`, `delegateTools` and `permissionMode`.
+The preview omits the caller's delegation ceiling. At launch, CAO refuses the
+step if the worker's `allowedTools` exceed that ceiling. Otherwise, CAO keeps
+the worker's `allowedTools` and caps its `delegateTools` at the caller's ceiling.
+A null mode uses CAO's launch defaults for that provider, which can bypass
+confirmation prompts.
 Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
 
 For an existing step with an explicit `allowed_tools` override, pass that list

@@ -254,7 +254,7 @@ cao profile preview --provider mock_cli --step-tools-json '[]' -- reviewer
 | `--provider PROVIDER` | Required. Sets the provider in `step_args` without changing the profile's policy. |
 | `--step-tools-json JSON` | Supply an existing step's `allowed_tools` override as a JSON array of tool names. An empty array requests no tools. |
 
-The caller can further restrict the grants at launch. See [Preview a workflow worker](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#preview-a-workflow-worker) for the policy checks.
+The preview omits the caller's delegation ceiling. At launch, CAO refuses the step if the worker's `allowedTools` exceed that ceiling. Otherwise, it caps the worker's `delegateTools` at the caller's ceiling. See [Preview a workflow worker](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#preview-a-workflow-worker) for the policy checks.
 
 ### cao profile validate
 
