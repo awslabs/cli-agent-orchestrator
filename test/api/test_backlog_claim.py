@@ -868,17 +868,13 @@ def outstanding(database, key, launch, at, status="queued", path="message"):
 
 
 @pytest.mark.parametrize(
-    ("status", "same_launch", "exempt"),
-    [
-        ("queued", True, True),
-        ("enqueuing", True, True),
-        ("pasted", True, False),
-        ("queued", False, False),
-    ],
+    ("status", "same_launch"),
+    [("queued", True), ("enqueuing", True), ("pasted", True), ("queued", False)],
 )
-def test_an_unseen_message_does_not_hide_its_item_from_the_claim(
-    cao, tmp_path, clock, status, same_launch, exempt
+def test_the_claim_spaces_the_item_of_a_message_it_did_not_take_back(
+    cao, tmp_path, clock, status, same_launch
 ):
+    """With messages off nothing takes one back, and the inbox may have typed it since."""
     database, settings, _ = cao
     configure(settings, ON | {"min_interval_seconds": 60}, mcp=True)
     with client() as api:
@@ -886,12 +882,10 @@ def test_an_unseen_message_does_not_hide_its_item_from_the_claim(
         bound = rows(database, "SELECT launch_id FROM backlog_conductors")[0][0]
         outstanding(database, "a-1", bound if same_launch else bound + 1_000, T0, status)
         clock[0] += 60 * SECOND
-        # Only the claim is exempt: the preview shows the plain rule.
         assert decisions(api) == {"a-1": "spacing"}
-        assert keys(claimed(api)) == (["a-1"] if exempt else [])
-        # The claim was its first real view, so spacing counts from here on.
-        clock[0] += 60 * SECOND
         assert claimed(api) == {"items": []}
+        tick(api, clock, 1_740)
+        assert keys(claimed(api, key="stop-2")) == ["a-1"]
 
 
 def test_a_message_taken_back_is_not_in_the_count(cao, tmp_path, clock):

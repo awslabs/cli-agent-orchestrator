@@ -1092,6 +1092,19 @@ def test_withdraw_is_for_the_local_operator(world, tmp_path, clock, monkeypatch)
     assert statuses(database) == ["pending"]
 
 
+def test_withdraw_refuses_a_request_with_an_agents_caller_id(world, tmp_path, clock):
+    database, _, _ = world
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+        worker_id, _ = worker(bound(database))
+        for caller in (CONDUCTOR, worker_id, "deadbeef", ""):
+            refused = api.post(WITHDRAW, params={"caller_id": caller})
+            assert refused.status_code == 403, refused.text
+            assert refused.json()["detail"] == "advisory local operator required"
+        assert (statuses(database), outcomes(database)) == (["pending"], ["queued"])
+        assert api.post(WITHDRAW).json()["withdrawn"] is True
+
+
 def leaf_calls(monkeypatch, api):
     """Let `cao backlog` talk to the server under test."""
     from cli_agent_orchestrator.cli.commands import backlog as leaf
@@ -1550,8 +1563,8 @@ def test_a_message_goes_when_the_hook_handed_over_its_item_while_messages_were_o
     with client() as api:
         small(api, tmp_path, clock, "a-1")
     configure(cao[1], ON, mcp=True)
-    clock[0] += 60 * SECOND
     with client() as api:
+        tick(api, clock, SPACING)
         assert keys(claimed(api)) == ["a-1"]
         handed = clock[0]
         assert statuses(database) == ["pending"]
@@ -1561,6 +1574,27 @@ def test_a_message_goes_when_the_hook_handed_over_its_item_while_messages_were_o
         assert (statuses(database), outcomes(database)) == (["failed"], ["withdrawn"])
         # Only the message's own wake is given back.
         assert counts(database, "a-1")[:3] == (1, handed, "stop_hook")
+
+
+@pytest.mark.parametrize("arrived", [False, True])
+def test_a_claim_spaces_the_items_of_a_message_from_before_messages_went_off(
+    world, tmp_path, clock, cao, arrived
+):
+    """Nothing follows or takes back that message any more, so the hook must not hand it over too."""
+    database, _, _ = world
+    with client() as api:
+        small(api, tmp_path, clock, "a-1")
+    if arrived:
+        typed(database)
+    configure(cao[1], ON, mcp=True)
+    with client() as api:
+        ready(api, "b-1")
+        tick(api, clock, 60)
+        assert outcomes(database) == ["queued"]
+        assert decisions(api) == {"a-1": "spacing", "b-1": "would_wake"}
+        assert keys(claimed(api)) == ["b-1"]
+        tick(api, clock, SPACING - 60)
+        assert keys(claimed(api, key="stop-2")) == ["a-1"]
 
 
 @pytest.mark.parametrize("limit", [1, 2])

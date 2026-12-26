@@ -1111,7 +1111,8 @@ To switch messages off, follow these steps in this order:
 
 A refresh before the restart can still send a new message. The inbox then delivers
 that one as usual, and CAO no longer takes it back when it is out of date. After the
-restart no more are sent.
+restart no more are sent, and the hook hands over the items of the last one only
+after `spacing_seconds`.
 
 ### Preview, ledger and status
 

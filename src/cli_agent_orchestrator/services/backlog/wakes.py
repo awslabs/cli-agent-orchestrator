@@ -247,7 +247,7 @@ def evaluate(
 
     Gates 1-6 are "ready before counts". Attempts and sources are read here, in the caller's
     transaction, so an attempt reserved or a source gone stale since the refresh is seen.
-    ``unseen`` holds (item, last wake time) pairs that spacing doesn't count, for the claim.
+    ``unseen`` holds (item, last wake time) pairs that spacing doesn't count, for ``make_way``.
     """
     found = candidates(connection, slug, settings)
     live = {
@@ -841,7 +841,7 @@ def _answer(connection: sqlite3.Connection, slug: str, wake_id: str) -> dict[str
 def _unseen(connection: sqlite3.Connection, slug: str, launch: int) -> frozenset[tuple[str, int]]:
     """The items of a message this launch hasn't been given yet, each with that wake's time.
 
-    Spacing counts from what the conductor saw, so the claim is such an item's first real view.
+    Spacing counts from what the conductor saw. Taking the message back undoes its wake's time.
     """
     return frozenset(
         (row["item_id"], row["created_at"])
@@ -890,8 +890,7 @@ def claim(
         row = _workplace_row(connection, slug)
         if workplace_gate(settings, "live", launch, row, now) is not None:
             return "empty", nothing
-        unseen = _unseen(connection, slug, launch)
-        _, selection = evaluate(connection, slug, settings, max_heavy, now, unseen)
+        _, selection = evaluate(connection, slug, settings, max_heavy, now)
         selection = _fitting(slug, selection)
         if not selection:
             return "empty", nothing

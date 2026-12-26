@@ -440,6 +440,8 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
 
             @router.post(WPATH + "/wakes/withdraw", dependencies=[WRITE])
             def wake_withdraw(request: Request, workplace: str):
+                if "caller_id" in request.query_params:
+                    raise HTTPException(403, "advisory local operator required")
                 _operator(request)
                 return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
 
