@@ -190,7 +190,7 @@ How the run scores a candidate:
 The inputs:
 
 - Lists are comma-separated strings. Write USD amounts with a decimal point:
-  `--input` turns `5` into an integer, and these inputs are strings.
+  `--input` sends the text as typed, and string inputs keep it unchanged.
 - `target_file` is a path in the repo, such as `target.py` or `pkg/mod.py`. The
   run removes `./` parts and repeated slashes, and refuses an empty, absolute
   or `..` path, or a folder, before any step.
