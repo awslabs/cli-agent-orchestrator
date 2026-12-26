@@ -3,7 +3,7 @@ import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
-  RPC_TIMEOUT_MS, isMissingMethod, resultUnknown, makeRpcApi, toRpcShelfError, withRestFallback,
+  RPC_TIMEOUT_MS, isMissingMethod, resultUnknown, makeRpcApi, restOnly, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 
 function recorder(result: unknown = { ok: true }) {
@@ -128,6 +128,20 @@ describe('RPC_TIMEOUT_MS', () => {
     for (const read of ['shelf', 'profiles', 'history', 'history.rows', 'history.all', 'prompt']) {
       expect(RPC_TIMEOUT_MS[read]).toBeUndefined()
     }
+  })
+})
+
+describe('restOnly', () => {
+  it('calls REST only while it reaches the route, else refuses with no call', async () => {
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+    let reaches = true
+    const api = restOnly(rest, () => reaches)
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    expect(await api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).toEqual({ from: 'rest' })
+    reaches = false
+    await expect(api.shelf(null)).rejects.toThrow(MACHINE_TEXT.otherProfile)
+    expect(restCall).toHaveBeenCalledTimes(2)
   })
 })
 

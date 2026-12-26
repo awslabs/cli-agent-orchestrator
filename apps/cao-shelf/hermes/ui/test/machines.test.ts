@@ -101,12 +101,16 @@ describe('runsAsOtherProfile', () => {
     expect(runsAsOtherProfile(src('url-1', { kind: 'remote' }), null)).toBe(false)
   })
 
-  it('toMachines: such a route is shown as other_profile (no call); the default route is ready', () => {
+  it('toMachines: the focused agent\'s own such route is read over REST only; another is other_profile (no call)', () => {
     const sources = [src('url-1', { kind: 'remote' })]
     const routes = [r('url-1'), r('url-1', 'ops')]
     const focusedOps = { connectionId: 'url-1', profile: 'ops' }
-    expect(toMachines(sources, routes, focusedOps).map(m => [m.reach, m.route?.profile])).toEqual([['other_profile', 'ops']])
-    expect(toMachines(sources, routes, null).map(m => [m.reach, m.route?.profile])).toEqual([['ready', 'default']])
+    // F1: pluginCtx.rest() goes to the focused agent's connection and profile (?profile=ops)
+    expect(toMachines(sources, routes, focusedOps).map(m => [m.reach, m.route?.profile, m.door])).toEqual([['ready', 'ops', 'rest']])
+    expect(toMachines(sources, routes, null).map(m => [m.reach, m.route?.profile, m.door])).toEqual([['ready', 'default', undefined]])
+    // a connection with only a named profile, not focused: no door reaches that profile
+    expect(toMachines(sources, [r('url-1', 'qa')], focusedOps).map(m => [m.reach, m.door])).toEqual([['other_profile', undefined]])
+    expect(toMachines(sources, [r('url-1', 'qa')], { connectionId: 'url-1', profile: 'ops' })[0].reach).toBe('other_profile')
     // a connection that is not reachable says so first
     expect(toMachines([src('url-1', { kind: 'remote', reachable: false })], routes, focusedOps)[0].reach).toBe('unreachable')
   })

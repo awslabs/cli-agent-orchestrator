@@ -809,20 +809,16 @@ test('a refusing gateway is asked again after a while: after a restart the secti
 // A URL (or cloud) connection that is not the window's primary: Hermes sends a sessionless call there
 // without the route's profile (NousResearch/hermes-agent#170968), so it runs as the gateway's own.
 const OTHER_PROFILE = 'The desktop app sends this page\'s calls on this connection to the profile its gateway runs as'
-test('a named profile on a secondary URL connection is never called; its default route, a local one and a primary one are', async () => {
+test('a named profile on a secondary URL connection gets no gateway call; its default route, a local one and a primary one are called', async () => {
   const opsBackend = { shelf: () => assert.fail('the ops profile on a secondary URL connection was called') }
   const machines = {
     local: { ...twoMachines().local, routes: [route('local'), opsRoute('local')], byProfile: { ops: { shelf: () => shelf(up('2.lo'), []) } } },
     'url-1': { label: 'Cloud box', kind: 'remote', routes: [route('url-1'), opsRoute('url-1')], backend: twoMachines()['vm-1'].backend, byProfile: { ops: opsBackend } },
     'url-p': { label: 'Primary URL', kind: 'remote', routes: [{ ...route('url-p'), primary: true }, { ...opsRoute('url-p'), primary: true }], byProfile: { ops: { shelf: () => shelf(up('2.po'), []) } } }
   }
+  // focused: it is read over pluginCtx.rest() (round 3, F1), never over the gateway
   await mount({ machines, focused: { connectionId: 'url-1', profile: 'ops' } })
-  assert.ok(status('url-1').startsWith(OTHER_PROFILE), status('url-1'))
-  assert.deepEqual(calls.filter(c => c.machine === 'url-1'), [], 'no call to the named profile')
-  assert.equal(section('url-1').querySelectorAll('button').length, 0)
-  await click(button('Start session'))
-  assert.equal(startOptions().includes('url-1'), false, 'Start does not offer it')
-  await click(button('Cancel'))
+  assert.deepEqual(calls.filter(c => c.machine === 'url-1'), [], 'no gateway call to the named profile')
   // the default route of the same connection still works
   setFocus(null)
   await tick(30000)
@@ -1189,4 +1185,52 @@ test('5058556991: Start reads profiles only from a ready choice: a route that tu
   assert.deepEqual(callsTo('vm-2', mark, 'profiles'), [], 'no profile request to a refusing route')
   assert.deepEqual(rest.filter(c => c.path === '/profiles'), [], 'nor over REST')
   assert.equal(button('Start').disabled, true)
+})
+
+test('F1: the focused agent\'s named profile on a secondary URL connection is read over REST only, with its actions; another named route there stays off', async () => {
+  const machines = {
+    local: twoMachines().local,
+    'url-1': {
+      label: 'Cloud box', kind: 'remote', routes: [route('url-1'), opsRoute('url-1')],
+      backend: twoMachines()['vm-1'].backend, byProfile: { ops: { shelf: () => assert.fail('a gateway call to the named profile') } }
+    },
+    'url-2': {
+      label: 'Other cloud', kind: 'cloud', routes: [{ ...route('url-2'), profile: 'qa', targetProfile: 'qa' }],
+      byProfile: { qa: { shelf: () => assert.fail('a gateway call to a named profile') } }
+    }
+  }
+  await mount({
+    machines,
+    focused: { connectionId: 'url-1', profile: 'ops' },
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.ops'), [session('pay')]),
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' }),
+      'GET /profiles': () => ({ profiles: [{ name: 'ops-dev' }] }),
+      'POST /sessions': () => ({ session: 'cao-otter', conductor_id: 'c1' })
+    }
+  })
+  assert.equal(status('url-1'), 'http://127.0.0.1:9889 · 2.ops', 'read over REST, as on main')
+  assert.ok(status('url-2').startsWith(OTHER_PROFILE), 'a named route that is not focused stays off')
+  assert.deepEqual(callsTo('url-1').filter(c => c.profile === 'ops'), [], 'no gateway call to the named profile')
+  assert.deepEqual(callsTo('url-2'), [])
+  assert.deepEqual(retains.filter(r => r.connectionId !== 'local'), [], 'no gateway socket kept for them')
+  // its actions, as on main, over REST
+  await type(section('url-1').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+  await click(buttonIn(section('url-1'), 'Ask'))
+  assert.ok(text().includes('Cloud box: Message delivered to the conductor of pay.'), text())
+  await click(button('Start session'))
+  assert.ok(startOptions().includes('url-1'), 'Start offers it')
+  assert.ok(!startOptions().includes('url-2'), 'not the other named route')
+  await choose(machineSelect(), 'url-1')
+  assert.deepEqual(profileOptions(), ['ops-dev'])
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.equal(rest.filter(c => c.path === '/sessions' && c.method === 'POST').length, 1)
+  assert.ok(text().includes('Cloud box: Started cao-otter'))
+  // the focus moves on: no REST call for that route, also before the next read of the machines
+  setFocus({ connectionId: 'local', profile: 'default' })
+  const before = rest.length
+  await polls()
+  assert.deepEqual(rest.slice(before), [], 'no REST call once pluginCtx.rest() goes elsewhere')
+  assert.deepEqual(callsTo('url-1').filter(c => c.profile === 'ops'), [])
 })

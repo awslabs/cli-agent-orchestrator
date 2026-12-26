@@ -146,6 +146,17 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
   }
 }
 
+/** `rest` for a route read over `pluginCtx.rest()` only: each call goes there while `reaches()`
+ *  (asked at each call: the focus can move at any time), else it is refused with no call. */
+export function restOnly(rest: ShelfApi, reaches: () => boolean): ShelfApi {
+  const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
+  for (const key of Object.keys(rest) as Array<keyof ShelfApi>) {
+    const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
+    out[key] = (...args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new Error(MACHINE_TEXT.otherProfile)))
+  }
+  return out as unknown as ShelfApi
+}
+
 /** How long a gateway's refusal (-32601 or `runtime_elsewhere`) holds before that gateway is asked
  *  again (ms): about one read of the machines. A gateway that is restarted, or whose profile is set
  *  to `plugins.isolation: host`, is then used without reopening the page. */

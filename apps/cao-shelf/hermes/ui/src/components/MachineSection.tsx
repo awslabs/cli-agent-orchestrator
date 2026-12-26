@@ -48,7 +48,9 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
   // machine that is not connected is never retained (that would open it). The route is this
   // section's for its whole life: the page mounts another section for another route.
   const [route] = useState(machine.route)
-  useEffect(() => retainRoute(getHost(), enabled ? route : null), [route, enabled])
+  // a route read over REST only has no gateway socket of its own to keep
+  const retained = enabled && machine.door !== 'rest' ? route : null
+  useEffect(() => retainRoute(getHost(), retained), [retained])
 
   const announce = useCallback((msg: string) => onNotice(machineNotice(label, msg)), [label, onNotice])
   const ctx = useMemo(() => (api ? {

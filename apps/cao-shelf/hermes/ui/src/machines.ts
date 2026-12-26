@@ -47,9 +47,12 @@ export interface HermesHost {
   state?: { focusedSessionOwner?: { get: () => HermesOwner | null } }
 }
 
-/** A machine of the page: the roster source and the route its calls go to (null: none to use). */
+/** A machine of the page: the roster source and the route its calls go to (null: none to use).
+ *  `door: 'rest'`: the route is read over `pluginCtx.rest()` only, never over the gateway (the
+ *  focused agent's named profile on a secondary URL connection, see `toMachines`). */
 export interface HostMachine extends MachineSource {
   route: HermesRoute | null
+  door?: 'rest'
 }
 
 /** The roster's error for an SSH source Hermes connects only when the user opens it. */
@@ -88,7 +91,11 @@ export function preferredMachines(host: HermesHost | undefined): string[] {
  *  `pluginRequestScope`). Without a focused agent it goes to the window's ambient profile, which the
  *  SDK does not tell, so that is false. Ask at each call: the focus can move at any time. */
 export function restTargets(host: HermesHost | undefined, route: HermesRoute | null): boolean {
-  const owner = focusedOwner(host)
+  return ownsRoute(focusedOwner(host), route)
+}
+
+/** True when `owner` is exactly this route (its connection and its profile). */
+function ownsRoute(owner: HermesOwner | null, route: HermesRoute | null): boolean {
   return Boolean(route && owner?.connectionId && owner.profile
     && owner.connectionId === route.connectionId && owner.profile === route.profile)
 }
@@ -133,8 +140,14 @@ export function toMachines(
     if (!source.reachable || !route) {
       return { ...base, reach: 'unreachable' as const, ...(source.error ? { error: source.error } : {}) }
     }
-    // no call: it would read and steer the gateway's own profile under this profile's name
-    if (runsAsOtherProfile(source, route)) return { ...base, reach: 'other_profile' as const }
+    if (runsAsOtherProfile(source, route)) {
+      // The focused agent's own route: pluginCtx.rest() goes to that connection with that profile
+      // (Desktop scopes the path with ?profile=, and the remote binds it for plugin routes), as the
+      // one-machine page reads it on main. So it is read over REST only, never over the gateway.
+      if (ownsRoute(owner, route)) return { ...base, reach: 'ready' as const, door: 'rest' as const }
+      // no call: the gateway would read and steer its own profile under this profile's name
+      return { ...base, reach: 'other_profile' as const }
+    }
     return { ...base, reach: 'ready' as const }
   })
 }

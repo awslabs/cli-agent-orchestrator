@@ -7,7 +7,7 @@ import { makeApi } from '../api'
 import { getCtx } from '../ctx'
 import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
 import { useOwner } from '../owner'
-import { makeRpcApi, withRestFallback } from '../rpc'
+import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
 import { MachineSection } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
 
@@ -32,7 +32,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   // has not reported yet is not startable): both outlive this page and its sections
   const { notice, announce, reasons, report } = useOwner()
   const rest = useMemo(() => makeApi(getCtx().rest), [])
-  // the adapters of the last render, by machine and route
+  // the adapters of the last render, by machine, route and door
   const [kept] = useState(() => new Map<string, ShelfApi>())
 
   // One adapter per machine and route, kept across reads of the machines: a change on one machine
@@ -42,15 +42,21 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const apis = useMemo(() => {
     const host = getHost()
     const next = new Map<string, ShelfApi>()
+    const byKey = new Map<string, ShelfApi>()
     for (const m of machines) {
       if (!m.route || !host?.requestProfile) continue
       const key = routeKey(m)
       const route = m.route
-      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host, route)), rest, () => restTargets(getHost(), route)))
+      const door = `${key}\n${m.door ?? 'gateway'}`
+      const reaches = () => restTargets(getHost(), route)
+      next.set(door, kept.get(door) ?? (m.door === 'rest'
+        ? restOnly(rest, reaches)
+        : withRestFallback(makeRpcApi(routeRequest(host, route)), rest, reaches)))
+      byKey.set(key, next.get(door)!)
     }
     kept.clear()
-    next.forEach((api, key) => kept.set(key, api))
-    return next
+    next.forEach((api, door) => kept.set(door, api))
+    return byKey
   }, [machines, kept, rest])
 
   const choices: StartMachine[] = machines.flatMap(m => {
