@@ -3,8 +3,17 @@
 An evolution agent as a CAO workflow: coding agents propose changes to one file,
 a public evaluator scores them, and a hidden holdout gate keeps only real
 improvements. The safety core holds the guards that keep such a loop honest; the
-search decides what to try next. The tests drive real git repos, files and
-subprocesses, and stub only the agent steps.
+search decides what to try next. The tests use real git repos, files and
+subprocesses. They stub the agent steps and the CAO run view.
+
+**Point `repo_dir` at a throwaway clone, not at the repo you work in.** Every
+candidate checkout is a git worktree of `repo_dir` and shares its `.git` folder,
+so an agent can change refs, hooks and config there (see [Limits](#limits)):
+
+```bash
+git clone --no-hardlinks ~/src/my-project ~/evo/my-project
+git -C ~/evo/my-project remote remove origin  # leaves no remote to push to
+```
 
 | Module | What it guarantees |
 |--------|--------------------|
@@ -16,6 +25,12 @@ subprocesses, and stub only the agent steps.
 | `archive.py` | Candidates on islands. Every candidate added, with any status, is registered by a fingerprint of its target's path, mode and content, with the line endings of text made equal, so the same change is evaluated once. Trimming keeps the Pareto elites, and ring migration copies the best accepted candidate of each island to the next one. A checkpoint loads only if it is exactly what `to_dict` writes |
 | `controller.py` | AB-MCTS by Thompson sampling. On each island, a GEN arm (a new candidate from the baseline) competes with a CONT arm for each accepted candidate (refine it). The Beta posteriors start at the Jeffreys prior, and one seeded random generator draws, so a seed and a checkpoint repeat the choices. GigaEvo-style stoppers: wall clock, generations, plateau and budget |
 | `evolution_workflow.py` | The CAO script workflow that joins the parts. It pins the source commit, scores each target diff alone on a clean checkout, and keeps one checkpoint per run. `cao workflow validate` passes it with one warning, `nondeterminism`, for the clock that the wall-clock stopper reads |
+| `distiller.py` | Reduces an accepted patch, counts changed lines and tests the target diff again on a clean checkout |
+| `sift.py` | Ranks targets with sparse Bradley-Terry comparisons and breaks ties among passing patches within the holdout noise margin |
+| `evolution_judge.md` and `evolution_judge_codex.md` | Ask Claude Code and Codex to compare two files against one objective and submit a structured verdict through `workflow_return` |
+| `review_gate.py` | Builds and checks local review evidence and requires a clean approval from every reviewer in the current workflow generation |
+| `evolution_reviewer.md` and `evolution_reviewer_codex.md` | Forward the workflow run and step IDs to `cao-mcp-server` for Claude Code and Codex, respectively |
+| `evolution_schedule_guard.py` | Allows a weekly run only on a due date with no checkpoint, staged diff or leftover patches |
 
 Terms used above:
 
@@ -57,6 +72,16 @@ The folder name has a hyphen, so it is not a Python package: put the folder on
 - For the workflow: a running `cao-server`, and the profiles and providers that
   the inputs name (by default `reviewer` on `claude_code`, and `developer` on
   `claude_code` and `codex`)
+- For the default review gate, install both reviewer profiles from the
+  repository root. CAO must be able to launch its bundled `cao-mcp-server`.
+  It looks next to its interpreter, then on `PATH`, and falls back to the
+  Python module. The default reader must be able to fetch the CAO run view
+  without authentication headers. Read [Limits](#limits) before using Codex.
+
+  ```bash
+  cao install examples/showcases/evolution-agent/evolution_reviewer.md --provider claude_code
+  cao install examples/showcases/evolution-agent/evolution_reviewer_codex.md --provider codex
+  ```
 
 ## How to run it
 
@@ -246,6 +271,248 @@ The budget caps and islands come from the checkpoint. If the source repo's
 `HEAD` moves during a run, the run stops: start a new run with a new
 `state_path`.
 
+## Optional SIFT triage and holdout tie-break
+
+Use `sift.py` inside a CAO workflow. Install both judges from the repo root.
+
+```bash
+cao install examples/showcases/evolution-agent/evolution_judge.md --provider claude_code
+cao install examples/showcases/evolution-agent/evolution_judge_codex.md --provider codex
+```
+
+Before search, rank 2–10 files. After search, use the decision that
+`HoldoutGate.compare` returns for each patch. Pass `GateDecision.candidate_mean`
+as its `holdout_mean` and `GateDecision.accepted` as its `passed` flag.
+Use `GateDecision.baseline_mean` and `GateDecision.noise_margin` for
+`baseline_mean` and `noise_margin`. The example assumes both decisions
+share those two values.
+
+```python
+from pathlib import Path
+from sift import tie_break, triage_targets
+
+targets = [Path("parser.py"), Path("cache.py")]
+rank = triage_targets(targets, "Where can we reduce allocations?")
+target = targets[rank.order[0]] if rank.complete else None
+patches = [(Path("a.diff"), 0.90, True), (Path("b.diff"), 0.89, True)]
+winner = tie_break(
+    baseline_mean=0.60,
+    candidates=patches,
+    noise_margin=0.02,
+    objective="Prefer the simpler patch.",
+)
+```
+
+Different providers judge each sampled pair in opposite orders. Each call uses
+at most `max_queries` steps (default 30). At the default `900s` per step,
+30 sequential steps can take `27000s`, exceeding CAO's `8700s` workflow
+script timeout. Set `max_queries` and `timeout_s` together so that
+`max_queries * timeout_s` leaves time for the rest of the workflow.
+
+Bradley-Terry ranks valid reports. SIFT never replaces the holdout gate.
+Only passing patches within the noise margin of the best passing mean
+qualify. If none qualify or more than ten do, `tie_break` raises `ValueError`.
+One qualifier or an incomplete panel keeps the mechanical winner.
+Tied rankings favor the higher holdout mean, then the earlier input.
+Codex runs with `--yolo`, so read-only access is prompt-only. No live judge
+run has been verified.
+
+## Distill, review, and schedule
+
+The kit prepares local patches for a person to review and publish. The
+reviewers run with their providers' permissions. `distill_patch` and
+`run_review_gate` dispatch agent steps through the `cao_workflow` shim, so call
+them from a CAO workflow script.
+
+- `distiller.py`: `distill_patch` asks an agent (`developer` on `claude_code`,
+  a `manual` step) to cut an accepted patch down to what its gain needs, in a
+  checkout of the pinned commit. The diff of the target alone is replayed on a
+  clean checkout and judged again. `passed_holdout` is true only if the public
+  judge passes and the holdout gate accepts the diff as it accepts candidates:
+  every holdout run passes, and the mean beats the pinned commit's by more than
+  the noise margin. Use absolute paths for holdout files outside the repo.
+  The distiller hashes them before the agent step and checks them before
+  scoring the holdout. It refuses files inside the repo and relative paths
+  that lead outside a checkout, such as `../../judges/eval_holdout.py`. `within_cap`
+  tells whether the diff has at most `max_changed_lines` (400) changed lines,
+  as `count_changed_code_lines` counts them. A change to another tracked file,
+  or no change, fails closed. So does a replayed step, as after a `skip`
+  decision on a resume: no agent edited the new checkout, so rerun
+  `distill_patch`. CAO's 409 comes out even if a checkout's cleanup fails
+  meanwhile. `repo_dir` does not change.
+- `review_gate.py`: `build_local_review_evidence` writes `pr.json`,
+  `changed_files.json` and `diff.patch` in the layout that
+  [`pr_review.py`](../../../.github/pr-review/pr_review.py) loads. It commits the
+  patch on the pinned commit into the source repo's object store, with no ref,
+  so you can make a checkout of `head_sha` for the reviewers; `git gc` prunes
+  that commit later. `html_url` only has the form that `pr_review.py` checks.
+  The three files are staged beside the evidence folder and published with one
+  rename, so a reader or a second writer finds the whole bundle or none.
+  `run_review_gate` runs `evolution_reviewer` on `claude_code` and
+  `evolution_reviewer_codex` on `codex` as `idempotent` steps.
+  [Install both profiles](#what-it-needs) so each provider forwards
+  `CAO_WORKFLOW_RUN_ID` and `CAO_WORKFLOW_STEP_ID` to `cao-mcp-server`.
+  Claude Code expands references in `env`. Codex inherits the variables
+  named in `env_vars`. Reviewers submit the verdict only through
+  `workflow_return` and reply in the terminal with only `done`.
+  Each report must contain exactly `verdict`, `blocking_findings` and
+  `summary` (up to 2,000 characters).
+  Both profiles tell reviewers to leave all files unchanged.
+  **On Codex this is a Soft, prompt-only restriction.** CAO starts Codex
+  with `--yolo` for this profile. See [Limits](#limits).
+  Before dispatch, the gate checks the PR metadata and requires a valid,
+  non-empty file list and a non-empty diff. Each prompt includes `head_sha`
+  and all three file digests. Each step ID includes a digest of the bundle
+  path and contents so one run can review multiple patches.
+  CAO stores each `workflow_return` report by run ID and step ID alone.
+  A reviewer can submit an approval and then fail. Reusing its step ID on
+  resume could give the next attempt that old approval. The gate includes
+  `CAO_WORKFLOW_GENERATION` in each step ID. CAO advances the generation
+  on every resume, so reviewers run again with new IDs. Within one generation
+  the same bundle keeps its IDs for replay. Use a different `step_id_prefix`
+  for another pass. If you set `attempt` explicitly, use the current generation
+  (1 to 12 ASCII digits) and change it on every resume. The complete step ID
+  must fit within 64 characters.
+  If the evidence changes or becomes unreadable during review, the gate
+  raises `IntegrityError`.
+  The prompt directs reviewers to treat the source and evidence as untrusted
+  data. After all steps finish and the evidence passes the final check,
+  the gate reads the CAO run view once. It matches each reviewer by step ID
+  and checks the `workflow_return` report stored in `output_json`, even on
+  replay. It ignores terminal text. If the run view cannot be read, the
+  error stops the review.
+  Only steps in `completed` or `completed_unvalidated` can supply a report.
+  An incomplete step or a missing, dropped or invalid report counts as 1
+  blocking finding. A valid `changes_requested` report keeps its count,
+  even 0. The gate requires at least one reviewer and approves only if
+  every reviewer reports `"approve"` with 0 blocking findings. The gate
+  refuses a `code-coach` reviewer or an empty provider or agent name
+  before any step runs.
+- `evolution-weekly.md` and `evolution_schedule_guard.py`: a CAO flow that runs
+  the workflow every Sunday at 03:00, server local time, for local patches
+  only. The schedule is `0 3 * * sun`, because CAO's APScheduler reads weekday
+  `0` as Monday. The guard runs on dates 7 days apart from `ANCHOR`, by the
+  local date. The guard skips a run if it finds a checkpoint, a staged diff,
+  a non-empty patch folder or a failed lookup. It uses `EVOLUTION_STATE_PATH`
+  in the `cao-server` environment or defaults to `~/evo/weekly/run/state.json`.
+  It resolves relative overrides from `~/evo/weekly` and passes the same
+  absolute path to the workflow. CAO drops the guard's stderr when it exits
+  0, and logs only `Flow evolution-weekly: skipped (execute=false)`. To see
+  why a due Sunday was skipped, run the guard by hand, with the server's
+  `EVOLUTION_STATE_PATH` if it sets one. On any day, its stderr names what
+  blocks the next due date:
+
+  ```bash
+  ~/.cao/flows/evolution_schedule_guard.py
+  ```
+
+### Review an accepted patch
+
+Use this fragment inside a CAO workflow with the kit on `sys.path`. It uses
+the fixture paths from `evo-1` above. Verify the checkpoint and judges first.
+Replace `g0-i0.diff` with your accepted patch and use a fresh evidence folder.
+
+```python
+import os
+import sys
+from pathlib import Path
+
+import strict_json
+from cao_workflow import emit_output
+from distiller import distill_patch
+from evaluator import BoundedEvaluator, HoldoutGate
+from integrity import EvaluatorManifest
+from review_gate import build_local_review_evidence, run_review_gate
+from worktree import WorktreeManager
+
+root = Path.home() / "evo"
+folder = root / "evo-1"
+run = strict_json.loads((folder / "state.json").read_bytes())["run"]
+repo, head, target = Path(run["repo"]), run["head"], run["target_file"]
+work = folder / "worktrees"
+winner = folder / "state.json.patches" / "g0-i0.diff"
+public = BoundedEvaluator([sys.executable, "-I", "eval_public.py"], 30)
+judge = root / "judges" / "eval_holdout.py"
+gate = HoldoutGate(BoundedEvaluator([sys.executable, "-I", str(judge)], 30))
+
+with WorktreeManager(repo, work) as trees:
+    with trees.candidate("manifest", head) as clean:
+        manifest = EvaluatorManifest(clean, ["eval_public.py"])
+    result = distill_patch(repo, work, head, target, winner, public, gate, manifest)
+    if not (result.within_cap and result.passed_holdout):
+        raise RuntimeError(result.notes)
+    patch = folder / "distilled.diff"
+    patch.write_bytes(os.fsencode(result.distilled_diff))
+    evidence = build_local_review_evidence(repo, head, patch, target, folder / "review")
+    head_sha = strict_json.loads((evidence / "pr.json").read_bytes())["head_sha"]
+    with trees.candidate("review", head_sha) as source:
+        review = run_review_gate(evidence, source)
+emit_output({"approved": review.approved, "blocking_findings": review.blocking_findings})
+```
+
+### Set up the weekly schedule
+
+The flow's agent may start the command, but CAO still refuses a workflow plan
+that no person approved. The plan covers the script, its inputs, the working
+directory and the installed agent profiles. So approve the exact weekly plan
+once, before the first Sunday:
+
+1. Edit the paths in the command of `evolution-weekly.md` for your setup, and
+   `ANCHOR` or `STATE_PATH` in the guard if you need to. Install the agent
+   profiles you use before approval, including [both reviewer profiles](#what-it-needs)
+   if you use the default review gate. Changing the installed profiles
+   changes every plan.
+2. Make the working directory of the command, and keep it. CAO identifies a
+   folder outside git by its device and inode, so a moved or new folder makes
+   a new plan:
+
+   ```bash
+   mkdir -p ~/evo/weekly
+   ```
+
+3. Run the weekly command once by hand, exactly as the flow runs it, with a
+   new run ID and the guard's state path:
+
+   ```bash
+   cao workflow run evolution_workflow --run-id weekly-setup --wait --json \
+     --working-directory "$HOME/evo/weekly" \
+     --input kit_dir="$HOME/cli-agent-orchestrator/examples/showcases/evolution-agent" \
+     --input repo_dir="$HOME/src/target" \
+     --input work_base="$HOME/evo/weekly/run/worktrees" \
+     --input state_path="$HOME/evo/weekly/run/state.json" \
+     --input target_file=target.py \
+     --input public_eval_cmd="python3 -I eval_public.py" \
+     --input holdout_eval_cmd="python3 -I $HOME/evo/judges/eval_holdout.py" \
+     --input max_usd=5.00 \
+     --input attempt_hold_usd=0.25
+   ```
+
+   CAO refuses the new plan and prints its `plan_id` (`plan-v2:<digest>`).
+   If CAO starts the run instead, as when approval is off, let it end, and do
+   step 6 before the next Sunday.
+4. Approve the plan: `cao workflow approve <plan_id>`.
+5. Copy both flow files to one folder, and register the flow. CAO runs
+   `./evolution_schedule_guard.py` from the folder of the flow file, so the
+   guard must be there and executable:
+
+   ```bash
+   mkdir -p ~/.cao/flows
+   install -m 0755 examples/showcases/evolution-agent/evolution_schedule_guard.py \
+     ~/.cao/flows/evolution_schedule_guard.py
+   install -m 0644 examples/showcases/evolution-agent/evolution-weekly.md \
+     ~/.cao/flows/evolution-weekly.md
+   cao schedule add ~/.cao/flows/evolution-weekly.md
+   ```
+
+   `cao flow add` is a deprecated alias of `cao schedule add`. `cao-server` must
+   run for the flow to fire. If CAO refuses a scheduled run, the flow's agent
+   reports the `plan_id` and stops. Approve it as in step 4 only if you expect
+   the change.
+6. Check `cao workflow status <run-id>` first. A running drive can have no
+   open hold between steps. After it ends, review the patches and move the
+   whole `~/evo/weekly/run/` folder. Keep `~/evo/weekly` itself. The next
+   due Sunday then starts a fresh run.
+
 ## What the caller must do
 
 - Take an `EvaluatorManifest` from a trusted tree, such as a clean checkout of
@@ -263,6 +530,12 @@ The budget caps and islands come from the checkpoint. If the source repo's
 
 ## Limits
 
+- The supplied `evolution_reviewer_codex` profile sets no `codexProfile`. CAO
+  launches Codex with `--yolo`, which bypasses sandboxing and approvals.
+  Its read-only rule is [Soft](../../../docs/tool-restrictions.md) and
+  prompt-only. Codex can run commands and write files as your user. If you
+  need enforcement, isolate the reviewer or use a provider with hard tool
+  restrictions, for example `reviewers=(("claude_code", "evolution_reviewer"),)`.
 - This is not a sandbox. Candidate code runs as your user, so it can read your
   files, the hidden holdout's answers included, and signal your processes. For
   real isolation, run candidates as another user or in a container.
