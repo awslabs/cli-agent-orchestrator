@@ -44,14 +44,19 @@ const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
 /** Time for the dial and the gateway's own work around the handler. */
 const MARGIN_MS = 15000
 
-/** The deadline of each call that changes CAO, above the backend's own longest time. With
- *  Hermes's 30 s default the page could report a failure while the backend still starts, answers
- *  or stops. The reads keep the default: they are short, and the poll reads again anyway. */
+/** The deadline of each call that changes CAO. With Hermes's 30 s default the page could report a
+ *  failure while the backend still starts, answers or stops. For start, answer and the stops it is
+ *  above the backend's usual longest time, counted in CAO calls (each CAO socket wait is bounded,
+ *  not each call, so a CAO that trickles its answer can still pass it). For ask it is not an upper
+ *  bound at all: ask also reads each helper of the session that the poll has not read yet (up to
+ *  200), and only then posts. So an ask that passes its deadline is "result unknown" on the page,
+ *  never a plain failure (`makeRpcApi`). A retry of the others is safe: start has its idempotency
+ *  key, an answer its prompt token, a stop its plan. The reads keep the default: they are short,
+ *  and the poll reads again anyway. */
 export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
   start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
   answer: 3 * CALL_MS + MARGIN_MS, // the terminal, its output, the input
-  // the session, the inbox post, the delivery read, and a read of each helper the poll has not
-  // read yet (one is counted)
+  // the session, the inbox post, the delivery read and one helper read: the usual case
   ask: 4 * CALL_MS + MARGIN_MS,
   'stop.plan': MAX_STOP_TARGETS * CALL_MS + MARGIN_MS, // one read per session
   'stop.execute': MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS, // a read and a stop per session
@@ -81,6 +86,19 @@ class BackendMissing extends Error {
   }
 }
 
+/** Thrown when an ask got no answer (a deadline, a dropped socket): the backend may have posted the
+ *  message, and ask has no idempotency key, so the page must not offer to send it again blindly. */
+class ResultUnknown extends Error {
+  constructor() {
+    super(MACHINE_TEXT.askUnknown)
+  }
+}
+
+/** True when it is not known whether the call was done (`ResultUnknown`). */
+export function resultUnknown(e: unknown): boolean {
+  return e instanceof ResultUnknown
+}
+
 /** `toShelfError` for the RPC door: also tells "no backend on that machine" from "not answering". */
 export function toRpcShelfError(e: unknown): ShelfError {
   const env = e as { error?: ApiError }
@@ -97,7 +115,8 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
     try {
       result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name])
     } catch (e) {
-      throw isMissingMethod(e) ? new BackendMissing() : e
+      if (isMissingMethod(e)) throw new BackendMissing() // the gateway has no such method: nothing ran
+      throw name === 'ask' ? new ResultUnknown() : e
     }
     const r = result as { error?: ApiError }
     if (r?.error && typeof r.error.code === 'string') throw r
