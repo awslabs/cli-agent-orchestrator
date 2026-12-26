@@ -373,6 +373,42 @@ def test_a_failed_file_step_is_exit_1(rig: Rig) -> None:
     assert not any("plugins enable" in c for c in rig.calls())
 
 
+def test_the_data_dir_suffix_names_the_default_home(rig: Rig) -> None:
+    out = rig.run(HERMES_DATA_DIR_SUFFIX="-dev")
+    assert out.returncode == 0, out.stderr
+    assert (rig.home / ".hermes-dev" / "plugins" / "cao-shelf").is_symlink()
+    assert not rig.hermes_home.exists()
+    # a folder inside the suffixed default home is refused, as for ~/.hermes
+    out = rig.run(HERMES_DATA_DIR_SUFFIX="-dev", HERMES_HOME=str(rig.home / ".hermes-dev" / "x"))
+    assert out.returncode == 2 and "inside the default home" in out.stderr
+
+
+def test_dot_dot_after_a_link_is_applied_as_the_os_applies_it(rig: Rig) -> None:
+    (rig.home / "stores" / "current").mkdir(parents=True)
+    (rig.home / "alias").symlink_to(rig.home / "stores" / "current")
+    out = rig.run(HERMES_HOME=str(rig.home / "alias" / ".." / "hermes-home"))
+    assert out.returncode == 0, out.stderr
+    assert (rig.home / "stores" / "hermes-home" / "plugins" / "cao-shelf").is_symlink()
+    assert not (rig.home / "hermes-home").exists()
+
+
+def test_a_profile_reached_through_a_link_is_refused(rig: Rig) -> None:
+    (rig.hermes_home / "profiles" / "work").mkdir(parents=True)
+    (rig.home / "work-link").symlink_to(rig.hermes_home / "profiles" / "work")
+    out = rig.run(HERMES_HOME=str(rig.home / "work-link"))
+    assert out.returncode == 2 and "is a profile" in out.stderr
+
+
+def test_uninstall_without_hermes_removes_the_links_and_the_data(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    (rig.bin / "hermes").unlink()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert "not disabled" in out.stderr
+    assert not rig.plugin_link.is_symlink() and not rig.desktop.is_symlink()
+    assert not rig.data.exists()
+
+
 def test_a_home_below_a_folder_named_profiles_is_not_a_profile(rig: Rig, tmp_path: Path) -> None:
     home = tmp_path / "srv" / "profiles" / "alice"
     home.mkdir(parents=True)
@@ -430,7 +466,7 @@ def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -
     assert out.returncode == 0, out.stderr
     assert rig.plugin_link.is_symlink()
     assert "not a link to" in out.stderr
-    assert rig.calls() == ["--version"], "another checkout's install stays enabled"
+    assert rig.calls() == [], "another checkout's install stays enabled"
 
 
 def test_uninstall_removes_the_older_per_file_link_and_keeps_other_files(rig: Rig) -> None:
@@ -460,4 +496,4 @@ def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:
 def test_uninstall_when_nothing_is_installed_runs_no_hermes_command(rig: Rig) -> None:
     out = rig.run("--uninstall")
     assert out.returncode == 0, out.stderr
-    assert rig.calls() == ["--version"]
+    assert rig.calls() == []

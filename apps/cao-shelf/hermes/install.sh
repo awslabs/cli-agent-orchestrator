@@ -12,7 +12,8 @@
 #      a linked folder, not a linked plugin.js, so an older per-file link is replaced.
 #   5. `hermes plugins enable cao-shelf`.
 #
-# <home> is $HERMES_HOME (with ~ and $VARS expanded, as Hermes does), or ~/.hermes. It must be
+# <home> is $HERMES_HOME (with ~ and $VARS expanded, as Hermes does), or ~/.hermes (with
+# $HERMES_DATA_DIR_SUFFIX added, as Hermes adds it: ~/.hermes-dev for "-dev"). It must be
 # the root home Hermes uses: not a profile under profiles/, and not a folder inside ~/.hermes.
 # Remote control (a relay profile) is not in this version.
 #
@@ -67,8 +68,9 @@ done
 [ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die 2 "--purge-data needs --uninstall"
 
 command -v python3 >/dev/null 2>&1 || die 2 "python3 is not on PATH."
-# The home as Hermes reads HERMES_HOME (hermes_constants: strip, expand $VARS and ~). Exit 3: a
-# profile (<root>/profiles/<name>). Exit 4: a folder inside ~/.hermes, which Hermes reads as ~/.hermes.
+# The home as Hermes reads HERMES_HOME (hermes_constants: strip, expand $VARS and ~). The OS applies
+# ".." after links, so the home is the real path, not a text-collapsed one. Exit 3: a profile
+# (<root>/profiles/<name>). Exit 4: a folder inside ~/.hermes, which Hermes reads as ~/.hermes.
 set +e
 HOME_DIR="$(python3 - <<'PY'
 import os, sys
@@ -78,15 +80,16 @@ raw = os.environ.get("HERMES_HOME", "").strip()
 if not raw:
     print(native)
     sys.exit(0)
-home = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(raw))))
-if home.parent.name == "profiles":
-    print(home)
+given = os.path.join(os.getcwd(), os.path.expanduser(os.path.expandvars(raw)))
+real, root = Path(os.path.realpath(given)), native.resolve()
+# a profile by its spelling or by the folder it is
+if Path(os.path.normpath(given)).parent.name == "profiles" or real.parent.name == "profiles":
+    print(given)
     sys.exit(3)
-real, root = home.resolve(), native.resolve()
 if real != root and root in real.parents:
-    print(home)
+    print(given)
     sys.exit(4)
-print(home)
+print(real)
 PY
 )"
 HOME_CODE=$?
@@ -173,9 +176,14 @@ check_tools() {
 }
 
 uninstall() {
-  check_tools
+  local have_hermes=1
+  # without Hermes there is nothing to disable, but the links and the data can still go
+  if ! command -v hermes >/dev/null 2>&1; then
+    have_hermes=0
+    echo "install.sh: hermes is not on PATH, so the plugin is not disabled. The links are still removed." >&2
+  fi
   if is_our_link "$PLUGIN_LINK" "$HERE"; then
-    hermes_cmd plugins disable "$NAME"
+    [ "$have_hermes" = 0 ] || hermes_cmd plugins disable "$NAME"
     run rm "$PLUGIN_LINK"
   elif [ -e "$PLUGIN_LINK" ] || [ -L "$PLUGIN_LINK" ]; then
     echo "install.sh: left $PLUGIN_LINK: it is not a link to $HERE" >&2

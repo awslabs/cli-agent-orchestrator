@@ -99,6 +99,7 @@ Do these steps from the root of this repository.
 
    Add `--cao-url http://127.0.0.1:PORT` when CAO is not on the default address. Add
    `--dry-run` to see the commands and run none. It uses `$HERMES_HOME` when you set it.
+Like Hermes, it adds `$HERMES_DATA_DIR_SUFFIX` to `~/.hermes` (`-dev` gives `~/.hermes-dev`).
 If Hermes is running when you use `--cao-url`, restart Hermes. A loaded plugin keeps its old
 settings in memory, and a later Settings save writes them back. Or set the address in Settings.
 
@@ -327,5 +328,5 @@ apps/cao-shelf/hermes/install.sh --uninstall
 
 It runs `hermes --profile default plugins disable cao-shelf` and removes the two links, or the
 `plugin.js` link of an older install. It leaves a link that points to another checkout, and does
-not disable that install. Settings and history stay in `~/.hermes/plugin-data/cao-shelf`.
+not disable that install. It works when `hermes` is gone too: it then skips the disable. Settings and history stay in `~/.hermes/plugin-data/cao-shelf`.
 To remove them too, add `--purge-data`.
