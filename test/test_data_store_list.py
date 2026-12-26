@@ -44,11 +44,13 @@ OWNERS = {"own", "none", "not decided"}
 #: SQL in ``src/`` that SQLite refuses here although it is fine: ``{"file: SQL": ("table", "why")}``.
 #: Copy "file: SQL" from the failure message, and write "" if the SQL makes no lasting table.
 REFUSED: dict[str, tuple[str, str]] = {}
-_CHANGES_TABLES = re.compile(
-    r"\s*(?:(?:--[^\n]*\n|/\*.*?\*/)\s*)*"
-    r"(?:(?:CREATE|DROP)\s+(?:\w+\s+)?TABLE|ALTER\s+TABLE\b.*\bRENAME\s+TO)\b",
-    re.I | re.S,
+# The start of a statement that makes, drops (group 1) or alters a table, after any comments.
+_TABLE_STATEMENT = re.compile(
+    r"\s*(?:(?:--[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)\s*)*"
+    r"(?:((?:CREATE|DROP)\s+(?:\w+\s+)?TABLE)|ALTER\s+TABLE)\b",
+    re.I,
 )
+_RENAMES = re.compile(r"\bRENAME\s+TO\b", re.I)
 
 
 class Line(NamedTuple):
@@ -109,7 +111,8 @@ def _sql_in(where: str, tree: ast.Module, names: dict[str, str | None]) -> list[
         if model is not None and text(model):
             found.append((f"{where}:{node.lineno}", "model", f'CREATE TABLE "{text(model)}" (x)'))
         for statement in (sql or "").split(";"):
-            if _CHANGES_TABLES.match(statement):
+            start = _TABLE_STATEMENT.match(statement)
+            if start and (start[1] or _RENAMES.search(statement, start.end())):
                 found.append((f"{where}:{node.lineno}", script or where, statement))
         for child in ast.iter_child_nodes(node) if sql is None else ():
             visit(child, script)
@@ -241,6 +244,9 @@ REFUSES = "SQLite refuses it"
         (['def f():\n    name = "b"', 'run(f"CREATE TABLE {name} (id)")'], {"computed_name_1"}),
         (['run("CREATE TEMP TABLE a (id); CREATE VIRTUAL TABLE temp.b USING fts5(x)")'], set()),
         (['run("SELECT 1; -- CREATE TABLE a (id)")\n# CREATE TABLE b (id)'], set()),
+        (['run("""/* b * c **/ -- d\n /**/ CREATE TABLE a (id)""")'], {"a"}),
+        (['run("/* CREATE TABLE a (id) */ SELECT 1")'], set()),
+        (['run("' + "/**/" * 5000 + 'SELECT 1")'], set()),  # slow if comments can overlap
         (['def f():\n    "CREATE TABLE a (id)"'], set()),
         (['log("CREATE TABLE a failed")'], REFUSES),
         (['run("CREATE TABLE " + name)'], REFUSES),
