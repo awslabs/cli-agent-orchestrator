@@ -38,12 +38,12 @@ export interface SectionHoldValue {
   off: string | null
 }
 
-export const SectionHold = createContext<SectionHoldValue | null>(null)
+export const SectionHoldContext = createContext<SectionHoldValue | null>(null)
 
 /** Call in a dialog of a machine section: holds the section while the dialog is open. Gives back
  *  why a new action is off now, or null (also on the one-machine page, which has no sections). */
 export function useHoldSection(): string | null {
-  const section = useContext(SectionHold)
+  const section = useContext(SectionHoldContext)
   const hold = section?.hold
   useEffect(() => (hold ? hold() : undefined), [hold])
   return section?.off ?? null
