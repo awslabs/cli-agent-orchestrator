@@ -147,9 +147,10 @@ TUI_SEPARATOR_PATTERN = r"^[─]{20,}$"
 # regex can anchor on the raw ─── characters.
 _NON_SGR_CSI = re.compile(r"\x1b\[[0-9;?]*[^m]")
 
-# TUI Credits line marks response completion. Two shapes so far:
+# TUI Credits line marks response completion. Three shapes so far:
 #   up to 2.2x:  "▸ Credits: 0.20 • Time: 29s"
 #   2.25.0:      "▸ Credits: turn 0.20 • session 0.20 | Time: 29s"
+#   3.10.3:      "  turn 0.49 credits · session 0.49 credits · 2s"
 # The 2.25 form put the word "turn" between "Credits:" and the number, which
 # the old pattern did not accept: every turn on 2.25 then fell through to the
 # separator fallback, and that fails too because the new "Trust All Tools
@@ -157,13 +158,33 @@ _NON_SGR_CSI = re.compile(r"\x1b\[[0-9;?]*[^m]")
 # content. Result was IDLE forever after a finished task (never COMPLETED),
 # reproduced against a live 2.25.0 pane on 2026-09-29. Accept an optional
 # "turn" (and any other single word) before the first number.
-TUI_CREDITS_PATTERN = r"▸\s*Credits:\s*(?:[A-Za-z]+\s+)?[\d.]+"
+#
+# 3.10.3 (still current in 3.12.1, v2 engine) dropped the "▸ Credits:" prefix
+# and moved the unit after each number, which brought the same IDLE-forever
+# symptom back, plus a reply read as the "Trust All Tools active" band. The
+# 3.10 form is matched on "turn N credits · session", without a line anchor:
+# in the SGR-stripped buffer get_status reads, the row still starts with an
+# erase-line sequence. The match stops at "session" because a narrow pane
+# (40 columns) wraps the rest of the footer onto the next row, and the
+# extractor reads one row at a time.
+#
+# The extractor does anchor the 3.10 form at the row start
+# (TUI_CREDITS_ROW_PATTERN): its capture rows start with spaces, and a reply
+# that quotes the footer mid-row ("The footer reads: turn 0.49 credits ·
+# session ...") would otherwise be read as the previous turn's footer, which
+# hides the reply row.
+_TUI_LEGACY_CREDITS = r"▸\s*Credits:\s*(?:[A-Za-z]+\s+)?[\d.]+"
+_TUI_310_CREDITS = r"turn\s+[\d.]+\s+credits\s+·\s+session\b"
+_TUI_310_CREDITS_ROW = rf"^\s*{_TUI_310_CREDITS}"
+TUI_CREDITS_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS})"
+TUI_CREDITS_ROW_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS_ROW})"
 
 # 2.25's turn/session form is adopted because that release also moved the
 # assistant text onto a bullet-prefixed line. Unlike the pre-2.25 layout, the
 # reply is not reliably separated from the echoed prompt by a blank line, so
 # extraction uses the credits anchors and the bullet line as the reply start.
-TUI_225_CREDITS_PATTERN = r"▸\s*Credits:\s*turn\s+[\d.]+"
+# 3.10's footer keeps that bullet layout, so it takes the same extractor.
+TUI_225_CREDITS_PATTERN = rf"(?:▸\s*Credits:\s*turn\s+[\d.]+|{_TUI_310_CREDITS_ROW})"
 # A colored capture: bullet rows that carry a truecolor SGR.
 TUI_225_COLORED_BULLET_PATTERN = r"\x1b\[38;2;\d+;\d+;\d+m•"
 # A row at column 0 that starts with a bullet: a reply, a tool row, or a
@@ -1797,7 +1818,8 @@ class KiroCliProvider(BaseProvider):
 
         # Check 5: TUI completion — Credits marker + idle prompt after it.
         # In pure TUI mode, there are no green arrows. Completion is indicated
-        # by "▸ Credits:" followed by the idle prompt.
+        # by a credits line (TUI_CREDITS_PATTERN: "▸ Credits: …", or from 3.10.3
+        # "turn N credits · session …") followed by the idle prompt.
         credits_matches = list(re.finditer(TUI_CREDITS_PATTERN, clean_output))
         if credits_matches:
             last_credits_pos = credits_matches[-1].end()
@@ -2005,7 +2027,7 @@ class KiroCliProvider(BaseProvider):
         """
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2074,7 +2096,7 @@ class KiroCliProvider(BaseProvider):
         # Find the last Credits line
         credits_idx = None
         for i in range(len(lines) - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 credits_idx = i
                 break
 
@@ -2147,7 +2169,7 @@ class KiroCliProvider(BaseProvider):
         # This ensures we find the outer TUI separator, not one inside the agent's output.
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2162,7 +2184,7 @@ class KiroCliProvider(BaseProvider):
         if separator_idx is None:
             next_credits_idx = len(lines)
             for i in range(credits_idx + 1, len(lines)):
-                if re.search(TUI_CREDITS_PATTERN, lines[i]):
+                if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                     next_credits_idx = i
                     break
             for i in range(credits_idx + 1, next_credits_idx):
