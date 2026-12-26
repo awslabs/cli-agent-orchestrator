@@ -746,3 +746,25 @@ test('the first read of the machines does not answer: the one-machine page comes
   assert.ok(text().includes('http://127.0.0.1:9889 · 2.a'), 'the one-machine page')
   assert.ok(rest.some(c => c.path === '/shelf'))
 })
+
+// ---------------------------------------------------------------- round 2 review of PR #2040
+test('a REST fallback is bound to its route: after the focus moves to another profile, no REST call for the old one', async () => {
+  const machines = { local: { label: 'MacBook', routes: [route('local'), opsRoute('local')] }, 'vm-1': twoMachines()['vm-1'] }
+  await mount({
+    machines,
+    focused: { connectionId: 'local', profile: 'default' },
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' })
+    }
+  })
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.r', 'local/default reads over REST')
+  // the focus moves to local/ops: pluginCtx.rest() now goes to ops; the default section is still
+  // shown until the next read of the machines
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  const before = rest.length
+  await type(section('local').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+  await click(buttonIn(section('local'), 'Ask'))
+  await tick(5000)
+  assert.deepEqual(rest.slice(before), [], 'no REST call is made for the default section')
+})

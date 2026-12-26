@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  preferredMachines, readMachines, restReaches, retainRoute, routeKey, routeRequest, toMachines,
+  preferredMachines, readMachines, restTargets, retainRoute, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -193,14 +193,33 @@ describe('retainRoute', () => {
   })
 })
 
-describe('restReaches', () => {
-  it('is true for the machine pluginCtx.rest() goes to: the focused chat\'s, else the window\'s own', () => {
-    const owner = { connectionId: 'vm-1', profile: 'default' }
-    expect(restReaches({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' }, 'vm-1')).toBe(true)
-    expect(restReaches({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' }, 'vm-2')).toBe(false)
-    expect(restReaches({ activeConnectionId: () => null }, 'local')).toBe(true)
-    expect(restReaches(undefined, 'local')).toBe(true)
-    expect(restReaches(undefined, 'vm-1')).toBe(false)
+describe('restTargets', () => {
+  const focused = (owner: { connectionId: string; profile: string } | null) =>
+    ({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' })
+
+  it('is true only for the focused agent\'s exact route: its connection and its profile', () => {
+    const host = focused({ connectionId: 'vm-1', profile: 'default' })
+    expect(restTargets(host, r('vm-1'))).toBe(true)
+    expect(restTargets(host, r('vm-1', 'ops'))).toBe(false) // another profile on that machine
+    expect(restTargets(host, r('vm-2'))).toBe(false) // the window's own machine is not enough
+    expect(restTargets(focused({ connectionId: 'vm-1', profile: 'ops' }), r('vm-1', 'ops'))).toBe(true)
+  })
+
+  it('is false without a focused agent (the ambient profile is not known), or without a route', () => {
+    expect(restTargets(focused(null), r('vm-2'))).toBe(false)
+    expect(restTargets({ activeConnectionId: () => null }, r('local'))).toBe(false)
+    expect(restTargets(undefined, r('local'))).toBe(false)
+    expect(restTargets(focused({ connectionId: '', profile: 'default' }), r('local'))).toBe(false)
+    expect(restTargets(focused({ connectionId: 'vm-1', profile: '' }), r('vm-1'))).toBe(false)
+    expect(restTargets(focused({ connectionId: 'vm-1', profile: 'default' }), null)).toBe(false)
+  })
+
+  it('follows the focus at each call', () => {
+    let owner = { connectionId: 'local', profile: 'default' }
+    const host = { state: { focusedSessionOwner: { get: () => owner } } }
+    expect(restTargets(host, r('local'))).toBe(true)
+    owner = { connectionId: 'local', profile: 'ops' }
+    expect(restTargets(host, r('local'))).toBe(false)
   })
 })
 

@@ -127,7 +127,7 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
   }
 }
 
-/** `rpc`, but on the machine `pluginCtx.rest()` reaches (`reaches()`, asked at each call) a
+/** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a
  *  gateway without the plugin's RPC methods (an older Hermes, or one that has not loaded its
  *  plugins since the install) is read over `rest`, as the one-machine page reads it. So is a
  *  gateway that refuses with `runtime_elsewhere`: it does not own this profile's shelf, and the
