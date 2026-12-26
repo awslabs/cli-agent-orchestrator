@@ -99,6 +99,8 @@ Do these steps from the root of this repository.
 
    Add `--cao-url http://127.0.0.1:PORT` when CAO is not on the default address. Add
    `--dry-run` to see the commands and run none. It uses `$HERMES_HOME` when you set it.
+If Hermes is running when you use `--cao-url`, restart Hermes. A loaded plugin keeps its old
+settings in memory, and a later Settings save writes them back. Or set the address in Settings.
 
 2. Open the Hermes desktop app.
 3. Run **Reload desktop plugins**. Open the command palette (⌘K on macOS, Ctrl+K on
@@ -112,7 +114,8 @@ it replaces that link with the folder link. Run it again also after you move thi
 | Exit code | Meaning |
 |---|---|
 | 0 | Done. |
-| 2 | Usage: `hermes` missing, shelf-core missing, a bad CAO address, or a path that is not the installer's. Nothing is changed. |
+| 1 | A file step failed (`mkdir`, `ln`, `rm` or the settings write). Fix the cause and run it again. |
+| 2 | Usage: `hermes` or `python3` missing, shelf-core missing, a bad CAO address, a `HERMES_HOME` that is not the root home, or a path that is not the installer's. Nothing is changed. |
 | 5 | A `hermes` command failed. |
 
 To install by hand, do the same steps. The `rm` line removes the folder of an older

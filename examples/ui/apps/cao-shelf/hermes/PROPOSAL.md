@@ -65,7 +65,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
 | 17 | Body checks | `http.py:283-319` | `plugin_api.py:157-199` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
-| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (227 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
+| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (271 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | `hermes/install.sh --uninstall [--purge-data]` (phase 3). | Parity, except the relay profile delete (phase 4). See §5.2. |
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (5 Python files, with the installer tests `test_hermes_install_sh.py` and `test_hermes_install_rig.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
@@ -616,7 +616,8 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    ln -sfn <abs-path-to-desktop-dir> ~/.hermes/desktop-plugins/cao-shelf
    ```
    If a previous per-file install exists (`desktop-plugins/cao-shelf/plugin.js` is a symlink), the installer removes it and replaces with the directory link.
-9. **Enable.** `hermes plugins enable cao-shelf`
+9. **Enable.** `hermes --profile default plugins enable cao-shelf`. The flag is needed: Hermes
+   follows a saved `active_profile` even when `HERMES_HOME` is the root (phase 3).
 10. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
    plugins"). Desktop plugins do not auto-reload: the reconcile endpoint
    (`web_routers/desktop_plugins.py`) must be triggered by the user or on app launch.
@@ -626,7 +627,8 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
 ```
 install.sh --uninstall [--purge-data]
 ```
-1. `hermes plugins disable cao-shelf`
+1. `hermes --profile default plugins disable cao-shelf` (the flag for the same reason as §5.1
+   step 9).
 2. Remove symlinks.
 3. `hermes profile delete cao-relay`
 4. If `--purge-data`: remove `~/.hermes/plugin-data/cao-shelf/`.

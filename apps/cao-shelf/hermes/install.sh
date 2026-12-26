@@ -12,11 +12,15 @@
 #      a linked folder, not a linked plugin.js, so an older per-file link is replaced.
 #   5. `hermes plugins enable cao-shelf`.
 #
-# <home> is $HERMES_HOME, or ~/.hermes. It must be the root home, not a profile under profiles/.
+# <home> is $HERMES_HOME (with ~ and $VARS expanded, as Hermes does), or ~/.hermes. It must be
+# the root home Hermes uses: not a profile under profiles/, and not a folder inside ~/.hermes.
 # Remote control (a relay profile) is not in this version.
 #
-# Exit codes: 0 done; 2 usage (hermes missing, shelf-core missing, bad CAO address, a path that is
-# not ours); 5 a hermes command failed.
+# If Hermes is running, restart it after --cao-url: a loaded plugin keeps its settings in memory.
+#
+# Exit codes: 0 done; 1 a file step failed (mkdir, ln, rm or the settings write); 2 usage (hermes
+# or python3 missing, shelf-core missing, bad CAO address, a home or path that is not ours);
+# 5 a hermes command failed.
 
 set -euo pipefail
 
@@ -30,7 +34,7 @@ PURGE=0
 CAO_URL="${CAO_SHELF_CAO_URL:-}"
 
 usage() {
-  sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() { # die CODE MESSAGE
@@ -62,12 +66,37 @@ done
 
 [ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die 2 "--purge-data needs --uninstall"
 
-HOME_DIR="${HERMES_HOME:-$HOME/.hermes}"
-HOME_DIR="${HOME_DIR%/}"
-# A profile is <root>/profiles/<name>: only the folder above the home is checked, not every path part.
-if [ -n "${HERMES_HOME:-}" ] && [ "$(basename "$(dirname "$HOME_DIR")")" = profiles ]; then
-  die 2 "HERMES_HOME is a profile ($HOME_DIR). Run with the root home (unset HERMES_HOME, or set it to the folder that holds profiles/)."
-fi
+command -v python3 >/dev/null 2>&1 || die 2 "python3 is not on PATH."
+# The home as Hermes reads HERMES_HOME (hermes_constants: strip, expand $VARS and ~). Exit 3: a
+# profile (<root>/profiles/<name>). Exit 4: a folder inside ~/.hermes, which Hermes reads as ~/.hermes.
+set +e
+HOME_DIR="$(python3 - <<'PY'
+import os, sys
+from pathlib import Path
+native = Path(os.path.expanduser("~")) / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
+raw = os.environ.get("HERMES_HOME", "").strip()
+if not raw:
+    print(native)
+    sys.exit(0)
+home = Path(os.path.abspath(os.path.expanduser(os.path.expandvars(raw))))
+if home.parent.name == "profiles":
+    print(home)
+    sys.exit(3)
+real, root = home.resolve(), native.resolve()
+if real != root and root in real.parents:
+    print(home)
+    sys.exit(4)
+print(home)
+PY
+)"
+HOME_CODE=$?
+set -e
+case "$HOME_CODE" in
+  0) ;;
+  3) die 2 "HERMES_HOME is a profile ($HOME_DIR). Run with the root home (unset HERMES_HOME, or set it to the folder that holds profiles/)." ;;
+  4) die 2 "HERMES_HOME is a folder inside the default home ($HOME_DIR). Hermes reads it as the default home, so unset HERMES_HOME." ;;
+  *) die 2 "python3 could not read HERMES_HOME." ;;
+esac
 PLUGIN_LINK="$HOME_DIR/plugins/$NAME"
 DESKTOP_DIR="$HOME_DIR/desktop-plugins/$NAME"
 DATA_DIR="$HOME_DIR/plugin-data/$NAME"
@@ -107,6 +136,10 @@ desktop_is_replaceable() {
   shopt -u dotglob nullglob
   [ "${#entries[@]}" -gt 0 ] || return 0
   for f in "${entries[@]}"; do
+    # a real folder is never ours, whatever its name
+    if [ -d "$f" ] && [ ! -L "$f" ]; then
+      return 1
+    fi
     case "$(basename "$f")" in
       plugin.js | .hermes-package.json | .inputs-sha256) ;;
       *) return 1 ;;
@@ -167,15 +200,23 @@ install() {
     CAO_URL="$(python3 - "$SHELF_CORE" "$CAO_URL" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
-from cao_shelf.cao import validate_cao_url
-from cao_shelf.errors import ShelfError
+try:
+    from cao_shelf.cao import validate_cao_url
+    from cao_shelf.errors import ShelfError
+except Exception as err:  # an old python3, or a broken shelf-core
+    print(f"cannot import shelf-core: {err}", file=sys.stderr)
+    sys.exit(3)
 try:
     print(validate_cao_url(sys.argv[2]))
 except ShelfError as err:
     print(err.message, file=sys.stderr)
     sys.exit(1)
 PY
-)" || die 2 "the CAO address is refused: it must be http on 127.0.0.1, localhost or ::1."
+)" || {
+      code=$?
+      [ "$code" != 3 ] || die 2 "python3 cannot import shelf-core from $SHELF_CORE. Check the python3 on PATH and the checkout."
+      die 2 "the CAO address is refused: it must be http on 127.0.0.1, localhost or ::1."
+    }
   fi
 
   if [ -e "$PLUGIN_LINK" ] && [ ! -L "$PLUGIN_LINK" ]; then
@@ -217,7 +258,10 @@ CAO Shelf is installed in Hermes ($HOME_DIR).
 Next: in the Hermes app, open the command palette (Cmd+K on macOS, Ctrl+K on Linux) and run
 "Reload desktop plugins". Then open CAO Shelf in the sidebar.
 EOF
-  [ -z "$CAO_URL" ] || echo "CAO address: $CAO_URL"
+  if [ -n "$CAO_URL" ]; then
+    echo "CAO address: $CAO_URL"
+    echo "If Hermes is running, restart it: a loaded plugin keeps its old settings in memory."
+  fi
 }
 
 if [ "$UNINSTALL" = 1 ]; then

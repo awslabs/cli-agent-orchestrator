@@ -317,6 +317,7 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("cao-shelf-apps", 'mypy --strict --config-file mypy.ini "$SHELF/shelf-core/cao_shelf"'),
         ("cao-shelf-apps", '"$SHELF/kiro-crew/backend/server.py"'),
         ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$SHELF/kiro-crew/install.sh"'),
+        ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$SHELF/hermes/install.sh"'),
         ("cao-shelf-apps", 'shellcheck --norc -x -P SCRIPTDIR "$EXAMPLE"/e2e/rig/*.sh'),
         ("cao-shelf-apps", "node scripts/gen-types.mjs --check"),
         ("cao-shelf-apps", "npm run lint"),
