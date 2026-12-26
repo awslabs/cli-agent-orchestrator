@@ -837,3 +837,28 @@ test('a named profile on a secondary URL connection is never called; its default
   assert.equal(status('url-p'), 'http://127.0.0.1:9889 · 2.po')
   assert.deepEqual(calls.filter(c => c.machine === 'url-1' && c.profile === 'ops'), [])
 })
+
+test('a machine that comes back: no old snapshot and no actions until a fresh read answers', async () => {
+  const machines = twoMachines()
+  await mount({ machines })
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
+  machines['vm-1'].reachable = false
+  machines['vm-1'].error = 'gone'
+  await tick(30000)
+  assert.equal(status('vm-1'), 'This machine is not reachable: gone.')
+  // it connects again; its CAO has not answered yet
+  const fresh = deferred()
+  machines['vm-1'].reachable = true
+  delete machines['vm-1'].error
+  machines['vm-1'].backend = { ...machines['vm-1'].backend, shelf: () => fresh.promise }
+  await tick(30000)
+  assert.equal(status('vm-1'), 'Reading CAO…', 'not the old read')
+  assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'no card, no action')
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['local'], 'Start does not offer it yet')
+  await click(button('Cancel'))
+  await act(async () => fresh.resolve(shelf(DOWN, [])))
+  await flush()
+  assert.equal(status('vm-1'), 'CAO unreachable: connection refused', 'the fresh read: its CAO is down')
+  assert.equal(section('vm-1').querySelectorAll('button').length, 0)
+})

@@ -29,8 +29,13 @@ export function MachineSection({ routeKey, machine, api, timer, showStale, onRea
   const enabled = machine.reach === 'ready' && api !== null
   const apiFn = useMemo(() => (api ? () => api.shelf(null) : never), [api])
   const { data, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer })
-  const shelf = enabled ? (data as ShelfResponse | null) : null
-  const view = machineView(machine, shelf, enabled ? error : null)
+  // What the poll held while this machine could not be read is not shown again when it can: the
+  // poll keeps its last answer, and a machine that comes back shows a read (and actions) only once
+  // a fresh one answers. Kept while rendering, so no render shows the old read.
+  const [held, setHeld] = useState<{ data: unknown; error: unknown }>({ data: null, error: null })
+  if (!enabled && (held.data !== data || held.error !== error)) setHeld({ data, error })
+  const shelf = enabled && data !== held.data ? (data as ShelfResponse | null) : null
+  const view = machineView(machine, shelf, enabled && error !== held.error ? error : null)
   const { id, label } = machine
 
   useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
