@@ -1,17 +1,19 @@
 """Agent profile lifecycle management commands.
 
-Provides list/show/validate/remove/create/templates for installed CAO agent profiles.
+Manage, discover and preview installed CAO agent profiles.
 Ref: https://github.com/awslabs/cli-agent-orchestrator/issues/340
 """
 
 import json
+import logging
+import threading
 from pathlib import Path
 from typing import Optional
 
 import click
 import frontmatter
 
-from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR
+from cli_agent_orchestrator.constants import LOCAL_AGENT_STORE_DIR, PROVIDERS
 from cli_agent_orchestrator.services.profile_store import (
     InvalidProfileNameError,
     ProfileNotFoundError,
@@ -20,7 +22,9 @@ from cli_agent_orchestrator.services.profile_store import (
 )
 from cli_agent_orchestrator.services.profile_validator import validate_frontmatter
 from cli_agent_orchestrator.utils.agent_profiles import (
+    ProfilePreviewError,
     list_agent_profiles,
+    preview_profile_policy,
 )
 
 
@@ -103,6 +107,7 @@ def profile():
     Examples:
       cao profile list
       cao profile find "code review" --limit 3
+      cao profile preview --provider mock_cli -- reviewer
     """
 
 
@@ -184,6 +189,81 @@ def show_cmd(name_or_path: str):
 
     body_len = len(post.content) if post.content else 0
     click.echo(f"  prompt:       {body_len} chars")
+
+
+@profile.command("preview", short_help="Preview worker grants and workflow step arguments.")
+@click.option(
+    "--provider",
+    type=click.Choice(PROVIDERS),
+    required=True,
+    help="Provider to quote in step_args. Does not change the profile policy.",
+)
+@click.option("--step-tools-json", help="Existing step's allowed_tools as a JSON array of strings.")
+@click.argument("name")
+def preview_cmd(name: str, provider: str, step_tools_json: Optional[str]) -> None:
+    """Preview an installed worker's grants and literal step arguments as JSON.
+
+    Use the server's installation and CAO home. NAME is a lookup key, not a path.
+    This local check never launches a provider or approves a workflow.
+    """
+    from cli_agent_orchestrator.models import agent_profile
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.utils import tool_mapping
+
+    tools = None
+    if step_tools_json is not None:
+        try:
+            tools = json.loads(step_tools_json)
+        except (ValueError, RecursionError):
+            raise click.BadParameter(
+                "Expected a JSON array of tool names.", param_hint="--step-tools-json"
+            ) from None
+        if not isinstance(tools, list) or any(
+            not isinstance(t, str) or not t.strip() for t in tools
+        ):
+            raise click.BadParameter(
+                "Expected a JSON array of tool names.", param_hint="--step-tools-json"
+            )
+
+    # A legacy params warning can include an expanded name or key. Keep the
+    # warning signal without formatting private records or changing root logging.
+    thread = threading.get_ident()
+    warned = False
+
+    def redact(record: logging.LogRecord) -> bool:
+        nonlocal warned
+        if threading.get_ident() != thread:
+            return True
+        warned |= record.levelno >= logging.WARNING
+        return False
+
+    loggers = (agent_profile.logger, settings_service.logger, tool_mapping.logger)
+    for logger in loggers:
+        logger.addFilter(redact)
+    try:
+        policy = preview_profile_policy(name, tools)
+    except ProfilePreviewError as error:
+        raise click.ClickException(str(error)) from None
+    except FileNotFoundError:
+        raise click.ClickException("No installed worker by that name. Search again.") from None
+    except OSError:
+        raise click.ClickException(
+            "Cannot verify the worker. Check read access to the profile store and settings."
+        ) from None
+    except Exception:
+        # YAML, validation and storage errors can quote private source text.
+        raise click.ClickException(
+            "Cannot verify the profile. Check the YAML, field values and tool policy locally."
+        ) from None
+    finally:
+        for logger in loggers:
+            logger.removeFilter(redact)
+    if warned:
+        click.echo("Check settings and run 'cao profile validate' locally for warnings.", err=True)
+    args = f"provider={provider!a}, agent={name!a}"
+    if tools is not None:
+        args += f", allowed_tools={tools!a}"
+    click.echo(json.dumps({"step_args": args, **policy}))
 
 
 @profile.command("validate")

@@ -408,20 +408,16 @@ def grantable_server_names(
       for every other provider).
     - ``utils/orchestration.py`` -- ``_resolve_child_allowed_tools``, the
       assign/handoff child intersection.
-    - ``mcp_server/server.py`` -- ``_caller_effective_allowed_tools``, which
-      resolves the caller's own allowlist to DENY a tool rather than to write a
-      config.
+    - ``utils/caller_tools.py`` -- ``caller_effective_allowed_tools`` checks
+      the caller's own allowlist before a tool can run.
+    - ``utils/agent_profiles.py`` -- ``_profile_policy`` previews the installed
+      worker's grants for ``cao profile preview``.
 
-    Modules are named rather than counted because a numeral goes stale the next
-    time a site is added and nothing fails when it does -- and because the units
-    are genuinely ambiguous: that is four modules, five call expressions
-    (``terminal_service`` has the two branches), and five entries in
+    For the complete inventory, see
     ``TestEveryGrantSiteUsesTheHelper.GRANT_SITES`` in
-    ``test/agent_plugins/test_no_auto_grant.py``, which counts modules that
-    resolve an allowlist and so also includes ``install_service`` -- the one
-    caller that does pass ``delivered``. That scan is derived from the real
-    ``resolve_allowed_tools`` callers, so a new site cannot escape it silently;
-    this list can still drift, so trust the scan over this prose.
+    ``test/agent_plugins/test_no_auto_grant.py``. The test checks the list
+    against the modules that call ``resolve_allowed_tools``, including
+    ``install_service``, which also passes ``delivered``.
 
     Neither condition is load-bearing alone.
     """
