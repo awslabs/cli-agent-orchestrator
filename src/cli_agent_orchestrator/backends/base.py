@@ -265,6 +265,32 @@ class TerminalBackend(ABC):
         """
         ...
 
+    def remember_native_terminal_id(self, terminal_id: str, native_id: str) -> None:
+        """Record a backend-native identity for ``terminal_id``.
+
+        The default is a no-op. Herdr uses this to remember herdr's own
+        terminal id (the snapshot ``terminal_id``, such as ``term_…``), which
+        is what a later exact probe must match.
+        """
+
+    def native_terminal_id(self, terminal_id: str) -> Optional[str]:
+        """Return the remembered backend-native id, if this backend has one."""
+        return None
+
+    def forget_native_terminal_id(self, terminal_id: str) -> None:
+        """Drop a remembered backend-native identity. The default is a no-op."""
+
+    def requires_native_id(self) -> bool:
+        """Whether exact identity needs a native id recorded at create.
+
+        True for backends whose own object listing does not carry CAO's terminal
+        id (herdr): without a recorded native id they cannot prove absence, so
+        callers treat UNKNOWN on that terminal as an unprovable pre-upgrade row
+        and close the exact pane by its native id rather than a reusable label.
+        Default is False.
+        """
+        return False
+
     def cleanup_terminal_exact(
         self,
         terminal_id: str,
