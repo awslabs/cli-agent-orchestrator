@@ -36,6 +36,23 @@ _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
 _OUTPUT_MODES = ("full", "last")
+_CAO_DETAIL_MAX = 1024
+
+
+def extract_cao_detail(body: bytes) -> Optional[str]:
+    """Read the ``detail`` string from a CAO error body, bounded and sanitised."""
+    if not body or len(body) > _CAO_DETAIL_MAX:
+        return None
+    try:
+        obj = json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    raw = obj.get("detail") if isinstance(obj, dict) else None
+    if isinstance(raw, dict):
+        raw = raw.get("detail") or raw.get("message")
+    if not isinstance(raw, str) or not raw:
+        return None
+    return raw[:_CAO_DETAIL_MAX]
 
 
 def _is_loopback(address: str) -> bool:
@@ -186,8 +203,13 @@ class CaoClient:
             finally:
                 resp.close()
         except urllib.error.HTTPError as exc:
-            exc.close()
-            raise self._http_error(exc.code) from None
+            try:
+                err_body = exc.read(_CAO_DETAIL_MAX + 1)
+            except Exception:
+                err_body = b""
+            finally:
+                exc.close()
+            raise self._http_error(exc.code, err_body) from None
         except urllib.error.URLError as exc:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -212,14 +234,17 @@ class CaoClient:
         return err
 
     @staticmethod
-    def _http_error(code: int) -> ShelfError:
+    def _http_error(code: int, body: bytes = b"") -> ShelfError:
         if code in (401, 403):
             return ShelfError("cao_auth_required", "CAO requires authentication")
         if code == 404:
             return ShelfError("not_found", "CAO does not know that session or terminal")
         if 300 <= code < 400:
             return ShelfError("cao_error", "CAO answered with a redirect, which is refused")
-        return ShelfError("cao_error", f"CAO answered {code}", detail={"cao_status": code})
+        detail: Dict[str, Any] = {"cao_status": code}
+        err = ShelfError("cao_error", f"CAO answered {code}", detail=detail)
+        err._cao_body = body  # type: ignore[attr-defined]
+        return err
 
     # ------------------------------------------------------------------ reads
     def health(self) -> Dict[str, Any]:

@@ -14,6 +14,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -23,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import prompts, tiering
-from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
+from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id, extract_cao_detail
 from .errors import TRANSPORT_CODES, ShelfError
 from .poller import Poller
 from .validation import (
@@ -37,6 +38,25 @@ from .validation import (
 )
 
 MODEL_ID_PATTERN = r"[A-Za-z0-9._:/-]+"
+_KNOWN_PROVIDERS = frozenset(
+    {
+        "kiro_cli",
+        "claude_code",
+        "codex",
+        "kimi_cli",
+        "qwen_cli",
+        "copilot_cli",
+        "opencode_cli",
+        "hermes",
+        "cursor_cli",
+        "antigravity_cli",
+        "omp",
+        "grok_cli",
+        "mcode",
+        "vibe",
+        "mock_cli",
+    }
+)
 
 log = logging.getLogger("cao_shelf.actions")
 
@@ -106,6 +126,90 @@ ASK_DELIVERY_ROWS = 20
 START_READ_TIMEOUT = 30.0
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
+
+
+_GENERIC_START_MESSAGE = (
+    "CAO refused to start the session. Check that the name is not already used, the "
+    "working directory exists and the profile is installed."
+)
+
+# Anchored patterns built from each CAO raise site so that user-supplied values
+# embedded in the detail string (session names, paths) cannot trigger a wrong match.
+# terminal_service.py:3739
+_RE_NAME_TAKEN = re.compile(r"^Session 'cao-[A-Za-z0-9_][A-Za-z0-9_-]*' already exists$")
+# providers/manager.py:65,277
+_RE_UNKNOWN_PROVIDER = re.compile(r"^Unknown provider type: [A-Za-z0-9_.-]+$")
+# utils/paths.py:147
+_RE_CANNOT_EXPAND = re.compile(r"^Cannot expand .+: no home directory for that user$")
+# utils/paths.py:155-167,215,222,251,255-266 and others
+_RE_WORKING_DIR = re.compile(
+    r"^(?:Working directory |Folder )"
+    r"|^'.+' is a Windows path"
+    r"|^'.+' leaves drive "
+    r"|^'.+' is not a folder$"
+)
+# providers/kiro_identity.py:220,233
+_RE_KIRO_PROFILE = re.compile(r"^Kiro agent '[^']+' (?:was not found|is refused)")
+# providers/kiro_identity.py:360-414
+_RE_KIRO_IDENTITY = re.compile(r"^Kiro agent identity not confirmed for '")
+# providers/kiro_identity.py:402
+_RE_KIRO_WRONG = re.compile(r"^Kiro started agent '[^']+' instead of '")
+# providers/kiro_capabilities.py:188
+_RE_KIRO_MISSING_CLI = re.compile(
+    r"^Kiro engine '[A-Za-z0-9_-]+' cannot start because 'kiro-cli' was not found\."
+)
+# providers/kiro_capabilities.py:196
+_RE_KIRO_PROBE_TIMEOUT = re.compile(
+    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' timed out after [0-9.]+s\.$"
+)
+# providers/kiro_capabilities.py:204
+_RE_KIRO_PROBE_UNUSABLE = re.compile(
+    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' returned unusable help output\.$"
+)
+
+
+def _classify_start_error(cao_body: bytes, request_provider: Optional[str]) -> Tuple[str, str]:
+    """Classify a CAO start error and return ``(reason, fixed_message)``.
+
+    Matches anchored regexes from CAO's raise sites, never bare substrings.
+    """
+    cao_detail = extract_cao_detail(cao_body)
+    if not isinstance(cao_detail, str) or not cao_detail:
+        return "unknown", _GENERIC_START_MESSAGE
+
+    if _RE_NAME_TAKEN.search(cao_detail):
+        return "name_taken", "A session with that name already exists."
+
+    if _RE_WORKING_DIR.search(cao_detail) or _RE_CANNOT_EXPAND.search(cao_detail):
+        return "directory_missing", "The working directory does not exist or is not allowed."
+
+    if _RE_UNKNOWN_PROVIDER.search(cao_detail):
+        return "provider_invalid", "The chosen provider is not available in this CAO version."
+
+    if _RE_KIRO_PROFILE.search(cao_detail):
+        return "profile_missing", "The agent profile is not installed for the provider."
+
+    if (
+        _RE_KIRO_IDENTITY.search(cao_detail)
+        or _RE_KIRO_WRONG.search(cao_detail)
+        or _RE_KIRO_MISSING_CLI.search(cao_detail)
+        or _RE_KIRO_PROBE_TIMEOUT.search(cao_detail)
+        or _RE_KIRO_PROBE_UNUSABLE.search(cao_detail)
+    ):
+        provider = request_provider if request_provider in _KNOWN_PROVIDERS else None
+        if provider:
+            return (
+                "provider_failed",
+                f"The {provider} CLI did not start. Check that the CLI is installed"
+                " and working.",
+            )
+        return (
+            "provider_failed",
+            "The agent CLI did not start. With no provider chosen, CAO uses "
+            "the profile's provider or kiro_cli.",
+        )
+
+    return "unknown", _GENERIC_START_MESSAGE
 
 
 # ------------------------------------------------------------------------------- the write client
@@ -580,14 +684,14 @@ class Actions:
         except ShelfError as err:
             if err.code != "cao_error":
                 raise
-            # CAO's own text is never copied into a message (it could echo the request); the code
-            # and the HTTP status stay in ``detail`` and the message names the usual causes.
-            raise ShelfError(
-                "cao_error",
-                "CAO refused to start the session. Check that the name is not already used, the "
-                "working directory exists and the profile is installed.",
-                detail=err.detail,
-            ) from None
+            # CAO's own text is never copied into a message (it could echo the request); the
+            # reason and the HTTP status stay in ``detail`` and the message is a fixed string
+            # chosen by this app for each classified cause.
+            cao_body = getattr(err, "_cao_body", b"")
+            reason, message = _classify_start_error(cao_body, provider)
+            start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
+            start_detail["reason"] = reason
+            raise ShelfError("cao_error", message, detail=start_detail) from None
         created = data.get("session_name")
         bare = (
             created[len("cao-") :]

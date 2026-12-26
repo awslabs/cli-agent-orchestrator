@@ -211,7 +211,7 @@ test suites in one change.
 | CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable) |
 | CAO answered 401 or 403 | 502 | `cao_auth_required` |
 | CAO answered a shape this app does not understand (missing `terminals`, non-list `/sessions`) | 502 | `cao_incompatible` |
-| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session adds a fixed message naming the usual causes (name in use, directory missing, profile not installed) |
+| Any other CAO 4xx/5xx | 502 | `cao_error`, with `detail.cao_status` set to CAO's HTTP status. CAO's own text is never copied. Starting a session classifies the cause and sets `detail.reason` to one of `name_taken`, `directory_missing`, `profile_missing`, `provider_invalid`, `provider_failed` or `unknown`, each with a fixed message written by this app |
 | Too many stop targets, or more than 4 history reads asked at once | 400 | `too_many` |
 | The session already has an active relay | 409 | `relay_exists`, with `detail.relay_id` and `detail.label` |
 | The session has no conductor (relay attach) | 409 | `no_conductor` |
