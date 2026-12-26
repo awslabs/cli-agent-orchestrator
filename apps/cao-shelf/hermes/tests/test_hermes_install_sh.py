@@ -509,6 +509,44 @@ def test_uninstall_removes_the_older_per_file_link_and_keeps_other_files(rig: Ri
     assert (rig.desktop / "mine.txt").exists()
 
 
+REMOVED = "CAO Shelf is removed from Hermes"
+NOT_FOUND = "No CAO Shelf install from this checkout was found"
+
+
+def test_uninstall_says_removed_only_when_it_removed_a_link(rig: Rig, tmp_path: Path) -> None:
+    assert rig.run().returncode == 0
+    out = rig.run("--uninstall")
+    assert REMOVED in out.stdout and NOT_FOUND not in out.stdout
+    # nothing left to remove
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert NOT_FOUND in out.stdout and REMOVED not in out.stdout
+    assert "Settings and history stay" not in out.stdout, "no data folder: nothing stays"
+    # another checkout's link is left, so nothing was removed
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    rig.plugin_link.symlink_to(other)
+    out = rig.run("--uninstall")
+    assert NOT_FOUND in out.stdout and REMOVED not in out.stdout
+
+
+def test_uninstall_dry_run_says_nothing_was_changed(rig: Rig) -> None:
+    assert rig.run().returncode == 0
+    out = rig.run("--uninstall", "--dry-run")
+    assert out.returncode == 0, out.stderr
+    assert "Dry run: nothing was changed" in out.stdout
+    assert REMOVED not in out.stdout
+
+
+def test_purging_orphaned_data_says_so(rig: Rig) -> None:
+    rig.data.mkdir(parents=True)
+    (rig.data / "config.json").write_text("{}", encoding="utf-8")
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert NOT_FOUND in out.stdout and "Removed settings and history" in out.stdout
+    assert not rig.data.exists()
+
+
 def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:
     assert rig.run().returncode == 0
     before, calls = rig.snapshot(), rig.calls()

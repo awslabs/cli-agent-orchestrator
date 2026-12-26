@@ -176,7 +176,7 @@ check_tools() {
 }
 
 uninstall() {
-  local have_hermes=1
+  local have_hermes=1 removed=0
   # the settings and history belong to the install that is linked: another checkout's stay
   if [ "$PURGE" = 1 ] && { [ -e "$PLUGIN_LINK" ] || [ -L "$PLUGIN_LINK" ]; } &&
     ! is_our_link "$PLUGIN_LINK" "$HERE"; then
@@ -190,24 +190,39 @@ uninstall() {
   if is_our_link "$PLUGIN_LINK" "$HERE"; then
     [ "$have_hermes" = 0 ] || hermes_cmd plugins disable "$NAME"
     run rm "$PLUGIN_LINK"
+    removed=1
   elif [ -e "$PLUGIN_LINK" ] || [ -L "$PLUGIN_LINK" ]; then
     echo "install.sh: left $PLUGIN_LINK: it is not a link to $HERE" >&2
   fi
   if is_our_link "$DESKTOP_DIR" "$HERE/desktop"; then
     run rm "$DESKTOP_DIR"
+    removed=1
   elif [ -d "$DESKTOP_DIR" ] && [ ! -L "$DESKTOP_DIR" ] && [ -L "$DESKTOP_DIR/plugin.js" ] &&
     resolves_to "$DESKTOP_DIR/plugin.js" "$HERE/desktop/plugin.js"; then
     # the older per-file install: remove our link, and the folder when nothing else is in it
     run rm "$DESKTOP_DIR/plugin.js"
     [ "$DRY_RUN" = 1 ] || rmdir "$DESKTOP_DIR" 2>/dev/null || true
+    removed=1
   elif [ -e "$DESKTOP_DIR" ] || [ -L "$DESKTOP_DIR" ]; then
     echo "install.sh: left $DESKTOP_DIR: it is not a link to $HERE/desktop" >&2
   fi
+  local purged=0
   if [ "$PURGE" = 1 ] && [ -d "$DATA_DIR" ]; then
     run rm -rf "$DATA_DIR"
+    purged=1
   fi
-  echo "CAO Shelf is removed from Hermes. Run Reload desktop plugins in the Hermes app."
-  [ "$PURGE" = 1 ] || echo "Settings and history stay in $DATA_DIR (remove them with --uninstall --purge-data)."
+  # say only what happened: nothing to remove, a dry run, or a removal
+  if [ "$removed" = 0 ]; then
+    echo "No CAO Shelf install from this checkout was found in $HOME_DIR."
+    [ "$purged" = 0 ] || echo "$( [ "$DRY_RUN" = 1 ] && echo "Dry run: would remove" || echo "Removed") settings and history in $DATA_DIR."
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "Dry run: nothing was changed. The commands above would remove CAO Shelf from Hermes."
+  else
+    echo "CAO Shelf is removed from Hermes. Run Reload desktop plugins in the Hermes app."
+  fi
+  if [ "$PURGE" = 0 ] && [ -d "$DATA_DIR" ]; then
+    echo "Settings and history stay in $DATA_DIR (remove them with --uninstall --purge-data)."
+  fi
 }
 
 install() {
