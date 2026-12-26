@@ -26,6 +26,19 @@ export interface ShelfState {
 
 const isUnchanged = (r: ShelfResponse | Unchanged): r is Unchanged => (r as Unchanged).unchanged === true
 
+/** Runs `fn` once after `ms` and gives back a function that cancels it. A host whose own timers
+ *  must be used (for example, timers that the host clears when it unloads the page) supplies one. */
+export interface PollTimer {
+  set(fn: () => void, ms: number): () => void
+}
+
+const browserTimer: PollTimer = {
+  set(fn, ms) {
+    const t = setTimeout(fn, ms)
+    return () => clearTimeout(t)
+  },
+}
+
 /** The host's adapter. `apiFn` and `toError` are effect dependencies: each must keep one identity
  *  across renders (module scope, `useCallback` or `useMemo`). An inline function is new on every
  *  render, so each render would restart the poll at once and skip the backoff. */
@@ -36,10 +49,13 @@ export interface UseShelfOpts {
   toError: (e: unknown) => ShelfError
   /** False stops the poll. */
   enabled: boolean
+  /** The timer for the next read; the browser's `setTimeout` when absent. Must be stable. */
+  timer?: PollTimer
 }
 
 export function useShelfCore(opts: UseShelfOpts): ShelfState {
   const { apiFn, toError, enabled } = opts
+  const pollTimer = opts.timer ?? browserTimer
   const [data, setData] = useState<ShelfResponse | null>(null)
   const [receivedAt, setReceivedAt] = useState(0)
   const [error, setError] = useState<ShelfError | null>(null)
@@ -47,7 +63,7 @@ export function useShelfCore(opts: UseShelfOpts): ShelfState {
   const revision = useRef<number | null>(null)
   const failures = useRef(0)
   const interval = useRef(POLL_MS)
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cancel = useRef<(() => void) | null>(null)
   const ctrl = useRef<AbortController | null>(null)
   const loop = useRef<(() => void) | null>(null)
 
@@ -60,11 +76,11 @@ export function useShelfCore(opts: UseShelfOpts): ShelfState {
       if (dead || !visible()) return
       const every = interval.current
       const wait = failures.current === 0 ? every : Math.min(MAX_BACKOFF_MS, every * 2 ** failures.current)
-      timer.current = setTimeout(run, wait)
+      cancel.current = pollTimer.set(run, wait)
     }
     const run = async () => {
       if (dead || !visible()) return
-      if (timer.current) clearTimeout(timer.current)
+      cancel.current?.()
       ctrl.current?.abort()
       const c = new AbortController()
       ctrl.current = c
@@ -92,7 +108,7 @@ export function useShelfCore(opts: UseShelfOpts): ShelfState {
     const onVisibility = () => {
       if (visible()) run()
       else {
-        if (timer.current) clearTimeout(timer.current)
+        cancel.current?.()
         ctrl.current?.abort()
       }
     }
@@ -102,10 +118,10 @@ export function useShelfCore(opts: UseShelfOpts): ShelfState {
       dead = true
       loop.current = null
       document.removeEventListener('visibilitychange', onVisibility)
-      if (timer.current) clearTimeout(timer.current)
+      cancel.current?.()
       ctrl.current?.abort()
     }
-  }, [apiFn, toError, enabled])
+  }, [apiFn, toError, enabled, pollTimer])
 
   const refresh = useCallback(() => {
     // Force a full read: an action may have changed things without a revision bump we have seen.

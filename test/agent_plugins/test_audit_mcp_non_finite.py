@@ -139,9 +139,9 @@ def test_a_document_too_deep_to_walk_is_refused_as_cao_does(tmp_path, monkeypatc
     assert any("mcp.invalid_json" in line and "too deeply" in line for line in report.lines)
 
 
-# Nested far past the interpreter's recursion limit: ``json.loads`` itself raises
-# ``RecursionError``, before any walk runs.
-_TOO_DEEP = "[" * 100_000 + "]" * 100_000
+# ``json.loads`` itself raises ``RecursionError``, before any walk runs. On Python 3.14 its
+# limit is the size of the stack, not a count: with 16 MB, 100,000 levels are still read.
+_TOO_DEEP = "[" * 1_000_000 + "]" * 1_000_000
 
 
 def test_an_mcp_json_that_json_cannot_read_is_refused_as_cao_does(tmp_path):

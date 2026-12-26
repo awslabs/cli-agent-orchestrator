@@ -818,7 +818,11 @@ class TestIdleSurvivorWatchdog:
 
         published: list[dict] = []
         monkeypatch.setattr(
-            fifo_reader.bus, "publish", lambda topic, payload: published.append(payload)
+            fifo_reader.bus,
+            "publish",
+            lambda topic, payload: (
+                published.append(payload) if topic.endswith(".output") else None
+            ),
         )
 
         try:
@@ -836,7 +840,7 @@ class TestIdleSurvivorWatchdog:
                 assert published == []
                 backend.stop_pipe_pane.assert_not_called()
                 backend.pipe_pane.assert_not_called()
-                assert caplog.records == []
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
                 assert "term-idle" in fresh_fifo._pane_probe
 
                 # Now simulate a real stall: pane changes while FIFO delivers nothing.
@@ -852,6 +856,95 @@ class TestIdleSurvivorWatchdog:
                 assert "term-idle" in fresh_fifo._pane_probe
         finally:
             fresh_fifo.stop_reader("term-idle")
+
+    def test_reattached_survivor_printing_new_line_does_not_rearm_or_replay(
+        self, monkeypatch, tmp_path, caplog
+    ):
+        """Issue #1997: pre-restart pane lines must not make a working survivor look stalled."""
+        fifo_dir = tmp_path / "fifos"
+        fifo_dir.mkdir()
+        monkeypatch.setattr(fifo_reader, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(ts, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(fifo_reader, "PIPE_LIVENESS_COLD_START_GRACE_S", 0.0)
+
+        fresh_fifo = FifoManager()
+        monkeypatch.setattr(ts, "fifo_manager", fresh_fifo)
+        monkeypatch.setattr(fresh_fifo, "_ensure_watchdog", lambda: None)
+
+        sm = StatusMonitor()
+        monkeypatch.setattr(ts, "status_monitor", sm)
+
+        pane_content = "sh-4.2$ echo SURVIVOR_PRE_RESTART\nSURVIVOR_PRE_RESTART\nsh-4.2$\n"
+        backend = _make_pipe_backend(live_ids={"term-surv"})
+        # The watchdog's tail probe also returns scrollback above the viewport.
+        scrollback = "old-1\nold-2\n"
+        backend.get_history.side_effect = lambda *a, **k: (
+            scrollback + pane_content if k.get("tail_lines") else pane_content
+        )
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+
+        published: list[dict] = []
+        monkeypatch.setattr(
+            fifo_reader.bus,
+            "publish",
+            lambda topic, payload: (
+                published.append(payload) if topic.endswith(".output") else None
+            ),
+        )
+
+        try:
+            with caplog.at_level(logging.WARNING, logger=fifo_reader.__name__):
+                ts.attach_output_pipeline("term-surv", "cao-s", "win-surv", replace_existing=True)
+                sm.seed_from_viewport("term-surv", "cao-s", "win-surv")
+                assert ts._prime_status_from_pane("term-surv", "cao-s", "win-surv") is True
+                assert len(published) == 1 and published[0].get("replay") is True
+                with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm:
+                    pm.get_provider.return_value = None
+                    sm._process_chunk("term-surv", published.pop()["data"])
+                backend.stop_pipe_pane.reset_mock()
+                backend.pipe_pane.reset_mock()
+
+                # Initial baseline observation while still idle.
+                fresh_fifo._check_pipe_liveness("term-surv")
+
+                # New output arrives through the new pipe (without pre-restart lines
+                # and without the pre-restart prompt prefix).
+                pane_content = (
+                    "sh-4.2$ echo SURVIVOR_PRE_RESTART\n"
+                    "SURVIVOR_PRE_RESTART\n"
+                    "sh-4.2$ echo AFTER_RESTART_LINE\n"
+                    "AFTER_RESTART_LINE\n"
+                    "sh-4.2$\n"
+                )
+                with patch("cli_agent_orchestrator.services.status_monitor.provider_manager") as pm:
+                    pm.get_provider.return_value = None
+                    sm._process_chunk(
+                        "term-surv", "echo AFTER_RESTART_LINE\r\nAFTER_RESTART_LINE\r\nsh-4.2$ "
+                    )
+                with fresh_fifo._lock:
+                    fresh_fifo._last_data_at["term-surv"] = time.monotonic()
+
+                for _ in range(5):
+                    fresh_fifo._check_pipe_liveness("term-surv")
+
+                assert published == []
+                backend.stop_pipe_pane.assert_not_called()
+                backend.pipe_pane.assert_not_called()
+                assert [r for r in caplog.records if r.name == fifo_reader.__name__] == []
+
+                # A real stall after the survivor resumed still triggers re-arm.
+                pane_content += "STALLED_LINE\nsh-4.2$\n"
+                for _ in range(PIPE_LIVENESS_STALL_CHECKS):
+                    fresh_fifo._check_pipe_liveness("term-surv")
+
+                backend.stop_pipe_pane.assert_called_once_with("cao-s", "win-surv")
+                backend.pipe_pane.assert_called_once_with(
+                    "cao-s", "win-surv", str(fifo_dir / "term-surv.fifo")
+                )
+                assert len(published) == 1
+                assert "STALLED_LINE" in published[0]["data"]
+        finally:
+            fresh_fifo.stop_reader("term-surv")
 
 
 @pytest.mark.integration
@@ -921,6 +1014,8 @@ class TestRealTmuxReattach:
                 if done and any(line.strip() for line in lines[done[-1] + 1 :]):
                     break
                 time.sleep(0.05)
+            else:
+                pytest.fail("Survivor did not show its pre-restart output and return to a prompt")
             time.sleep(0.2)
 
             # Re-attach survivor pipeline (as cao-server startup does).
@@ -1321,6 +1416,147 @@ class TestOnDemandReattach:
         with pytest.raises(ts.TerminalReattachError, match="did not stop"):
             ts.reattach_terminal("term-1")
         assert not any(e[0] == "attach" for e in self.events)
+
+
+@pytest.mark.integration
+class TestRealTmuxOldTextAgain:
+    """Real tmux and bash: a working pipe is never re-armed, so viewers do not get
+    old text again. A pipe that stopped is still found."""
+
+    # The start-up file of the test's bash, so that the machine's own prompt set-up
+    # does not matter. MARKS is what a newer systemd adds to bash (Ubuntu 26.04):
+    # invisible OSC 3008 codes right before each command's output and each prompt.
+    BASHRC = """
+PS1='again$ '
+PS0=
+unset PROMPT_COMMAND
+bind 'set enable-bracketed-paste on'
+"""
+    MARKS = r"""
+PS0='\e]3008;start=c1;type=command;user=me;cwd=/work\e\\'
+PROMPT_COMMAND="printf '\033]3008;end=c1;exit=success\033\134\033]3008;start=s1;type=shell\033\134'"
+"""
+
+    @pytest.mark.parametrize("marks", [False, True], ids=["plain", "marks"])
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_inputs_do_not_replay_the_pane_and_a_dead_pipe_does(
+        self, monkeypatch, tmp_path, survivor, marks
+    ):
+        if not shutil.which("tmux") or not shutil.which("bash"):
+            pytest.skip("tmux or bash not installed")
+        has_ps0 = "((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404))"
+        if marks and subprocess.run(["bash", "-c", has_ps0]).returncode:
+            pytest.skip("the marks need PS0, so bash 4.4 or newer (macOS has 3.2)")
+
+        import libtmux
+
+        from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+        from cli_agent_orchestrator.clients.tmux import TmuxClient
+        from cli_agent_orchestrator.services import status_monitor as sm
+
+        socket_name = f"cao-test-again-{uuid.uuid4().hex[:12]}"
+        fifo_dir = tmp_path / "fifos"
+        fifo_dir.mkdir()
+        monkeypatch.setattr(fifo_reader, "FIFO_DIR", fifo_dir)
+        monkeypatch.setattr(ts, "FIFO_DIR", fifo_dir)
+        client = TmuxClient()
+        client.server = libtmux.Server(socket_name=socket_name)
+        backend = TmuxBackend(client=client)
+        monkeypatch.setattr(ts, "get_backend", lambda: backend)
+        fifo = FifoManager()
+        monkeypatch.setattr(ts, "fifo_manager", fifo)
+        monkeypatch.setattr(fifo, "_ensure_watchdog", lambda: None)
+        monitor = StatusMonitor()
+        monkeypatch.setattr(ts, "status_monitor", monitor)
+        monkeypatch.setattr(sm.provider_manager, "get_provider", lambda _tid: None)
+
+        tid, sess = "term-again", "cao-again-test"
+        published: list[str] = []
+
+        def _publish(topic, payload):
+            if topic == f"terminal.{tid}.output":
+                monitor._process_chunk(tid, payload["data"])
+                published.append(payload["data"])
+
+        monkeypatch.setattr(bus, "publish", _publish)
+
+        def _until(condition, what: str) -> None:
+            deadline = time.monotonic() + 10.0
+            while not condition():
+                assert time.monotonic() < deadline, f"timed out waiting for {what}"
+                time.sleep(0.05)
+
+        def _keys(*keys: str) -> None:
+            subprocess.run(
+                ["tmux", "-L", socket_name, "send-keys", "-t", f"{sess}:{win}", *keys], check=True
+            )
+
+        def _pane() -> str:
+            return backend.get_history(sess, win)
+
+        def _piped(start: int = 0) -> str:
+            """What came through the pipe, without the invisible codes."""
+            return fifo_reader._normalize_stream_text("".join(published[start:]))
+
+        def _shows(text: str, screen: str) -> bool:
+            """The output and a prompt after it; the prompt before it is not enough."""
+            rows = [row.strip() for row in screen.splitlines()]
+            return text in rows and "again$" in rows[rows.index(text) + 1 :]
+
+        def _run(text: str, *, carried: bool = True) -> None:
+            """One input, as ``send_input`` does it: clear the buffer, then type."""
+            monitor.clear_rolling_buffer(tid)
+            seen = len(published)
+            _keys(f"echo {text}", "Enter")
+            _until(lambda: _shows(text, _pane()), f"{text} on the pane")
+            if carried:
+                _until(lambda: _shows(text, _piped(seen)), f"{text} in the pipe")
+
+        def _check(times: int) -> None:
+            for _ in range(times):
+                fifo._check_pipe_liveness(tid)
+
+        try:
+            win = client.create_session(sess, "win1", tid, str(tmp_path))
+            bashrc = tmp_path / "bashrc"
+            bashrc.write_text(self.BASHRC + (self.MARKS if marks else ""))
+            _keys(f"exec bash --noprofile --rcfile '{bashrc}'", "Enter")
+            _until(lambda: _pane().rstrip().endswith("\nagain$"), "the test's own prompt")
+            _run("OLD_TEXT", carried=False)
+            ts.attach_output_pipeline(tid, sess, win, replace_existing=survivor)
+            if not survivor:
+                _keys("Enter")  # as terminal creation does
+                _until(lambda: published, "the first prompt in the pipe")
+            _check(1)
+
+            for text in ("FIRST", "SECOND", "THIRD"):
+                _run(text)
+                _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            monitor.clear_rolling_buffer(tid)
+            _keys("read -r", "Enter")  # shows nothing more
+            _until(lambda: "read -r" in "".join(published), "the silent command")
+            _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            _keys("Enter")
+            _run("FOURTH")
+            _check(PIPE_LIVENESS_STALL_CHECKS + 3)
+            stream = "".join(published)
+            assert "OLD_TEXT" not in stream
+            assert _piped().splitlines().count("SECOND") == 1
+            # The codes sit where a newer systemd puts them: right before the output.
+            assert ("\x1b\\SECOND\r\n" in stream) == marks
+
+            backend.stop_pipe_pane(sess, win)
+            published.clear()
+            _run("LOST", carried=False)
+            assert published == []
+            _check(PIPE_LIVENESS_STALL_CHECKS)
+            assert len(published) == 1 and _piped().splitlines().count("LOST") == 1
+            published.clear()
+            _run("AFTER_REARM")
+            assert _piped().splitlines().count("AFTER_REARM") == 1
+        finally:
+            fifo.stop_reader(tid)
+            subprocess.run(["tmux", "-L", socket_name, "kill-server"], capture_output=True)
 
 
 class TestRealTmuxAdoptAndReattach:

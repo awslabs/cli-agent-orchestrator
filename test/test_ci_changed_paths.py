@@ -183,6 +183,15 @@ def test_unrelated_changes_do_not_select_the_cao_shelf_apps_job(path: str):
         "apps/cao-shelf/hermes/desktop/plugin.js",
         "apps/cao-shelf/hermes/tests/page/page.test.mjs",
         "apps/cao-shelf/hermes/tests/page/package-lock.json",
+        "apps/cao-shelf/hermes/ui/vitest.config.ts",
+        "apps/cao-shelf/hermes/ui/src/App.tsx",
+        # the shared UI modules: vite.config.ts aliases shelf-core-ui to this tree
+        "apps/cao-shelf/shelf-core/ui/logic/shelf.ts",
+        # vite.config.ts imports the shipped-set recorder; tsc reads its interface
+        "scripts/shipped-packages.mjs",
+        "scripts/shipped-packages.d.mts",
+        # the drift check runs the Kiro Crew hasher with this page's stamp file
+        "apps/cao-shelf/kiro-crew/ui/scripts/inputs_hash.py",
     ],
 )
 def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
@@ -198,6 +207,8 @@ def test_hermes_page_changes_select_the_hermes_shelf_job(path: str):
         # the old location is gone; a change there must not select the page job
         "examples/ui/apps/cao-shelf/hermes/desktop/plugin.js",
         "README.md",
+        # shelf-core Python is the cao-shelf-apps job's, not the page job's
+        "apps/cao-shelf/shelf-core/cao_shelf/actions.py",
     ],
 )
 def test_other_changes_do_not_select_the_hermes_shelf_job(path: str):

@@ -33,18 +33,23 @@ Path.home = classmethod(lambda cls: sandbox / "host")
 from cli_agent_orchestrator.mcp_server.server import mcp
 
 tools = asyncio.run(mcp.list_tools())
-print(json.dumps(sorted((tool.name, tool.description) for tool in tools)))
+if sys.argv[2] == "hold-schema":
+    tool = next(tool for tool in tools if tool.name == "backlog_request")
+    fields = tool.parameters["properties"]
+    print(json.dumps([(name, fields[name]["description"]) for name in ("on", "return_days")]))
+else:
+    print(json.dumps(sorted((tool.name, tool.description) for tool in tools)))
 """
 
 
-def catalog(tmp_path, settings):
+def catalog(tmp_path, settings, *, probe="catalog"):
     sandbox = tmp_path / uuid4().hex
     home = sandbox / "cao"
     home.mkdir(parents=True)
     if settings is not None:
         (home / "settings.json").write_text(json.dumps(settings))
     result = subprocess.run(
-        [sys.executable, "-c", PROBE, str(sandbox)],
+        [sys.executable, "-c", PROBE, str(sandbox), probe],
         env={
             "CAO_HOME_DIR": str(home),
             "CAO_TUI_AUTOBUILD": "0",
@@ -84,6 +89,14 @@ def test_all_three_conditions_register_exactly_the_four_tools(tmp_path):
     assert description_hash(others) == BASE_DESCRIPTIONS[True]
     for forbidden in ("approve", "accept", "bind", "observe", "close", "cancel", "weight", "done"):
         assert not any(forbidden in name for name in names if name.startswith("backlog")), forbidden
+
+
+def test_backlog_hold_parameter_descriptions(tmp_path):
+    descriptions = catalog(tmp_path, settings(), probe="hold-schema")
+    assert (
+        description_hash(descriptions)
+        == "b0026ca693963ca2e08cf976b4905f6bf144c62cd22c7c786582b30bd395e3f5"
+    )
 
 
 @pytest.mark.parametrize(

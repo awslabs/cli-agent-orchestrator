@@ -310,6 +310,31 @@ def test_an_edited_shared_source_makes_the_bundle_stale(rig: Rig) -> None:
     assert subprocess.run(check).returncode == 1
 
 
+def test_stamp_flag_writes_and_reads_at_the_given_path(rig: Rig) -> None:
+    alt = rig.example / "ui" / ".." / "desktop" / ".inputs-sha256"
+    ui = str(rig.example / "ui")
+    write = [sys.executable, str(HASHER), "--stamp", "../desktop/.inputs-sha256", "--write", ui]
+    check = [sys.executable, str(HASHER), "--stamp", "../desktop/.inputs-sha256", "--check", ui]
+    assert subprocess.run(write).returncode == 0
+    assert alt.resolve().is_file()
+    assert subprocess.run(check).returncode == 0
+    (rig.example / "ui" / "src" / "App.tsx").write_text("edited", encoding="utf-8")
+    assert subprocess.run(check).returncode == 1
+
+
+def test_stamp_without_ui_dir_is_refused(rig: Rig) -> None:
+    """Without UI_DIR the hasher would hash its own ui/ and write another page's stamp beside it."""
+    got = subprocess.run(
+        [sys.executable, str(HASHER), "--stamp", "../desktop/.inputs-sha256", "--write"],
+        cwd=rig.example / "ui",
+        capture_output=True,
+        text=True,
+    )
+    assert got.returncode == 2
+    assert "--stamp needs UI_DIR" in got.stderr
+    assert not (HASHER.parents[2] / "desktop").exists()
+
+
 def test_a_bundle_without_a_recorded_hash_is_stale(rig: Rig) -> None:
     (rig.example / "ui" / "bundle" / ".inputs-sha256").unlink()
     assert rig.run(node="old").returncode == 3

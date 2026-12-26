@@ -1,0 +1,2 @@
+  Some earlier answer about the sample garden plan.
+  It scrolled, and no input box is on screen.

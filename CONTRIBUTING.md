@@ -35,7 +35,7 @@ Ask questions in [Discussions](https://github.com/awslabs/cli-agent-orchestrator
    install dependencies and run the quick test.
 
    ```bash
-   uv sync
+   uv sync --locked --all-extras --dev
    uv run pytest test/providers/test_kiro_cli_unit.py -v -k "test_initialization"
    ```
 

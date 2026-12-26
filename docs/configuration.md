@@ -641,8 +641,8 @@ way. `backlog.mcp.enabled` (default off; only the exact value `true`) lets
 agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
 installation ([agents and MCP](backlog.md#agents-and-mcp)). The
-`backlog.wake` block (default off) turns on the [wake dry run](backlog.md#wakes);
-it needs effective attempts. With a mode of `dry_run` or `on`, a bad value in it,
+`backlog.wake` block (default off) turns on [wakes](backlog.md#wakes), as a dry run or for real;
+it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. With a mode of `dry_run` or `on`, a bad value in it,
 an unknown mode, or a `wake` value that isn't an object reports
 `"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,
@@ -743,7 +743,7 @@ Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CA
 | `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES` | `5` | int | Consecutive failed re-arm attempts before the watchdog gives up on a terminal. |
 | `CAO_PIPE_LIVENESS_COLD_START_GRACE_S` | `3.0` | float | Grace period after a terminal is registered before a FIFO that has never delivered a single byte is treated as a cold-start stall (harness-control#93) instead of "still booting". |
 | `CAO_PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS` | `5` | int | Consecutive cold-start re-arm attempts (rearm() succeeded but the pipe still never delivered) before the watchdog gives up on a terminal — a separate failure class and counter from `CAO_PIPE_LIVENESS_MAX_REARM_FAILURES`, which only counts rearm() raising. |
-| `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` | `32` | int | Minimum folded (whitespace-stripped) length below which the whitespace-folded fallback match may not decide that the FIFO side reached the pane; an exact row match of the whole pane or of two or more non-blank rows is trusted without it. A non-positive value falls back to the default (read via `_env_positive_int`, so `0` cannot disable the floor). Guards against a short pane tail (a lone prompt row) coinciding with stale FIFO content and hiding a stall. |
+| `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` | `32` | int | Minimum folded (whitespace-stripped) length below which the whitespace-folded fallback match may not decide that the FIFO side reached the pane; an exact row match of the whole pane or of two or more non-blank rows is trusted without it. A non-positive value falls back to the default (read via `_env_positive_int`, so `0` cannot disable the floor). Guards against a short pane tail (a lone prompt row) coinciding with stale FIFO content and hiding a stall. Text that is new since the last healthy check needs no minimum: it has to be at the end of what the pipe carried since then. So if a pipe dies after such output and the lost text only matches that end, the stall stays hidden until the pane shows something different. |
 
 The `cao fleet` / `cao worker` commands ([control planes](control-planes.md#remote-fleets)) add two more, read directly in `utils/fleet.py`. They are the only configuration those commands take, and neither has a default: without both, every leaf exits with `No fleet configured.` rather than falling back to the local server.
 

@@ -11,8 +11,8 @@ from test._support import src_ast
 #: parametrize lists. Importing them is what runs those walks. This catches a
 #: mutation in import-time code only: walks that run inside test functions
 #: (``callsite_lint``'s rules, the bearer census's ``_violations``) are not
-#: exercised here. ``test_http_only_boundary`` is deliberately absent: it is a
-#: CODEOWNERS-owned gate and parses inline rather than through this cache.
+#: exercised here. ``test_http_only_boundary`` is absent: it still parses inline
+#: rather than through this cache (it could use it; it has not been moved).
 WALKERS = (
     "test.test_bearer_call_site_census",
     "test.test_launch_path_invariant",

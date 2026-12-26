@@ -980,7 +980,8 @@ def _served_recalls(store: Store) -> dict[str, Any]:
         "recalls": len(rows),
         "empty": {"recalls": empty, "share": empty / len(rows)} if rows else None,
         "result_bytes": _sizes(sizes) if sizes else None,
-        # A lower bound: a restarted agent process marks the same query differently.
+        # A lower bound: a restarted process marks the same query differently. That is the
+        # agent's CAO MCP server for a local recall and the owner's cao-server for a remote one.
         "repeats": (
             {"with_mark": len(marks), "repeated": repeated, "share": repeated / len(marks)}
             if marks
@@ -992,6 +993,11 @@ def _served_recalls(store: Store) -> dict[str, Any]:
     }
 
 
+def _median_text(value: float) -> str:
+    """A median of byte counts as plain digits: an int, or one with ``.5``. ``:g`` gave 1.23457e+06."""
+    return f"{value:.0f}" if float(value).is_integer() else f"{value:.1f}"
+
+
 def _served_text(served: dict[str, Any]) -> str:
     if served["recalls"] is None:
         return str(served["status"])
@@ -999,7 +1005,7 @@ def _served_text(served: dict[str, Any]) -> str:
     since = f" since {served['since']}" if served["since"] else ""
     return (
         f"{served['recalls']} recalls{since}; result bytes: "
-        + (f"median {size['median']:g}, p90 {size['p90']}" if size else "n/a")
+        + (f"median {_median_text(size['median'])}, p90 {size['p90']}" if size else "n/a")
         + "; empty: "
         + (f"{empty['share']:.0%} ({empty['recalls']} of {served['recalls']})" if empty else "n/a")
         + "; repeats within a terminal: "
@@ -1112,7 +1118,7 @@ def _opened_text(opened: dict[str, Any]) -> str:
     return (
         f"{opened['count']} times, {opened['notes']} notes{since} "
         f"({opened['remote']} from remote nodes, {opened['forgotten']} of forgotten notes, "
-        f"{opened['missing']} notes no longer exist, at least {opened['lost']} receipts lost; "
+        f"{opened['missing']} notes no longer exist, at least {opened['lost']} receipts of any kind lost; "
         "not counted: cao memory show, the web page, memory_related and memory_map)"
     )
 
@@ -1268,7 +1274,9 @@ def render_text(report: dict[str, Any]) -> list[str]:
         )
     if "recall" in checks:
         r = checks["recall"]
-        size = _fmt_measure(r["result_bytes"], lambda v: f"median {v['median']:g}, p90 {v['p90']}")
+        size = _fmt_measure(
+            r["result_bytes"], lambda v: f"median {_median_text(v['median'])}, p90 {v['p90']}"
+        )
         repeats = _fmt_measure(
             r["repeats"],
             lambda v: f"{v['share']:.0%} ({v['repeated']} of {v['with_session_and_query']})",

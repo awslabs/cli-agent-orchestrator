@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any, Literal, cast
 from uuid import uuid4
 
+from cli_agent_orchestrator.services.done_checks import CI_GREEN
 from cli_agent_orchestrator.services.done_checks import git as git_facts
 
 from . import conductor, facts, history, requests, store, tasks
@@ -135,7 +136,10 @@ def _save_intent(
     for hold_id, hold in snapshot.holds.items():
         if hold != original.holds.get(hold_id):
             connection.execute(
-                """INSERT INTO backlog_holds VALUES (?,?,?,?,?,?,?,?,?,?)
+                """INSERT INTO backlog_holds
+                       (workplace, hold_id, item_id, who, ask, referenced_item_id,
+                        created_by, created_at, returns_at, closed_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT (workplace,hold_id) DO UPDATE SET closed_at=excluded.closed_at""",
                 (
                     workplace,
@@ -579,6 +583,18 @@ def _unchanged_check_event(
     return prior.check_event_id
 
 
+def _github_wait_rule(check: dict, observed: Any) -> Rule | None:
+    pending = list(facts.pending_github(check, observed))
+    ci = [fact for kind, fact in pending if kind == CI_GREEN and fact is not None]
+    open_ci = {fact["ci"] for fact in ci if fact["state"] == "open"}
+    own_failure = bool(open_ci & {"red", "incomplete"})
+    if "red_shared" in open_ci and not own_failure:
+        return "ci_repo_wide"
+    if (pending and tasks.derived_check(check) is None) or (ci and not own_failure):
+        return "github_pending"
+    return None
+
+
 def project(
     connection: sqlite3.Connection,
     original: Snapshot,
@@ -590,6 +606,9 @@ def project(
 ) -> tuple[dict[State, int], bool]:
     snapshot = plan.snapshot
     workplace = snapshot.workplace.slug
+    for hold_id, hold in snapshot.holds.items():
+        if hold.closed_at is None and facts.github_wait_satisfied(hold, snapshot.sources, now):
+            snapshot.holds[hold_id] = replace(hold, closed_at=now)
     _save_intent(connection, original, plan, now, mirror=mirror)
     by_id = {item.item_id: item for item in snapshot.items.values()}
     projections = {
@@ -698,13 +717,13 @@ def project(
                 current,
                 item_id in conflicts,
             )
-            if (
-                rule == "eligible"
-                and item.check is not None
-                and facts.has_pending_github(item.check, observations[item_id])
-                and tasks.derived_check(item.check) is None
-            ):
-                state, rule = "waiting", "github_pending"
+            if rule == "eligible" and item.check is not None:
+                subject = facts.BacklogItemSubject(workplace, item_id, item.check_hash or "")
+                observed = facts.with_acceptances(
+                    connection, subject, item.check, observations[item_id]
+                )
+                if (waiting := _github_wait_rule(item.check, observed)) is not None:
+                    state, rule = "waiting", waiting
             if rule == "attempt_conflict" and (prior is None or prior.rule != rule):
                 live_id, closed_id, assignment_id = conflicts[item_id]
                 history.record(

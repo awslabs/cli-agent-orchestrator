@@ -375,7 +375,7 @@ def test_each_ci_value_and_absent(isolated, tmp_path, clock):
     entries = (
         ("green", ("done", "check_passed", "pass")),
         ("red", ("waiting", "github_pending", "fail")),
-        ("red_shared", ("waiting", "github_pending", "unknown")),
+        ("red_shared", ("waiting", "ci_repo_wide", "unknown")),
         ("pending", ("waiting", "github_pending", "unknown")),
         ("incomplete", ("waiting", "github_pending", "fail")),
         (None, ("unknown", "source_unavailable", "unknown")),
@@ -480,6 +480,28 @@ def test_renewal_extends_age_but_wrong_generation_does_not(isolated, tmp_path, c
         assert outcome(api) == ("unknown", "source_unavailable", "unknown")
 
 
+@pytest.mark.parametrize("ci", ["pending", "red_shared"])
+def test_person_acceptance_ends_the_ci_wait(isolated, tmp_path, clock, ci):
+    _, settings = isolated
+    configure(settings)
+    either = {"any": [pr_check(kind="ci_green@1"), PERSON]}
+    with client() as api:
+        register(api, tmp_path)
+        approved_check(api, "one", {"all": [ARTIFACT, either]})
+        file(api, clock[0], facts={"prs": [pr(ci=ci)]})
+        refresh(api)
+        item = show(api, "one")
+        assert item["state"] == "waiting"
+        accepted = api.post(
+            f"{WORKPLACE}/items/{item['item_id']}/accept",
+            json={"check_hash": item["check_hash"]},
+            headers={"Idempotency-Key": "accept"},
+        )
+        assert accepted.status_code == 202, accepted.text
+        refresh(api)
+        assert outcome(api) == ("ready", "eligible", "fail")
+
+
 def test_person_fallback_and_person_after_merge(isolated, tmp_path, clock):
     _, settings = isolated
     configure(settings)
@@ -537,6 +559,16 @@ def test_fix_ci_can_complete_without_report_or_start_with_report_only(cao, tmp_p
         assert not (tmp_path / ARTIFACT["path"]).exists()
         assert outcome(api, "green") == ("done", "check_passed", "pass")
         assert outcome(api, "work") == ("done", "check_passed", "pass")
+
+
+@pytest.mark.parametrize("other", ["pending", "red", "red_shared"])
+def test_ci_under_a_satisfied_any_does_not_hold_a_worker_item(cao, tmp_path, clock, other):
+    either = {"any": [pr_check(5, kind="ci_green@1"), pr_check(6, kind="ci_green@1")]}
+    with client() as api:
+        conducted(api, tmp_path, "work", check={"all": [ARTIFACT, either]})
+        file(api, clock[0], facts={"prs": [pr(5, ci="green"), pr(6, ci=other)]})
+        refresh(api)
+        assert outcome(api, "work") == ("ready", "eligible", "fail")
 
 
 @pytest.mark.parametrize(

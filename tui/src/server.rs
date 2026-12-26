@@ -699,6 +699,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::BacklogNeedsYou => None,
         CommandId::ConductorBacklogSet => None,
         CommandId::ConductorBacklogClear => None,
+        CommandId::WorkplaceInit => None,
 
         // ── `cao workflow *` ─────────────────────────────────────────────────────────────
         //

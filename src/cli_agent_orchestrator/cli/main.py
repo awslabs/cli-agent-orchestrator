@@ -109,17 +109,21 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("update", _PKG + "update", "update", "Update CAO to the latest version.", False),
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
+    ("workplace", _PKG + "workplace", "workplace", "Set CAO up to work through a list.", False),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 
 
-def _cli_settings() -> dict:
+def _cli_home() -> Path:
     raw_home = os.environ.get("CAO_HOME_DIR", "").strip()
-    home = (
+    return (
         Path(raw_home).expanduser() if raw_home else Path.home() / ".aws" / "cli-agent-orchestrator"
     )
+
+
+def _cli_settings() -> dict:
     try:
-        settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads((_cli_home() / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return settings if isinstance(settings, dict) else {}

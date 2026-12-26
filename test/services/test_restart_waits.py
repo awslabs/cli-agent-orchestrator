@@ -336,7 +336,7 @@ class TestAReply:
         for text in ("first", "second"):
             _send(S, W, text)
         for _ in range(2):
-            _type_next(busy, W)
+            _type_next(busy, W, worked=False)
         with _stops_after(after, nth):
             _send(W, S, "answer")
 
@@ -581,7 +581,7 @@ class TestClosing:
         for text in ("first", "second"):
             _send(S, W, text)
         for _ in range(2):
-            _type_next(busy, W)
+            _type_next(busy, W, worked=False)
         with _stops_after("close_delegation_edge_with_message", 2):
             if end == "idle":
                 _stop(busy, W)
@@ -1068,7 +1068,7 @@ def _right_before(at, run, times=1):
 
 
 @contextmanager
-def _fails_once(nth):
+def _fails_once(nth, after_commit=True):
     """The ``nth`` step of the database fails: a statement, a commit, or the moment after one.
 
     A failed commit is rolled back, as ``RollbackOnFailedCommitConnection`` does in the server.
@@ -1088,6 +1088,8 @@ def _fails_once(nth):
         (engine, "commit", lambda connection: step("commit", connection)),
         (Session, "after_commit", lambda _session: step("after the commit")),
     ]
+    if not after_commit:
+        listeners.pop()
     for listener in listeners:
         event.listen(*listener)
     try:

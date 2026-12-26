@@ -115,32 +115,47 @@ def list_sessions(as_json):
                 conductor = _get_terminal(conductor["id"])
             rows.append((s["name"], conductor, len(terminals)))
         except api_http.exceptions.RequestException:
-            continue
+            # A failed lookup is not evidence the session is gone: reading a
+            # terminal's live status can fail while the session is still alive
+            # (the session-read handler surfaces such failures as a 500).
+            # Dropping the row here would make the session vanish from the
+            # listing — indistinguishable, to the script/CI consumers --json
+            # exists for, from the session having been shut down. Keep the
+            # session and mark it unavailable instead. ``terminal_count=None``
+            # is the marker; a healthy session with zero terminals has 0.
+            rows.append((s["name"], None, None))
 
     if as_json:
         result = []
         for name, conductor, terminal_count in rows:
-            result.append(
-                {
-                    "session": name,
-                    "conductor": (
-                        {
-                            "id": conductor["id"],
-                            "agent_profile": conductor.get("agent_profile"),
-                            "provider": conductor.get("provider"),
-                            "status": conductor.get("status"),
-                        }
-                        if conductor
-                        else None
-                    ),
-                    "terminal_count": terminal_count,
-                }
-            )
+            record = {
+                "session": name,
+                "conductor": (
+                    {
+                        "id": conductor["id"],
+                        "agent_profile": conductor.get("agent_profile"),
+                        "provider": conductor.get("provider"),
+                        "status": conductor.get("status"),
+                    }
+                    if conductor
+                    else None
+                ),
+                "terminal_count": terminal_count,
+            }
+            if terminal_count is None:
+                # The fixed marker, not the exception text: a monitoring
+                # script diffs this value, and a transient error message is
+                # not a contract.
+                record["error"] = "unavailable"
+            result.append(record)
         click.echo(json.dumps(result, indent=2))
     else:
         click.echo(f"{'SESSION':<25} {'CONDUCTOR':<12} {'STATUS':<15} {'TERMINALS':<10}")
         click.echo("-" * 65)
         for name, conductor, terminal_count in rows:
+            if terminal_count is None:
+                click.echo(f"{name:<25} {'N/A':<12} {'UNAVAILABLE':<15} {'N/A':<10}")
+                continue
             conductor_id = conductor["id"] if conductor else "N/A"
             status = conductor.get("status", "N/A") if conductor else "N/A"
             click.echo(f"{name:<25} {conductor_id:<12} {status:<15} {terminal_count:<10}")
@@ -210,7 +225,7 @@ def status(session_name, terminal_id, workers, as_json):
                     "status": t.get("status"),
                     "ephemeral": t.get("ephemeral") is True,
                     # #1225: only for a kept worker, so the output is unchanged otherwise.
-                    **({"kept_until": t["kept_until"]} if t.get("kept_until") else {}),
+                    **({"kept_until": t.get("kept_until")} if t.get("kept_until") else {}),
                 }
                 for t in all_terminals[1:]
             ]

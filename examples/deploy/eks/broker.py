@@ -128,7 +128,8 @@ WORKER_ENV_PASSTHROUGH = [
         "ANTHROPIC_DEFAULT_SONNET_MODEL,"
         "ANTHROPIC_DEFAULT_HAIKU_MODEL,"
         "CAO_PROVIDER_INIT_TIMEOUT,"
-        "CAO_MCP_REQUEST_TIMEOUT",
+        "CAO_MCP_REQUEST_TIMEOUT,"
+        "MCP_TIMEOUT",
     ).split(",")
     if name.strip()
 ]

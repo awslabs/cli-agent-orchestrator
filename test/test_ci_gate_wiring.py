@@ -324,6 +324,18 @@ def test_all_new_jobs_hold_only_the_permissions_they_need():
         ("cao-shelf-apps", "python3 scripts/inputs_hash.py --check"),
         ("cao-shelf-apps", "git diff --exit-code -- bundle/"),
         ("cao-shelf-apps", "npm run check:bundle"),
+        # the Hermes page gates: deleting one of these must fail a test
+        ("hermes-cao-shelf-page", "npm run typecheck"),
+        ("hermes-cao-shelf-page", "npm run lint"),
+        ("hermes-cao-shelf-page", "npm run test:coverage"),
+        (
+            "hermes-cao-shelf-page",
+            "python3 ../../kiro-crew/ui/scripts/inputs_hash.py --stamp ../desktop/.inputs-sha256 --check .",
+        ),
+        ("hermes-cao-shelf-page", "npm run build"),
+        ("hermes-cao-shelf-page", "git diff --exit-code -- ../desktop/"),
+        ("hermes-cao-shelf-page", "npm run check:bundle"),
+        ("hermes-cao-shelf-page", "npm test"),
     ],
 )
 def test_moved_jobs_keep_the_filtered_test_targets(job_id: str, target: str):
@@ -356,7 +368,7 @@ def test_the_cao_shelf_python_floors_stay_in_place(name_start: str, cov_target: 
 
 def test_the_cao_shelf_rig_runs_after_npm_ci_and_may_not_skip_for_a_missing_install():
     names = [s.get("name", "") for s in _shelf_steps()]
-    npm_ci = names.index("Install page dependencies (exact pins, install scripts off)")
+    npm_ci = names.index("Install Kiro Crew page dependencies (exact pins, install scripts off)")
     rig = names.index("Kiro Crew rig tests")
     assert npm_ci < rig
     assert _shelf_step("Kiro Crew rig tests")["env"] == {"CAO_SHELF_NO_SKIPS": "1"}
@@ -591,8 +603,13 @@ def test_no_xdist_group_mark_while_unit_tests_use_worksteal():
     """``--dist worksteal`` ignores ``xdist_group`` marks without a warning, so a
     mark added to keep two tests off the same worker would silently not apply
     (#1939). Fail instead, and say what to change."""
-    unit = CI_WORKFLOW.read_text(encoding="utf-8")
-    if "--dist worksteal" not in unit:
+    # The step's run command only: the workflow's comments name worksteal too.
+    unit = next(
+        step["run"]
+        for step in _ci_jobs()["test"]["steps"]
+        if step.get("name") == "Run unit tests with coverage"
+    )
+    if not re.search(r"--dist[= ]worksteal\b", unit):
         pytest.skip("Unit Tests no longer use --dist worksteal")
     this_file = Path(__file__).resolve()
     offenders = sorted(

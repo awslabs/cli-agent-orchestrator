@@ -1,10 +1,12 @@
 """Launch command for CLI Agent Orchestrator CLI."""
 
 import os
+from uuid import uuid4
 
 import click
 
 from cli_agent_orchestrator.backends.registry import get_backend
+from cli_agent_orchestrator.cli.commands import workplace as workplaces
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
     DEFAULT_PROVIDER,
@@ -236,6 +238,12 @@ NO_CALLER_ROW_MARKER = "has no registered row"
     help="Resume a prior Claude Code conversation in the launched supervisor "
     "(claude --resume <id>). claude_code provider only.",
 )
+@click.option(
+    "--workplace",
+    default=None,
+    metavar="NAME",
+    help="Make the new agent the conductor of this backlog workplace. Always asks you first.",
+)
 def launch(
     message,
     agents,
@@ -251,6 +259,7 @@ def launch(
     memory,
     env_pairs,
     resume_session_id,
+    workplace,
 ):
     """Launch cao session with specified agent profile.
 
@@ -266,8 +275,14 @@ def launch(
       cao launch --agents developer
       cao launch --agents developer --headless --auto-approve "Run the tests"
     """
+    no_answer = ""
     try:
+        if workplace is not None:
+            root, lost = workplaces.open_workplace(workplace)
+            working_directory = os.path.realpath(working_directory or root)
         display_dir = working_directory or os.path.realpath(os.getcwd())
+        if workplace is not None:
+            display_dir = workplaces.plain(display_dir)
         explicit_provider = provider is not None  # True only when --provider was passed
         forwarded_env = _parse_env_pairs(env_pairs) if env_pairs else {}
 
@@ -462,12 +477,29 @@ def launch(
                         "  Add 'role' or 'allowedTools' to your agent profile to control tool access.\n"
                         "  Docs: https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/tool-restrictions.md\n"
                     )
+                if workplace is None:
+                    click.echo(
+                        "  To skip this prompt next time, relaunch with --auto-approve\n"
+                        "  To remove all restrictions, relaunch with --yolo\n"
+                    )
+                    if not auto_approve and not click.confirm("Proceed?", default=True):
+                        raise click.ClickException("Launch cancelled by user")
+
+        pass_hook = False
+        if workplace is not None:
+            pass_hook, waking = workplaces.waking(provider)
+            click.echo(
+                f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
+                f"  Waking: {waking}\n"
+            )
+            if lost:
                 click.echo(
-                    "  To skip this prompt next time, relaunch with --auto-approve\n"
-                    "  To remove all restrictions, relaunch with --yolo\n"
+                    f"CAO can't find the session of the conductor that is bound now: {lost}.\n"
+                    "This launch replaces it. If it still runs, answer no.\n"
                 )
-                if not auto_approve and not click.confirm("Proceed?", default=True):
-                    raise click.ClickException("Launch cancelled by user")
+            if not workplaces.ask("Proceed?", default=True):
+                raise click.ClickException("Launch cancelled by user")
+            workplaces.refuse_live_conductor(workplace, lost)
 
         # Call API to create session — pass working_directory only if explicitly
         # provided. When omitted, the server defaults to its own CWD.
@@ -489,6 +521,10 @@ def launch(
             params["memory_manager"] = "true"
         if resume_session_id:
             params["resume_session_id"] = resume_session_id
+        if workplace is not None:
+            # The key's record keeps CAO from giving this terminal's id to another before the bind.
+            params["idempotency_key"] = uuid4().hex
+            no_answer = workplaces.no_answer(workplace)
 
         # Hand MESSAGE to the server rather than sending it ourselves.
         # ``initial_message`` on ``POST /sessions`` puts the initial terminal on
@@ -557,6 +593,8 @@ def launch(
         shell_terminal_id = lineage_terminal_id_from_env()
         if shell_terminal_id:
             body["launched_from_terminal_id"] = shell_terminal_id
+        if pass_hook:
+            body["stop_hook_workplace"] = workplace
         if caller_terminal_id:
             # The same terminal is also the creator: it may send_message to the
             # new terminal, and its delegation ceiling bounds the launch.
@@ -615,6 +653,9 @@ def launch(
             for note in notes:
                 if isinstance(note, str) and note:
                     click.echo(click.style(f"  WARNING: {note}", fg="yellow"))
+
+        if workplace is not None:
+            workplaces.bind_conductor(workplace, terminal, pass_hook, lost)
 
         # Attach to tmux session unless headless. Wait for the provider to
         # finish initializing first — otherwise tmux attach races with the
@@ -723,7 +764,7 @@ def launch(
                 click.echo(output)
 
     except api_http.exceptions.RequestException as e:
-        raise click.ClickException(f"Failed to connect to cao-server: {str(e)}")
+        raise click.ClickException(f"Failed to connect to cao-server: {str(e)}{no_answer}")
     except click.ClickException:
         raise
     except Exception as e:

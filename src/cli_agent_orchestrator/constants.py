@@ -376,6 +376,20 @@ INBOX_RECONCILE_GRACE_SECONDS = 30
 # never retried.
 INBOX_MAX_DELIVERY_ATTEMPTS = 3
 
+# A message that waited at least this long gets a note in front saying when it
+# was sent (issue #1904). Waiting for the receiver's current turn is normal and
+# not worth a note. 10 minutes is CAO's own default for one whole step (the
+# handoff timeout, WORKFLOW_STEP_TIMEOUT), and few turns take longer.
+INBOX_LATE_MESSAGE_SECONDS = 600
+
+# Waiting messages are typed together (issue #1904) up to this many characters,
+# labels included. A single message can be longer.
+INBOX_BATCH_MAX_CHARS = 30_000
+
+# A message shares a paste only once it is this old: its wait is opened just after
+# it is stored, and a message that opened a wait is typed alone.
+INBOX_BATCH_MIN_AGE_SECONDS = 5
+
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the
 # receiving TUI is input-ready; when it guesses wrong the TUI swallows the Enter

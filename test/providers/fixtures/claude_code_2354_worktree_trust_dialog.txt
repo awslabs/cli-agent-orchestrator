@@ -1,0 +1,14 @@
+
+[93m────────────────────────────────────────────────────────────────────────────────
+[39m [1m[93mTrust[0m[39m[49m [1m[93mthis[0m[39m[49m [1m[93mrepository?[0m[39m[49m
+
+ [1m/work[0m[39m[49m
+ [2m[37mOpened[0m[39m[49m [2m[37mfrom[0m[39m[49m [2m[37m/work-wt[0m[39m[49m
+
+ Files here can run code without asking.
+ [2m[37mLearn more: https://code.claude.com/docs/en/permissions[0m[39m[49m
+
+ [97m❯[39m [97mNo,[39m [97mexit[39m
+   Yes, I trust this repository
+
+ [2m[37menter[0m[39m[49m [2m[37mto[0m[39m[49m [2m[37mconfirm[0m[39m[49m [2m[37m·[0m[39m[49m [2m[37mesc[0m[39m[49m [2m[37mto[0m[39m[49m [2m[37mcancel[0m[39m[49m

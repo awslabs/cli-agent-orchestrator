@@ -41,6 +41,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -141,6 +142,7 @@ from cli_agent_orchestrator.plugins import (
 from cli_agent_orchestrator.providers import kiro_launch_home
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
 )
@@ -1858,6 +1860,7 @@ def _request_fingerprint(
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> str:
     """Fingerprint the create-terminal request an idempotency key stands for.
 
@@ -2027,7 +2030,7 @@ def _request_fingerprint(
     # `engine` is: the enum member's repr is not stable across versions.
     #
     # Note this does NOT change the handoff CLI path, where the message is sent
-    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result`
+    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result_sync`
     # rather than passed here -- `initial_message` is None on both attempts, so
     # a handoff retry still reuses its worker. That asymmetry is the honest one:
     # these endpoints own delivery and can therefore distinguish on it; the handoff
@@ -2069,6 +2072,8 @@ def _request_fingerprint(
         parts.extend(["inject_memory_at_start", "1"])
     if memory_pack is not None:
         parts.extend(["memory_pack", json.dumps(memory_pack, sort_keys=True)])
+    if stop_hook_workplace is not None:
+        parts.extend(["stop_hook_workplace", stop_hook_workplace])
     return hashlib.sha256(
         "\x00".join(_fingerprint_component(part) for part in parts).encode("utf-8")
     ).hexdigest()
@@ -2436,6 +2441,7 @@ async def create_terminal(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2741,6 +2747,7 @@ async def create_terminal(
             spawn_primitive=spawn_primitive,
             launched_from_terminal_id=launched_from_terminal_id,
             lineage_run_id=lineage_run_id,
+            stop_hook_workplace=stop_hook_workplace,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2790,6 +2797,7 @@ async def _create_terminal_unguarded(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -2828,6 +2836,7 @@ async def _create_terminal_unguarded(
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
             memory_pack=memory_pack,
+            stop_hook_workplace=stop_hook_workplace,
         )
         # Issue #944: look up, store and delete under the fingerprint-scoped
         # key, never the bare one. A different request under the same key
@@ -3644,6 +3653,8 @@ async def _create_terminal_unguarded(
             and ephemeral_state.bound_terminal_id == terminal_id
         ):
             provider_launch_options["ephemeral"] = True
+        if stop_hook_workplace is not None:
+            provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This
@@ -5836,6 +5847,10 @@ _DEFERRED_STARTED_STATUSES = {
 }
 
 
+class _ProviderTaskRefused(RuntimeError):
+    """The pane shows a provider error for the task CAO already sent."""
+
+
 def _worker_is_started_direct(
     terminal_id: str, provider, *, accept_retained_completed: bool = True
 ) -> bool:
@@ -5931,12 +5946,21 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
         return None
 
 
+def input_box_is_empty(terminal_id: str) -> bool:
+    """True only when the CLI's input box is on screen and holds nothing."""
+    return _capture_current_composer_region(terminal_id) == ""
+
+
 def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
 def _message_in_composer(
-    terminal_id: str, message: str, *, require_whole_draft: bool = False
+    terminal_id: str,
+    message: str,
+    seen: Optional[list[Optional[str]]] = None,
+    *,
+    require_whole_draft: bool = False,
 ) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
@@ -5951,8 +5975,8 @@ def _message_in_composer(
       tail, or the message is too short to probe for. Nothing is known about
       what a full re-send would land
       on top of. A caller that must not duplicate (the inbox path) sends nothing
-      in this case; the deferred-init path's ``_message_visible_in_box`` keeps
-      treating it like ``False`` (its worker is fresh, see
+      in this case; the deferred-init path still re-sends when the box it
+      read is empty or unreadable, never when it holds anything (see
       ``redeliver_dropped_message_with_boundary``).
 
     With ``require_whole_draft``, only a matching draft allows recovery.
@@ -5961,13 +5985,20 @@ def _message_in_composer(
 
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
+
+    ``seen``, when given, receives the composer as read, so a caller can tell
+    an empty box from one holding something else without reading it twice.
     """
     normalized_message = _normalized_box_text(message)
     probe = normalized_message[-_CURRENT_COMPOSER_PROBE_MAX_CHARS:]
     if len(probe) < 8:
+        if seen is not None:
+            seen.append(_capture_current_composer_region(terminal_id))
         return None
 
     composer = _capture_current_composer_region(terminal_id)
+    if seen is not None:
+        seen.append(composer)
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
@@ -5986,7 +6017,8 @@ def _message_in_composer(
 def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
 
-    ``None`` means the box cannot be read and no activity followed the send.
+    ``None`` means the box cannot be read, or holds a collapsed paste, and no
+    activity followed the send.
     """
     try:
         provider = provider_manager.get_provider(terminal_id)
@@ -5995,7 +6027,7 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
         return False
     composer = _capture_current_composer_region(terminal_id)
-    if composer is None:
+    if composer is None or isinstance(composer, ComposerPasteToken):
         # A collapsed paste or an unknown frame can still hold the draft, and
         # a running turn hides the box too. Only activity tells them apart.
         started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
@@ -6045,6 +6077,19 @@ def redeliver_dropped_message(
     return started
 
 
+@dataclass
+class _PasteWatch:
+    """What one delivery's recovery has seen across its attempts.
+
+    ``seen``: the box once held this paste or anything else, so it is never
+    pasted again (an empty box later may mean it was submitted). ``logged``:
+    a refused re-send is logged once per delivery.
+    """
+
+    seen: bool = False
+    logged: bool = False
+
+
 def redeliver_dropped_message_with_boundary(
     terminal_id: str,
     message: str,
@@ -6058,6 +6103,10 @@ def redeliver_dropped_message_with_boundary(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
+    typed_text: Optional[str] = None,
+    enter_on_paste_token: bool = False,
+    exact_paste_token: bool = False,
+    watch: Optional[_PasteWatch] = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -6138,7 +6187,20 @@ def redeliver_dropped_message_with_boundary(
     ``dispatch_input`` and receives both of its samples. The bare Enter takes one
     sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
     nothing is sent.
+
+    ``typed_text`` is what the first dispatch typed when that was not ``message``
+    (see ``dispatch_input``); the composer and a paste token are compared with it.
+
+    A full re-send never lands on a box read as holding anything (a collapsed
+    paste, ``ComposerPasteToken``, content unknown; other text; an ambiguous
+    tail), nor on one a delivery's ``watch`` saw holding something before. A box
+    that cannot be read keeps the paths above. ``enter_on_paste_token`` (new
+    worker only) allows one bare Enter, on attempt 1, for a box holding just one
+    paste token at least as large as the typed text: CAO's own paste into a box
+    it started empty. With ``exact_paste_token`` (inbox messages typed together)
+    it must have exactly that size: a person may have put a draft there.
     """
+    in_box_text = message if typed_text is None else typed_text
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
@@ -6154,14 +6216,25 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
+    seen: list[Optional[str]] = []
     if (
         full_resend_requires_composer_evidence
         and getattr(provider, "requires_whole_draft_for_inbox", False) is True
     ):
-        in_composer = _message_in_composer(terminal_id, message, require_whole_draft=True)
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen, require_whole_draft=True)
     else:
-        in_composer = _message_in_composer(terminal_id, message)
-    if in_composer is True:
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen)
+    composer = seen[0] if seen and isinstance(seen[0], str) else None
+    token = composer if isinstance(composer, ComposerPasteToken) else None
+    if watch is not None and (composer or "").strip():
+        watch.seen = True
+    submit_token = (
+        token is not None
+        and enter_on_paste_token
+        and attempt == 1
+        and token.covers(in_box_text, exactly=exact_paste_token)
+    )
+    if in_composer is True or submit_token:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
         # dialog guard, which lives there, never sees it. An Enter into an open
@@ -6233,6 +6306,31 @@ def redeliver_dropped_message_with_boundary(
             attempt,
         )
         return False, None
+    # A box that cannot be read keeps today's re-send (a known limit: it may hold
+    # the first paste). One seen holding something, now or before, gets nothing.
+    held = bool((composer or "").strip())
+    if held or (watch is not None and watch.seen):
+        if watch is not None:
+            # The re-send not tried here would have been refused on a provider
+            # that is gone; keep that report: the task's effect is unknown.
+            _refuse_if_provider_gone(
+                terminal_id, provider, get_terminal_metadata(terminal_id) or {}
+            )
+        if watch is None or not watch.logged:
+            logger.warning(
+                "Delivery to %s not accepted and its composer %s; not pasting the "
+                "message again (attempt %d)",
+                terminal_id,
+                (
+                    "holds a collapsed paste"
+                    if token is not None
+                    else "holds other text" if held else "held it before"
+                ),
+                attempt,
+            )
+        if watch is not None:
+            watch.logged = True
+        return False, None
     logger.warning(
         "Delivery to %s not accepted (paste dropped); " "re-delivering message (attempt %d)",
         terminal_id,
@@ -6246,6 +6344,7 @@ def redeliver_dropped_message_with_boundary(
         orchestration_type=orchestration_type,
         redelivery=True,
         boundary_samples=boundary_samples,
+        typed_text=typed_text,
     )
     return False, boundary
 
@@ -6369,6 +6468,7 @@ async def _confirm_worker_started_or_resubmit(
     dispatch_generation: Optional[int] = None,
     pre_dispatch_status: Optional[TerminalStatus] = None,
     earlier_dispatch_generation: Optional[int] = None,
+    watch: Optional[_PasteWatch] = None,
 ) -> bool:
     """Confirm a deferred-init worker began processing; re-submit if not.
 
@@ -6376,6 +6476,8 @@ async def _confirm_worker_started_or_resubmit(
     (see ``_wait_for_post_dispatch_start``), False if it never does after all
     resubmit attempts. Blocking tmux/DB I/O runs off the loop via to_thread so
     concurrent deferred inits aren't frozen.
+
+    Raises ``_ProviderTaskRefused`` if the provider reports a refusal for this task.
 
     ``earlier_dispatch_generation`` is ``dispatch_input``'s first boundary
     sample (``DispatchBoundarySamples.before_preparation``), given when the
@@ -6392,17 +6494,18 @@ async def _confirm_worker_started_or_resubmit(
     decides. If it shows the task, the Enter was swallowed and the recovery
     below submits it: that is the case #709 fixed. If it does not show the task
     (empty, or unreadable), the task is counted as started, which is what the
-    earlier boundary alone concluded before #709.
+    earlier boundary alone concluded before #709. A collapsed paste token is
+    the task still unsubmitted, so it counts as not started.
 
     A full re-send goes through ``dispatch_input`` again, so it takes both
     samples too and has the same in-between window: its wait gets the same
     check, with the samples of that re-send. A bare Enter takes one sample and
     a skipped redelivery takes none, so neither has a window to judge.
 
-    A bare Enter is sent only when the composer showed the task. If the wait
-    after it sees nothing but the composer now reads empty, the task left the
-    input box: the turn was too fast to show a PROCESSING frame, and it counts
-    as started instead of being typed again (#1524). An unreadable composer is
+    A bare Enter is sent only when the composer showed the task or its paste
+    token. If the wait after it sees nothing but the composer now reads empty,
+    the task left the input box: the turn was too fast to show a PROCESSING
+    frame, and it counts as started instead of being typed again (#1524). An unreadable composer is
     not that evidence, and neither is an empty one while the status is ERROR.
     """
     if provider is None:
@@ -6410,6 +6513,7 @@ async def _confirm_worker_started_or_resubmit(
             provider = provider_manager.get_provider(terminal_id)
         except Exception:
             provider = None
+    paste_watch = watch if watch is not None else _PasteWatch()
 
     async def wait_for_start(
         boundary: Optional[int], earlier: Optional[int] = None
@@ -6447,10 +6551,29 @@ async def _confirm_worker_started_or_resubmit(
         started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
         if started:
             return True
+        # A rendered refusal takes precedence over the composer-based fallbacks.
+        if getattr(provider, "detects_task_refusal_from_screen", False) is True:
+            try:
+                screen = await asyncio.to_thread(
+                    get_backend().get_history,
+                    provider.session_name,
+                    provider.window_name,
+                    strip_escapes=True,
+                    tail_lines=2000,
+                )
+                error = provider.get_error_message(screen)
+            except Exception:
+                logger.debug("Could not read task refusal for %s", terminal_id, exc_info=True)
+            else:
+                if error:
+                    raise _ProviderTaskRefused(error)
         if not refused_earlier_evidence:
             return False
-        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message)
-        if in_composer is True:
+        seen: list[Optional[str]] = []
+        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
+        if in_composer is True or (seen and isinstance(seen[0], ComposerPasteToken)):
+            # A collapsed paste is the task, unsubmitted: not started.
+            paste_watch.seen = True
             return False
         logger.info(
             "First task to %s: the only started status was earned from output that "
@@ -6479,6 +6602,8 @@ async def _confirm_worker_started_or_resubmit(
             sender_id=sender_id,
             orchestration_type=orchestration_type,
             boundary_samples=redelivery_samples,
+            enter_on_paste_token=True,
+            watch=paste_watch,
         )
         if already_started:
             return True
@@ -6507,8 +6632,9 @@ async def _confirm_worker_started_or_resubmit(
             # Leave that to the next attempt, whose re-send is refused on ERROR.
             if composer == "" and status_monitor.get_status(terminal_id) != TerminalStatus.ERROR:
                 logger.info(
-                    "First task to %s: the composer showed the task before the bare Enter "
-                    "and is empty after it; counting it as started rather than typing it again",
+                    "First task to %s: the composer showed the task or its paste token before "
+                    "the bare Enter and is empty after it; counting it as started rather than "
+                    "typing it again",
                     terminal_id,
                 )
                 return True
@@ -6683,6 +6809,7 @@ def _schedule_deferred_init(
                 dispatch_generation = (
                     None if get_backend().supports_event_inbox() else dispatch_boundary
                 )
+                paste_watch = _PasteWatch()
                 started = await _confirm_worker_started_or_resubmit(
                     terminal_id,
                     initial_message,
@@ -6702,6 +6829,7 @@ def _schedule_deferred_init(
                         if dispatch_generation is not None
                         else None
                     ),
+                    watch=paste_watch,
                 )
                 # Strict execution-evidence providers (currently Kimi) do not
                 # accept cached PROCESSING/COMPLETED as pickup proof. Their
@@ -6753,6 +6881,23 @@ def _schedule_deferred_init(
                         "resubmits; task not delivered.",
                         terminal_id,
                     )
+                    box_note = ""
+                    if paste_watch.seen:
+                        box_note = (
+                            " Its input box held the task or other text, which CAO did not "
+                            "paste over."
+                        )
+                        kept = delete_on_failure is False or (
+                            delete_on_failure is None
+                            and not await asyncio.to_thread(
+                                _deferred_failure_delete_worker, terminal_id
+                            )
+                        )
+                        if kept:
+                            box_note += (
+                                " Check and clear that box before re-assigning, or the task "
+                                "may run twice."
+                            )
                     await _surface_deferred_init_failure(
                         terminal_id,
                         kind="task_not_started",
@@ -6760,7 +6905,7 @@ def _schedule_deferred_init(
                             f"Worker {terminal_id} received the assigned task but "
                             f"never started processing (input not accepted after "
                             f"retries). Re-assign the task after correcting the provider "
-                            "or delivery state."
+                            "or delivery state." + box_note
                         ),
                         registry=registry,
                         delete_on_failure=delete_on_failure,
@@ -6776,6 +6921,15 @@ def _schedule_deferred_init(
                 # worker has not seen the task and must not trigger one.
                 await asyncio.to_thread(mark_assign_edges_delivered, terminal_id)
             await _clear_deferred_init_external_owner(terminal_id)
+        except _ProviderTaskRefused as e:
+            _bind_decision_launch(launch_plan, launch_status="launch_failed")
+            await _surface_deferred_init_failure(
+                terminal_id,
+                kind="provider_error_after_delivery",
+                message=f"The provider refused the first task for worker {terminal_id}. {e}",
+                registry=registry,
+                delete_on_failure=delete_on_failure,
+            )
         except ProviderExitedInputBlockedError as e:
             # Caught BEFORE the TerminalInputBlockedError branch below, whose
             # "alive, parked on a prompt, keep it" handling is wrong for this
@@ -7549,6 +7703,8 @@ def dispatch_input(
     frozen_memory: str | None = None,
     boundary_samples: DispatchBoundarySamples | None = None,
     refuse_if_waiting: bool = False,
+    typed_text: str | None = None,
+    published: Sequence[tuple[str, str]] | None = None,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -7587,6 +7743,12 @@ def dispatch_input(
     not logged. It is last and defaulted so existing positional callers (notably
     ``agent_step.run_agent_step``, which passes exactly two arguments) are
     unaffected.
+
+    ``typed_text``, when given, is typed instead of ``message``, below any memory
+    block. ``message`` stays what the memory lookup and the plugins see. The
+    inbox uses it for a late message, which it types with a note in front, and
+    for messages typed together. For those, ``published`` lists the (sender,
+    stored text) of each, and each gets its own plugin event.
 
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
@@ -7706,6 +7868,9 @@ def dispatch_input(
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
         message = inject_memory_context(message, terminal_id, frozen_memory)
+        if typed_text is not None:
+            # The injection only prepends, so what it added is all but the message.
+            message = message[: len(message) - len(original_message)] + typed_text
 
         # THE LAST CHECK BEFORE TYPING (#1018). The status read above is now
         # one memory-service call old, and it was only ever the monitor's
@@ -7863,18 +8028,19 @@ def dispatch_input(
                 conversation_id=metadata["tmux_session"],
             ):
                 record_orchestration_dispatch(orchestration_value)
-                dispatch_plugin_event(
-                    registry,
-                    "post_send_message",
-                    PostSendMessageEvent(
-                        session_id=metadata["tmux_session"],
-                        sender=sender_id,
-                        receiver=terminal_id,
-                        message=original_message,
-                        orchestration_type=orchestration_type,
-                        traceparent=inject_traceparent(),
-                    ),
-                )
+                for event_sender, event_text in published or [(sender_id, original_message)]:
+                    dispatch_plugin_event(
+                        registry,
+                        "post_send_message",
+                        PostSendMessageEvent(
+                            session_id=metadata["tmux_session"],
+                            sender=event_sender,
+                            receiver=terminal_id,
+                            message=event_text,
+                            orchestration_type=orchestration_type,
+                            traceparent=inject_traceparent(),
+                        ),
+                    )
         return dispatch_boundary
 
     except Exception as e:

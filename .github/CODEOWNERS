@@ -52,6 +52,8 @@
 /test/test_bearer_scope_boundary.py @awslabs/multiq
 /test/test_launch_path_invariant.py @awslabs/multiq
 /test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
+# The shared parse the census and launch guards read ``src/`` through: a change here can blind both.
+/test/_support/src_ast.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
@@ -59,6 +61,13 @@
 /apps/cao-shelf/kiro-crew/ui/package.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/tsconfig.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/ui/scripts/ @awslabs/multiq
+# Hermes CAO Shelf page gates: same gates as the Kiro Crew page, for the Hermes build pipeline.
+/apps/cao-shelf/hermes/ui/vitest.config.ts @awslabs/multiq
+/apps/cao-shelf/hermes/ui/eslint.config.js @awslabs/multiq
+/apps/cao-shelf/hermes/ui/package.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/tsconfig.json @awslabs/multiq
+/apps/cao-shelf/hermes/ui/scripts/ @awslabs/multiq
+/apps/cao-shelf/hermes/ui/vite.config.ts @awslabs/multiq
 # check_fixtures.py is the "Shelf-core fixtures" CI gate.
 /apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
 # The page's build config registers the recorder of what the bundle ships (the dependency gate).

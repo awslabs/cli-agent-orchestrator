@@ -294,6 +294,11 @@ def recorded(client, monkeypatch):
         ("/config", ("config", "get", ())),
         ("/profiles", ("actions", "profiles", ())),
         ("/sessions/payments-fix/history", ("poller", "history", ("payments-fix",))),
+        ("/history", ("poller", "history_all", ())),
+        (
+            "/sessions/payments-fix/history/0a1b2c3d/rows",
+            ("poller", "history_rows", ("payments-fix", "0a1b2c3d")),
+        ),
         ("/terminals/t1/prompt", ("actions", "prompt", ("t1",))),
     ],
 )
@@ -303,6 +308,47 @@ def test_each_read_route_asks_the_right_part_of_the_runtime(client, recorded, pa
     assert recorded == [expected]
     if path == "/status":
         assert response.json()["host"] == "hermes"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/sessions/bad.name/history",
+        "/sessions/bad.name/history/0a1b2c3d/rows",
+        "/sessions/payments-fix/history/NOT-A-TID/rows",
+        "/sessions/payments-fix/history/0a1b2c3/rows",
+    ],
+)
+def test_history_routes_refuse_a_bad_name_or_terminal_id_before_the_runtime(
+    client, monkeypatch, path
+):
+    built = []
+
+    def runtime():  # building the runtime makes its data directory and starts a poller
+        built.append(path)
+        raise RuntimeError("the runtime must not be built for a bad request")
+
+    monkeypatch.setattr(plugin_api, "runtime", runtime)
+    response = client.get(f"/api/plugins/cao-shelf{path}")
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_request"
+    assert built == []
+
+
+def test_history_rows_of_an_unknown_session_is_not_found(client):
+    # CAO is down in this fixture, so no session is known. The "no such closed helper" branch of a
+    # known session is covered with the shared package (shelf-core/tests).
+    response = client.get("/api/plugins/cao-shelf/sessions/payments-fix/history/0a1b2c3d/rows")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_all_history_with_cao_down_is_an_empty_document(client):
+    response = client.get("/api/plugins/cao-shelf/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["closed"] == []
+    assert isinstance(body["complete"], bool)
 
 
 @pytest.mark.parametrize(

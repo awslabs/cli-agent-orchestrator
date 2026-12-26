@@ -223,6 +223,9 @@ ALLOWED: Dict[str, str] = {
         "advisory task writes from agents; it never forwards or exports the identity"
     ),
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
+    "cli/commands/workplace.py::_require_person": (
+        "refuses to ask for a person's yes when the variable exists, even empty; never writes it"
+    ),
     # Data Foundation P0: sent as lineage-only ``launched_from_terminal_id``,
     # never as a caller identity or an MCP server entry.
     # (``cao launch`` and ops ``launch_session`` read it through this helper.)
@@ -238,6 +241,7 @@ ALLOWED: Dict[str, str] = {
     "security/mcp_tool_gate.py::caller_is_bound": READS_OWN_IDENTITY,
     "services/vault/reader.py::_resolve_injection_policy": READS_OWN_IDENTITY,
     "utils/orchestration.py::_current_terminal_id": READS_OWN_IDENTITY,
+    "hooks/stop_hook.py::run": READS_OWN_IDENTITY,
     # -- removal of an identity from a session's inherited env --------------
     "clients/tmux.py::_forwarded_server_env": (
         "names the key only to keep the server's own id out of the env every new "
@@ -269,9 +273,11 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_backend.py::_build_env_args": 1,
     "cli/commands/backlog.py::guarded": 1,
     "cli/commands/task.py::_user_actor": 1,
+    "hooks/stop_hook.py::run": 1,
     "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
     "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
+    "cli/commands/workplace.py::_require_person": 1,
     "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,

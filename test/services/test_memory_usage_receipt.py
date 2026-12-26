@@ -6,8 +6,10 @@ import ast
 import asyncio
 import hashlib
 import importlib.util
+import itertools
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import threading
@@ -147,6 +149,53 @@ def home(tmp_path, monkeypatch):
         pass
     yield built
     built.engine.dispose()
+
+
+def _lock_waits(monkeypatch, on_busy=None) -> list[dict]:
+    """Each connection a receipt opens from now on, with the lock waits it asks SQLite for.
+
+    SQLite waits for a lock no longer than a connection asks, so a test counts the asks
+    instead of timing them: a busy machine makes the waits slower, never longer asked.
+    ``on_busy`` runs once, when a ``BEGIN`` first finds the database locked.
+    """
+    opened: list[dict] = []
+
+    class Recording(sqlite3.Connection):
+        asked: dict
+
+        def execute(self, sql, *args):
+            statement = sql.strip()
+            wait = re.fullmatch(r"PRAGMA\s+busy_timeout\s*=\s*(\d+)", statement, re.IGNORECASE)
+            if wait:
+                self.asked["waits"].append(int(wait.group(1)) / 1000)
+            if statement.upper().startswith("BEGIN"):
+                self.asked["begins"].append(statement)
+            try:
+                return super().execute(sql, *args)
+            except sqlite3.OperationalError:
+                nonlocal on_busy
+                if statement.upper().startswith("BEGIN"):
+                    self.asked["refused"] = True
+                    if on_busy is not None:
+                        release, on_busy = on_busy, None
+                        release()
+                raise
+
+    def connect(*args, **kwargs):
+        asked = {
+            "waits": [kwargs.get("timeout", 5.0)],  # 5 s is what sqlite3 asks by default
+            "begins": [],
+            "refused": False,
+            "on_loop": threading.current_thread() is threading.main_thread(),
+        }
+        opened.append(asked)
+        connection = sqlite3.connect(*args, factory=Recording, **kwargs)
+        connection.asked = asked
+        return connection
+
+    module = SimpleNamespace(**{**vars(sqlite3), "connect": connect})
+    monkeypatch.setattr(_receipts(), "sqlite3", module)
+    return opened
 
 
 # -- what one receipt holds ----------------------------------------------------
@@ -330,22 +379,23 @@ def test_a_node_with_a_remote_owner_writes_nothing_itself(home, monkeypatch):
 # -- a receipt never blocks or changes a read --------------------------------------
 
 
-def test_a_locked_database_still_returns_the_note_and_leaves_a_gap(home):
+def test_a_locked_database_still_returns_the_note_and_leaves_a_gap(home, monkeypatch):
     expected = home.open()
     home.sql(f"delete from {NOTES}")
     home.sql(f"delete from {EVENTS}")
     blocker = sqlite3.connect(home.db, isolation_level=None)
     try:
         blocker.execute("begin immediate")
-        started = time.monotonic()
+        opened = _lock_waits(monkeypatch)
         replies = [home.open(), home.open()]
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
     assert replies == [expected, expected]
-    assert elapsed < 2.0  # two 250 ms waits plus the reads, far from SQLite's 5 s default
+    # One 250 ms wait for each, far from SQLite's 5 s default, and no second try.
+    assert [asked["waits"] for asked in opened] == [[0.25], [0.25]]
+    assert [asked["begins"] for asked in opened] == [["BEGIN IMMEDIATE"]] * 2
     assert home.events() == []
 
     assert home.open() == expected
@@ -392,10 +442,23 @@ def test_a_reply_does_not_wait_for_a_busy_thread_pool(home, monkeypatch, read):
         await busy
 
     monkeypatch.setattr(memory_gateway, "_write_receipt", write_with_a_busy_pool)
+    waits = []
+    real_asyncio = memory_gateway.asyncio
+
+    async def wait(jobs, *, timeout=None, **kwargs):
+        waits.append(timeout)
+        return await real_asyncio.wait(jobs, timeout=timeout, **kwargs)
+
+    class Asyncio:
+        def __getattr__(self, name):
+            return wait if name == "wait" else getattr(real_asyncio, name)
+
+    monkeypatch.setattr(memory_gateway, "asyncio", Asyncio())
     # The end of ``asyncio.run`` lets the pool finish, so a late receipt would be there.
     assert getattr(home, read)() == expected
 
-    assert 0.2 <= written[0] < 5
+    assert waits == [0.25]  # one wait of 250 ms for a free thread; a busy machine can't change it
+    assert written[0] >= 0.2  # it did wait
     assert len(home.events()) == 1
     assert _receipts()._lost == 1
 
@@ -420,11 +483,12 @@ def test_a_write_that_has_started_is_waited_for(home, monkeypatch):
     assert _receipts()._lost == 0
 
 
-def test_the_lock_wait_is_a_quarter_of_a_second(home):
+def test_the_lock_wait_is_a_quarter_of_a_second(home, monkeypatch):
     receipts = _receipts()
     blocker = sqlite3.connect(home.db, isolation_level=None)
     try:
         blocker.execute("begin immediate")
+        opened = _lock_waits(monkeypatch)
         started = time.monotonic()
         receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=[])
         elapsed = time.monotonic() - started
@@ -433,32 +497,29 @@ def test_the_lock_wait_is_a_quarter_of_a_second(home):
         blocker.close()
 
     assert receipts.BUSY_TIMEOUT_MS == 250
-    assert 0.2 <= elapsed < 1.0
+    assert [asked["waits"] for asked in opened] == [[0.25]]
+    assert elapsed >= 0.2  # it did wait; a busy machine only makes this longer
 
 
 def test_the_whole_write_shares_one_lock_wait(home, monkeypatch):
     """A reader can hold up the commit too; that wait must not start the time again."""
     receipts = _receipts()
-    monkeypatch.setattr(receipts, "BUSY_TIMEOUT_MS", 1000)  # wide margins on a loaded machine
-    writer = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
+    monkeypatch.setattr(receipts, "BUSY_TIMEOUT_MS", 1000)
+    # The commit comes 600 ms after the start, as if a writer had held it up that long.
+    clock = itertools.chain([100.0], itertools.repeat(100.6))
+    monkeypatch.setattr(receipts, "time", SimpleNamespace(monotonic=lambda: next(clock)))
     reader = sqlite3.connect(home.db, isolation_level=None)
-    writer.execute("begin immediate")
     reader.execute("begin")
     reader.execute(f"select count(*) from {EVENTS}").fetchone()
-    release = threading.Timer(0.6, writer.rollback)
-    release.start()
+    opened = _lock_waits(monkeypatch)
     try:
-        started = time.monotonic()
         receipts.record("opened", terminal_id=TERMINAL, origin="local", notes=[])
-        elapsed = time.monotonic() - started
     finally:
-        release.join()
         reader.rollback()
         reader.close()
-        writer.close()
 
-    assert elapsed < 1.4  # a second full wait would make it 1.6
-    assert home.events() == []
+    assert [asked["waits"] for asked in opened] == [[1.0, 0.4]]  # the commit gets what is left
+    assert home.events() == []  # and the reader held it up past that
 
 
 @pytest.mark.parametrize("broken", ["identity", "record", "no_tables", "no_database"])
@@ -616,20 +677,27 @@ def test_the_sweep_removes_receipts_after_ninety_days(home, enabled):
 
 
 @contextmanager
-def _reader_after_a_slow_start(home: Home, monkeypatch) -> Iterator[None]:
-    """The first lock wait is used up, and a reader holds up the commit for half a second."""
+def _reader_after_a_slow_start(home: Home, monkeypatch, *, lets_go: bool = True) -> Iterator[None]:
+    """The first lock wait is used up, and a reader holds up the commit.
+
+    With ``lets_go`` the reader ends after half a second; otherwise only at the end.
+    """
     monkeypatch.setattr(_receipts(), "BUSY_TIMEOUT_MS", 30_000)  # far more than the reader needs
     clock = iter(range(0, 1_000_000, 60))  # each look at the clock is a minute later
     monkeypatch.setattr(_receipts(), "time", SimpleNamespace(monotonic=lambda: next(clock)))
     reader = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
     reader.execute("begin")
     reader.execute(f"select count(*) from {EVENTS}").fetchone()
-    release = threading.Timer(0.5, reader.rollback)
-    release.start()
+    release = threading.Timer(0.5, reader.rollback) if lets_go else None
+    if release is not None:
+        release.start()
     try:
         yield
     finally:
-        release.join()
+        if release is not None:
+            release.join()
+        else:
+            reader.rollback()
         reader.close()
 
 
@@ -649,9 +717,14 @@ def test_blanking_has_no_second_wait_for_its_commit(home, monkeypatch):
     """An agent can be waiting for it, and it is told how long that takes at most."""
     home.open()
 
-    with _reader_after_a_slow_start(home, monkeypatch):
+    # The reader stays: on a busy machine half a second can pass before the commit.
+    with _reader_after_a_slow_start(home, monkeypatch, lets_go=False):
+        opened = _lock_waits(monkeypatch)
         with pytest.raises(sqlite3.OperationalError):
             _receipts().blank_notes([("cobalt-rule", "global", None, "native")], attempts=1)
+
+    # The look and the write: the first wait is used up, so the commit gets none.
+    assert [asked["waits"] for asked in opened] == [[30.0, 0.0], [30.0, 0.0]]
 
     assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
 
@@ -906,18 +979,40 @@ def test_a_replaced_entry_keeps_the_notes_receipts(home):
     assert [n["key"] for n in home.notes()] == ["cobalt-rule"]
 
 
-def test_forgetting_outlasts_a_short_lock(home):
+def test_blanking_asks_for_a_held_lock_twenty_times(home, monkeypatch):
+    """With 250 ms each, a forget outlasts a lock of about 5 s."""
+    home.open()
+    monkeypatch.setattr(_receipts(), "BUSY_TIMEOUT_MS", 1)
+    blocker = sqlite3.connect(home.db, isolation_level=None)
+    blocker.execute("begin immediate")
+    opened = _lock_waits(monkeypatch)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            _receipts().blank_notes([("cobalt-rule", "global", None, "native")])
+    finally:
+        blocker.rollback()
+        blocker.close()
+
+    assert [asked["refused"] for asked in opened] == [False] + [True] * 20
+
+
+def test_forgetting_outlasts_a_short_lock(home, monkeypatch):
     home.open()
     blocker = sqlite3.connect(home.db, isolation_level=None, check_same_thread=False)
     blocker.execute("begin immediate")
-    release = threading.Timer(0.8, blocker.rollback)
-    release.start()
+    # The lock ends when the blanking is first refused, however slow the machine is.
+    opened = _lock_waits(monkeypatch, on_busy=blocker.rollback)
     try:
         assert _forget("cobalt-rule", "global").action == "deleted"
     finally:
-        release.join()
         blocker.close()
 
+    # A look, a refused try at the write lock, and a second try once the lock is gone.
+    assert [(asked["begins"], asked["refused"]) for asked in opened] == [
+        (["BEGIN"], False),
+        (["BEGIN IMMEDIATE"], True),
+        (["BEGIN IMMEDIATE"], False),
+    ]
     assert [n["key"] for n in home.notes()] == [""]
 
 
@@ -1270,68 +1365,64 @@ def test_a_forget_during_a_save_waits_and_still_blanks_the_name(home, monkeypatc
     assert [n["key"] for n in home.notes()] == [""]
 
 
-async def _longest_gap(work):
-    """The result of ``work`` and the longest time the event loop stood still for it."""
-    longest, last = 0.0, time.monotonic()
-
-    async def tick():
-        nonlocal longest, last
-        while True:
-            await asyncio.sleep(0.01)
-            now = time.monotonic()
-            longest, last = max(longest, now - last), now
-
-    ticker = asyncio.create_task(tick())
-    await asyncio.sleep(0.05)
-    result = await work
-    await asyncio.sleep(0.05)
-    ticker.cancel()
-    return result, longest
-
-
 UNLUCKY = pytest.mark.parametrize(
     "key,scope,scope_id", [("agent-fact", "agent", "parity-agent"), ("vault-topic", "global", None)]
 )
 
 
 @UNLUCKY
-def test_a_long_lock_delays_the_forget_but_not_the_event_loop(vault_home, key, scope, scope_id):
+def test_a_long_lock_delays_the_forget_but_not_the_event_loop(
+    vault_home, monkeypatch, key, scope, scope_id
+):
     vault_home.open(key, scope)
     vault_home.sql("delete from vault_note")  # so that nothing but the receipts needs the lock
     blocker = sqlite3.connect(vault_home.db, isolation_level=None, check_same_thread=False)
     blocker.execute("begin immediate")
-    release = threading.Timer(2.0, blocker.rollback)
-    release.start()
+    loops, loop_ran = [], []
+
+    def release():
+        # The loop must answer while the forget waits; a slow machine only answers later.
+        answered = threading.Event()
+        loops[0].call_soon_threadsafe(answered.set)
+        loop_ran.append(answered.wait(10))
+        blocker.rollback()
+
+    async def forget():
+        loops.append(asyncio.get_running_loop())
+        await MemoryService().forget(key, scope=scope, scope_id=scope_id)
+
+    # The lock ends when the blanking is first refused, however slow the machine is.
+    opened = _lock_waits(monkeypatch, on_busy=release)
     try:
-        _result, gap = asyncio.run(
-            _longest_gap(MemoryService().forget(key, scope=scope, scope_id=scope_id))
-        )
+        asyncio.run(forget())
         # The name is gone by the time the forget returns.
         assert [n["key"] for n in vault_home.notes()] == [""]
     finally:
-        release.join()
         blocker.close()
 
-    assert gap < 1.0
+    assert any(asked["refused"] for asked in opened)  # the forget did meet the lock
+    assert [asked for asked in opened if asked["on_loop"]] == []  # every wait is off the loop
+    assert loop_ran == [True]
 
 
 @UNLUCKY
 def test_a_forget_without_receipts_never_waits_for_the_lock(
-    vault_home, caplog, key, scope, scope_id
+    vault_home, caplog, monkeypatch, key, scope, scope_id
 ):
     vault_home.sql("delete from vault_note")
     assert vault_home.notes() == []
     blocker = sqlite3.connect(vault_home.db, isolation_level=None)
     try:
         blocker.execute("begin immediate")
-        started = time.monotonic()
+        opened = _lock_waits(monkeypatch)
         _forget(key, scope, scope_id=scope_id)
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
-    assert elapsed < 2.0  # asking for the write lock would take about 5 s
+    assert opened  # it looked
+    # It only looks, so the lock never holds it up; asking for it would take about 5 s.
+    assert {statement for asked in opened for statement in asked["begins"]} == {"BEGIN"}
     assert not [m for m in caplog.messages if "usage receipt" in m]
 
 
@@ -1422,15 +1513,21 @@ def test_blanking_after_an_open_waits_for_one_lock_only(home, monkeypatch, caplo
         blocker.execute("begin immediate")
 
     _after_the_receipt(monkeypatch, forget_and_lock)
+    opened = _lock_waits(monkeypatch)
     try:
-        started = time.monotonic()
         assert home.open() == expected
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
-    assert elapsed < 2.0  # a forget would ask for about 5 s
+    # The receipt, a look, and one try at the write lock; a forget would try for about 5 s.
+    assert [asked["begins"] for asked in opened] == [
+        ["BEGIN IMMEDIATE"],
+        ["BEGIN"],
+        ["BEGIN IMMEDIATE"],
+    ]
+    # Each asks 250 ms for its start, and its commit gets no more than what is left of it.
+    assert all(asked["waits"][0] == 0.25 and sum(asked["waits"]) <= 0.5 for asked in opened)
     assert [m for m in caplog.messages if "usage receipt" in m] == [
         "A forgotten note's name may still be in the memory usage receipts: OperationalError"
     ]
@@ -1811,22 +1908,23 @@ def test_recalls_that_return_nothing_to_an_agent_write_nothing(home, monkeypatch
     assert home.kinds() == ["recall_served"]
 
 
-def test_a_locked_database_still_returns_the_recall_and_leaves_a_gap(home):
+def test_a_locked_database_still_returns_the_recall_and_leaves_a_gap(home, monkeypatch):
     expected = home.recall()
     home.sql(f"delete from {NOTES}")
     home.sql(f"delete from {EVENTS}")
     blocker = sqlite3.connect(home.db, isolation_level=None)
     try:
         blocker.execute("begin immediate")
-        started = time.monotonic()
+        opened = _lock_waits(monkeypatch)
         replies = [home.recall(), home.recall()]
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
     assert replies == [expected, expected]
-    assert elapsed < 2.0
+    # One 250 ms wait for each, far from SQLite's 5 s default, and no second try.
+    assert [asked["waits"] for asked in opened] == [[0.25], [0.25]]
+    assert [asked["begins"] for asked in opened] == [["BEGIN IMMEDIATE"]] * 2
     assert home.events() == []
 
     assert home.recall() == expected
@@ -1998,6 +2096,36 @@ def test_fifty_notes_forgotten_during_a_recall_go_in_one_write(home, monkeypatch
     assert writes == [True, False, True]  # the receipt, one look, one write for all names
 
 
+def test_a_recall_checks_only_the_notes_its_receipt_names(home, monkeypatch):
+    """A receipt names at most NOTES_PER_EVENT notes; checking the rest would only add time."""
+    service = MemoryService()
+    path = service.get_wiki_path("global", None, "cobalt-rule")
+    keys = [f"cobalt-{n:02}" for n in range(60)]
+    found = asyncio.run(service.recall(query=None, scope="global", terminal_context=dict(CONTEXT)))
+    [note] = [memory for memory in found if memory.key == "cobalt-rule"]
+    for key in keys:
+        path.with_name(f"{key}.md").write_text("# a note\n")
+    many = [note.model_copy(update={"key": key}) for key in keys]
+
+    async def recall(self, **_kwargs):
+        return many
+
+    checked = []
+    exists = MemoryService._usage_note_exists
+
+    def counted(self, key, *args, **kwargs):
+        checked.append(key)
+        return exists(self, key, *args, **kwargs)
+
+    monkeypatch.setattr(MemoryService, "recall", recall)
+    monkeypatch.setattr(MemoryService, "_usage_note_exists", counted)
+    home.recall(limit=60)
+
+    assert _receipts().NOTES_PER_EVENT == 50
+    assert checked == keys[:50]
+    assert [n["key"] for n in home.notes()] == keys[:50]
+
+
 def test_blanking_after_a_recall_asks_for_the_lock_once(home, monkeypatch, caplog):
     """Each forgotten note could ask for the lock, so a busy database is asked only once."""
     expected = home.recall()
@@ -2008,15 +2136,21 @@ def test_blanking_after_a_recall_asks_for_the_lock_once(home, monkeypatch, caplo
         blocker.execute("begin immediate")
 
     _after_the_receipt(monkeypatch, forget_all_and_lock)
+    opened = _lock_waits(monkeypatch)
     try:
-        started = time.monotonic()
         assert home.recall() == expected
-        elapsed = time.monotonic() - started
     finally:
         blocker.rollback()
         blocker.close()
 
-    assert elapsed < 1.2  # six waits of 250 ms would be 1.5 s
+    # The receipt, one look and one try at the write lock for all names; six tries for six
+    # notes would be 1.5 s.
+    assert [asked["begins"] for asked in opened] == [
+        ["BEGIN IMMEDIATE"],
+        ["BEGIN"],
+        ["BEGIN IMMEDIATE"],
+    ]
+    assert all(asked["waits"][0] == 0.25 and sum(asked["waits"]) <= 0.5 for asked in opened)
     assert [m for m in caplog.messages if "usage receipt" in m] == [
         "A forgotten note's name may still be in the memory usage receipts: OperationalError"
     ]

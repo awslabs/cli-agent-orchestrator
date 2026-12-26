@@ -23,6 +23,7 @@ from cli_agent_orchestrator.services.fifo_reader import (
     _frame_rows,
     _normalize_stream_text,
     _open_fifo,
+    _strip_reattach_seed,
     _strip_ws,
 )
 
@@ -420,6 +421,7 @@ class TestReaderLoopCoalescing:
         events on the floor.
         """
         monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader.FIFO_DIR", tmp_path)
+        monkeypatch.setattr("cli_agent_orchestrator.services.fifo_reader._COALESCE_WINDOW", 1.0)
 
         fifo_path = tmp_path / "term-coalesce.fifo"
         os.mkfifo(fifo_path)
@@ -454,13 +456,15 @@ class TestReaderLoopCoalescing:
             try:
                 for i in range(10):
                     os.write(wfd, f"frame-{i}".encode())
-                    time.sleep(0.002)  # 2ms — well below the coalesce window
+                    time.sleep(0.002)  # 2ms — well below the patched 1s coalesce window
                 # Let the reader flush.
                 time.sleep(0.2)
             finally:
                 os.close(wfd)
                 stop_flag.set()
                 reader.join(timeout=2.0)
+
+        assert not reader.is_alive()
 
         # 10 writes must NOT produce 10 publishes.
         assert len(published) < 10, (
@@ -738,6 +742,180 @@ class TestFrameNormalization:
         assert _fifo_reached_frame(None, "") is True  # nothing to reach
         assert _fifo_reached_frame(None, "prompt", "") is False
         assert _fifo_reached_frame(None, "prompt", "  \r\n") is False
+
+    def test_strip_reattach_seed_handles_prompt_continuation_scroll_and_clear(self):
+        seed = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$"
+        # Command typed onto pre-restart prompt leaves only post-restart text.
+        pane = "old-0\nSURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, pane) == "echo AFTER\nAFTER\nsh-4.2$"
+        # Top line scrolled off: remaining context row still anchors stripping.
+        scrolled = "SURVIVOR_PRE_RESTART\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        assert _strip_reattach_seed(seed, scrolled) == "echo AFTER\nAFTER\nsh-4.2$"
+        # After clear + new unpiped burst, full pane stays intact for stall checks.
+        cleared = "sh-4.2$ cmd\nOUT-1\nOUT-2\nsh-4.2$"
+        assert _strip_reattach_seed(seed, cleared) == cleared
+        # Pane still equal to the seed (or only trailing spaces past it) never
+        # collapses to empty, so _fifo_reached_frame cannot falsely pass.
+        assert _strip_reattach_seed(seed, seed) == seed
+        assert _strip_reattach_seed(seed, seed + "   ") == seed + "   "
+        # One-row seed still strips continuation on the initial prompt, and
+        # keeps the pane intact when unchanged.
+        assert _strip_reattach_seed("sh-4.2$", "sh-4.2$ ls\nfile\nsh-4.2$") == "ls\nfile\nsh-4.2$"
+        assert _strip_reattach_seed("sh-4.2$", "sh-4.2$") == "sh-4.2$"
+
+    def test_reattach_seed_one_row_after_clear_and_equal_seed_stall(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+
+        # F1: one-row seed must not falsely re-arm after `clear`, where the
+        # FIFO side carries the full prompt + short output (<32 folded chars).
+        mgr = FifoManager()
+        pane = {"content": "sh-4.2$"}
+        buf = {"content": "sh-4.2$ ls\r\nfile\r\nsh-4.2$ "}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_buffer_probe["t1"] = lambda: buf["content"]
+        mgr._reattach_seed["t1"] = "sh-4.2$"
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = "sh-4.2$ ls\nfile\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == []
+
+        # F2: when a diverged pane returns to the exact reattach seed while
+        # the FIFO side is stale, the check must NOT read as frame reached.
+        seed = "row-a\nrow-b\nsh-4.2$"
+        mgr2 = FifoManager()
+        pane2 = {"content": "row-a\nrow-b\nworking"}
+        buf2 = {"content": "unrelated stale buffer\r\n"}
+        rearms2: list[bool] = []
+        mgr2._pane_probe["t2"] = lambda: pane2["content"]
+        mgr2._rearm["t2"] = lambda: rearms2.append(True)
+        mgr2._fifo_buffer_probe["t2"] = lambda: buf2["content"]
+        mgr2._reattach_seed["t2"] = seed
+        mgr2._last_data_at["t2"] = 0.0
+        mgr2._check_pipe_liveness("t2")  # baseline
+        pane2["content"] = seed
+        mgr2._check_pipe_liveness("t2")
+        assert rearms2 == [True]
+
+    def test_reattach_seed_fallback_uses_stripped_pane_for_screen_probe(
+        self, tmp_path, monkeypatch
+    ):
+        """The pyte screen branch of the seed fallback must compare the
+        stripped pane, not the raw capture-pane text."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = "old-0\nSURVIVOR\nsh-4.2$"
+        pane = {"content": seed}
+        screen = {"content": ""}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_screen_probe["t1"] = lambda: screen["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = "old-0\nSURVIVOR\nsh-4.2$ echo AFTER\nAFTER\nsh-4.2$"
+        screen["content"] = "echo AFTER\nAFTER\nsh-4.2$"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == []
+        assert mgr._liveness["t1"][0] == pane["content"]
+
+    # The long prompt exceeds PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED, so only the
+    # two-row check stops its folded match.
+    @pytest.mark.parametrize("prompt", ["sh-4.2$", "user@host:/a/long/working/directory/path$"])
+    def test_reattach_seed_stripped_one_row_cannot_bypass_guard(
+        self, tmp_path, monkeypatch, prompt
+    ):
+        """A stripped pane with only one non-blank anchor row must not match
+        the stale FIFO side (#711 one-row guard)."""
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 1)
+        mgr = FifoManager()
+        seed = f"A\n{prompt}"
+        pane = {"content": seed}
+        buf = {"content": f"A\r\n{prompt}\r\n"}
+        rearms: list[bool] = []
+        mgr._pane_probe["t1"] = lambda: pane["content"]
+        mgr._rearm["t1"] = lambda: rearms.append(True)
+        mgr._fifo_buffer_probe["t1"] = lambda: buf["content"]
+        mgr._reattach_seed["t1"] = seed
+        mgr._last_data_at["t1"] = 0.0
+        mgr._check_pipe_liveness("t1")  # baseline
+        pane["content"] = f"A\n{prompt}\n{prompt}"
+        mgr._check_pipe_liveness("t1")
+        assert rearms == [True]
+
+    def test_create_reader_reattach_seed_probe_error_redundant_attach_and_cleanup(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        mgr = FifoManager()
+        monkeypatch.setattr(mgr, "_ensure_watchdog", lambda: None)
+        calls = {"n": 0}
+
+        def failing_probe():
+            calls["n"] += 1
+            raise RuntimeError("capture failed")
+
+        try:
+            with caplog.at_level("DEBUG", logger=fr.__name__):
+                assert mgr.create_reader(
+                    "t-seed",
+                    pane_probe=failing_probe,
+                    rearm=lambda: None,
+                    cold_start_check=False,
+                )
+            assert calls["n"] == 1
+            assert "t-seed" not in mgr._reattach_seed
+            assert "reattach seed probe for t-seed failed" in caplog.text
+
+            # Redundant attach must not invoke pane_probe again.
+            assert not mgr.create_reader(
+                "t-seed",
+                pane_probe=failing_probe,
+                rearm=lambda: None,
+                cold_start_check=False,
+            )
+            assert calls["n"] == 1
+
+            # Seed is removed on stop_reader.
+            mgr._reattach_seed["t-seed"] = "seed"
+            mgr.stop_reader("t-seed")
+            assert "t-seed" not in mgr._reattach_seed
+        finally:
+            mgr.stop_reader("t-seed")
+
+        # Seed is removed on all three give-up paths.
+        # 1. Probe failure give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_PROBE_FAILURES", 1)
+        mgr._pane_probe["t-p"] = lambda: (_ for _ in ()).throw(RuntimeError("gone"))
+        mgr._rearm["t-p"] = lambda: None
+        mgr._reattach_seed["t-p"] = "seed"
+        mgr._check_pipe_liveness("t-p")
+        assert "t-p" not in mgr._reattach_seed
+
+        # 2. Cold-start give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_COLD_START_GRACE_S", 0.0)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS", 0)
+        mgr._pane_probe["t-c"] = lambda: "pane"
+        mgr._rearm["t-c"] = lambda: None
+        mgr._ever_delivered["t-c"] = False
+        mgr._registered_at["t-c"] = 0.0
+        mgr._reattach_seed["t-c"] = "seed"
+        mgr._check_pipe_liveness("t-c")
+        assert "t-c" not in mgr._reattach_seed
+
+        # 3. Re-arm failure give-up
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_MAX_REARM_FAILURES", 1)
+        mgr._pane_probe["t-r"] = lambda: "pane"
+        mgr._rearm["t-r"] = lambda: (_ for _ in ()).throw(RuntimeError("rearm failed"))
+        mgr._reattach_seed["t-r"] = "seed"
+        mgr._rearm_stalled_pipe("t-r", "pane", mgr._rearm["t-r"], cold_start=False)
+        assert "t-r" not in mgr._reattach_seed
 
 
 class TestPipeLivenessWatchdog:
@@ -1777,6 +1955,217 @@ class TestPipeLivenessWatchdog:
             assert manager._watchdog_thread is None
         finally:
             manager.stop_reader("term-plain")
+
+
+class TestNewOutputWasCarried:
+    """A working pipe must not be re-armed because of rows that it could not carry
+    whole. A false re-arm publishes the pane again, so live viewers see old text twice.
+
+    The bytes are what bash sends through a real FIFO: the prompt is there before the
+    command, so the first carried row is only its rest, and bracketed paste ends with a
+    bare CR, which reads as a blank row.
+    """
+
+    PROMPT = "dev:/work$"
+
+    @pytest.fixture
+    def term(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(fr, "FIFO_DIR", tmp_path)
+        monkeypatch.setattr(fr, "PIPE_LIVENESS_STALL_CHECKS", 2)
+        manager = FifoManager()
+        monkeypatch.setattr(manager, "_ensure_watchdog", lambda: None)
+
+        class Term:
+            pane = self.PROMPT
+            buffer = ""  # StatusMonitor's: an input clears it
+            during_probe = staticmethod(lambda: None)
+            carries = True
+
+            def __init__(self):
+                self.published, self.rearms = [], 0
+                self.manager = manager
+
+            def start(self, survivor=False):
+                manager.create_reader(
+                    "term",
+                    pane_probe=self._probe,
+                    rearm=self._rearm,
+                    fifo_buffer_probe=lambda: self.buffer,
+                    cold_start_check=not survivor,
+                )
+                self.fd = _open_writer(tmp_path / "term.fifo")
+                if not survivor:  # terminal creation sends one Enter
+                    self.output("\r\n" + TestNewOutputWasCarried.PROMPT + " ", "\n" + self.pane)
+                self.check()
+
+            def _probe(self):
+                pane = self.pane
+                self.during_probe()
+                return pane
+
+            def _rearm(self):
+                self.rearms += 1
+
+            def publish(self, _topic, payload):
+                self.published.append(payload["data"])
+                self.buffer += payload["data"]
+
+            def output(self, data, drawn):
+                """The pane draws ``drawn``; a pipe that is alive carries ``data``."""
+                self.pane += drawn
+                if self.carries:
+                    before = "".join(self.published)
+                    os.write(self.fd, data.encode())
+                    deadline = time.monotonic() + 5
+                    while "".join(self.published) != before + data:
+                        assert time.monotonic() < deadline, "the reader did not publish"
+                        time.sleep(0.005)
+
+            def run(self, text, *, clears=True):
+                prompt = TestNewOutputWasCarried.PROMPT
+                if clears:
+                    self.buffer = ""
+                self.output(
+                    f"echo {text}\r\n\x1b[?2004l\r{text}\r\n\x1b[?2004h{prompt} ",
+                    f" echo {text}\n{text}\n{prompt}",
+                )
+
+            def check(self, times=1):
+                for _ in range(times):
+                    manager._check_pipe_liveness("term")
+
+        term = Term()
+        monkeypatch.setattr(fr.bus, "publish", term.publish)
+        yield term
+        os.close(term.fd)
+        manager.stop_reader("term")
+
+    @pytest.mark.parametrize("clears", [True, False], ids=["input-clears", "buffer-kept"])
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_no_input_replays_the_pane(self, term, survivor, clears):
+        term.pane = f"{self.PROMPT} echo OLD\nOLD\n{self.PROMPT}"
+        term.start(survivor)
+        for text in ("ONE", "TWO", "THREE"):
+            term.run(text, clears=clears)
+            term.check(5)
+        assert term.rearms == 0
+        assert "echo OLD" not in "".join(term.published)
+
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    def test_command_that_stays_silent_is_not_a_stall(self, term, survivor):
+        term.start(survivor)
+        term.buffer = ""
+        term.output("sleep 60\r\n\x1b[?2004l\r", " sleep 60")
+        term.check(5)
+        assert term.rearms == 0
+
+    def test_silent_command_on_a_terminal_read_from_the_screen(self, term):
+        """The rendered screen lacks the prompt from before the restart."""
+        term.start(survivor=True)
+        term.manager._fifo_screen_probe["term"] = lambda: "sleep 60"
+        term.output("sleep 60\r\n\x1b[?2004l\r", " sleep 60")
+        term.check(5)
+        assert term.rearms == 0
+
+    def test_two_inputs_within_one_check(self, term):
+        """The second input clears the first one's output before a check saw it."""
+        term.start()
+        term.run("ONE")
+        term.run("TWO")
+        term.check(5)
+        assert term.rearms == 0
+
+    def test_output_that_arrives_during_a_check_counts_later(self, term):
+        """The first check captures the pane without it, so its baseline lacks it too."""
+
+        def _burst():
+            term.during_probe = lambda: None
+            term.run("ONE")
+
+        term.during_probe = _burst
+        term.start()
+        assert "ONE" not in term.manager._liveness["term"][0]
+        term.check(5)
+        assert term.rearms == 0
+
+    @pytest.mark.parametrize("survivor", [False, True], ids=["new", "restarted"])
+    @pytest.mark.parametrize(
+        "carried, lost",
+        [
+            ([], ["LOST"]),
+            ([], ["ONE"]),  # what the last good check saw, again
+            (["TWO"], ["LOST"]),  # dies between two checks
+            (["TWO"], ["TWO"]),
+            (["TWO"], ["LOST", "TWO"]),  # and the pane then ends as the pipe did
+        ],
+    )
+    def test_dead_pipe_is_still_found(self, term, survivor, carried, lost):
+        term.start(survivor)
+        term.run("ONE")
+        term.check(3)
+        for text in carried:
+            term.run(text)
+        term.carries = False
+        for text in lost:
+            term.run(text)
+        term.published.clear()
+        term.rearms = 0
+        term.check(3)
+        assert term.rearms == 1
+        assert term.published[0].endswith(term.pane.replace("\n", "\r\n"))
+
+    @pytest.mark.parametrize("buffer", ["", "\x1b[?25h"], ids=["empty", "only-codes"])
+    def test_dead_pipe_is_found_when_the_status_buffer_shows_nothing(self, term, buffer):
+        """An input empties the StatusMonitor buffer. If the pipe is dead by then and
+        the screen repeats what was carried before, only a replay sets the status."""
+        term.start()
+        term.run("ONE")
+        term.check(3)
+        term.output("clear\r\n\x1b[H\x1b[J" + self.PROMPT + " ", "")
+        term.pane = self.PROMPT  # and the next input is `clear` again
+        term.carries, term.buffer, term.rearms = False, buffer, 0
+        term.check(3)
+        assert term.rearms == 1
+        assert self.PROMPT in term.buffer
+
+    def test_only_a_watched_terminal_keeps_a_bounded_copy(self, term, monkeypatch):
+        monkeypatch.setattr(fr, "_CARRIED_MAX_CHARS", 10)
+        term.start()
+        term.output("0123456789ABC", "0123456789ABC")
+        assert term.manager._carried["term"] == "3456789ABC"
+        term.manager._pane_probe.pop("term")
+        term.manager._carried.pop("term")
+        term.output("more", "more")
+        assert "term" not in term.manager._carried
+
+    def test_stop_forgets_the_copy(self, term):
+        term.start()
+        term.run("ONE")
+        assert term.manager._carried["term"]
+        term.manager.stop_reader("term")
+        assert "term" not in term.manager._carried
+
+    @pytest.mark.parametrize(
+        "pane, carried, expected",
+        [
+            ("$ old\n$ ls\na\n$", "ls\r\n\x1b[?2004l\ra\r\n$ ", True),
+            ("$ old\n$ ls", "ls\r\n", True),  # one row is enough
+            ("$ old\n$ ls\na\n$", "ls\r\n", False),
+            ("$ old\n$ ls\na\n$", "", False),
+            ("$ old\n$ ls\na\n$", "ls\r\na\r\n$ more", False),  # only its end counts
+            (
+                "$ old\n$ " + "y" * 60 + "\n" + "y" * 20 + "\n$",
+                "y" * 80 + "\r\n$ ",
+                True,
+            ),  # wrapped
+            ("old\n$ ls\na\n$", "ls\r\na\r\n$ ", False),  # no known row: all of it must be there
+            ("$ ls\na\n$", "clear\r\n\x1b[H\x1b[J$ ls\r\na\r\n$ ", True),  # after a clear
+            # The limit: the lost text only repeats the end of what was carried.
+            ("$ old\n$..", "x....", True),
+        ],
+    )
+    def test_rule(self, pane, carried, expected):
+        assert fr._new_output_was_carried("$ old\n$", pane, carried) is expected
 
 
 class TestColdStartStallDetection:
