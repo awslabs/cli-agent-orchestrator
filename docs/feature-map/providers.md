@@ -181,6 +181,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   (`providers/claude_code.py:1330-1364`). A dialog it doesn't know waits out
   `provider_init_timeout` (60 s). A supervisor already working when the wait ends can
   still count as started ([claude-code.md](../claude-code.md#how-cao-knows-claude-code-has-started)).
+- **An unanswered Claude Code startup screen read on herdr-app gets one retry.** CAO
+  retries on a new connection if the prompt handler has at least 20 seconds left for
+  the terminal lookup and screen read.
 - **A Claude Code launch can add one key to your own `~/.claude/settings.json`.** CAO adds
   `skipDangerousModePermissionPrompt: true` only for a launch with
   `--dangerously-skip-permissions`, and never over an existing value or a file it can't
