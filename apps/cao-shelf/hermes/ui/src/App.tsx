@@ -113,7 +113,7 @@ function ShelfPage() {
     announce: setNotice,
     refresh,
     now,
-  }), [api, disabledReason, refresh, now])
+  }), [api, disabledReason, refresh, now, setNotice])
 
   return (
     <ShelfContext.Provider value={ctx}>
