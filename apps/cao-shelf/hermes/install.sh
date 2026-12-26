@@ -177,6 +177,11 @@ check_tools() {
 
 uninstall() {
   local have_hermes=1
+  # the settings and history belong to the install that is linked: another checkout's stay
+  if [ "$PURGE" = 1 ] && { [ -e "$PLUGIN_LINK" ] || [ -L "$PLUGIN_LINK" ]; } &&
+    ! is_our_link "$PLUGIN_LINK" "$HERE"; then
+    die 2 "--purge-data refused: $PLUGIN_LINK is not a link to $HERE, so $DATA_DIR belongs to that install. Nothing was changed."
+  fi
   # without Hermes there is nothing to disable, but the links and the data can still go
   if ! command -v hermes >/dev/null 2>&1; then
     have_hermes=0

@@ -329,4 +329,5 @@ apps/cao-shelf/hermes/install.sh --uninstall
 It runs `hermes --profile default plugins disable cao-shelf` and removes the two links, or the
 `plugin.js` link of an older install. It leaves a link that points to another checkout, and does
 not disable that install. It works when `hermes` is gone too: it then skips the disable. Settings and history stay in `~/.hermes/plugin-data/cao-shelf`.
-To remove them too, add `--purge-data`.
+To remove them too, add `--purge-data`. It refuses `--purge-data` while the plugin link points to another
+checkout, because the data belongs to that install.

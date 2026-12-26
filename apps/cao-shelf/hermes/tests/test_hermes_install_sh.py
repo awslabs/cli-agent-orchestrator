@@ -469,6 +469,31 @@ def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -
     assert rig.calls() == [], "another checkout's install stays enabled"
 
 
+def test_purge_data_is_refused_for_another_checkouts_install(rig: Rig, tmp_path: Path) -> None:
+    other = tmp_path / "other-checkout"
+    other.mkdir()
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(other)
+    rig.data.mkdir(parents=True)
+    (rig.data / "config.json").write_text("{}", encoding="utf-8")
+    (rig.data / "ledger.json").write_text("{}", encoding="utf-8")
+    before = rig.snapshot()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 2
+    assert "--purge-data refused" in out.stderr
+    assert rig.snapshot() == before
+    assert rig.calls() == []
+
+
+def test_purge_data_after_an_earlier_uninstall_removes_the_orphaned_data(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    assert rig.run("--uninstall").returncode == 0
+    assert rig.data.exists()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert not rig.data.exists()
+
+
 def test_uninstall_removes_the_older_per_file_link_and_keeps_other_files(rig: Rig) -> None:
     rig.desktop.mkdir(parents=True)
     (rig.desktop / "plugin.js").symlink_to(HERMES_DIR / "desktop" / "plugin.js")

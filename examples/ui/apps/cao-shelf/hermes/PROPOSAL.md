@@ -65,7 +65,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
 | 17 | Body checks | `http.py:283-319` | `plugin_api.py:157-199` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
-| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (286 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
+| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (291 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | `hermes/install.sh --uninstall [--purge-data]` (phase 3). | Parity, except the relay profile delete (phase 4). See §5.2. |
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (5 Python files, with the installer tests `test_hermes_install_sh.py` and `test_hermes_install_rig.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
