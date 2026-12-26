@@ -1,0 +1,241 @@
+import { host as sdkHost } from '@hermes/plugin-sdk'
+import type { MachineSource } from 'shelf-core-ui/logic/machines'
+import type { RpcRequest } from './rpc'
+
+// The Hermes Desktop multi-machine door (NousResearch/hermes-agent apps/desktop/src/sdk/index.ts):
+// host.agents() lists every registered connection ("source") with its reach, host.profileRoutes()
+// gives one route per (connection, profile), and host.requestProfile(route, ...) sends one gateway
+// call to that route only. The page never switches the user's focused agent.
+
+/** A credential-free route to one Hermes profile on one connection. */
+export interface HermesRoute {
+  connectionId: string
+  mode: 'local' | 'remote'
+  primary?: true
+  profile: string
+  targetProfile: string
+}
+
+export interface HermesRosterSource {
+  connectionId: string
+  label: string
+  kind?: string
+  reachable: boolean
+  error?: string
+  needsSignIn?: boolean
+}
+
+export interface HermesOwner {
+  connectionId: string
+  profile: string
+}
+
+/** The part of the SDK's `host` the page uses. Each member is optional: an older Desktop lacks some. */
+export interface HermesHost {
+  agents?: () => Promise<{ sources?: HermesRosterSource[] }>
+  profileRoutes?: (connectionId?: string) => Promise<HermesRoute[]>
+  requestProfile?: (
+    route: HermesRoute,
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs?: number,
+    options?: { spawnPriority?: 'background' | 'foreground' },
+  ) => Promise<unknown>
+  /** Keeps the route's gateway socket open between calls; gives back its release (newer Desktops). */
+  retainProfileSocket?: (route: HermesRoute) => () => void
+  activeConnectionId?: () => string | null
+  state?: { focusedSessionOwner?: { get: () => HermesOwner | null } }
+}
+
+/** A machine of the page: the roster source and the route its calls go to (null: none to use). */
+export interface HostMachine extends MachineSource {
+  route: HermesRoute | null
+}
+
+/** The roster's error for an SSH source Hermes connects only when the user opens it. */
+export const CONNECT_ON_DEMAND = 'connect-on-demand'
+
+/** The SDK's `host`. Each member is checked before use: an older Desktop lacks some. */
+export function getHost(): HermesHost | undefined {
+  return sdkHost as HermesHost | undefined
+}
+
+/** The focused agent's connection and profile, or null. Read only, never set. */
+export function focusedOwner(host: HermesHost | undefined): HermesOwner | null {
+  try {
+    return host?.state?.focusedSessionOwner?.get() ?? null
+  } catch {
+    return null
+  }
+}
+
+/** The connections the focused agent's machine may be, in order: the focused chat's owner, then
+ *  the window's own connection (null there means the local machine). */
+export function preferredMachines(host: HermesHost | undefined): string[] {
+  const out: string[] = []
+  const owner = focusedOwner(host)
+  if (owner?.connectionId) out.push(owner.connectionId)
+  try {
+    out.push(host?.activeConnectionId?.() || 'local')
+  } catch {
+    out.push('local')
+  }
+  return out
+}
+
+/** True when `pluginCtx.rest()` goes to exactly this route now (its connection and its profile).
+ *  Hermes sends it to the focused agent's connection and profile (`apps/desktop/src/api/plugins.ts`,
+ *  `pluginRequestScope`). Without a focused agent it goes to the window's ambient profile, which the
+ *  SDK does not tell, so that is false. Ask at each call: the focus can move at any time. */
+export function restTargets(host: HermesHost | undefined, route: HermesRoute | null): boolean {
+  const owner = focusedOwner(host)
+  return Boolean(route && owner?.connectionId && owner.profile
+    && owner.connectionId === route.connectionId && owner.profile === route.profile)
+}
+
+/** The route to call on one connection: the focused agent's profile when it is on that connection
+ *  (the profile the one-machine page reads), else `default`, else the first by profile name. */
+export function pickRoute(routes: HermesRoute[], connectionId: string, owner: HermesOwner | null): HermesRoute | null {
+  const mine = routes
+    .filter(r => r.connectionId === connectionId)
+    .sort((a, b) => a.profile.localeCompare(b.profile))
+  if (owner && owner.connectionId === connectionId) {
+    const focused = mine.find(r => r.profile === owner.profile)
+    if (focused) return focused
+  }
+  return mine.find(r => r.targetProfile === 'default' || r.profile === 'default') ?? mine[0] ?? null
+}
+
+/** True when Hermes would run a sessionless call on this route as another profile than the
+ *  route's: on a URL or cloud connection that is not the window's primary, Desktop dials a socket
+ *  bound to the gateway's own profile and does not add the route's `profile` to a call without a
+ *  session (NousResearch/hermes-agent#170968; `apps/desktop/src/store/gateway.ts`
+ *  `requestGatewayForAgent`, `apps/desktop/src/api/client.ts` `routeUnpinnedSession`). Only the
+ *  route of the gateway's default profile lands where it says. Read from the route (`primary`) and
+ *  the roster's `kind` only. A route without `primary` (an older Desktop) counts as secondary. */
+export function runsAsOtherProfile(source: HermesRosterSource, route: HermesRoute | null): boolean {
+  return Boolean(route && (source.kind === 'remote' || source.kind === 'cloud')
+    && route.primary !== true && route.targetProfile !== 'default')
+}
+
+/** The page's machines from the roster sources and the routes. */
+export function toMachines(
+  sources: HermesRosterSource[],
+  routes: HermesRoute[],
+  owner: HermesOwner | null,
+): HostMachine[] {
+  return sources.map(source => {
+    const route = pickRoute(routes, source.connectionId, owner)
+    const base = { id: source.connectionId, label: source.label || source.connectionId, route }
+    // an SSH source (or a sleeping cloud machine, or one waiting for a sign-in) waits for the user
+    // to open it: the poll does not open its tunnel or wake it
+    if (source.error === CONNECT_ON_DEMAND || source.needsSignIn) return { ...base, reach: 'not_connected' as const }
+    if (!source.reachable || !route) {
+      return { ...base, reach: 'unreachable' as const, ...(source.error ? { error: source.error } : {}) }
+    }
+    // no call: it would read and steer the gateway's own profile under this profile's name
+    if (runsAsOtherProfile(source, route)) return { ...base, reach: 'other_profile' as const }
+    return { ...base, reach: 'ready' as const }
+  })
+}
+
+/** How long a read of the machines waits for one machine's routes (ms). A machine that answers
+ *  later is shown when it answers (`onLate`); the others are not held up by it. */
+export const ROUTES_WAIT_MS = 3000
+
+/** Each machine's last routes, kept across reads of the machines: a machine whose routes are slow
+ *  to read keeps them meanwhile. `reads` numbers each read of the machines, and `readBy` the read
+ *  whose answer a machine's routes are: an older read's answer that comes after a newer one's is
+ *  dropped, so it cannot bring an old route back. */
+export interface RouteCache {
+  reads: number
+  routes: Map<string, HermesRoute[]>
+  readBy: Map<string, number>
+}
+
+export function newRouteCache(): RouteCache {
+  return { reads: 0, routes: new Map(), readBy: new Map() }
+}
+
+/** One machine's routes, read on its own connection, for read number `read`. Hermes's
+ *  `profileRoutes()` without a connection first refreshes the profiles of the window's own backend
+ *  (`apps/desktop/src/sdk/profile-request.ts`), so a slow machine would hold up all the others. */
+function readRoutes(host: HermesHost, source: HermesRosterSource, cache: RouteCache, read: number): Promise<void> {
+  const id = source.connectionId
+  return Promise.resolve()
+    .then(() => host.profileRoutes!(id))
+    .then(
+      answer => {
+        if ((cache.readBy.get(id) ?? 0) > read) return // a newer read already answered
+        cache.readBy.set(id, read)
+        cache.routes.set(id, (Array.isArray(answer) ? answer : []).filter(r => r.connectionId === id))
+      },
+      () => { /* this machine keeps the routes it had; the next read tries again */ },
+    )
+}
+
+/** The machines when Hermes has two or more connections (one or more with `one`) and can route a
+ *  call to each; else null, so the page stays the one-machine page. `one` is for a page that keeps
+ *  its kind while a dialog is open: it still gets the current roster. `cache` holds each
+ *  machine's last routes, read again here. A machine whose routes take longer than
+ *  `ROUTES_WAIT_MS` keeps its last ones (none on the first read), and `onLate` gets the machines
+ *  again each time one of those answers: a machine that hangs does not hold up another. */
+export async function readMachines(
+  host: HermesHost | undefined,
+  cache: RouteCache = newRouteCache(),
+  onLate?: (machines: HostMachine[]) => void,
+  one = false,
+): Promise<HostMachine[] | null> {
+  if (!host?.agents || !host.profileRoutes || !host.requestProfile) return null
+  const read = ++cache.reads
+  const roster = await host.agents()
+  const sources = Array.isArray(roster?.sources) ? roster.sources : []
+  if (sources.length < (one ? 1 : 2)) return null
+  // a machine that is not connected is not asked: it has no backend to call yet
+  const reads = sources.filter(s => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
+    .map(s => ({ id: s.connectionId, done: readRoutes(host, s, cache, read) }))
+  const pending = new Set(reads.map(r => r.id))
+  for (const r of reads) void r.done.then(() => pending.delete(r.id))
+  const machines = () => toMachines(sources, sources.flatMap(s => cache.routes.get(s.connectionId) ?? []), focusedOwner(host))
+    // still being read, with no route yet: the section says it is reading (no call is made)
+    .map(m => (m.reach === 'unreachable' && !m.error && pending.has(m.id) ? { ...m, reach: 'ready' as const } : m))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = await Promise.race([
+    Promise.all(reads.map(r => r.done)).then(() => false),
+    new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(true), ROUTES_WAIT_MS) }),
+  ])
+  clearTimeout(timer)
+  if (late && onLate) {
+    for (const r of reads) if (pending.has(r.id)) void r.done.then(() => onLate(machines()))
+  }
+  return machines()
+}
+
+/** One key per machine and route: a section, its poll, its adapter and its Start state belong to
+ *  one route. Another profile on the same machine is another key; a new label is not. */
+export function routeKey(machine: HostMachine): string {
+  const r = machine.route
+  return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null])
+}
+
+/** Keeps the route's gateway socket open while its section shows, so the polls do not dial again
+ *  each time (`host.retainProfileSocket`, newer Desktops). Gives back the release, or undefined. */
+export function retainRoute(host: HermesHost | undefined, route: HermesRoute | null): (() => void) | undefined {
+  if (!route || typeof host?.retainProfileSocket !== 'function') return undefined
+  try {
+    return host.retainProfileSocket(route)
+  } catch {
+    return undefined // the polls still work, each on its own socket
+  }
+}
+
+/** The gateway call for one machine: `host.requestProfile` on its route, and no other. A user
+ *  action is foreground; `timeoutMs` replaces Hermes's default deadline for that call. */
+export function routeRequest(host: HermesHost, route: HermesRoute): RpcRequest {
+  return (method, params, foreground, timeoutMs) => {
+    if (foreground) return host.requestProfile!(route, method, params, timeoutMs, { spawnPriority: 'foreground' })
+    return timeoutMs === undefined
+      ? host.requestProfile!(route, method, params)
+      : host.requestProfile!(route, method, params, timeoutMs)
+  }
+}

@@ -30,3 +30,5 @@ export function StatusDot({ tone }: { tone: string }) {
 }
 export const ROUTES_AREA = 'routes'
 export const SIDEBAR_NAV_AREA = 'nav'
+// the SDK's `host`; the unit tests pass their own host to the adapter, this one is only read by getHost()
+export const host: Record<string, unknown> = { stub: true }

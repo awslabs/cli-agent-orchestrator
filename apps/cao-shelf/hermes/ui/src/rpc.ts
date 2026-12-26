@@ -1,0 +1,196 @@
+import type { ShelfApi, ShelfError } from 'shelf-core-ui/api'
+import { MACHINE_TEXT, ownedElsewhere } from 'shelf-core-ui/logic/machines'
+import type {
+  AllHistory,
+  AnswerRequest,
+  AnswerResponse,
+  ApiError,
+  AskRequest,
+  AskResponse,
+  HistoryResponse,
+  HistoryRows,
+  Profiles,
+  PromptResponse,
+  ShelfResponse,
+  StartRequest,
+  StartResponse,
+  StopExecuteRequest,
+  StopExecuteResponse,
+  StopPlan,
+  StopPlanRequest,
+  Unchanged,
+} from 'shelf-core-ui/types'
+import { toShelfError } from './api'
+
+/** One gateway call to one machine: `host.requestProfile` bound to that machine's route.
+ *  `foreground` marks a user action, so a backend that must be started first starts sooner.
+ *  `timeoutMs` replaces Hermes's default deadline (30 s) for this call. */
+export type RpcRequest = (
+  method: string,
+  params: Record<string, unknown>,
+  foreground: boolean,
+  timeoutMs?: number,
+) => Promise<unknown>
+
+// The backend's own limits, from shelf-core (test_hermes_rpc.py checks that they still match):
+// every CAO call connects in at most CAO_CONNECT_S and reads for at most CAO_READ_S (cao.py
+// CONNECT_TIMEOUT, READ_TIMEOUT); the create call reads for CAO_START_READ_S (actions.py
+// START_READ_TIMEOUT); a stop plan or a stop has at most MAX_STOP_TARGETS sessions.
+export const CAO_CONNECT_S = 2
+export const CAO_READ_S = 10
+export const CAO_START_READ_S = 30
+export const MAX_STOP_TARGETS = 25
+const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
+/** Time for the dial and the gateway's own work around the handler. */
+const MARGIN_MS = 15000
+
+/** The deadline of each call that changes CAO. With Hermes's 30 s default the page could report a
+ *  failure while the backend still starts, answers or stops. For start, answer and the stops it is
+ *  above the backend's usual longest time, counted in CAO calls (each CAO socket wait is bounded,
+ *  not each call, so a CAO that trickles its answer can still pass it). For ask it is not an upper
+ *  bound at all: ask also reads each helper of the session that the poll has not read yet (up to
+ *  200), and only then posts. So an ask that passes its deadline is "result unknown" on the page,
+ *  never a plain failure (`makeRpcApi`). A retry of the others is safe: start has its idempotency
+ *  key, an answer its prompt token, a stop its plan. The reads keep the default: they are short,
+ *  and the poll reads again anyway. */
+export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
+  start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
+  answer: 3 * CALL_MS + MARGIN_MS, // the terminal, its output, the input
+  // the session, the inbox post, the delivery read and one helper read: the usual case
+  ask: 4 * CALL_MS + MARGIN_MS,
+  'stop.plan': MAX_STOP_TARGETS * CALL_MS + MARGIN_MS, // one read per session
+  'stop.execute': MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS, // a read and a stop per session
+}
+
+/** The methods the plugin's Python half serves (`dashboard/plugin_rpc.py`). */
+export const RPC_PREFIX = 'plugin.cao-shelf.'
+
+/** The JSON-RPC "method not found" code: the gateway answers it when the plugin is not enabled there. */
+export const METHOD_NOT_FOUND = -32601
+
+/** True when the machine's gateway does not serve the method: the plugin is not on that machine
+ *  (or is too old). The message match covers an error that lost its code on the way, as Hermes
+ *  itself does (`isMissingRpcMethod`). */
+export function isMissingMethod(e: unknown): boolean {
+  const code = e && typeof e === 'object' ? (e as { code?: unknown }).code : undefined
+  if (typeof code === 'number') return code === METHOD_NOT_FOUND
+  const message = e && typeof e === 'object' ? (e as { message?: unknown }).message : e
+  return /method not found|-32601|unknown method|no such method/i.test(String(message ?? ''))
+}
+
+/** Thrown when the machine has no CAO Shelf backend: its message is the page's own text. */
+class BackendMissing extends Error {
+  readonly code = METHOD_NOT_FOUND
+  constructor() {
+    super(MACHINE_TEXT.noBackend)
+  }
+}
+
+/** Thrown when an ask got no answer (a deadline, a dropped socket): the backend may have posted the
+ *  message, and ask has no idempotency key, so the page must not offer to send it again blindly. */
+class ResultUnknown extends Error {
+  constructor() {
+    super(MACHINE_TEXT.askUnknown)
+  }
+}
+
+/** True when it is not known whether the call was done (`ResultUnknown`). */
+export function resultUnknown(e: unknown): boolean {
+  return e instanceof ResultUnknown
+}
+
+/** `toShelfError` for the RPC door: also tells "no backend on that machine" from "not answering". */
+export function toRpcShelfError(e: unknown): ShelfError {
+  const env = e as { error?: ApiError }
+  if (!(env?.error && typeof env.error.code === 'string') && isMissingMethod(e)) {
+    return { status: null, code: 'backend_missing', message: MACHINE_TEXT.noBackend, retryable: false }
+  }
+  return toShelfError(e)
+}
+
+/** A `ShelfApi` over one machine's plugin RPC methods. Each call goes to that machine only. */
+export function makeRpcApi(request: RpcRequest): ShelfApi {
+  async function call<T>(name: string, params: Record<string, unknown>, foreground = true): Promise<T> {
+    let result: unknown
+    try {
+      result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name])
+    } catch (e) {
+      if (isMissingMethod(e)) throw new BackendMissing() // the gateway has no such method: nothing ran
+      throw name === 'ask' ? new ResultUnknown() : e
+    }
+    const r = result as { error?: ApiError }
+    if (r?.error && typeof r.error.code === 'string') throw r
+    return result as T
+  }
+  const notOnMachine = <T>(): Promise<T> => Promise.reject(new Error(MACHINE_TEXT.notOnMachine))
+
+  return {
+    // the poll is not a user action
+    shelf: (since: number | null) => call<ShelfResponse | Unchanged>('shelf', since === null ? {} : { since }, false),
+    history: (name: string) => call<HistoryResponse>('history', { name }),
+    historyRows: (name: string, terminalId: string) => call<HistoryRows>('history.rows', { name, terminal_id: terminalId }),
+    allHistory: () => call<AllHistory>('history.all', {}),
+    prompt: (id: string) => call<PromptResponse>('prompt', { terminal_id: id }),
+    ask: (name: string, body: AskRequest) => call<AskResponse>('ask', { name, body }),
+    answer: (id: string, body: AnswerRequest) => call<AnswerResponse>('answer', { terminal_id: id, body }),
+    profiles: () => call<Profiles>('profiles', {}),
+    start: (body: StartRequest) => call<StartResponse>('start', { body }),
+    stopPlan: (body: StopPlanRequest) => call<StopPlan>('stop.plan', { body }),
+    stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>('stop.execute', { body }),
+    getConfig: notOnMachine,
+    putConfig: notOnMachine,
+    relays: notOnMachine,
+    relayCreate: notOnMachine,
+    relayEnd: notOnMachine,
+    relayTakeover: notOnMachine,
+  }
+}
+
+/** How long a gateway's refusal (-32601 or `runtime_elsewhere`) holds before that gateway is asked
+ *  again (ms): about one read of the machines. A gateway that is restarted, or whose profile is set
+ *  to `plugins.isolation: host`, is then used without reopening the page. */
+export const RETRY_RPC_MS = 30000
+
+/** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a gateway
+ *  without the plugin's RPC methods (an older Hermes, or one that has not loaded its plugins since the
+ *  install) is read over `rest`, as the one-machine page reads it. So is a gateway that refuses with
+ *  `runtime_elsewhere`: it does not own this profile's shelf, and the REST routes are its only owner.
+ *  On another route the refusal is the answer, with no call (it keeps its text).
+ *
+ *  A refusal holds for `RETRY_RPC_MS` (`now` is the clock); the next call then asks the gateway
+ *  again. One door at a time: the gateway is asked again only when no REST call runs, and REST is
+ *  used only when no RPC call runs (else the call gets the refusal, and the poll reads again). */
+export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean, now: () => number = () => Date.now()): ShelfApi {
+  let refused: unknown = null
+  let refusedAt = 0
+  let onRpc = 0
+  let onRest = 0
+  const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
+  for (const key of Object.keys(rpc) as Array<keyof ShelfApi>) {
+    const viaRpc = rpc[key] as (...args: unknown[]) => Promise<unknown>
+    const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
+    out[key] = async (...args: unknown[]) => {
+      if (refused === null || (onRest === 0 && now() - refusedAt >= RETRY_RPC_MS)) {
+        refused = null
+        onRpc += 1
+        try {
+          return await viaRpc(...args)
+        } catch (e) {
+          if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e
+          refused = e
+          refusedAt = now()
+        } finally {
+          onRpc -= 1
+        }
+      }
+      if (onRpc > 0 || !reaches()) throw refused
+      onRest += 1
+      try {
+        return await viaRest(...args)
+      } finally {
+        onRest -= 1
+      }
+    }
+  }
+  return out as unknown as ShelfApi
+}

@@ -8,6 +8,22 @@ controls to ask a conductor, answer a waiting terminal, start a session and stop
 This version does not have remote control (no chat). It does not read CAO output into a
 chat.
 
+When Hermes Desktop has two or more machines connected, the page shows a section for each
+machine, and the **Start session** dialog has a **Machine** field. Each machine needs its own
+`cao-server` and this plugin. Each machine's backend talks only to the CAO on its own
+loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
+
+A secondary Hermes profile with the default `plugins.isolation: in_process` is not offered on
+other machines' pages: set `plugins.isolation: host` for it. Hermes runs that profile's REST
+routes in its plugin host but its plugin RPC in the gateway, and each profile's CAO Shelf data
+has one owner, so the RPC methods refuse there with `runtime_elsewhere` (Hermes issue:
+https://github.com/NousResearch/hermes-agent/issues/176343). On a URL connection that is not the
+window's own, the page calls only the `default` profile, because Hermes Desktop sends such a call
+to the gateway's own profile (https://github.com/NousResearch/hermes-agent/issues/170968). A
+machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two CAO
+Shelf runtimes on one data directory. See
+[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits).
+
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
 the example folder.
@@ -22,10 +38,12 @@ the example folder.
 |------|----------|
 | `plugin.yaml` | Plugin manifest (name, version, description) |
 | `dashboard/manifest.json` | Dashboard plugin metadata (tab path, entry point, API file) |
+| `__init__.py` | Registers the RPC methods with `ctx.register_rpc` (when Hermes has plugin RPC). |
 | `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`. |
+| `dashboard/plugin_rpc.py` | The `plugin.cao-shelf.<name>` RPC methods the page calls on each connected machine. Each makes the same `cao_shelf` call as the REST route of the same name. `history.rows` and `history.all` call `Poller.history_rows` and `Poller.history_all`; their REST routes come with #2036. A call in a process that does not run the same profile's REST routes is refused with `runtime_elsewhere`. |
 | `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
 | `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts |
-| `tests/` | Route tests, plugin-loader isolation test and page tests (jsdom) |
+| `tests/` | Route tests, RPC method tests, plugin-loader isolation test and page tests (jsdom, with one machine and with several) |
 
 ## Build the page
 

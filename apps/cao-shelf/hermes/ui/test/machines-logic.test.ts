@@ -1,0 +1,103 @@
+// shelf-core/ui/logic/machines.ts: the host-neutral rules and text for several machines.
+import { describe, it, expect } from 'vitest'
+import type { ShelfError } from 'shelf-core-ui/api'
+import { MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, ownedElsewhere } from 'shelf-core-ui/logic/machines'
+import type { ShelfResponse } from 'shelf-core-ui/types'
+
+const ready: MachineSource = { id: 'vm-1', label: 'Build VM', reach: 'ready' }
+const shelf = (cao: Record<string, unknown>, lastGood: string | null = '2026-12-14T00:00:00Z') =>
+  ({ cao, last_good_at: lastGood, sessions: [] }) as unknown as ShelfResponse
+const err = (code: ShelfError['code'], message = 'm'): ShelfError => ({ status: null, code, message, retryable: true })
+
+describe('machineView', () => {
+  it('a machine the host has not connected: no read, actions off', () => {
+    const v = machineView({ ...ready, reach: 'not_connected' }, null, null)
+    expect(v).toEqual({ line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false })
+  })
+
+  it('a machine that is not reachable, with and without the host\'s reason', () => {
+    expect(machineView({ ...ready, reach: 'unreachable', error: 'timed out' }, null, null).line)
+      .toBe('This machine is not reachable: timed out.')
+    const v = machineView({ ...ready, reach: 'unreachable' }, null, null)
+    expect(v.line).toBe('This machine is not reachable.')
+    expect(v.disabledReason).toBe(v.line)
+  })
+
+  it('a route the host would run as another profile: its text, no read, actions off, even with an earlier read', () => {
+    const earlier = shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.b' })
+    for (const last of [null, earlier]) {
+      expect(machineView({ ...ready, reach: 'other_profile' }, last, null)).toEqual({
+        line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false,
+      })
+    }
+  })
+
+  it('no plugin on the machine', () => {
+    expect(machineView(ready, null, err('backend_missing'))).toEqual({
+      line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false,
+    })
+  })
+
+  it('the machine\'s backend does not own this profile\'s shelf: its text, actions off, no sessions', () => {
+    const text = 'On this Hermes profile the CAO Shelf runs in the plugin host.'
+    const earlier = shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.b' })
+    for (const last of [null, earlier]) {
+      expect(machineView(ready, last, err('runtime_elsewhere', text))).toEqual({
+        line: text, disabledReason: text, showSessions: false,
+      })
+    }
+  })
+
+  it('the backend does not answer: the last read stays, actions off', () => {
+    expect(machineView(ready, null, err('backend_unreachable', 'refused'))).toEqual({
+      line: 'The CAO Shelf API on this machine is not answering: refused',
+      disabledReason: MACHINE_TEXT.apiDown,
+      showSessions: false,
+    })
+    expect(machineView(ready, shelf({ reachable: true }), err('backend_unreachable', '')).showSessions).toBe(true)
+    expect(machineView(ready, null, err('backend_unreachable', '')).line).toBe(MACHINE_TEXT.backendDown)
+  })
+
+  it('not read yet', () => {
+    expect(machineView(ready, null, null)).toEqual({ line: MACHINE_TEXT.reading, disabledReason: MACHINE_TEXT.reading, showSessions: false })
+  })
+
+  it('CAO down: the line says why; sessions only when there was an earlier read', () => {
+    const down = machineView(ready, shelf({ reachable: false, error: { message: 'refused' } }, null), null)
+    expect(down).toEqual({ line: 'CAO unreachable: refused', disabledReason: MACHINE_TEXT.caoNotReachable, showSessions: false })
+    expect(machineView(ready, shelf({ reachable: false }), null)).toMatchObject({ line: MACHINE_TEXT.caoDown, showSessions: true })
+  })
+
+  it('CAO up: its address and version, actions on', () => {
+    expect(machineView(ready, shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.1' }), null))
+      .toEqual({ line: 'http://127.0.0.1:9889 · 2.1', disabledReason: null, showSessions: true })
+    expect(machineView(ready, shelf({ reachable: true, base_url: 'http://127.0.0.1:9889' }), null).line)
+      .toBe('http://127.0.0.1:9889 · CAO')
+  })
+})
+
+describe('ownedElsewhere', () => {
+  it('only the runtime_elsewhere refusal', () => {
+    expect(ownedElsewhere(err('runtime_elsewhere'))).toBe(true)
+    for (const code of ['backend_missing', 'backend_unreachable', 'not_found', 'internal'] as const) {
+      expect(ownedElsewhere(err(code))).toBe(false)
+    }
+    expect(ownedElsewhere(null)).toBe(false)
+  })
+})
+
+describe('defaultMachine', () => {
+  it('the first preferred machine that can start, else the first that can, else none', () => {
+    expect(defaultMachine(['a', 'b'], ['b', 'a'])).toBe('b')
+    expect(defaultMachine(['a', 'b'], [null, undefined, 'c', 'a'])).toBe('a')
+    expect(defaultMachine(['a', 'b'], ['c'])).toBe('a')
+    expect(defaultMachine([], ['a'])).toBe('')
+  })
+})
+
+describe('texts', () => {
+  it('names the machine', () => {
+    expect(machineNotice('Build VM', 'Started pay')).toBe('Build VM: Started pay')
+    expect(directoryOn('Build VM')).toBe('Working directory on Build VM')
+  })
+})

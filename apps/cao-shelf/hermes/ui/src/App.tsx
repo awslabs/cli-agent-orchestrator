@@ -4,6 +4,8 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
+import { MachinesPage, ReadingMachines } from './components/MachinesPage'
+import { useMachines } from './useMachines'
 import { makeApi, toShelfError } from './api'
 import { SessionCard } from './components/SessionCard'
 import { StartDialog } from './components/StartDialog'
@@ -131,6 +133,15 @@ function ShelfPage() {
   )
 }
 
+/** One machine (or a Desktop without the multi-machine door): the page as it always was. Two or
+ *  more connected machines: a section for each, each read from that machine's own backend. Until
+ *  the first read of the machines answers, a placeholder that reads nothing. */
+function Page() {
+  const machines = useMachines()
+  if (machines === undefined) return <ReadingMachines />
+  return machines ? <MachinesPage machines={machines} timer={hostTimer} /> : <ShelfPage />
+}
+
 export default {
   id: 'cao-shelf',
   name: 'CAO Shelf',
@@ -140,7 +151,7 @@ export default {
       id: 'page',
       area: ROUTES_AREA,
       data: { path: '/cao-shelf' },
-      render: () => <ShelfPage />,
+      render: () => <Page />,
     })
     ctx.register({
       id: 'nav',

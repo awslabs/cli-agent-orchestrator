@@ -1,15 +1,44 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@hermes/plugin-sdk'
-import { useEffect, useId, useState } from 'react'
+import { useContext, useEffect, useId, useState } from 'react'
+import type { ShelfApi } from 'shelf-core-ui/api'
+import { MACHINE_TEXT, directoryOn, machineNotice } from 'shelf-core-ui/logic/machines'
 import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
-import { useShelfCtx } from '../context'
+import { ShelfContext } from '../context'
+import { useHoldPageKind } from '../useMachines'
 
-export function StartDialog({ onClose, onNotice }: {
+/** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
+ *  is false while the route cannot start a session (its CAO is not read yet, or not answering). */
+export interface StartMachine {
+  id: string
+  key: string
+  label: string
+  api: ShelfApi
+  ready: boolean
+}
+
+/** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
+ *  the working directory and the start are those of the chosen machine's route. When that route
+ *  changes (another machine, or another Hermes profile on it), the form starts again: the profile
+ *  list is read from the new route, and Start is off until it is. Without `machines`, it starts on
+ *  the page's own backend, as on the one-machine page. */
+export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
   onNotice: (msg: string) => void
+  machines?: StartMachine[]
+  defaultMachine?: string
 }) {
-  const { api } = useShelfCtx()
+  useHoldPageKind()
+  const ctx = useContext(ShelfContext)
+  const [machineId, setMachineId] = useState(defaultMachine || machines?.find(m => m.ready)?.id || '')
+  // never another machine in its place: a chosen machine that can no longer start turns Start off
+  const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
+  const machine = chosen?.ready ? chosen : null
+  const api = machines ? chosen?.api : ctx?.api
+  // the route the form was filled for: the profiles, the profile and the path belong to it
+  const routeKey = chosen?.key ?? ''
+  const [formFor, setFormFor] = useState(routeKey)
   const [profiles, setProfiles] = useState<Profiles['profiles']>([])
   const [profile, setProfile] = useState('')
   const [directory, setDirectory] = useState('')
@@ -22,19 +51,43 @@ export function StartDialog({ onClose, onNotice }: {
   const [notApplied, setNotApplied] = useState<string | null>(null)
   const id = useId()
 
+  // Another route (the user chose another machine, or the chosen machine's route changed): its
+  // profiles and paths are its own, so the last route's do not carry over. Done while rendering, so
+  // no render shows the old form with the new route. A machine that is gone for a while keeps the
+  // form: no route replaced it.
+  if (chosen && routeKey !== formFor) {
+    setFormFor(routeKey)
+    setProfiles([])
+    setProfile('')
+    setError('')
+    setDirectory('')
+  }
+
   useEffect(() => {
+    if (!api) return
+    let current = true
     api.profiles()
       .then(data => {
+        if (!current) return
         const rows = data.profiles || []
         setProfiles(rows)
-        if (rows[0]) setProfile(rows[0].name)
+        // a profile the list no longer has is not kept
+        setProfile(prev => (rows.some(r => r.name === prev) ? prev : rows[0]?.name ?? ''))
       })
-      .catch(err => setError(messageOf(err)))
+      .catch(err => { if (current) setError(messageOf(err)) })
+    return () => { current = false }
   }, [api])
+
+  const chooseMachine = (id: string) => {
+    if (id !== machineId) setMachineId(id)
+  }
+  const notify = (text: string) => onNotice(machine ? machineNotice(machine.label, text) : text)
 
   const modelBad = modelProblem(model)
 
+  const startApi = machines ? machine?.api : api
   const start = () => {
+    if (!startApi) return
     setBusy(true)
     setError('')
     const chosenModel = startModel(model)
@@ -47,16 +100,16 @@ export function StartDialog({ onClose, onNotice }: {
       ...(message.trim() ? { message: message.trim() } : {}),
       ...(chosenModel !== undefined ? { model: chosenModel } : {}),
     }
-    api.start(body)
+    startApi.start(body)
       .then(res => {
         if (chosenModel && res.model_honored === false) {
           const text = modelNotApplied(res.session || 'session', chosenModel)
           setNotApplied(text)
-          onNotice(text)
+          notify(text)
           setBusy(false)
           return
         }
-        onNotice(`Started ${res.session || 'session'}`)
+        notify(`Started ${res.session || 'session'}`)
         onClose()
       })
       .catch(err => setError(messageOf(err)))
@@ -94,6 +147,20 @@ export function StartDialog({ onClose, onNotice }: {
           <DialogTitle>Start session</DialogTitle>
           <DialogDescription>Launches one CAO session. Nothing is sent until you press Start.</DialogDescription>
         </DialogHeader>
+        {machines ? (
+          <label className="flex flex-col gap-1">
+            Machine
+            <select
+              className="bg-transparent p-1 text-(--ui-text-primary)"
+              value={machineId}
+              disabled={busy}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => chooseMachine(e.target.value)}
+            >
+              {machine ? null : <option value={machineId} disabled>{MACHINE_TEXT.cannotStart}</option>}
+              {machines.filter(m => m.ready).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </label>
+        ) : null}
         <label className="flex flex-col gap-1">
           Profile
           <select
@@ -106,7 +173,7 @@ export function StartDialog({ onClose, onNotice }: {
         </label>
         <Input
           value={directory}
-          placeholder="Working directory"
+          placeholder={machine ? directoryOn(machine.label) : 'Working directory'}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDirectory(e.target.value)}
         />
         <Input
@@ -135,7 +202,7 @@ export function StartDialog({ onClose, onNotice }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
-            disabled={busy || !profile || !directory.trim() || Boolean(modelBad)}
+            disabled={busy || !startApi || !profile || !directory.trim() || Boolean(modelBad)}
             onClick={start}
           >
             Start

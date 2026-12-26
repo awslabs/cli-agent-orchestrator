@@ -1,0 +1,570 @@
+"""The plugin RPC methods (``plugin.cao-shelf.<name>``) the page calls on each connected machine.
+
+Each method must make the same shelf-core call as its REST route (``test_hermes_api.py``), with
+the same checks, and answer a refusal with the error envelope instead of raising.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import socket
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+HERMES = Path(__file__).resolve().parents[1]
+DASHBOARD = HERMES / "dashboard"
+sys.path.insert(0, str(DASHBOARD))
+
+import plugin_api  # noqa: E402
+import plugin_rpc  # noqa: E402
+
+METHODS = {
+    "shelf",
+    "profiles",
+    "history",
+    "history.rows",
+    "history.all",
+    "prompt",
+    "ask",
+    "answer",
+    "start",
+    "stop.plan",
+    "stop.execute",
+}
+TID = "abcd1234"
+
+
+@pytest.fixture
+def closed_cao_url():
+    """A loopback port this test holds bound but not listening, so connecting to it is refused."""
+    holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    holder.bind(("127.0.0.1", 0))
+    try:
+        yield f"http://127.0.0.1:{holder.getsockname()[1]}"
+    finally:
+        holder.close()
+
+
+HOST_ENV = "HERMES_PLUGIN_HOST_PROCESS"
+
+
+class _Hermes:
+    """The Hermes signals the RPC door reads to tell whether this process owns the profile's shelf:
+    ``hermes_cli.plugin_isolation.HOST_PROCESS_ENV`` (set to "1" inside a plugin host) and
+    ``hermes_cli.web_server_plugin_profiles.secondary_profile_home()`` (the REST rule: None for the
+    profile whose REST routes this process runs). Default: the launch profile, in-process."""
+
+    def __init__(self, monkeypatch):
+        self.secondary = None
+        self.asked = 0
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = []
+        self.isolation = types.ModuleType("hermes_cli.plugin_isolation")
+        self.isolation.HOST_PROCESS_ENV = HOST_ENV
+        self.profiles = types.ModuleType("hermes_cli.web_server_plugin_profiles")
+        self.profiles.secondary_profile_home = self._secondary_profile_home
+        for module in (package, self.isolation, self.profiles):
+            monkeypatch.setitem(sys.modules, module.__name__, module)
+        monkeypatch.delenv(HOST_ENV, raising=False)
+
+    def _secondary_profile_home(self):
+        self.asked += 1
+        if isinstance(self.secondary, BaseException):
+            raise self.secondary
+        return self.secondary
+
+
+@pytest.fixture
+def hermes(monkeypatch):
+    from cao_shelf import runtimes
+
+    runtimes.WARNED.clear()
+    yield _Hermes(monkeypatch)
+    runtimes.WARNED.clear()
+
+
+@pytest.fixture
+def rpc(tmp_path, monkeypatch, closed_cao_url, hermes):
+    monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", closed_cao_url)
+    monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
+    plugin_api.reset_runtime_for_tests()
+    yield plugin_rpc.methods(plugin_api)
+    plugin_api.reset_runtime_for_tests()
+
+
+class _Recorder:
+    """One part of the runtime tuple; each method records its name and arguments."""
+
+    def __init__(self, part, calls):
+        self._part = part
+        self._calls = calls
+
+    def __getattr__(self, method):
+        def call(*args):
+            self._calls.append((self._part, method, args))
+            return {"part": self._part, "method": method}
+
+        return call
+
+
+@pytest.fixture
+def recorded(rpc, monkeypatch):
+    calls = []
+    parts = tuple(_Recorder(part, calls) for part in ("config", "ledger", "poller", "actions"))
+    monkeypatch.setattr(plugin_api, "runtime", lambda: parts)
+    return calls
+
+
+@pytest.fixture
+def no_runtime(rpc, monkeypatch):
+    """Fails the test if a method builds the runtime."""
+
+    def refuse():
+        raise AssertionError("the runtime was built")
+
+    monkeypatch.setattr(plugin_api, "runtime", refuse)
+
+
+# ------------------------------------------------------------------------------------ the plugin
+def _load_plugin_package():
+    """Import apps/cao-shelf/hermes the way Hermes imports a directory plugin: as
+    ``<namespace>.<slug>`` under an empty namespace package (hermes_cli/plugins_loader.py)."""
+    parent = types.ModuleType("hermes_plugins_test")
+    parent.__path__ = []
+    sys.modules["hermes_plugins_test"] = parent
+    name = "hermes_plugins_test.cao_shelf"
+    spec = importlib.util.spec_from_file_location(
+        name, HERMES / "__init__.py", submodule_search_locations=[str(HERMES)]
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Ctx:
+    def __init__(self):
+        self.methods = {}
+
+    def register_rpc(self, name, handler):
+        assert name not in self.methods
+        self.methods[name] = handler
+
+
+def test_the_plugin_serves_each_method_and_shares_the_runtime_table(rpc):
+    package = _load_plugin_package()
+    try:
+        ctx = _Ctx()
+        package.register(ctx)
+        assert set(ctx.methods) == METHODS
+        # the package's own copy of plugin_api reads the table the dashboard copy reads
+        copy = sys.modules["hermes_plugins_test.cao_shelf.dashboard.plugin_api"]
+        assert copy is not plugin_api
+        assert copy._built is plugin_api._built
+        assert copy._lock is plugin_api._lock
+        body = ctx.methods["shelf"]({}, session_id=None)
+        assert body["cao"]["reachable"] is False
+        assert len(plugin_api._built) == 1  # the RPC call built the runtime both copies see
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+
+
+def test_a_hermes_without_plugin_rpc_gets_no_methods():
+    package = _load_plugin_package()
+    try:
+        assert package.register(object()) is None
+        assert "hermes_plugins_test.cao_shelf.dashboard.plugin_api" not in sys.modules
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+
+
+# ------------------------------------------------------------------------- the same shelf-core call
+@pytest.mark.parametrize(
+    ("method", "params", "expected"),
+    [
+        ("shelf", {}, ("poller", "shelf", (None,))),
+        ("shelf", {"since": 7}, ("poller", "shelf", (7,))),
+        ("shelf", {"since": "7"}, ("poller", "shelf", (7,))),
+        ("profiles", {}, ("actions", "profiles", ())),
+        ("history", {"name": "payments-fix"}, ("poller", "history", ("payments-fix",))),
+        (
+            "history.rows",
+            {"name": "payments-fix", "terminal_id": TID},
+            ("poller", "history_rows", ("payments-fix", TID)),
+        ),
+        ("history.all", {}, ("poller", "history_all", ())),
+        ("prompt", {"terminal_id": TID}, ("actions", "prompt", (TID,))),
+        (
+            "ask",
+            {"name": "payments-fix", "body": {"k": "v"}},
+            ("actions", "ask", ("payments-fix", {"k": "v"})),
+        ),
+        (
+            "answer",
+            {"terminal_id": TID, "body": {"k": "v"}},
+            ("actions", "answer", (TID, {"k": "v"})),
+        ),
+        ("start", {"body": {"k": "v"}}, ("actions", "start", ({"k": "v"},))),
+        ("stop.plan", {"body": {"k": "v"}}, ("actions", "stop_plan", ({"k": "v"},))),
+        ("stop.execute", {"body": {"k": "v"}}, ("actions", "stop_execute", ({"k": "v"},))),
+    ],
+)
+def test_each_method_asks_the_same_part_of_the_runtime_as_its_route(
+    rpc, recorded, method, params, expected
+):
+    result = rpc[method](params, session_id=None)
+    assert recorded == [expected]
+    assert result == {"part": expected[0], "method": expected[1]}
+
+
+def test_the_profile_the_desktop_adds_is_ignored_and_the_body_stays_nested(rpc, recorded):
+    # host.requestProfile can add `profile` (the Hermes profile) beside the page's own keys
+    rpc["start"](
+        {"profile": "default", "body": {"agent_profile": "dev", "working_directory": "/w"}},
+        session_id=None,
+    )
+    assert recorded == [
+        ("actions", "start", ({"agent_profile": "dev", "working_directory": "/w"},))
+    ]
+
+
+def test_a_write_without_a_body_sends_an_empty_object(rpc, recorded):
+    rpc["stop.plan"]({}, session_id=None)
+    assert recorded == [("actions", "stop_plan", ({},))]
+
+
+# ------------------------------------------------------------------------- refused before the runtime
+@pytest.mark.parametrize("name", [None, "", "../etc", "a b", 5, "x" * 200])
+@pytest.mark.parametrize("method", ["history", "history.rows", "ask"])
+def test_a_bad_session_name_is_refused_before_the_runtime(rpc, no_runtime, method, name):
+    result = rpc[method]({"name": name, "terminal_id": TID, "body": {}}, session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+    assert result["error"]["message"] == "invalid session name"
+
+
+@pytest.mark.parametrize("terminal_id", [None, "", "ABCD1234", "abcd123", "../abcd12", 7])
+@pytest.mark.parametrize("method", ["prompt", "answer", "history.rows"])
+def test_a_bad_terminal_id_is_refused_before_the_runtime(rpc, no_runtime, method, terminal_id):
+    result = rpc[method](
+        {"name": "payments-fix", "terminal_id": terminal_id, "body": {}}, session_id=None
+    )
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+    assert result["error"]["message"] == "invalid terminal id"
+
+
+@pytest.mark.parametrize("since", [True, -1, 1.5, "no", "\u00b2", "1" * 13, [], {}])
+def test_since_must_be_a_revision_number(rpc, no_runtime, since):
+    result = rpc["shelf"]({"since": since}, session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize("body", [None, [], "text", 3])
+@pytest.mark.parametrize("method", ["start", "stop.plan", "stop.execute"])
+def test_a_body_that_is_not_an_object_is_refused(rpc, no_runtime, method, body):
+    result = rpc[method]({"body": body}, session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["message"] == "the body must be a JSON object"
+
+
+def test_a_body_over_64_kib_is_refused(rpc, no_runtime):
+    result = rpc["ask"](
+        {"name": "payments-fix", "body": {"message": "x" * (64 * 1024)}}, session_id=None
+    )
+    assert result["status"] == 413
+    assert result["error"]["code"] == "invalid_request"
+
+
+def test_a_lone_surrogate_is_measured_not_a_500(rpc, no_runtime):
+    # json.loads turns a "\ud800" escape into a lone surrogate, which strict UTF-8 cannot encode
+    lone = json.loads('"a\\ud800b"')
+    result = rpc["ask"](
+        {"name": "payments-fix", "body": {"message": lone * (32 * 1024)}}, session_id=None
+    )
+    assert result["status"] == 413
+    assert result["error"]["code"] == "invalid_request"
+
+
+def test_a_lone_surrogate_gets_the_answer_the_rest_route_gives(rpc, tmp_path):
+    """The RPC door passes the body on as the route does; it does not fail while measuring it."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    raw = '{"message": "a\\ud800b", "conductor_id": "%s"}' % TID
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.post(
+            "/sessions/payments-fix/ask", content=raw, headers={"content-type": "application/json"}
+        )
+    sent = rpc["ask"]({"name": "payments-fix", "body": json.loads(raw)}, session_id=None)
+    assert rest.status_code == 502  # CAO is down here: the call got past the body checks
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
+def test_params_that_are_not_an_object_are_refused(rpc, no_runtime):
+    result = rpc["shelf"](["since"], session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+
+
+def test_an_unexpected_error_keeps_the_envelope_and_logs_the_method(rpc, monkeypatch, caplog):
+    class Broken:
+        def ask(self, name, body):
+            raise KeyError("boom")
+
+    monkeypatch.setattr(plugin_api, "runtime", lambda: (None, None, None, Broken()))
+    with caplog.at_level("ERROR", logger=plugin_api.log.name):
+        result = rpc["ask"]({"name": "payments-fix", "body": {}}, session_id=None)
+    assert result == {
+        "status": 500,
+        "error": {"code": "internal", "message": "internal error", "retryable": False},
+    }
+    assert "unhandled KeyError in plugin.cao-shelf.ask" in caplog.text
+    assert "boom" not in caplog.text
+
+
+# --------------------------------------------------------------------- one owner per profile directory
+SECOND = Path("/home/u/.hermes/profiles/second")
+
+
+@pytest.fixture
+def watched(rpc, tmp_path, monkeypatch):
+    """Records each runtime() call and lets it build for real, so a refused call that reached it
+    would also create the data directory and start a poller."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(data))
+    calls = []
+    real = plugin_api.runtime
+
+    def spy():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(plugin_api, "runtime", spy)
+    return SimpleNamespace(calls=calls, data=data)
+
+
+def _refused(result, unknown=False):
+    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
+
+    assert result == {
+        "status": 409,
+        "error": {
+            "code": "runtime_elsewhere",
+            "message": RUNTIME_UNKNOWN_MESSAGE if unknown else RUNTIME_ELSEWHERE_MESSAGE,
+            "retryable": False,
+        },
+    }
+
+
+def _nothing_built(watched):
+    assert watched.calls == []
+    assert not watched.data.exists()
+    assert plugin_api._built == {}
+
+
+def test_launch_profile_in_process_serves(rpc, hermes, watched):
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+    assert hermes.asked == 1
+
+
+def test_launch_profile_in_its_plugin_host_serves(rpc, hermes, watched, monkeypatch):
+    monkeypatch.setenv(HOST_ENV, "1")
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+
+
+def test_secondary_profile_in_the_gateway_is_refused_before_the_runtime(rpc, hermes, watched):
+    hermes.secondary = SECOND
+    _refused(rpc["shelf"]({}, session_id=None))
+    _nothing_built(watched)
+
+
+def test_secondary_profile_in_its_plugin_host_serves(rpc, hermes, watched, monkeypatch):
+    # inside a plugin host the host's profile is the one this process serves: the REST rule is
+    # not even asked
+    monkeypatch.setenv(HOST_ENV, "1")
+    hermes.secondary = AssertionError("asked inside the plugin host")
+    body = rpc["shelf"]({}, session_id=None)
+    assert body["cao"]["reachable"] is False
+    assert watched.calls == [1]
+    assert hermes.asked == 0
+
+
+@pytest.mark.parametrize("value", ["", "0", "true"])
+def test_only_the_plugin_hosts_own_value_counts_as_the_plugin_host(
+    rpc, hermes, watched, monkeypatch, value
+):
+    monkeypatch.setenv(HOST_ENV, value)
+    hermes.secondary = SECOND
+    _refused(rpc["shelf"]({}, session_id=None))
+    _nothing_built(watched)
+
+
+@pytest.mark.parametrize("method", sorted(METHODS))
+def test_every_method_is_refused_first_on_a_secondary_profile_in_the_gateway(
+    rpc, hermes, watched, method
+):
+    hermes.secondary = SECOND
+    # a bad name, terminal id and body: the refusal comes before any check of the call
+    _refused(rpc[method]({"name": "../x", "terminal_id": "x", "body": []}, session_id=None))
+    _nothing_built(watched)
+
+
+def test_the_owner_is_checked_at_each_call_not_once(rpc, hermes, watched):
+    """A gateway dispatches one profile's call in that profile's scope (session_controls.py
+    _dispatch_scope), so the same handler can see another profile on the next call."""
+    assert rpc["shelf"]({}, session_id=None)["cao"]["reachable"] is False
+    hermes.secondary = SECOND
+    _refused(rpc["profiles"]({}, session_id=None))
+    assert watched.calls == [1]
+
+
+def _drop_module(hermes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.web_server_plugin_profiles", None)
+
+
+def _drop_function(hermes, monkeypatch):
+    del hermes.profiles.secondary_profile_home
+
+
+def _drop_isolation(hermes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_isolation", None)
+
+
+def _drop_env_name(hermes, monkeypatch):
+    del hermes.isolation.HOST_PROCESS_ENV
+
+
+def _raises(hermes, monkeypatch):
+    hermes.secondary = RuntimeError("scope not bound")
+
+
+@pytest.mark.parametrize(
+    ("break_hermes", "named"),
+    [
+        (_drop_module, "hermes_cli.web_server_plugin_profiles"),
+        (_drop_function, "secondary_profile_home"),
+        (_drop_isolation, "hermes_cli.plugin_isolation"),
+        (_drop_env_name, "HOST_PROCESS_ENV"),
+        (_raises, "scope not bound"),
+    ],
+)
+def test_a_hermes_without_the_signals_is_refused_and_warned_once(
+    rpc, hermes, watched, monkeypatch, caplog, break_hermes, named
+):
+    break_hermes(hermes, monkeypatch)
+    with caplog.at_level("WARNING", logger=plugin_api.log.name):
+        _refused(rpc["shelf"]({}, session_id=None), unknown=True)
+        _refused(rpc["start"]({"body": {}}, session_id=None), unknown=True)
+    _nothing_built(watched)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1, caplog.text
+    assert named in warnings[0].getMessage()
+    assert "plugin.cao-shelf" in warnings[0].getMessage()
+
+
+def test_the_warning_is_once_per_process_across_the_plugin_copies(
+    rpc, hermes, watched, monkeypatch, caplog
+):
+    """Hermes loads the plugin package once per profile manager, so one process can hold several
+    copies of plugin_rpc. The warning is logged once for the process, not once per copy."""
+    _drop_function(hermes, monkeypatch)
+    package = _load_plugin_package()
+    try:
+        ctx = _Ctx()
+        package.register(ctx)
+        copy = sys.modules["hermes_plugins_test.cao_shelf.dashboard.plugin_rpc"]
+        assert copy is not plugin_rpc
+        warned = lambda: len([r for r in caplog.records if r.levelname == "WARNING"])  # noqa: E731
+        with caplog.at_level("WARNING"):
+            _refused(rpc["shelf"]({}, session_id=None), unknown=True)
+            assert warned() == 1, caplog.text
+            _refused(ctx.methods["shelf"]({}, session_id=None), unknown=True)
+            assert warned() == 1, caplog.text
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+    _nothing_built(watched)
+
+
+def test_the_plugin_package_refuses_a_secondary_profile_in_the_gateway(rpc, hermes, watched):
+    hermes.secondary = SECOND
+    package = _load_plugin_package()
+    try:
+        ctx = _Ctx()
+        package.register(ctx)
+        _refused(ctx.methods["shelf"]({}, session_id=None))
+    finally:
+        for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
+            del sys.modules[key]
+    _nothing_built(watched)
+
+
+# ---------------------------------------------------------------------------------------- CAO down
+def test_shelf_reports_cao_down_without_inventing_sessions(rpc):
+    body = rpc["shelf"]({}, session_id=None)
+    json.dumps(body, allow_nan=False)  # the gateway sends the result as strict JSON
+    assert body["cao"]["reachable"] is False
+    assert body["cao"]["error"]["code"] in {"cao_unreachable", "cao_timeout"}
+    assert body["sessions"] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("profiles", {}),
+        (
+            "start",
+            {
+                "body": {
+                    "idempotency_key": "k" * 16,
+                    "agent_profile": "dev",
+                    "working_directory": "/tmp",
+                }
+            },
+        ),
+        ("prompt", {"terminal_id": TID}),
+    ],
+)
+def test_cao_down_is_a_retryable_envelope_not_a_raise(rpc, method, params):
+    result = rpc[method](params, session_id=None)
+    json.dumps(result, allow_nan=False)
+    assert result["status"] in {502, 504}
+    assert result["error"]["code"] in {"cao_unreachable", "cao_timeout"}
+    assert result["error"]["retryable"] is True
+
+
+# ------------------------------------------------------------------------------- page deadlines
+def test_the_page_deadlines_use_the_backend_limits():
+    """ui/src/rpc.ts sets each write's deadline from these shelf-core limits (cao.py, actions.py).
+    A change here must change the page's deadlines too, or the page gives up before the backend."""
+    import re
+
+    from cao_shelf import actions, cao
+
+    source = (HERMES / "ui" / "src" / "rpc.ts").read_text(encoding="utf-8")
+
+    def page(name):
+        found = re.search(rf"^export const {name} = (\d+)$", source, re.M)
+        assert found, name
+        return int(found.group(1))
+
+    assert page("CAO_CONNECT_S") == cao.CONNECT_TIMEOUT
+    assert page("CAO_READ_S") == cao.READ_TIMEOUT
+    assert page("CAO_START_READ_S") == actions.START_READ_TIMEOUT
+    assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS

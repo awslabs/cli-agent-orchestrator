@@ -15,6 +15,7 @@ components, API adapter and navigation.
 | `chat.ts` | `NEUTRAL_SENTENCES` error map and `relayErrorText(e, sentences)`. Each host spreads these into its own full map and adds host-specific entries. |
 | `context.ts` | `ShelfCtx` interface and `ShelfContext` React context. |
 | `logic/shelf.ts` | `caoProblem()`, `statusText()`, `tagVariant()`, `tagText()`, tier logic, `groupByTier()`, `loadTiers()`, `NAME_RE`, `newStartKey()`, `MODEL_MAX`, `MODEL_RE`, `modelProblem()`, `startModel()`, `modelNotApplied()`. |
+| `logic/machines.ts` | Several machines, each with its own backend and CAO: `MachineSource`, `MachineReach` (`ready`, `not_connected`, `unreachable`, `other_profile`), `MACHINE_TEXT`, `machineView()` (a machine's status line and why its actions are off), `ownedElsewhere()` (the backend refused with `runtime_elsewhere`: another process owns that profile's shelf), `defaultMachine()`, `directoryOn()` (the working directory placeholder: the path is on the chosen machine), `machineNotice()`. |
 | `logic/answers.ts` | `DELIVERY` map and `deliveryText()`. Answer delivery status text. |
 | `logic/stops.ts` | `OUTCOME` map and `StopTarget` type. Stop outcome text. |
 | `logic/relays.ts` | Host-neutral relay text: `NO_CONDUCTOR`, `PENDING_SHORT`. Texts that name a host product stay in the host. |

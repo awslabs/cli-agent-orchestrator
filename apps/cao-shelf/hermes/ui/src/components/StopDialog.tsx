@@ -4,6 +4,7 @@ import { OUTCOME } from 'shelf-core-ui/logic/stops'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { useHoldPageKind, useHoldSection } from '../useMachines'
 
 interface PlanSession {
   name: string
@@ -18,13 +19,17 @@ export function StopDialog({ session, plan, onClose, onNotice }: {
   onClose: () => void
   onNotice: (msg: string) => void
 }) {
+  useHoldPageKind()
+  // on the machines page: the section stays while this is open; a machine that cannot be read
+  // takes no new stop
+  const off = useHoldSection()
   const { api } = useShelfCtx()
   const row = ((plan.sessions as PlanSession[] | undefined) || []).find(s => s.name === session.name)
   const [busy, setBusy] = useState(false)
   const needAck = Boolean(row && row.working)
   const [ack, setAck] = useState(false)
   const confirm = () => {
-    if (!row || (needAck && !ack)) return
+    if (!row || (needAck && !ack) || off) return
     setBusy(true)
     api.stopExecute({
       plan_id: plan.plan_id as string,
@@ -78,7 +83,8 @@ export function StopDialog({ session, plan, onClose, onNotice }: {
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
             variant="destructive"
-            disabled={busy || !row || (needAck && !ack)}
+            disabled={busy || !row || (needAck && !ack) || Boolean(off)}
+            title={off || undefined}
             onClick={confirm}
           >
             Stop session
