@@ -15,6 +15,7 @@ from cli_agent_orchestrator.clients.database import (
     MemoryRelationshipModel,
 )
 from cli_agent_orchestrator.services.memory_archive import get_backend
+from cli_agent_orchestrator.services.memory_archive.claude_code_auto_memory import _tokens
 from cli_agent_orchestrator.services.memory_eligibility import EligibilityRequest, MemoryIdentity
 from cli_agent_orchestrator.services.memory_provider_import_policy import (
     PROVIDER_IMPORT_MARKER,
@@ -337,6 +338,61 @@ def test_similar_content_is_flagged_without_new_note(svc, source):
     report = import_notes(svc, source)
     assert report.skipped_conflict == 1
     assert "old" in report.actions["new.md"]
+
+
+@pytest.mark.parametrize(
+    "bodies",
+    [
+        ("git 提交信息要写清楚原因", "不要对 git 主分支强制推送", "不要跳过 git 钩子"),
+        ("Описывай причину изменений в git", "Не переписывай историю git", "Не пропускай хуки git"),
+        # "Push to git" and "Don't push to git". The last words differ only after a combining mark.
+        ("git கிளைக்கு நேரடியாக புஷ் செய்", "git கிளைக்கு நேரடியாக புஷ் செய்யாதே"),
+    ],
+    ids=["chinese", "russian", "tamil"],
+)
+def test_different_notes_in_a_non_latin_script_are_all_imported(svc, source, bodies):
+    for number, body in enumerate(bodies):
+        note(source, f"rule-{number}", body)
+    report = import_notes(svc, source)
+    assert report.actions == {f"rule-{number}.md": "imported" for number in range(len(bodies))}
+
+
+# This test and the two after it also pass without word comparison in every script.
+# They pin what that must not change.
+@pytest.mark.parametrize(
+    "rule, opposite",
+    [
+        (
+            "Всегда отправляй изменения прямо в главную ветку",
+            "Не всегда отправляй изменения прямо в главную ветку",
+        ),
+        (
+            "बदलाव सीधे मुख्य शाखा में पुश करो",
+            "बदलाव सीधे मुख्य शाखा में पुश मत करो",
+        ),
+    ],
+    ids=["russian", "hindi"],
+)
+def test_a_rule_and_its_opposite_without_an_english_word_are_both_imported(
+    svc, source, rule, opposite
+):
+    header = "name: Sample\ntype: feedback"  # no description: "Example" is an English word
+    note(source, "a-rule", rule, header)
+    note(source, "b-rule", opposite, header)
+    report = import_notes(svc, source)
+    assert report.actions == {"a-rule.md": "imported", "b-rule.md": "imported"}
+
+
+def test_similar_content_in_a_non_latin_script_is_still_flagged(svc, source):
+    body = "Всегда запускай тесты git перед тем как отправить изменения в общую ветку"
+    note(source, "a-rule", body)
+    note(source, "b-rule", body + " проекта")
+    report = import_notes(svc, source)
+    assert report.actions == {"a-rule.md": "imported", "b-rule.md": "skip_similar: a-rule"}
+
+
+def test_an_emoji_mark_is_not_a_word():
+    assert _tokens("🚀\ufe0f Ship ✅\ufe0f") == {"ship"}
 
 
 def test_bounds_and_index(svc, source):
