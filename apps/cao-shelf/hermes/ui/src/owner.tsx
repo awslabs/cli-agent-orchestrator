@@ -79,22 +79,25 @@ export const PanelScopeContext = createContext('')
 
 /** The scope of the cards of one CAO address below the current one: a session's History drawer is
  *  the drawer of that CAO's session, so after the address changes (Settings) the old one is closed
- *  with the old card, as it was before the owner held it. */
+ *  with the old card, as it was before the owner held it. Under no known route it stays ''. */
 export function CaoScope({ base, children }: { base: string; children: ReactNode }) {
   const outer = useContext(PanelScopeContext)
-  return <PanelScopeContext.Provider value={`${outer}\n${base}`}>{children}</PanelScopeContext.Provider>
+  return <PanelScopeContext.Provider value={outer ? `${outer}\n${base}` : ''}>{children}</PanelScopeContext.Provider>
 }
 
-/** Whether a drawer or panel (`id`, for example `history\npay`) is open, and its toggle. It is held
- *  by the page owner under the route it reads from, so a poll that moves its card to another tier,
- *  a change of the roster, or a switch between one machine and several on the same route does not
- *  close it. Outside the owner it is the component's own state. */
+/** Whether a drawer or panel (`id`, for example `history\npay`) is open, and its toggle. Under a
+ *  known route it is held by the page owner, so a poll that moves its card to another tier, a change
+ *  of the roster, or a switch between one machine and several on the same route does not close it.
+ *  Under no known route (a Desktop without the multi-machine door, or no focused agent) it is the
+ *  component's own state, as before the owner. */
 export function usePanel(id: string): [boolean, () => void] {
   const owner = useContext(PageOwnerContext)
-  const key = `${useContext(PanelScopeContext)}\n${id}`
+  const scope = useContext(PanelScopeContext)
+  const held = owner !== null && scope !== ''
+  const key = `${scope}\n${id}`
   const [own, setOwn] = useState(false)
-  const open = owner ? owner.panels.has(key) : own
-  const setPanel = owner?.setPanel
+  const open = held ? owner.panels.has(key) : own
+  const setPanel = held ? owner.setPanel : null
   const toggle = useCallback(() => {
     if (setPanel) setPanel(key, !open)
     else setOwn(v => !v)

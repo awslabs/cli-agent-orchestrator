@@ -984,3 +984,19 @@ test('an ask CAO got but did not answer (result_unknown over REST): said so, the
   assert.equal(input('Ask the conductor').value, '')
   assert.equal(button('Ask').disabled, true)
 })
+
+// ------------------------------- PR #2040 after the rebase: a Desktop without host.agents is main's page
+test('without the multi-machine door a History drawer is the card\'s own, as on main: a tier move closes it', async () => {
+  let tier = 'live'
+  await mount({
+    'GET /shelf': () => tiered([session('pay', { tier, history_count: 1 })]),
+    'GET /sessions/pay/history': () => ({ session: 'pay', source: 'inbox_rows', complete: true, window_rows: 100, rows_seen: 0, closed: [], external_senders: [] })
+  })
+  await click(button('History (1)'))
+  assert.ok(document.querySelector('[role=region][aria-label="History of pay"]'), 'open')
+  tier = 'needs_you'
+  for (const t of [...ticks].filter(t => t.ms !== 15000)) await act(async () => t.fn())
+  await flush()
+  assert.ok(card('pay'), 'the card moved to Needs you')
+  assert.equal(document.querySelector('[role=region][aria-label="History of pay"]') === null, true, 'and its drawer closed, as on main')
+})
