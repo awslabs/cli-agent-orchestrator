@@ -1029,6 +1029,9 @@ ready: b-117 (light) "Fix the doctor sweep" [backlog cao wake 3f2a9c1d0b7e, as o
 This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready --workplace cao`.
 ```
 
+If the message waited 10 minutes or longer, the inbox puts its
+[late note](inbox-delivery.md#late-messages) in front.
+
 The message is a system notice, with the conductor as its own sender. It answers
 nobody: it opens and closes no delegation.
 
