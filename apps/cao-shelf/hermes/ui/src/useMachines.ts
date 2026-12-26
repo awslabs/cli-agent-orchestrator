@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useState } from 'react'
 import { ctxSetInterval } from './ctx'
 import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines } from './machines'
 
@@ -26,6 +26,26 @@ export function useHoldPageKind(): void {
       openDialogs -= 1
     }
   }, [])
+}
+
+/** A machine section's hold, for its dialogs. `hold` is called while a dialog is open and gives back
+ *  the release: the section keeps its cards under the dialog, and the page keeps the section, even
+ *  when the machine cannot be read or leaves the roster, so an action in flight keeps its answer.
+ *  `off` is why a new action there is off now (the machine cannot be read), else null. */
+export interface SectionHoldValue {
+  hold: () => () => void
+  off: string | null
+}
+
+export const SectionHold = createContext<SectionHoldValue | null>(null)
+
+/** Call in a dialog of a machine section: holds the section while the dialog is open. Gives back
+ *  why a new action is off now, or null (also on the one-machine page, which has no sections). */
+export function useHoldSection(): string | null {
+  const section = useContext(SectionHold)
+  const hold = section?.hold
+  useEffect(() => (hold ? hold() : undefined), [hold])
+  return section?.off ?? null
 }
 
 const several = (m: Machines) => Array.isArray(m)
