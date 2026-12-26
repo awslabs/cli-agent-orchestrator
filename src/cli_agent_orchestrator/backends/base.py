@@ -572,6 +572,10 @@ class TerminalBackend(ABC):
         """
         return False
 
+    def batches_inbox_messages(self) -> bool:
+        """Whether several inbox messages may share one paste here (issue #1904)."""
+        return False
+
     def event_inbox_confirms_submit(self) -> bool:
         """Whether inbox deliveries on this event-inbox backend run the submit confirmation.
 

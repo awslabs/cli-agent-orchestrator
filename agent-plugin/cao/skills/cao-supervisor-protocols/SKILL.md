@@ -63,6 +63,7 @@ This means supervisors should:
 - Finish the turn after dispatching work
 - Avoid running placeholder shell commands just to wait
 - Read messages that arrive during a long turn with `read_inbox`: read every page, act on them, then call it again with `mark_read` set to the ids you dealt with. Those are never typed to you again. A message you don't mark is typed later.
+- Expect several waiting messages in one turn. A `[CAO inbox · <tag>]` line then says how many there are, and each has its own label with that tag. Handle every one, and answer each sender that asks for a reply.
 
 Do not keep the terminal busy with `sleep`, `echo`, or similar commands while waiting. A busy terminal delays inbox delivery.
 

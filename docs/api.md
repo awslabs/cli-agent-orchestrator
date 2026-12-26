@@ -51,7 +51,7 @@ unaffected.
   `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
   (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
-  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Three kinds:
   - `worker_question`: a terminal whose current status reading (see below for each backend) is
     `waiting_user_answer`. The list
     never re-detects a status, reads a pane or runs a command. Where the status comes from
@@ -116,6 +116,12 @@ unaffected.
     requests show again if it is turned back on. A request stays listed after its script is edited
     (the edit has a new `plan_id`) or deleted. There is no way to dismiss one yet; dismissal is
     planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
+  - `unconfirmed_messages`: a terminal whose inbox messages may not have arrived. Several were
+    typed together and it has shown no work since, or typing them failed half way, or messages
+    that were not typed could not be queued again. Its keys are `kind`, `id` (the terminal id)
+    and `waiting_since` (the time of the attempt). The list is kept in memory, so it is empty
+    after a restart. [Messages Typed Together](inbox-delivery.md#messages-typed-together) says
+    when a terminal leaves the list.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.

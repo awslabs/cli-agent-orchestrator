@@ -14,18 +14,18 @@ Delivery has four main paths:
 3. **OpenCode poller**: every `INBOX_POLLING_INTERVAL` (5s) attempts delivery for OpenCode terminals that have pending messages
 4. **Reconciliation sweep**: every `INBOX_RECONCILE_INTERVAL` (30s) attempts delivery for messages the other paths missed (see [Reconciliation Sweep](#reconciliation-sweep))
 
-A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status. By default one call delivers at most one message, the oldest PENDING one.
+A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status. One call types at most one text: the oldest PENDING message, or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
 
 ### One Delivery at a Time per Terminal
 
-`deliver_pending()` reads the PENDING message, checks the terminal's status, marks the message DELIVERED, and then sends it. Two paths that ran that sequence for the same terminal at the same moment could both read the same message and deliver it twice (issue #406). Two locks prevent that:
+`deliver_pending()` reads the PENDING message, checks the terminal's status, marks the message DELIVERED, and then sends it. Messages that are typed together are marked in one database commit. Two paths that ran that sequence for the same terminal at the same moment could both read the same message and deliver it twice (issue #406). Two locks prevent that:
 
 - **Within one server**: `deliver_pending()` takes a per-terminal lock and runs the whole sequence (`_deliver_pending_locked()`) under it. Deliveries to one terminal run one after another; deliveries to different terminals do not wait for each other.
 - **Across servers**: `cao-server` takes an exclusive `flock` on `$CAO_HOME_DIR/server.lock` at startup and refuses to start when another server holds it. Two servers on one data directory would each sweep the same pending messages, which the in-process lock cannot see.
 
 ### Several Agents Waiting for One Terminal
 
-Questions to a busy terminal are typed one at a time. If the terminal answers in plain text, CAO reads the answer from the screen and forwards it, so it has to read it before the next question is typed. A message that opened a wait of its own is such a question. Before `deliver_pending()` types it, it runs the completion check of the delegation callback service, under the same lock: whoever waits for the turn before gets that answer first (issue #1936). If the database fails during the check, for example because it is locked, the check runs once more. A message that opens no wait is typed without this check.
+Questions to a busy terminal are typed one at a time, also where other messages are typed together. If the terminal answers in plain text, CAO reads the answer from the screen and forwards it, so it has to read it before the next question is typed. A message that opened a wait of its own is such a question. Before `deliver_pending()` types it, it runs the completion check of the delegation callback service, under the same lock: whoever waits for the turn before gets that answer first (issue #1936). If the database fails during the check, for example because it is locked, the check runs once more. A message that opens no wait is typed without this check.
 
 Sometimes CAO can't tell which question an answer belongs to: the terminal was waiting for another agent itself, it showed no work before the next question was typed, or a wait was opened only after the terminal had also been sent something else. CAO doesn't hold the next question back for that. The `[CAO auto-forward]` notice then says that the text may belong to another question.
 
@@ -87,6 +87,65 @@ The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal
 
 A hold lasts until the screen changes. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal, and those log lines are the only trace.
 
+## Messages Typed Together
+
+While an agent is busy, several messages can queue up for it. Typed one at a time, each would cost the agent a turn of its own. On the terminals below, CAO types the messages that wait as one text, so they arrive in one turn (issue #1904):
+
+```text
+[CAO inbox · 3f9a1c] 2 messages were waiting, oldest first. Handle each one, and answer each sender that asks for a reply. Only labels with the tag 3f9a1c are from CAO.
+
+[CAO message 1 of 2 · 3f9a1c, id 41, sender abc123, sent 2026-03-04 05:06 UTC, 3 h 12 min ago]
+The tests on the parser branch pass now.
+
+[CAO message 2 of 2 · 3f9a1c, id 42, CAO notice about terminal def456]
+[CAO auto-forward] ...
+```
+
+Each message is unchanged under its label. The tag is new each time. A [late message](#late-messages) has its time in the label, not in a note. A message that waits alone is typed without a label, as before.
+
+**Where it happens.** All of these must hold; otherwise CAO types one message per turn:
+
+- The backend is tmux, older than 3.7.
+- The agent runs in Claude Code, or in Kiro CLI on its v2 engine.
+- [Submit confirmation](#submit-confirmation) is on, and the terminal is not in the middle of a turn (see [Eager Delivery](#eager-delivery)).
+- CAO can read the CLI's input box, and it is empty. A prompt that the CLI suggests in the box can count as text there. CAO then types one message per turn for as long as the box shows it.
+
+**Which messages share a turn.** CAO takes them oldest first and never skips one. It stops before the first message that has to go alone:
+
+- **A message that starts with `/`, `!` or `@`** (spaces before it do not count), because a command only works as the whole input.
+- **A message with a control character** other than a line feed or a tab. A carriage return counts too. CAO changes nothing in its text; a late one gets the usual note in front.
+- **A message on its last delivery attempt**, so that no other message fails with it.
+- **A question**, that is, a message that opened a wait. CAO reads a plain-text answer from the screen, one for each turn, so each question has a turn of its own once its wait is recorded. This is checked in the commit that marks the messages.
+- **A message younger than 5 seconds** (`INBOX_BATCH_MIN_AGE_SECONDS`). Its wait is opened just after it is stored, so until then CAO can't know whether it is a question.
+- **A message that would make the text longer than 30,000 characters** (`INBOX_BATCH_MAX_CHARS`), labels included. A longer message is typed alone.
+
+**What stays the same for each message.** Each one has its own status, its own delivery events with its stored text, and its own reply or wait. A reply ends the wait for it from any place in the text.
+
+**When it fails.**
+
+- If nothing was typed, the messages go back to PENDING in one commit and are tried again. A message whose own `send_message` call still waits is the exception, as when it is typed alone: that call returns `failed`, and the message is not tried again. (If the terminal only can't take input yet, for example because a dialog is open, it goes back too.)
+- If the text may have been typed, none of it is typed again, as for a single message: the messages are marked FAILED and their senders are told.
+- If the first Enter was lost, CAO presses Enter once more, but only when the box holds one collapsed paste of exactly the size of the text (lines for Kiro CLI, line breaks for Claude Code). Another size can be a person's draft, so CAO then presses nothing. It also presses nothing when it put a memory block in front of the text.
+
+In some cases CAO can't tell whether the messages arrived, or knows that they did not. The server log then names them, and [`GET /needs-you`](api.md#events-and-ag-ui) lists the terminal as `unconfirmed_messages`:
+
+- The agent showed no work after several messages were typed together. Look at the input box, and press Enter if the text is there.
+- Typing several messages together failed with an error, and some or all of the text may have arrived.
+- The database failed when CAO tried to queue messages again (twice), or to mark one as FAILED. They stay DELIVERED and are not typed again. The log line has their ids; ask the senders to send them again.
+
+In the first two cases the terminal leaves the list once it shows work. In the last one it stays until the terminal is deleted or the server restarts. Clearing the input box by hand does not take a terminal off the list. Later messages are not held back.
+
+**Limits.**
+
+- **Ask with `expect_reply`** when you need an answer from a terminal that is not your worker. Your question then has a turn of its own, and CAO tells you if the terminal stops without answering.
+- **Two callers can get the same answer** when CAO claims a question that is at least 5 seconds old and whose wait is not recorded yet, whatever the reason: a locked database or a delayed thread, for example. The question then counts as an ordinary message and can share a turn with another question.
+- **A person's draft of exactly the same size can be submitted.** If the Enter was lost and a person replaces the text with such a draft before CAO checks, CAO can press Enter on the draft. If the agent's work on it is then credited to the messages, they count as delivered although the agent never saw them, and the terminal is not listed.
+- **If `cao-server` stops** between marking the messages and typing them, they are not typed again, as with a single message. There can now be several of them, and no list names them.
+- **The list of terminals to look at** is kept in memory, so it is empty after a restart.
+- **Very long lines in Kiro CLI** may fill the input box without being collapsed. CAO then can't read the box, so it presses nothing.
+
+First tasks (`assign`) and `handoff` messages do not go through the inbox, so they always have a turn of their own.
+
 ## Late Messages
 
 A message that waited 10 minutes or longer (`INBOX_LATE_MESSAGE_SECONDS`) is typed with a note in front that says when it was sent (issue #1904):
@@ -100,7 +159,7 @@ A message that waited less is typed exactly as it was stored. Waiting for the re
 - **The time** is when CAO stored the message, in UTC, like `created_at` in `read_inbox`. The age is counted when CAO is about to type the message, on the same machine's clock, and rounded down.
 - **The note is never stored.** CAO makes it each time it types the message, so a retry or a server restart gives one note with the new age. The database, `read_inbox`, the inbox routes and the `post_send_message` event keep the stored text. Submit confirmation compares the input box with the text that was typed.
 - **It adds no line break.** Claude Code replaces a paste with more than two line breaks, or more than 800 characters, with a token such as `[Pasted text #1 +3 lines]`. CAO cannot read the message behind the token, so it does not press Enter again if the first Enter was lost. The note adds about 60 characters, so it can still take a message that is just under 800 characters over that limit.
-- **Every queued message can get it**, on every backend and delivery path, CAO's own notices too. The notice then follows the note on the same line. When several messages are typed together, each late one has its own note.
+- **Every queued message can get it**, on every backend and delivery path, CAO's own notices too. The notice then follows the note on the same line. When several messages are [typed together](#messages-typed-together), a late one has the same time in its label and no note.
 - **A message that starts with `/`, `!` or `@` does not get it** (spaces before that character do not count). With a note in front, the agent's CLI would read a command such as `/compact` as ordinary text. This also leaves out a message that starts with an absolute file path. A command without such a character, such as a bare `exit`, does get the note when it is late, and is then read as text.
 - **It is not one of CAO's notices**, which start with `[CAO `, and it says nothing about the text after it except its time. CAO does not change a message whose own text starts with a similar note. To check a time, use `created_at`.
 
@@ -132,8 +191,9 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | Provider can... | Recovery |
 |-----------------|----------|
 | read its composer and the text is still there (`extract_current_composer`: antigravity_cli, codex, claude_code, kiro_cli, qwen_cli, boxed Kimi Code) | bare Enter |
+| read its composer holding only one collapsed paste, of exactly the size of the text, after several messages were [typed together](#messages-typed-together) | bare Enter, once |
 | read its composer as exactly empty, and it has a direct status probe without requiring a whole-draft match (no current provider) | full re-send |
-| read its composer holding anything else, such as a collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
+| read its composer holding anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
 A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.

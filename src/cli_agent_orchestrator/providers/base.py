@@ -106,11 +106,14 @@ class ComposerPasteToken(str):
         composer.size, composer.unit = size, unit
         return composer
 
-    def covers(self, message: str) -> bool:
-        """Whether this paste is at least as large as *message* (CAO may add, never remove)."""
+    def covers(self, message: str, *, exactly: bool = False) -> bool:
+        """Whether this paste is at least as large as *message* (CAO may add, never remove).
+
+        ``exactly`` asks for the same size: the paste can then hardly be someone else's.
+        """
         newlines = message.count("\n")
         needed = {"newlines": newlines, "lines": newlines + 1}.get(self.unit, len(message))
-        return self.size >= needed
+        return self.size == needed if exactly else self.size >= needed
 
 
 class BaseProvider(ABC):
@@ -311,6 +314,10 @@ class BaseProvider(ABC):
     # get_status() relies on dispatch bookkeeping (e.g. kiro_cli) must leave
     # this False — their COMPLETED/IDLE split is not screen-detectable.
     supports_direct_status_probe: bool = False
+
+    # Whether several inbox messages may be typed as one text (issue #1904). It needs
+    # real captures of how the input box looks empty and with a long paste in it.
+    batches_inbox_messages: bool = False
 
     # A paste repaint can look like PROCESSING before Enter. If the provider
     # exposes a draft, wait for it to clear. Only retry Enter on a full match.

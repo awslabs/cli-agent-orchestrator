@@ -111,7 +111,7 @@ When a plugin is installed, it can react to the following events. All events are
 
 ### `post_send_message`
 
-Fires after a message has been delivered to an agent's inbox. Emitted for all three orchestration modes — `send_message`, `handoff`, and `assign`. Multi-step orchestrations (e.g. `assign`) may emit more than one event across their lifecycle.
+Fires after a message has been delivered to an agent's inbox. Emitted for all three orchestration modes — `send_message`, `handoff`, and `assign`. Multi-step orchestrations (e.g. `assign`) may emit more than one event across their lifecycle. Inbox messages that are typed together still emit one event each, with their own sender and text.
 
 | Field                | Description                                                           |
 |----------------------|-----------------------------------------------------------------------|

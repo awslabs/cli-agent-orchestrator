@@ -2958,6 +2958,8 @@ class ClaudeCodeProvider(BaseProvider):
     # etc. must NOT trigger the stop condition.
     _SOL_IDLE_RE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[>❯](?:\x1b\[[0-9;]*m)*[\s\xa0]")
 
+    batches_inbox_messages = True
+
     # The boxed input prompt's rail (the "────" lines above and below ❯).
     _COMPOSER_RAIL_RE = re.compile(r"─{8,}")
     # The prompt row inside the box: the glyph, then a space / NBSP (the TUI
