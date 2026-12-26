@@ -237,7 +237,7 @@ test -n "${CAO_PY:-}" && test -x "$CAO_PY" || { echo 'CAO_PY unset: run Find the
 ```
 
 **What you should see:** `SERVICE_API_KEY present: True`. If false, stop;
-`safe_substitute` leaves a missing `${SERVICE_API_KEY}` literal in the profile.
+CAO leaves a missing `${SERVICE_API_KEY}` as written in the profile.
 Skip this entire step if the selected profile needs no key. Never use `cao
 env get` or `cao env list` to verify a secret.
 

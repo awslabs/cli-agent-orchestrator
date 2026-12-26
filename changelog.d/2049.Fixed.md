@@ -1,0 +1,1 @@
+- Retry one unanswered screen read during Claude Code startup on herdr-app when the startup prompt handler has at least 20 seconds left for the terminal lookup and screen read.

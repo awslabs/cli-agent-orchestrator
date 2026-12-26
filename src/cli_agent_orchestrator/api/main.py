@@ -4492,8 +4492,8 @@ async def get_agent_profile_source_endpoint(
     *before* parsing, so substitution reaches the Markdown body as well as the
     frontmatter, and the substitution source is the managed CAO ``.env`` file.
     Using that response to pre-fill an editor and then PUT it back would persist
-    resolved secret values into a plaintext profile. ``safe_substitute`` leaves
-    unset variables intact, which would make the damage selective and silent.
+    resolved secret values into a plaintext profile. Unset variables stay
+    intact, which would make the damage selective and silent.
 
     Reads across all configured stores, not only the local one, so a built-in can
     be fetched as the starting point for a clone. Writing it back still requires
@@ -5995,9 +5995,15 @@ async def create_terminal_in_session(
             # delivered once already) and would stay OPEN for good.
             if expect_callback:
                 existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                # The wait of a follow-up says nothing about the first task (#2015).
+                if existing_edge is not None and await asyncio.to_thread(
+                    delegation_callback_service.hides_a_cut_off_task, existing_edge
+                ):
+                    existing_edge = None
                 if existing_edge is None:
-                    await asyncio.to_thread(
-                        create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
+                    edge = await asyncio.to_thread(
+                        delegation_callback_service.try_twice,
+                        lambda: create_delegation_edge(caller_id, result.id, EdgeSource.ASSIGN),
                     )
                     settled = False
                     if terminal_service.last_create_was_replay():
@@ -6012,9 +6018,10 @@ async def create_terminal_in_session(
                         ):
                             try:
                                 await asyncio.to_thread(
-                                    delegation_callback_service.handle_task_never_delivered,
-                                    result.id,
-                                    registry=get_plugin_registry(request),
+                                    delegation_callback_service.try_twice,
+                                    lambda: delegation_callback_service.handle_task_never_delivered(
+                                        result.id, registry=get_plugin_registry(request)
+                                    ),
                                 )
                                 settled = True
                             except Exception:
@@ -6024,6 +6031,11 @@ async def create_terminal_in_session(
                                     exc_info=True,
                                 )
                     if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.end_late_wait,
+                            edge,
+                            get_plugin_registry(request),
+                        )
                         await asyncio.to_thread(
                             delegation_callback_service.refresh_waiting_labels, [caller_id]
                         )

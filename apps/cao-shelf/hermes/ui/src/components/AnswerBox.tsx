@@ -1,0 +1,170 @@
+import { Button, Input } from '@hermes/plugin-sdk'
+import { useEffect, useRef, useState } from 'react'
+import type { Terminal } from 'shelf-core-ui/types'
+import { messageOf } from '../api'
+import { useShelfCtx } from '../context'
+import { ctxSetInterval } from '../ctx'
+
+const PROMPT_REFRESH_MS = 10000
+
+interface PromptData {
+  tail: string[]
+  suggested: Array<{ label: string; send: string }>
+  prompt_token: string | null
+}
+
+export function AnswerBox({ terminal, onNotice }: {
+  terminal: Terminal
+  onNotice: (msg: string) => void
+}) {
+  const { api, disabledReason } = useShelfCtx()
+  const [prompt, setPrompt] = useState<PromptData | null>(null)
+  const [readError, setReadError] = useState('')
+  const [changed, setChanged] = useState(false)
+  const [answer, setAnswer] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [reads, setReads] = useState(0)
+  const shown = useRef('')
+  const typed = useRef('')
+  typed.current = answer
+
+  useEffect(() => {
+    let gone = false
+    setPrompt(null)
+    const read = () => {
+      api.prompt(terminal.id)
+        .then(data => {
+          if (gone) return
+          const d = data as PromptData & { error?: unknown }
+          if (d.error) throw data
+          const seen = typeof d.prompt_token === 'string' ? d.prompt_token : ''
+          if (seen && shown.current && seen !== shown.current && typed.current.trim()) {
+            setAnswer('')
+            setChanged(true)
+          }
+          if (seen) shown.current = seen
+          setPrompt(d)
+          setReadError('')
+        })
+        .catch(err => {
+          if (gone) return
+          setPrompt(null)
+          setReadError(messageOf(err))
+        })
+    }
+    read()
+    const stop = ctxSetInterval(read, PROMPT_REFRESH_MS)
+    return () => {
+      gone = true
+      stop()
+    }
+  }, [api, terminal.id, terminal.last_active, reads])
+
+  const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
+
+  const send = (text: string) => {
+    const value = (text || '').trim()
+    if (!value || busy || disabledReason || !token) return
+    setBusy(true)
+    api.answer(terminal.id, { answer: value, expect_status: 'waiting_user_answer', prompt_token: token })
+      .then(() => {
+        onNotice(`${terminal.label || terminal.id}: answered`)
+        setAnswer('')
+        setChanged(false)
+        setReads(n => n + 1)
+      })
+      .catch(err => {
+        const e = err as { error?: { code?: string } }
+        const code = e?.error?.code
+        if (code === 'prompt_changed') {
+          setAnswer('')
+          setChanged(true)
+          setReads(n => n + 1)
+          onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`)
+        } else if (code === 'already_answered') {
+          setAnswer('')
+          setReads(n => n + 1)
+          onNotice(`${terminal.label || terminal.id} was answered moments ago. Nothing was sent.`)
+        } else {
+          onNotice(
+            code === 'not_waiting'
+              ? `${terminal.label || terminal.id} is no longer waiting. Nothing was sent.`
+              : messageOf(err)
+          )
+        }
+      })
+      .finally(() => setBusy(false))
+  }
+
+  const tail = (prompt && prompt.tail) || []
+  const question = [...tail].reverse().find(line => line.trim() !== '')
+  const suggested = ((prompt && prompt.suggested) || []).filter(
+    (s): s is { label: string; send: string } => s != null && typeof s.label === 'string' && typeof s.send === 'string'
+  )
+  const off = busy || Boolean(disabledReason) || !token
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="text-(--ui-text-secondary)">
+        {question
+          ? `${terminal.label || terminal.id} asks: ${question.length > 140 ? `${question.slice(0, 140)}…` : question}`
+          : `${terminal.label || terminal.id} is waiting`}
+      </div>
+      {tail.length ? (
+        <details>
+          <summary className="cursor-pointer text-(--ui-text-tertiary)">Last {tail.length} lines</summary>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap text-xs text-(--ui-text-secondary)">
+            {tail.join('\n')}
+          </pre>
+        </details>
+      ) : null}
+      {readError ? (
+        <div className="text-destructive">The question could not be read: {readError}</div>
+      ) : null}
+      {prompt && !token && !readError ? (
+        <div className="text-(--ui-text-secondary)">
+          The question has no readable text yet, so it cannot be answered here. It is read again shortly.
+        </div>
+      ) : null}
+      {changed ? (
+        <div className="text-(--ui-text-secondary)">
+          The question changed. Your typed answer was cleared. Read the new question first.
+        </div>
+      ) : null}
+      {suggested.length ? (
+        <div className="flex items-center gap-1">
+          <span className="text-(--ui-text-tertiary)">Sends at once:</span>
+          {suggested.map(s => (
+            <Button
+              key={`${s.label}:${s.send}`}
+              variant="chip"
+              size="xs"
+              disabled={off}
+              title={disabledReason || `Sends "${s.send}" now`}
+              onClick={() => send(s.send)}
+            >
+              {s.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+      <div className="flex gap-2">
+        <Input
+          value={answer}
+          placeholder="Answer"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+            setAnswer(e.target.value)
+            setChanged(false)
+          }}
+        />
+        <Button
+          size="sm"
+          disabled={off || !answer.trim()}
+          title={disabledReason || undefined}
+          onClick={() => send(answer)}
+        >
+          Answer
+        </Button>
+      </div>
+    </div>
+  )
+}

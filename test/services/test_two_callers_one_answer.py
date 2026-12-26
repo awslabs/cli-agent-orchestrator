@@ -9,6 +9,7 @@ the pane is simulated: a test says when S shows work and what is on its screen.
 
 import asyncio
 import threading
+from datetime import datetime, timedelta, timezone
 from test.services.test_restart_waits import _fails_once
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -126,6 +127,26 @@ def test_each_question_gets_its_own_answer(pane, idle, callers):
         ]
         assert not any(MAYBE in text for text in _received(caller))
     assert db.list_open_edges_into(S) == []
+
+
+@ORDERS
+def test_late_questions_get_their_own_answers_too(pane, idle, monkeypatch):
+    """Typed with a note that says when it was sent (#1904), a question still ends the turn before it."""
+    an_hour_on = datetime.now(timezone.utc) + timedelta(hours=1, seconds=30)
+    monkeypatch.setattr(inbox_module, "_utc_now", lambda: an_hour_on)
+    dispatched = inbox_module.terminal_service.dispatch_input
+    for caller, question in ((C, "question 0"), (X, "question 1")):
+        _ask(caller, question)
+    idle(pane)
+    for n in (0, 1):
+        assert pane.typed[-1] == (S, f"question {n}")
+        typed = dispatched.call_args.kwargs["typed_text"]
+        assert typed.startswith("[Late message: sent ")
+        assert typed.endswith(f" UTC, 1 h 0 min ago] question {n}")
+        pane.answers(f"answer {n}")
+        idle(pane)
+    assert (_answers_to(C), _answers_to(X)) == (["answer 0"], ["answer 1"])
+    assert not any(MAYBE in text for text in _received(C) + _received(X))
 
 
 @ORDERS

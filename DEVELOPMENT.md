@@ -7,7 +7,7 @@ This guide covers setting up your development environment and running tests for 
 - Python 3.11 or higher
 - [uv](https://docs.astral.sh/uv/) - Fast Python package installer and resolver
 - Git
-- tmux 3.2+ (for running the orchestrator and integration tests)
+- tmux 3.3 or later (for running the orchestrator and integration tests)
 
 ## Getting Started
 
@@ -28,13 +28,18 @@ git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 The project uses `uv` for package management. Install all dependencies including development packages:
 
 ```bash
-uv sync
+uv sync --locked --all-extras --dev
 ```
 
 This command:
 - Creates a virtual environment (if one doesn't exist)
-- Installs all project dependencies
+- Installs all project dependencies, including optional extras such as `agui`
 - Installs development dependencies (pytest, coverage tools, linters, etc.)
+
+CI installs with the same flags. Plain `uv sync` leaves out the optional extras, and the
+default test suite then fails to import tests that need them (for example, `ag_ui`).
+`--locked` makes the install fail if `uv.lock` is out of date with `pyproject.toml`,
+as it does in CI, instead of quietly re-resolving.
 
 ### 3. Verify Installation
 
@@ -467,6 +472,8 @@ Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
 - **Dependency Security**: Full locked npm, Bun, uv, and Cargo graphs, including dev dependencies and unfixed advisories, scanned; every HIGH/CRITICAL finding in the shipped set (measured from the builds) a malware advisory anywhere, a toolchain HIGH/CRITICAL with a fix that the PR adds or changes, or any scan/producer/completeness error blocks, while other toolchain-only findings are reported without blocking. Also verifies the installed dependency mitigations. The Python 3.12 unit job runs a real-Trivy dev-inventory regression; see [SECURITY.md](SECURITY.md#full-dependency-gate).
 - **Dependency review**: License and vulnerability checks on PRs
+- **CAO Shelf apps**: Backend tests (shelf-core, Kiro Crew, Hermes routes), the Kiro Crew page build (type check, lint, unit tests, Vite build, bundle guard, drift check), the check that the Kiro Crew page ships its externals' dependencies, and a Python 3.11 re-run. The job "Hermes CAO Shelf page" builds and tests the Hermes page, and the Dependency Security workflow runs the full dependency audit
+- **Hermes CAO Shelf page**: The Hermes page build pipeline (type check, lint, vitest, build, bundle guard, drift check) and the jsdom page tests. The job sets up no Python environment (no uv) and uses the runner's system `python3` for the inputs hash
 - **Filtered jobs**: On PRs, `changed-paths` selects four provider test/lint pairs, both robotics examples, and the docs build by path. Pushes to `main` and merge queue entries run all of them; `filtered-gate` checks their results before `ci-gate`. Release preflight therefore checks every filtered job on the release commit.
 
 ### Provider-Specific CI Jobs (path-selected)
@@ -533,12 +540,12 @@ uv tool install --reinstall .
 If you encounter import errors when running tests:
 
 ```bash
-# Re-sync dependencies
-uv sync
+# Re-sync dependencies, including optional extras
+uv sync --locked --all-extras --dev
 
 # If that doesn't work, remove the virtual environment and start fresh
 rm -rf .venv
-uv sync
+uv sync --locked --all-extras --dev
 ```
 
 ### Test Failures

@@ -46,17 +46,24 @@ The route is for messages the agent has really read. A script that marks message
 
 A follow-up that you send a worker while an earlier message from it still waits for you has a wait of its own, so you hear about it if the worker stops without answering. If typing the follow-up fails for good, you get a `[CAO delivery failed]` notice, even when the worker has written again in the meantime.
 
-A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it.
+A follow-up's wait starts after CAO has typed it and checked that the worker picked it up, which can take several seconds, or when the worker marks it. A `[CAO delivery failed]` notice about another message leaves that wait open for the worker's reply.
+
+A task can be faster than the wait for it. So when a wait opens, it takes over what CAO has stored about its task or message by then (issue #1977). It starts if the text was typed, it ends if the worker has already answered, and if the worker no longer exists, it ends with a notice.
+
+If you create a worker without a first task, your wait is for the first message that you send it. If typing it fails for good, the wait is for the next one. Until you send one, you count as waiting: an agent that waits for you is not told that you went idle, until that worker ends.
 
 ### After a Restart
 
-Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.) The first start after an upgrade also does this for waits left over from earlier restarts, so you can get one notice about an old wait. If many workers have ended, that start can take tens of seconds (up to 40 s for 500 of them in a test), and the server answers nothing until it is done.
+Storing a message, opening its wait, typing it and closing the wait are separate database writes, so `cao-server` can stop between any two of them. At its next start, before its regular deliveries begin, it puts the open waits right. (On herdr, the notices below can already be typed while it does this.) The first start after an upgrade also does this for waits left over from earlier restarts, so you can get one notice about an old wait. If many workers have ended, that start can take tens of seconds (up to 40 s for 500 of them in a test), and the server answers nothing until it is done. A client that waits only 30 seconds for startup can time out during this repair. Give it a longer limit.
 
 - A wait whose message was delivered but that had not started is started. You hear about it when the worker stops, as usual.
+- A wait on a worker that was created without a first task, left over from an older version, is for the first message you sent that worker since then.
 - A reply that was stored but not yet linked to your wait is linked, so you are not told that the worker went idle without answering.
 - A follow-up to your own worker that was stored without a wait gets one. It gets none if the worker has written to you since, because any later message from it ends the wait, or if a wait between the two of you has ended since: then the server was still running, and the follow-up was not cut off.
 - A message that failed for good, but was not reported yet, is reported to its sender if a wait still depends on it. A failed message without a wait is not reported. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped in the few milliseconds before the failure was settled. A follow-up that failed at the same moment as a reply from the worker is not reported if the reply's failure had already closed the wait when the server stopped.
 - A wait on a worker that no longer exists is closed, with a notice.
+
+Recovery can link a reply that CAO stored. If a plain-text answer was still only on the worker's screen when CAO stopped, you can still get a "went idle" notice. The notice includes the worker's last response, read from its terminal. Check the terminal if that text is cut short or could not be read.
 
 A message with an unknown status or an unreadable date, and a wait that cannot be read, are skipped and named in the server log by their ids. The other waits are still put right, and you still hear when the worker stops. The exception is a message that is still queued and has no readable date. As before, it blocks its receiver: that terminal is never reported as idle, so everyone who waits for it keeps waiting, and later messages to it may not be typed. CAO cannot notice a row whose values can be read but are wrong, such as another sender's id.
 
@@ -79,6 +86,25 @@ What a refusal by this pane check means depends on what was being sent. An inbox
 The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal's reported status is still herdr's (`idle` or `completed`), so `GET /terminals/{id}` does not show the hold, and `answer_user_prompt`, which acts only on a terminal whose reported status is `waiting_user_answer`, refuses. The dialog has to be answered in the terminal itself, and the refusal text says so. The hold is visible only in the server log. The first refusal of a held inbox message writes three lines: `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
 
 A hold lasts until the screen changes. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal, and those log lines are the only trace.
+
+## Late Messages
+
+A message that waited 10 minutes or longer (`INBOX_LATE_MESSAGE_SECONDS`) is typed with a note in front that says when it was sent (issue #1904):
+
+```text
+[Late message: sent 2026-03-04 05:06 UTC, 3 h 12 min ago] The tests on the parser branch pass now.
+```
+
+A message that waited less is typed exactly as it was stored. Waiting for the receiver to finish its current turn is normal, and 10 minutes is CAO's default time limit for one whole handoff.
+
+- **The time** is when CAO stored the message, in UTC, like `created_at` in `read_inbox`. The age is counted when CAO is about to type the message, on the same machine's clock, and rounded down.
+- **The note is never stored.** CAO makes it each time it types the message, so a retry or a server restart gives one note with the new age. The database, `read_inbox`, the inbox routes and the `post_send_message` event keep the stored text. Submit confirmation compares the input box with the text that was typed.
+- **It adds no line break.** Claude Code replaces a paste with more than two line breaks, or more than 800 characters, with a token such as `[Pasted text #1 +3 lines]`. CAO cannot read the message behind the token, so it does not press Enter again if the first Enter was lost. The note adds about 60 characters, so it can still take a message that is just under 800 characters over that limit.
+- **Every queued message can get it**, on every backend and delivery path, CAO's own notices too. The notice then follows the note on the same line. When several messages are typed together, each late one has its own note.
+- **A message that starts with `/`, `!` or `@` does not get it** (spaces before that character do not count). With a note in front, the agent's CLI would read a command such as `/compact` as ordinary text. This also leaves out a message that starts with an absolute file path. A command without such a character, such as a bare `exit`, does get the note when it is late, and is then read as text.
+- **It is not one of CAO's notices**, which start with `[CAO `, and it says nothing about the text after it except its time. CAO does not change a message whose own text starts with a similar note. To check a time, use `created_at`.
+
+The first task of an `assign` and the message of a `handoff` do not go through the inbox, so they never get the note.
 
 ## Submit Confirmation
 

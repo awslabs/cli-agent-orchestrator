@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from cli_agent_orchestrator.utils import agent_profiles as profiles
+from cli_agent_orchestrator.utils.env import substitute_placeholders
 
 NAME = "Ramones-log_triage-3f9a"
 DOCUMENT = f"---\nname: {NAME}\ndescription: test\nprovider: claude_code\n---\nTask.\n"
@@ -307,14 +308,12 @@ async def test_failed_reserved_scan_does_not_abort_startup(stores, monkeypatch, 
 
 @pytest.mark.parametrize("reserved", [True, False])
 def test_launch_environment_resolution_is_installed_only(stores, monkeypatch, reserved):
-    from string import Template
-
     body = "${X} | $X | $$"
     name = NAME if reserved else "ordinary"
     document = DOCUMENT.replace(NAME, name).replace("Task.", body)
     (stores[1 if reserved else 0] / f"{name}.md").write_text(document)
     fake = Mock(
-        side_effect=lambda value: Template(value).safe_substitute({"X": "dummy-mapped-value"})
+        side_effect=lambda value: substitute_placeholders(value, {"X": "dummy-mapped-value"})
     )
     monkeypatch.setattr(profiles, "resolve_env_vars", fake)
     loaded, source = profiles.load_launch_profile(name)
@@ -323,7 +322,7 @@ def test_launch_environment_resolution_is_installed_only(stores, monkeypatch, re
         fake.assert_not_called()
         assert source == profiles.ProfileSource.EPHEMERAL
     else:
-        assert loaded.system_prompt == "dummy-mapped-value | dummy-mapped-value | $"
+        assert loaded.system_prompt == "dummy-mapped-value | $X | $$"
         fake.assert_called_once_with(document)
         assert source == profiles.ProfileSource.INSTALLED
 
