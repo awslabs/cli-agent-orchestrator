@@ -371,6 +371,14 @@ The page calls one Hermes profile on each machine: the focused agent's profile w
 agent is on the machine, else `default`, else the first profile by name. Enable the plugin
 in that profile.
 
+**Limit: a named profile on a URL connection that is not the window's own.** On a URL or
+cloud connection other than the window's primary connection, Hermes Desktop sends the page's
+calls to the profile that machine's gateway runs as, not to the profile asked for
+(https://github.com/NousResearch/hermes-agent/issues/170968). So on such a connection the page
+calls only its `default` profile. When the focused agent there is another profile, that
+machine's section says so and has no actions, and **Start session** does not offer it. Focus
+an agent of its default profile, or make that connection the window's own.
+
 **Limit: a secondary profile with `plugins.isolation: in_process`.** A Hermes profile other
 than the one its gateway runs as, with the default `plugins.isolation: in_process`, is not
 offered on the page from other machines. Its section shows the status line above and has no

@@ -472,6 +472,7 @@ test('the focus moves to another profile on the same machine: the section starts
 test('start: the chosen machine\'s route changes while the dialog is open: the form starts again for the new route', async () => {
   const opsProfiles = deferred()
   const machines = twoMachines({}, { start: () => assert.fail('the start went to the old route') })
+  machines['vm-1'].kind = 'ssh' // a named profile on a secondary URL connection is not called (#170968)
   machines['vm-1'].routes = [route('vm-1'), opsRoute('vm-1')]
   machines['vm-1'].byProfile = {
     ops: {
@@ -506,6 +507,7 @@ test('start: the chosen machine\'s route changes while the dialog is open: the f
 
 test('start: the new route offers no profile: no profile stays chosen, and Start stays off', async () => {
   const machines = twoMachines()
+  machines['vm-1'].kind = 'ssh' // a named profile on a secondary URL connection is not called (#170968)
   machines['vm-1'].routes = [route('vm-1'), opsRoute('vm-1')]
   machines['vm-1'].byProfile = { ops: { shelf: () => shelf(up('2.o'), []), profiles: () => ({ profiles: [] }) } }
   await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' } })
@@ -802,4 +804,36 @@ test('a refusing gateway is asked again after a while: after a restart the secti
   assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
   assert.equal(status('vm-2'), 'http://127.0.0.1:9889 · 2.c')
   assert.deepEqual(rest, [], 'never over REST: these machines are not the one pluginCtx.rest() goes to')
+})
+
+// A URL (or cloud) connection that is not the window's primary: Hermes sends a sessionless call there
+// without the route's profile (NousResearch/hermes-agent#170968), so it runs as the gateway's own.
+const OTHER_PROFILE = 'Hermes Desktop sends this page\'s calls on this connection to the profile its gateway runs as'
+test('a named profile on a secondary URL connection is never called; its default route, a local one and a primary one are', async () => {
+  const opsBackend = { shelf: () => assert.fail('the ops profile on a secondary URL connection was called') }
+  const machines = {
+    local: { ...twoMachines().local, routes: [route('local'), opsRoute('local')], byProfile: { ops: { shelf: () => shelf(up('2.lo'), []) } } },
+    'url-1': { label: 'Cloud box', kind: 'remote', routes: [route('url-1'), opsRoute('url-1')], backend: twoMachines()['vm-1'].backend, byProfile: { ops: opsBackend } },
+    'url-p': { label: 'Primary URL', kind: 'remote', routes: [{ ...route('url-p'), primary: true }, { ...opsRoute('url-p'), primary: true }], byProfile: { ops: { shelf: () => shelf(up('2.po'), []) } } }
+  }
+  await mount({ machines, focused: { connectionId: 'url-1', profile: 'ops' } })
+  assert.ok(status('url-1').startsWith(OTHER_PROFILE), status('url-1'))
+  assert.deepEqual(calls.filter(c => c.machine === 'url-1'), [], 'no call to the named profile')
+  assert.equal(section('url-1').querySelectorAll('button').length, 0)
+  await click(button('Start session'))
+  assert.equal(startOptions().includes('url-1'), false, 'Start does not offer it')
+  await click(button('Cancel'))
+  // the default route of the same connection still works
+  setFocus(null)
+  await tick(30000)
+  assert.equal(status('url-1'), 'http://127.0.0.1:9889 · 2.b')
+  assert.ok(calls.some(c => c.machine === 'url-1' && c.profile === 'default'))
+  // a local connection and a primary URL connection: a named profile is called as before
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await tick(30000)
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.lo')
+  setFocus({ connectionId: 'url-p', profile: 'ops' })
+  await tick(30000)
+  assert.equal(status('url-p'), 'http://127.0.0.1:9889 · 2.po')
+  assert.deepEqual(calls.filter(c => c.machine === 'url-1' && c.profile === 'ops'), [])
 })

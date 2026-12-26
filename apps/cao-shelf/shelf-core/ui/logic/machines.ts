@@ -2,8 +2,9 @@ import type { ShelfError } from '../api'
 import type { ShelfResponse } from '../types'
 
 /** How the host can reach one machine: `ready` (its backend can be called), `not_connected` (the
- *  host connects to it only when the user opens it) or `unreachable`. */
-export type MachineReach = 'ready' | 'not_connected' | 'unreachable'
+ *  host connects to it only when the user opens it), `unreachable`, or `other_profile` (the host
+ *  would run the call as another profile than the one asked for, so it is not made). */
+export type MachineReach = 'ready' | 'not_connected' | 'unreachable' | 'other_profile'
 
 /** One machine the host is connected to. Each machine has its own backend and its own CAO. */
 export interface MachineSource {
@@ -28,6 +29,10 @@ export const MACHINE_TEXT = {
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
   notOnMachine: 'This is not available for a machine in the list yet.',
+  otherProfile:
+    "Hermes Desktop sends this page's calls on this connection to the profile its gateway runs as, " +
+    'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +
+    "or make this connection the window's own.",
 } as const
 
 /** What one machine's part of the page shows. */
@@ -58,6 +63,9 @@ export function machineView(
 ): MachineView {
   if (source.reach === 'not_connected') {
     return { line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false }
+  }
+  if (source.reach === 'other_profile') {
+    return { line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false }
   }
   if (source.reach === 'unreachable') {
     const line = `${withReason(MACHINE_TEXT.unreachable, source.error)}.`

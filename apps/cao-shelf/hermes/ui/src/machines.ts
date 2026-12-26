@@ -106,6 +106,18 @@ export function pickRoute(routes: HermesRoute[], connectionId: string, owner: He
   return mine.find(r => r.targetProfile === 'default' || r.profile === 'default') ?? mine[0] ?? null
 }
 
+/** True when Hermes would run a sessionless call on this route as another profile than the
+ *  route's: on a URL or cloud connection that is not the window's primary, Desktop dials a socket
+ *  bound to the gateway's own profile and does not add the route's `profile` to a call without a
+ *  session (NousResearch/hermes-agent#170968; `apps/desktop/src/store/gateway.ts`
+ *  `requestGatewayForAgent`, `apps/desktop/src/api/client.ts` `routeUnpinnedSession`). Only the
+ *  route of the gateway's default profile lands where it says. Read from the route (`primary`) and
+ *  the roster's `kind` only. A route without `primary` (an older Desktop) counts as secondary. */
+export function runsAsOtherProfile(source: HermesRosterSource, route: HermesRoute | null): boolean {
+  return Boolean(route && (source.kind === 'remote' || source.kind === 'cloud')
+    && route.primary !== true && route.targetProfile !== 'default')
+}
+
 /** The page's machines from the roster sources and the routes. */
 export function toMachines(
   sources: HermesRosterSource[],
@@ -121,6 +133,8 @@ export function toMachines(
     if (!source.reachable || !route) {
       return { ...base, reach: 'unreachable' as const, ...(source.error ? { error: source.error } : {}) }
     }
+    // no call: it would read and steer the gateway's own profile under this profile's name
+    if (runsAsOtherProfile(source, route)) return { ...base, reach: 'other_profile' as const }
     return { ...base, reach: 'ready' as const }
   })
 }
