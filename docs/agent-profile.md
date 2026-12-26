@@ -318,8 +318,8 @@ determines whether a caller's delegation ceiling also applies.
   `CAO_TERMINAL_ID`, the CLI sends no caller ID. No caller ceiling applies.
   The worker's own policy still applies.
 
-A null mode uses CAO's launch defaults for that provider, which can bypass
-confirmation prompts.
+When the preview returns `"permissionMode": null`, CAO uses its launch
+defaults for that provider. Those defaults can bypass confirmation prompts.
 Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
 
 For an existing step with an explicit `allowed_tools` override, pass that list
