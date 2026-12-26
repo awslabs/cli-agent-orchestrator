@@ -33,7 +33,7 @@ export const MACHINE_TEXT = {
     'No answer from this machine in time, so it is not known whether the message was sent. ' +
     "Check the conductor's chat before you ask again.",
   otherProfile:
-    "Hermes Desktop sends this page's calls on this connection to the profile its gateway runs as, " +
+    "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
     'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +
     "or make this connection the window's own.",
 } as const
