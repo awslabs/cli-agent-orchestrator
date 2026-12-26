@@ -431,6 +431,21 @@ def test_another_provider_cannot_be_woken_yet(api, person):
     assert "backlog_list" in done.output
 
 
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+@pytest.mark.parametrize("path", ["off", "ok", "stalled", "failing"])
+def test_with_messages_on_any_provider_is_told_that_cao_wakes_it(api, person, provider, path):
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch(provider=provider)
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and hook_sent(api) is (provider == "claude_code")
+    assert ("types a message" in asked) is (path != "off")
+    assert ("can't be woken" in asked) is (path == "off" and provider == "codex")
+    assert ("passes its Stop hook" in asked) is (provider == "claude_code")
+    (status,) = api.sent("GET", "/backlog/status")
+    assert status["params"] == {"workplace": "demo"}
+
+
 @pytest.mark.parametrize("wake", ["dry_run", None, "unavailable", "invalid_settings"])
 def test_without_real_wakes_no_hook_is_passed(api, person, wake):
     api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})

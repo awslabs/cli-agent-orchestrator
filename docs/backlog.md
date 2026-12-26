@@ -1126,7 +1126,9 @@ This list may be out of date by the time you read it; check backlog_list or `cao
 ```
 
 If the message waited 10 minutes or longer, the inbox puts its
-[late note](inbox-delivery.md#late-messages) in front.
+[late note](inbox-delivery.md#late-messages) in front. If other messages wait too, the
+inbox may [type them together](inbox-delivery.md#messages-typed-together), each under
+its own label.
 
 The message is a system notice, with the conductor as its own sender. It answers
 nobody: it opens and closes no delegation.

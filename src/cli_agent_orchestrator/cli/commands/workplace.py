@@ -196,7 +196,7 @@ def _show_plan(name: str, folder: Folder, settings_file: Path, plan: Plan, offer
     elif offer:
         click.echo(
             f'  A second question. Yes sets {WAKE} to "on" for this whole CAO home.\n'
-            "  Only a Claude Code conductor can be woken yet."
+            "  This works only with a Claude Code conductor."
         )
     elif plan.wake == "dry_run":
         click.echo("  Not available: this CAO install has no cao-stop-hook program.")
@@ -350,18 +350,26 @@ def _live_conductor(name: str, own: str | None = None) -> tuple[str, str, bool]:
     return f"terminal {plain(terminal)}, session {plain(session or 'unknown')}", session, lost
 
 
-def waking(provider: str) -> tuple[bool, str]:
-    """Whether this launch gets the Stop hook, and what to tell the person about it."""
+def waking(provider: str, name: str) -> tuple[bool, str]:
+    """Whether this launch gets the Stop hook, and what to tell the person about waking."""
+    wake = _backlog("GET", "/status", params={"workplace": name}).get("wake")
+    # The status of one workplace has the details, unless wakes are off or unavailable.
+    detail = wake if isinstance(wake, dict) else {"mode": wake}
+    messages = detail.get("message_path", "off") != "off"
+    told = "CAO types a message to this agent when it is idle and work is ready."
     if provider != "claude_code":
         reason = f"{provider} can't be woken by CAO yet."
-    elif _backlog("GET", "/status").get("wake") != "on":
+    elif detail["mode"] != "on":
         reason = "Real wakes are not on."
     elif stop_hook.find_stop_hook() is None:
         reason = "This CAO install has no cao-stop-hook program."
     elif stop_hook.blocked_by_policy():
         reason = "Your managed Claude Code settings block this hook."
     else:
-        return True, "CAO passes its Stop hook to this agent only, to hand it ready work."
+        hook = "CAO passes its Stop hook to this agent only, to hand it ready work."
+        return True, f"{hook} {told}" if messages else hook
+    if messages:
+        return False, told
     return False, f"{reason} Ask the agent to check `backlog_list`."
 
 

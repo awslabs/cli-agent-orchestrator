@@ -26,6 +26,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from cli_agent_orchestrator.clients import database as db_client
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import inbox_service as inbox_module
 from cli_agent_orchestrator.services import terminal_service
@@ -59,6 +60,9 @@ class Pane:
         return "agent"
 
     def supports_event_inbox(self):
+        return False
+
+    def batches_inbox_messages(self):
         return False
 
 
@@ -162,6 +166,39 @@ def test_a_restart_in_between_still_tells_it_once(cao, tmp_path, clock, pane, mo
         )
     ]
     assert kinds == ["pasted"]
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_a_wake_up_message_is_typed_together_with_an_agents_message(
+    cao, tmp_path, clock, pane, monkeypatch, taken_back
+):
+    """Both waited for the same busy conductor, so they come in one turn (#1904)."""
+    database, settings, _ = cao
+    configure(settings, SENDING, mcp=True)
+    pane.status = TerminalStatus.PROCESSING
+    monkeypatch.setattr(pane, "batches_inbox_messages", lambda: True)
+    monkeypatch.setattr(terminal_service, "input_box_is_empty", lambda _terminal_id: True)
+    monkeypatch.setattr(inbox_module, "INBOX_BATCH_MIN_AGE_SECONDS", 0)
+    with live_server() as port:
+        one_ready_item(port, tmp_path)
+        db_client.create_inbox_message("aaaa0001", CONDUCTOR, "The tests pass.")
+        if taken_back:
+            call(port, "POST", f"{WORKPLACE}/wakes/withdraw")
+        assert pane.typed == []
+        pane.idle()
+        if taken_back:
+            assert (pane.typed, ledger(port)) == (["The tests pass."], ["withdrawn"])
+            return
+        passes(port, clock, 5, 30)
+        pane.idle()
+        passes(port, clock, 5)
+        assert outcome(port) == ("message", "pasted", ["a-1"])
+    (text,) = pane.typed
+    header, wake, other = text.split("\n\n")
+    assert "2 messages were waiting" in header
+    check_text(wake.split("]\n", 1)[1])
+    assert other.endswith(", sender aaaa0001]\nThe tests pass.")
+    assert rows(database, "SELECT status FROM inbox") == [("delivered",)] * 2
 
 
 # ------------------------------------------------------------------ real tmux
