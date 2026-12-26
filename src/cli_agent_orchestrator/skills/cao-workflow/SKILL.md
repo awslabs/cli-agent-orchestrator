@@ -230,8 +230,10 @@ at the release tag matching the server's CAO version. The link opens the develop
 branch. Warn when a provider relies on a prompt, uses its own
 profile or ignores tool restrictions. Mark unknown enforcement explicitly.
 A null `permissionMode` uses CAO's launch defaults for the provider, which can
-bypass confirmation prompts. Show the requested permissions before any
-caller ceiling applies.
+bypass confirmation prompts. Show the requested permissions as previewed.
+Explain that CAO refuses the step at launch if the worker's `allowedTools`
+exceed the caller's delegation ceiling. Otherwise, CAO caps the worker's
+`delegateTools` at that ceiling.
 The summary grants no approval.
 
 Ask **before** step d, not after it: step d learns the plan identifier by *attempting* the run, and if
