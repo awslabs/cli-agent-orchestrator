@@ -46,6 +46,7 @@ cao --version           # Show version
 | `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
+| `cao act` | Check what a push or a pull request would make public (check) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
@@ -515,6 +516,25 @@ for what each point does and what a decider receives.
 cao decisions status
 cao decisions set model.route shadow --decider fixed_table
 cao decisions off
+```
+
+---
+
+## cao act
+
+Check what an outward action would make public, before anything is sent. Off by default: switch it
+on with `cao config set act.enabled true`. See
+[Outward actions](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/act.md) for the
+output, the exit codes and the limits.
+
+| Subcommand | What it does |
+|------------|--------------|
+| `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
+
+```bash
+cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
+  --branch fix/login --title-file title.txt --body-file body.txt
+cao act check push_branch --workplace shop --repo acme/shop --base main --branch fix/login --online
 ```
 
 ---

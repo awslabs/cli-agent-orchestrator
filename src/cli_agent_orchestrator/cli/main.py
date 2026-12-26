@@ -33,6 +33,7 @@ _PKG = "cli_agent_orchestrator.cli.commands."
 # (name, module, attribute, short help, hidden). The short help must equal the
 # command's own get_short_help_str(); test/cli/test_agent_help.py enforces it.
 _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("act", _PKG + "act", "act", "Check what an outward action would make public.", False),
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
     ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
     (

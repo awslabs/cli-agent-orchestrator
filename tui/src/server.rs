@@ -287,6 +287,9 @@ fn route(id: CommandId) -> Option<Route> {
         // below IS this route, reached through the guided launch flow rather than through `run`.
         CommandId::Launch => None,
 
+        // ── `cao act check` — HIDE, no route: it reads the current folder (issue #2056) ───
+        CommandId::ActCheck => None,
+
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a
         // fallback for when a terminal's cao-mcp-server connection is unavailable. Unclassified
