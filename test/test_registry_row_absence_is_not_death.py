@@ -68,6 +68,9 @@ REGISTRY_GATED_PENDING_SELECTORS = frozenset(
         # Not a sweep: startup only, opens waits that a restart left out and changes no
         # message. One whose receiver row is gone stays with the orphan sweep above.
         "list_untracked_messages",
+        # Not a sweep: reads what one wait's worker has written to its caller, and
+        # changes no message. The row it looks for is the worker's, the sender's.
+        "_take_over",
     }
 )
 
