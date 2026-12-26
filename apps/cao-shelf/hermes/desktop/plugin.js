@@ -143,7 +143,9 @@ const MACHINE_TEXT = {
   lastRead: "Showing the last read. CAO is not answering, so actions are off.",
   noStart: "No machine can start a session now.",
   cannotStart: "This machine cannot start a session now.",
-  notOnMachine: "This is not available for a machine in the list yet."
+  notOnMachine: "This is not available for a machine in the list yet.",
+  askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
+  otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own."
 };
 const withReason = (text, reason) => reason ? `${text}: ${reason}` : text;
 function ownedElsewhere(error) {
@@ -152,6 +154,9 @@ function ownedElsewhere(error) {
 function machineView(source, shelf, error) {
   if (source.reach === "not_connected") {
     return { line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false };
+  }
+  if (source.reach === "other_profile") {
+    return { line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false };
   }
   if (source.reach === "unreachable") {
     const line = `${withReason(MACHINE_TEXT.unreachable, source.error)}.`;
@@ -278,8 +283,9 @@ function preferredMachines(host2) {
   }
   return out;
 }
-function restReaches(host2, machineId) {
-  return preferredMachines(host2)[0] === machineId;
+function restTargets(host2, route) {
+  const owner = focusedOwner(host2);
+  return Boolean(route && owner?.connectionId && owner.profile && owner.connectionId === route.connectionId && owner.profile === route.profile);
 }
 function pickRoute(routes, connectionId, owner) {
   const mine = routes.filter((r) => r.connectionId === connectionId).sort((a, b) => a.profile.localeCompare(b.profile));
@@ -289,6 +295,9 @@ function pickRoute(routes, connectionId, owner) {
   }
   return mine.find((r) => r.targetProfile === "default" || r.profile === "default") ?? mine[0] ?? null;
 }
+function runsAsOtherProfile(source, route) {
+  return Boolean(route && (source.kind === "remote" || source.kind === "cloud") && route.primary !== true && route.targetProfile !== "default");
+}
 function toMachines(sources, routes, owner) {
   return sources.map((source) => {
     const route = pickRoute(routes, source.connectionId, owner);
@@ -297,39 +306,47 @@ function toMachines(sources, routes, owner) {
     if (!source.reachable || !route) {
       return { ...base, reach: "unreachable", ...source.error ? { error: source.error } : {} };
     }
+    if (runsAsOtherProfile(source, route)) return { ...base, reach: "other_profile" };
     return { ...base, reach: "ready" };
   });
 }
 const ROUTES_WAIT_MS = 3e3;
-function readRoutes(host2, source, known) {
+function newRouteCache() {
+  return { reads: 0, routes: /* @__PURE__ */ new Map(), readBy: /* @__PURE__ */ new Map() };
+}
+function readRoutes(host2, source, cache, read) {
   const id = source.connectionId;
   return Promise.resolve().then(() => host2.profileRoutes(id)).then(
-    (read) => {
-      known.set(id, (Array.isArray(read) ? read : []).filter((r) => r.connectionId === id));
+    (answer) => {
+      if ((cache.readBy.get(id) ?? 0) > read) return;
+      cache.readBy.set(id, read);
+      cache.routes.set(id, (Array.isArray(answer) ? answer : []).filter((r) => r.connectionId === id));
     },
     () => {
     }
   );
 }
-async function readMachines(host2, known = /* @__PURE__ */ new Map(), onLate) {
+async function readMachines(host2, cache = newRouteCache(), onLate, one = false) {
   if (!host2?.agents || !host2.profileRoutes || !host2.requestProfile) return null;
+  const read = ++cache.reads;
   const roster = await host2.agents();
   const sources = Array.isArray(roster?.sources) ? roster.sources : [];
-  if (sources.length < 2) return null;
-  const reads = sources.filter((s) => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, known) }));
-  const pending = new Set(reads.map((read) => read.id));
-  for (const read of reads) void read.done.then(() => pending.delete(read.id));
-  const machines = () => toMachines(sources, sources.flatMap((s) => known.get(s.connectionId) ?? []), focusedOwner(host2)).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
-  const all = Promise.all(reads.map((read) => read.done));
+  if (sources.length < (one ? 1 : 2)) return null;
+  const reads = sources.filter((s) => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, cache, read) }));
+  const pending = new Set(reads.map((r) => r.id));
+  for (const r of reads) void r.done.then(() => pending.delete(r.id));
+  const machines = () => toMachines(sources, sources.flatMap((s) => cache.routes.get(s.connectionId) ?? []), focusedOwner(host2)).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
   let timer;
   const late = await Promise.race([
-    all.then(() => false),
+    Promise.all(reads.map((r) => r.done)).then(() => false),
     new Promise((resolve) => {
       timer = setTimeout(() => resolve(true), ROUTES_WAIT_MS);
     })
   ]);
   clearTimeout(timer);
-  if (late && onLate) void all.then(() => onLate(machines()));
+  if (late && onLate) {
+    for (const r of reads) if (pending.has(r.id)) void r.done.then(() => onLate(machines()));
+  }
   return machines();
 }
 function routeKey(machine) {
@@ -361,8 +378,7 @@ const RPC_TIMEOUT_MS = {
   // one create call
   answer: 3 * CALL_MS + MARGIN_MS,
   // the terminal, its output, the input
-  // the session, the inbox post, the delivery read, and a read of each helper the poll has not
-  // read yet (one is counted)
+  // the session, the inbox post, the delivery read and one helper read: the usual case
   ask: 4 * CALL_MS + MARGIN_MS,
   "stop.plan": MAX_STOP_TARGETS * CALL_MS + MARGIN_MS,
   // one read per session
@@ -383,6 +399,14 @@ class BackendMissing extends Error {
     super(MACHINE_TEXT.noBackend);
   }
 }
+class ResultUnknown extends Error {
+  constructor() {
+    super(MACHINE_TEXT.askUnknown);
+  }
+}
+function resultUnknown(e) {
+  return e instanceof ResultUnknown;
+}
 function toRpcShelfError(e) {
   const env = e;
   if (!(env?.error && typeof env.error.code === "string") && isMissingMethod(e)) {
@@ -396,7 +420,8 @@ function makeRpcApi(request) {
     try {
       result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name]);
     } catch (e) {
-      throw isMissingMethod(e) ? new BackendMissing() : e;
+      if (isMissingMethod(e)) throw new BackendMissing();
+      throw name === "ask" ? new ResultUnknown() : e;
     }
     const r = result;
     if (r?.error && typeof r.error.code === "string") throw r;
@@ -424,21 +449,36 @@ function makeRpcApi(request) {
     relayTakeover: notOnMachine
   };
 }
-function withRestFallback(rpc, rest, reaches) {
+const RETRY_RPC_MS = 3e4;
+function withRestFallback(rpc, rest, reaches, now = () => Date.now()) {
   let refused = null;
+  let refusedAt = 0;
+  let onRpc = 0;
+  let onRest = 0;
   const out = {};
   for (const key of Object.keys(rpc)) {
     const viaRpc = rpc[key];
     const viaRest = rest[key];
-    const fallback = (args) => reaches() ? viaRest(...args) : Promise.reject(refused);
     out[key] = async (...args) => {
-      if (refused !== null) return fallback(args);
+      if (refused === null || onRest === 0 && now() - refusedAt >= RETRY_RPC_MS) {
+        refused = null;
+        onRpc += 1;
+        try {
+          return await viaRpc(...args);
+        } catch (e) {
+          if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e;
+          refused = e;
+          refusedAt = now();
+        } finally {
+          onRpc -= 1;
+        }
+      }
+      if (onRpc > 0 || !reaches()) throw refused;
+      onRest += 1;
       try {
-        return await viaRpc(...args);
-      } catch (e) {
-        if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e;
-        refused = e;
-        return fallback(args);
+        return await viaRest(...args);
+      } finally {
+        onRest -= 1;
       }
     };
   }
@@ -449,6 +489,67 @@ function useShelfCtx() {
   const c = useContext(ShelfContext);
   if (!c) throw new Error("ShelfContext missing");
   return c;
+}
+const MACHINES_MS = 3e4;
+const FIRST_READ_MS = 4e3;
+let openDialogs = 0;
+function useHoldPageKind() {
+  useEffect(() => {
+    openDialogs += 1;
+    return () => {
+      openDialogs -= 1;
+    };
+  }, []);
+}
+const SectionHoldContext = createContext(null);
+function useHoldSection() {
+  const section = useContext(SectionHoldContext);
+  const hold = section?.hold;
+  useEffect(() => hold ? hold() : void 0, [hold]);
+  return section?.off ?? null;
+}
+const several = (m) => Array.isArray(m);
+function useMachines(host2 = getHost()) {
+  const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
+  useEffect(() => {
+    if (!host2?.agents) return;
+    let dead = false;
+    let issued = 0;
+    let shown = 0;
+    const known = newRouteCache();
+    const apply = (read2, next) => {
+      if (dead || read2 < shown) return;
+      shown = read2;
+      setMachines((prev) => {
+        if (prev !== void 0 && openDialogs > 0 && several(prev) !== several(next)) return prev;
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+      });
+    };
+    const read = () => {
+      const n = ++issued;
+      readMachines(host2, known, (late) => apply(n, late), openDialogs > 0).then(
+        (next) => apply(n, next),
+        () => {
+          if (!dead) setMachines((prev) => prev === void 0 ? null : prev);
+        }
+      );
+    };
+    read();
+    const stop = ctxSetInterval(read, MACHINES_MS);
+    let waited = false;
+    const stopWait = ctxSetInterval(() => {
+      if (waited) return;
+      waited = true;
+      stopWait();
+      setMachines((prev) => prev === void 0 ? null : prev);
+    }, FIRST_READ_MS);
+    return () => {
+      dead = true;
+      stop();
+      stopWait();
+    };
+  }, [host2]);
+  return machines;
 }
 const DELIVERY = {
   delivered: "Message delivered to the conductor of {name}.",
@@ -600,69 +701,16 @@ const OUTCOME = {
   not_found: "already gone",
   failed: "failed"
 };
-const MACHINES_MS = 3e4;
-const FIRST_READ_MS = 4e3;
-let openDialogs = 0;
-function useHoldPageKind() {
-  useEffect(() => {
-    openDialogs += 1;
-    return () => {
-      openDialogs -= 1;
-    };
-  }, []);
-}
-const several = (m) => Array.isArray(m);
-function useMachines(host2 = getHost()) {
-  const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
-  useEffect(() => {
-    if (!host2?.agents) return;
-    let dead = false;
-    let issued = 0;
-    let shown = 0;
-    const known = /* @__PURE__ */ new Map();
-    const apply = (read2, next) => {
-      if (dead || read2 < shown) return;
-      shown = read2;
-      setMachines((prev) => {
-        if (prev !== void 0 && openDialogs > 0 && several(prev) !== several(next)) return prev;
-        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
-      });
-    };
-    const read = () => {
-      const n = ++issued;
-      readMachines(host2, known, (late) => apply(n, late)).then(
-        (next) => apply(n, next),
-        () => {
-          if (!dead) setMachines((prev) => prev === void 0 ? null : prev);
-        }
-      );
-    };
-    read();
-    const stop = ctxSetInterval(read, MACHINES_MS);
-    let waited = false;
-    const stopWait = ctxSetInterval(() => {
-      if (waited) return;
-      waited = true;
-      stopWait();
-      setMachines((prev) => prev === void 0 ? null : prev);
-    }, FIRST_READ_MS);
-    return () => {
-      dead = true;
-      stop();
-      stopWait();
-    };
-  }, [host2]);
-  return machines;
-}
 function StopDialog({ session, plan, onClose, onNotice }) {
   useHoldPageKind();
+  const off = useHoldSection();
   const { api } = useShelfCtx();
   const row = (plan.sessions || []).find((s) => s.name === session.name);
   const [busy, setBusy] = useState(false);
   const needAck = Boolean(row && row.working);
   const [ack, setAck] = useState(false);
   const confirm = () => {
-    if (!row || needAck && !ack) return;
+    if (!row || needAck && !ack || off) return;
     setBusy(true);
     api.stopExecute({
       plan_id: plan.plan_id,
@@ -712,7 +760,8 @@ function StopDialog({ session, plan, onClose, onNotice }) {
             Button,
             {
               variant: "destructive",
-              disabled: busy || !row || needAck && !ack,
+              disabled: busy || !row || needAck && !ack || Boolean(off),
+              title: off || void 0,
               onClick: confirm,
               children: "Stop session"
             }
@@ -745,7 +794,10 @@ function SessionCard({ session, onNotice }) {
     api.ask(session.name, { message: text.trim(), conductor_id: conductor.id }).then((res) => {
       onNotice(deliveryText(res.delivery ?? "", session.name));
       setText("");
-    }).catch((err) => onNotice(messageOf(err))).finally(() => setBusy(false));
+    }).catch((err) => {
+      onNotice(messageOf(err));
+      if (resultUnknown(err)) setText("");
+    }).finally(() => setBusy(false));
   };
   const stop = () => {
     setBusy(true);
@@ -828,12 +880,14 @@ function SessionCard({ session, onNotice }) {
   ] });
 }
 const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected));
-function MachineSection({ routeKey: routeKey2, machine, api, timer, showStale, onReason, onNotice }) {
+function MachineSection({ routeKey: routeKey2, machine, api, timer, showStale, onReason, onHold, onNotice }) {
   const enabled = machine.reach === "ready" && api !== null;
   const apiFn = useMemo(() => api ? () => api.shelf(null) : never, [api]);
   const { data, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer });
-  const shelf = enabled ? data : null;
-  const view = machineView(machine, shelf, enabled ? error : null);
+  const [held, setHeld] = useState({ data: null, error: null });
+  if (!enabled && (held.data !== data || held.error !== error)) setHeld({ data, error });
+  const shelf = enabled && data !== held.data ? data : null;
+  const view = machineView(machine, shelf, enabled && error !== held.error ? error : null);
   const { id, label } = machine;
   useEffect(() => onReason(routeKey2, view.disabledReason), [routeKey2, view.disabledReason, onReason]);
   useEffect(() => () => onReason(routeKey2, void 0), [routeKey2, onReason]);
@@ -848,7 +902,29 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, showStale, o
     refresh,
     now: (/* @__PURE__ */ new Date()).toISOString()
   } : null, [api, view.disabledReason, announce, refresh]);
-  const sessions = shelf && view.showSessions && shelf.sessions || [];
+  const [holds, setHolds] = useState(0);
+  const machineNow = useRef(machine);
+  useEffect(() => {
+    machineNow.current = machine;
+  });
+  const hold = useCallback(() => {
+    const on = machineNow.current;
+    setHolds((n) => n + 1);
+    onHold(routeKey2, on, 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      setHolds((n) => n - 1);
+      onHold(routeKey2, on, -1);
+    };
+  }, [routeKey2, onHold]);
+  const sectionHold = useMemo(() => ({ hold, off: enabled ? null : view.disabledReason }), [hold, enabled, view.disabledReason]);
+  const showing = shelf && view.showSessions ? shelf : null;
+  const [lastShown, setLastShown] = useState(null);
+  if (showing && showing !== lastShown) setLastShown(showing);
+  const cards = showing ?? (holds > 0 ? lastShown : null);
+  const sessions = cards && cards.sessions || [];
   const visible = sessions.filter((s) => showStale || s.tier !== "stale");
   const groups = visible.length > 0 ? groupByTier(visible) : null;
   return /* @__PURE__ */ jsxs("section", { className: "flex flex-col gap-2", "aria-label": label, "data-machine": id, children: [
@@ -858,14 +934,14 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, showStale, o
       shelf && shelf.counts && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-tertiary)", children: tierItems(shelf).map(([, tier, n]) => `${tier}: ${n || 0}`).join(" · ") }) : null
     ] }),
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
-    ctx && shelf && view.showSessions ? groups ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: ctx, children: tierItems(shelf).filter(([tier]) => showStale || tier !== "stale").map(([tier, tierLabel]) => {
+    ctx && cards ? groups ? /* @__PURE__ */ jsx(SectionHoldContext.Provider, { value: sectionHold, children: /* @__PURE__ */ jsx(ShelfContext.Provider, { value: ctx, children: tierItems(cards).filter(([tier]) => showStale || tier !== "stale").map(([tier, tierLabel]) => {
       const rows = groups[tier];
       if (!rows.length) return null;
       return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-2", children: [
         /* @__PURE__ */ jsx("div", { className: "text-xs font-medium text-(--ui-text-tertiary)", children: tierLabel }),
         rows.map((session) => /* @__PURE__ */ jsx(SessionCard, { session, onNotice: announce }, session.name))
       ] }, tier);
-    }) }) : /* @__PURE__ */ jsx(EmptyState, { title: MACHINE_TEXT.noSessions }) : null
+    }) }) }) : /* @__PURE__ */ jsx(EmptyState, { title: MACHINE_TEXT.noSessions }) : null
   ] });
 }
 function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2 }) {
@@ -1063,19 +1139,34 @@ function MachinesPage({ machines, timer }) {
   const [reasons, setReasons] = useState({});
   const rest = useMemo(() => makeApi(getCtx().rest), []);
   const [kept] = useState(() => /* @__PURE__ */ new Map());
+  const [held, setHeld] = useState({});
+  const onHold = useCallback((key, machine, delta) => {
+    setHeld((prev) => {
+      const n = (prev[key]?.n ?? 0) + delta;
+      const next = { ...prev };
+      if (n > 0) next[key] = { machine: prev[key]?.machine ?? machine, n };
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const shown = useMemo(() => {
+    const keys = new Set(machines.map(routeKey));
+    const gone = Object.entries(held).filter(([key]) => !keys.has(key)).map(([, h]) => ({ id: h.machine.id, label: h.machine.label, route: h.machine.route, reach: "unreachable" }));
+    return gone.length ? [...machines, ...gone] : machines;
+  }, [machines, held]);
   const apis = useMemo(() => {
     const host2 = getHost();
     const next = /* @__PURE__ */ new Map();
-    for (const m of machines) {
+    for (const m of shown) {
       if (!m.route || !host2?.requestProfile) continue;
       const key = routeKey(m);
-      const id = m.id;
-      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host2, m.route)), rest, () => restReaches(getHost(), id)));
+      const route = m.route;
+      next.set(key, kept.get(key) ?? withRestFallback(makeRpcApi(routeRequest(host2, route)), rest, () => restTargets(getHost(), route)));
     }
     kept.clear();
     next.forEach((api, key) => kept.set(key, api));
     return next;
-  }, [machines, kept, rest]);
+  }, [shown, kept, rest]);
   const onReason = useCallback((key, reason) => {
     setReasons((prev) => {
       if (reason === void 0) {
@@ -1115,7 +1206,7 @@ function MachinesPage({ machines, timer }) {
       ] })
     ] }),
     notice ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: notice }) : null,
-    machines.map((m) => {
+    shown.map((m) => {
       const key = routeKey(m);
       return /* @__PURE__ */ jsx(
         MachineSection,
@@ -1126,6 +1217,7 @@ function MachinesPage({ machines, timer }) {
           timer,
           showStale,
           onReason,
+          onHold,
           onNotice: setNotice
         },
         key
