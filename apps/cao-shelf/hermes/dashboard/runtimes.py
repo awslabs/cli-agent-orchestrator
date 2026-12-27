@@ -33,7 +33,8 @@ handlers hold across the fork: so no thread is between opening a lock file and p
 the process forks, and the child closes every one. The handlers never take ``RUNTIMES_LOCK``: it
 is held while a host builds a runtime, and a build may fork (a thread pool, a subprocess), so the
 forking thread would wait for itself, and any other fork for a whole build. A child whose
-``RUNTIMES_LOCK`` was held by another thread gets a new one instead. The lock file is opened
+``RUNTIMES_LOCK`` was held by another thread gets a new one instead, and so does the ``localhost``
+resolver's lock (``cao_shelf.cao.reset_resolver_after_fork``). The lock file is opened
 ``O_CLOEXEC`` too (Python's default), so a program a subprocess runs gets no copy.
 """
 
@@ -49,6 +50,7 @@ from pathlib import Path
 from typing import IO, Any, Callable, Dict, Set, TypeVar
 
 # plugin_api put shelf-core on sys.path before it loaded this file
+from cao_shelf.cao import reset_resolver_after_fork
 from cao_shelf.errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
 
 RUNTIMES_LOCK = threading.Lock()
@@ -179,7 +181,8 @@ def _forked() -> None:
     """In a child made by ``fork``: its copies of the lock files would keep the lock after this
     process exits, and it runs none of this process's runtimes. ``_OWN_LOCK`` was held across the
     fork, so every lock file this process had opened is in ``_OWNED``. Another thread that held
-    ``RUNTIMES_LOCK`` (a build) is not in the child and would never release it: new locks."""
+    ``RUNTIMES_LOCK`` (a build) is not in the child and would never release it: new locks; the
+    ``localhost`` resolver's lock too (``cao_shelf.cao``, ``loopback_numbers``)."""
     global RUNTIMES_LOCK, _OWN_LOCK
     for f in _OWNED.values():
         try:
@@ -190,6 +193,7 @@ def _forked() -> None:
     RUNTIMES.clear()
     RUNTIMES_LOCK = threading.Lock()
     _OWN_LOCK = threading.Lock()
+    reset_resolver_after_fork()
 
 
 def _before_fork() -> None:

@@ -83,6 +83,15 @@ def loopback_addresses(host: str) -> Tuple[str, ...]:
         return _RESOLVED.setdefault(key, tuple(found))
 
 
+def reset_resolver_after_fork() -> None:
+    """In a child made by ``fork``: a new resolver lock, as a thread that held it is not in the
+    child and would never release it (Copilot 5065564058). The numbers resolved so far are kept:
+    each is published whole. Called by the Hermes host's fork hook
+    (``hermes/dashboard/runtimes.py``), the one host that turns on ``loopback_numbers``."""
+    global _RESOLVED_LOCK
+    _RESOLVED_LOCK = threading.Lock()
+
+
 def validate_cao_url(url: Any, *, once: bool = False) -> str:
     """Return the normalised base URL, or raise ``forbidden_host``.
 

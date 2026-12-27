@@ -346,6 +346,42 @@ def test_a_fork_while_another_thread_builds_leaves_the_child_free_to_own(tmp_pat
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX")
+def test_a_fork_while_another_thread_holds_the_resolver_lock_leaves_the_child_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copilot 5065564058: a thread holds the ``localhost`` resolver's lock (``cao._RESOLVED_LOCK``,
+    the ``loopback_numbers`` path) when another thread forks. The child gets a new one, so it reads
+    the numbers it already has without waiting for a thread it does not have."""
+    from cao_shelf import cao
+
+    monkeypatch.setitem(cao._RESOLVED, "localhost", ("127.0.0.1",))
+    held, go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with cao._RESOLVED_LOCK:
+            held.set()
+            go.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+    pid = _fork()
+    if pid == 0:
+        signal.alarm(5)  # a child that hangs is killed, and the parent sees it
+        try:
+            ok = cao.loopback_addresses("localhost") == ("127.0.0.1",)
+        except BaseException:
+            os._exit(3)
+        os._exit(0 if ok else 4)
+    go.set()
+    holder.join(10)
+    _, status = os.waitpid(pid, 0)
+    assert (
+        os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    ), f"the child hung or failed: {status}"
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX")
 def test_a_build_that_forks_does_not_wait_for_itself(tmp_path: Path) -> None:
     """The fork handlers never take RUNTIMES_LOCK: a build holds it, and may fork."""
 
