@@ -46,6 +46,9 @@ export const MACHINE_TEXT = {
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
+  focusedProfileMissing:
+    "its list of profiles does not have the focused agent's profile yet, so the page does " +
+    'not call another profile in its place',
   otherProfile:
     "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
     'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +

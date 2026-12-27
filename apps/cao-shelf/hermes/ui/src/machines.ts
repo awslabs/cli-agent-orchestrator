@@ -1,5 +1,5 @@
 import { host as sdkHost } from '@hermes/plugin-sdk'
-import type { MachineSource } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, type MachineSource } from 'shelf-core-ui/logic/machines'
 import type { RpcRequest } from './rpc'
 
 // The Hermes Desktop multi-machine door (NousResearch/hermes-agent apps/desktop/src/sdk/index.ts):
@@ -148,15 +148,15 @@ function ownsRoute(owner: HermesOwner | null, route: HermesRoute | null): boolea
 }
 
 /** The route to call on one connection: the focused agent's profile when it is on that connection
- *  (the profile the one-machine page reads), else `default`, else the first by profile name. */
+ *  (the profile the one-machine page reads), else `default`, else the first by profile name. When
+ *  the focused agent is on that connection but its routes (stale, or not read) do not list its
+ *  profile, none (Copilot 5064422095): another profile's route in its place would show and steer
+ *  that profile under the machine's name, and `expect_profile` would name that one too. */
 export function pickRoute(routes: HermesRoute[], connectionId: string, owner: HermesOwner | null): HermesRoute | null {
   const mine = routes
     .filter(r => r.connectionId === connectionId)
     .sort((a, b) => a.profile.localeCompare(b.profile))
-  if (owner && owner.connectionId === connectionId) {
-    const focused = mine.find(r => r.profile === owner.profile)
-    if (focused) return focused
-  }
+  if (owner?.profile && owner.connectionId === connectionId) return mine.find(r => r.profile === owner.profile) ?? null
   return mine.find(r => r.targetProfile === 'default' || r.profile === 'default') ?? mine[0] ?? null
 }
 
@@ -186,7 +186,10 @@ export function toMachines(
     // to open it: the poll does not open its tunnel or wake it
     if (source.error === CONNECT_ON_DEMAND || source.needsSignIn) return { ...base, reach: 'not_connected' as const }
     if (!source.reachable || !route) {
-      return { ...base, reach: 'unreachable' as const, ...(source.error ? { error: source.error } : {}) }
+      // routes were read for it, but not the focused agent's profile (`pickRoute`): say so
+      const missing = source.reachable && own.length > 0 && Boolean(owner?.profile) && owner?.connectionId === source.connectionId
+      const error = source.error || (missing ? MACHINE_TEXT.focusedProfileMissing : undefined)
+      return { ...base, reach: 'unreachable' as const, ...(error ? { error } : {}) }
     }
     if (runsAsOtherProfile(source, route)) {
       // The focused agent's own route: pluginCtx.rest() goes to that connection with that profile

@@ -4,6 +4,7 @@ import {
   newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restMachine, restStillAt, restTarget, restTargets,
   retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
+import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
   ({ connectionId, mode: connectionId === 'local' ? 'local' : 'remote', profile, targetProfile })
@@ -52,10 +53,17 @@ describe('pickRoute', () => {
 
   it('else default, else the first by name; the focus on another machine does not count', () => {
     expect(pickRoute(routes, 'vm-1', { connectionId: 'local', profile: 'ops' })).toEqual(r('vm-1', 'default'))
-    expect(pickRoute(routes, 'vm-1', { connectionId: 'vm-1', profile: 'gone' })).toEqual(r('vm-1', 'default'))
     expect(pickRoute(routes, 'local', null)).toEqual(r('local', 'alpha'))
     expect(pickRoute([r('vm-2', 'mine', 'default')], 'vm-2', null)).toEqual(r('vm-2', 'mine', 'default'))
     expect(pickRoute(routes, 'vm-9', null)).toBeNull()
+  })
+
+  it('gives no route when the routes of the focused agent\'s machine do not list its profile (5064422095)', () => {
+    // a stale or failed read of that machine's routes: not `default` in its place
+    expect(pickRoute(routes, 'vm-1', { connectionId: 'vm-1', profile: 'gone' })).toBeNull()
+    expect(pickRoute([], 'vm-1', { connectionId: 'vm-1', profile: 'ops' })).toBeNull()
+    // a focus that names no profile says nothing about the profile: as before
+    expect(pickRoute(routes, 'vm-1', { connectionId: 'vm-1', profile: '' })).toEqual(r('vm-1', 'default'))
   })
 })
 
@@ -110,8 +118,12 @@ describe('runsAsOtherProfile', () => {
     expect(toMachines(sources, routes, focusedOps).map(m => [m.reach, m.route?.profile, m.door])).toEqual([['ready', 'ops', 'rest']])
     expect(toMachines(sources, routes, null).map(m => [m.reach, m.route?.profile, m.door])).toEqual([['ready', 'default', undefined]])
     // a connection with only a named profile, not focused: no door reaches that profile
-    expect(toMachines(sources, [r('url-1', 'qa')], focusedOps).map(m => [m.reach, m.door])).toEqual([['other_profile', undefined]])
-    expect(toMachines(sources, [r('url-1', 'qa')], { connectionId: 'url-1', profile: 'ops' })[0].reach).toBe('other_profile')
+    expect(toMachines(sources, [r('url-1', 'qa')], null).map(m => [m.reach, m.door])).toEqual([['other_profile', undefined]])
+    // focused on a profile its routes do not list (5064422095): no route, and the line says why
+    expect(toMachines(sources, [r('url-1', 'qa')], focusedOps).map(m => [m.reach, m.route, m.error]))
+      .toEqual([['unreachable', null, MACHINE_TEXT.focusedProfileMissing]])
+    // no routes read for it yet: no reason, so a read still pending shows it as being read
+    expect(toMachines(sources, [], focusedOps)[0].error).toBeUndefined()
     // a connection that is not reachable says so first
     expect(toMachines([src('url-1', { kind: 'remote', reachable: false })], routes, focusedOps)[0].reach).toBe('unreachable')
   })
