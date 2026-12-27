@@ -46,6 +46,7 @@ if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from cao_shelf import served  # noqa: E402
 from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
@@ -272,7 +273,9 @@ async def _write(request: Request, fn: Callable[[Dict[str, Any]], Any]) -> Any:
 @router.get("/shelf")
 @_guard
 def shelf(request: Request) -> Dict[str, Any]:
-    return runtime()[2].shelf(_since(request))
+    # this backend's clock as it answers (served_at), as the RPC door names it: for the page's
+    # Start anyway mark only. REST writes take no expires_at (shelf-core/api-contract.md)
+    return served.stamped(runtime()[2].shelf(_since(request)))
 
 
 @router.get("/status")

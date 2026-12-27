@@ -447,6 +447,9 @@ def validate(schema_file: str, instance: Any, defn: Optional[str] = None) -> Non
 # answer against the shared schemas widened by exactly these.
 HERMES_ERROR_CODES = ("runtime_elsewhere", "result_unknown", "wrong_profile", "request_expired")
 HERMES_STOP_OUTCOMES = ("unknown",)
+# the backend's clock as it answered (ms): on every RPC answer, and on the REST shelf route's
+# answers (the page's Start anyway mark; ``served.stamped``)
+HERMES_SERVED_AT = {"type": "integer", "minimum": 0}
 
 
 def hermes_schemas() -> Dict[str, Any]:
@@ -455,6 +458,9 @@ def hermes_schemas() -> Dict[str, Any]:
     docs["errors.schema.json"]["$defs"]["error"]["properties"]["code"]["enum"] += list(
         HERMES_ERROR_CODES
     )
+    shelf = docs["shelf.schema.json"]
+    for answer in (shelf, shelf["$defs"]["unchanged"]):
+        answer["properties"]["served_at"] = dict(HERMES_SERVED_AT)
     stop = docs["actions.schema.json"]["$defs"]["StopExecuteResponse"]
     stop["properties"]["results"]["items"]["properties"]["outcome"]["enum"] += list(
         HERMES_STOP_OUTCOMES

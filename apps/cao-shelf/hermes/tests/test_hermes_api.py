@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,10 @@ DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 sys.path.insert(0, str(DASHBOARD))
 
 import plugin_api  # noqa: E402
+
+# the shared schemas as the Hermes host widens them (shelf-core/tests, ``validate_hermes``)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shelf-core" / "tests"))
+import cao_shelf_support as sup  # noqa: E402
 
 
 @pytest.fixture
@@ -56,6 +61,27 @@ def test_shelf_reports_cao_down_without_inventing_sessions(client):
     assert body["cao"]["error"]["code"] in {"cao_unreachable", "cao_timeout"}
     assert body["sessions"] == []
     assert set(body["counts"]["by_tier"]) == {"needs_you", "live", "parked", "stale"}
+
+
+def test_the_shelf_route_names_this_backends_clock_as_it_answers(client):
+    """``served_at`` (ms) on each REST shelf answer, full or unchanged, as on the RPC door: the
+    page's Start anyway mark (Copilot 5065981858). Only the shelf route: the other answers are
+    main's, and ``served_profile`` stays the RPC door's."""
+    before = int(time.time() * 1000)
+    full = client.get("/api/plugins/cao-shelf/shelf").json()
+    stub = client.get("/api/plugins/cao-shelf/shelf", params={"since": full["revision"]}).json()
+    after = time.time() * 1000
+    assert before <= full["served_at"] <= stub["served_at"] <= after
+    assert isinstance(full["served_at"], int) and isinstance(stub["served_at"], int)
+    sup.validate_hermes("shelf.schema.json", full)
+    assert stub["unchanged"] is True
+    sup.validate_hermes("shelf.schema.json", stub, "unchanged")
+    assert "served_profile" not in full and "served_profile" not in stub
+    for path in ("/config", "/status", "/profiles", "/history"):
+        assert "served_at" not in client.get(f"/api/plugins/cao-shelf{path}").json(), path
+    # the shared schema, Kiro Crew's, has no such field
+    with pytest.raises(Exception, match="served_at"):
+        sup.validate("shelf.schema.json", full)
 
 
 def test_config_refuses_a_non_loopback_cao(client):

@@ -18,6 +18,9 @@ backend's clock from ``served_at``). A write that comes later is refused before 
 (``expiry_of``), and ``Actions`` makes a CAO call of it only when that call can end by then. So
 nothing of a write is sent after its ``expires_at``. Only a jump of this backend's wall clock
 between the page's last answer and the write's start can move it.
+
+The Hermes REST shelf route names ``served_at`` too (``stamped``), for one use only: the page's
+Start anyway mark. REST writes take no ``expires_at``: they are not queued behind other calls.
 """
 
 from __future__ import annotations
@@ -61,10 +64,15 @@ def check_expected(expected: Any, served: Optional[str]) -> None:
         raise ShelfError("wrong_profile", WRONG_PROFILE_MESSAGE)
 
 
+def stamped(answer: Mapping[str, Any]) -> Dict[str, Any]:
+    """A copy of ``answer`` (a cached shelf is shared) with this backend's time as it is answered
+    (``served_at``, ms)."""
+    return {**answer, SERVED_AT: int(wall() * 1000)}
+
+
 def named(answer: Mapping[str, Any], served: Optional[str]) -> Dict[str, Any]:
-    """A copy of ``answer`` that names the profile it was served in (a cached shelf is shared) and
-    this backend's time as it is answered (``served_at``, ms)."""
-    return {**answer, SERVED_PROFILE: served, SERVED_AT: int(wall() * 1000)}
+    """``stamped``, also naming the profile the answer was served in."""
+    return {**stamped(answer), SERVED_PROFILE: served}
 
 
 def expiry_of(expires_at: Any) -> float:
