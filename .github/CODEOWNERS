@@ -68,6 +68,8 @@
 /apps/cao-shelf/hermes/ui/tsconfig.json @awslabs/multiq
 /apps/cao-shelf/hermes/ui/scripts/ @awslabs/multiq
 /apps/cao-shelf/hermes/ui/vite.config.ts @awslabs/multiq
+# The Hermes page test gate: CI runs this manifest's `npm test` (which page test files run).
+/apps/cao-shelf/hermes/tests/page/package.json @awslabs/multiq
 # check_fixtures.py is the "Shelf-core fixtures" CI gate.
 /apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
 # The page's build config registers the recorder of what the bundle ships (the dependency gate).

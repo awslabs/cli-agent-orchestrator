@@ -71,6 +71,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/hermes/ui/tsconfig.json",
     "/apps/cao-shelf/hermes/ui/scripts/",
     "/apps/cao-shelf/hermes/ui/vite.config.ts",
+    "/apps/cao-shelf/hermes/tests/page/package.json",
     "/apps/cao-shelf/shelf-core/scripts/",
     "/apps/cao-shelf/kiro-crew/ui/vite.config.ts",
     "/apps/cao-shelf/kiro-crew/ui/test/shared-imports.test.ts",
