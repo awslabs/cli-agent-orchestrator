@@ -162,8 +162,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       .catch(err => {
         setSent(null)
         if (resultUnknown(err)) {
-          // not known whether it started: no retry is offered, and Start on that machine is off
-          // until a read made after the start's time ran out shows the shelf (`starts.ts`)
+          // not known whether it started: no retry is offered, and Start for the CAO it went to is
+          // off until a complete read of that CAO made after the start's time ran out (`starts.ts`)
           notify(messageOf(err))
           request.refresh?.()
           onClose()

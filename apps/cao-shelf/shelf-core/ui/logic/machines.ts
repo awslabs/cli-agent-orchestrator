@@ -6,7 +6,8 @@ import type { ShelfResponse } from '../types'
  *  would run the call as another profile than the one asked for, so it is not made). */
 export type MachineReach = 'ready' | 'not_connected' | 'unreachable' | 'other_profile'
 
-/** One machine the host is connected to. Each machine has its own backend and its own CAO. */
+/** One machine the host is connected to. Each machine has its own backend and its own CAO; on a
+ *  host with a backend per profile (Hermes), each profile can have its own CAO (`cao_url`). */
 export interface MachineSource {
   id: string
   label: string
