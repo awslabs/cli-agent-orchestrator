@@ -28,6 +28,7 @@ start with **basics**, end with **showcases**.
 
 - [`codex-basic/`](basics/codex-basic/README.md): agents on the Codex CLI
 - [`assign/`](basics/assign/README.md): `assign` and `handoff` together
+- [`worktree/`](basics/worktree/README.md): parallel workers, each in its own Git worktree
 - [`cross-provider/`](basics/cross-provider/README.md): a supervisor and workers on different providers
 - [`model-mix/`](basics/model-mix/README.md): the same roles on different models
 - [`tool-restrictions/`](basics/tool-restrictions/README.md): tool access per role
