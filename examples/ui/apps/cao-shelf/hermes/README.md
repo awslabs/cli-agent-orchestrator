@@ -311,7 +311,7 @@ sent: a newer draft typed while the call ran stays.
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
 | Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that whole machine until you choose **Start anyway**: see "Limit: Start after a not-known Start" in [Limits](#limits) for the steps. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that whole machine until you choose **Start anyway**, or, on the one-machine page, until the plugin is loaded again: see "Limit: Start after a not-known Start" in [Limits](#limits) for the steps. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -627,13 +627,27 @@ without several machines. To start again after a not-known Start:
 1. Wait until the start's time has run out (about 50 seconds after you pressed Start). Until
    then the machine says "Start is off on this machine: the last start's result is not known.
    It stays off until that start's time runs out and the page reads this machine again."
-2. Wait for the next read of that machine that reaches CAO, of any profile. The machine then
-   offers **Start anyway** and says that start may still have made a session.
+2. Wait for a read of that machine that its backend made after that time, of any profile. That
+   is about one more read: the first answer the page gets after the start's time ran out can
+   still show a list read before it, so the page waits for a read of CAO that began after that
+   answer. Both times are the machine's own clock (the RPC answer's `served_at` and the shelf's
+   `last_good_at`), so a machine clock that is off from yours does not matter. A read that does
+   not reach CAO does not count. The machine then offers **Start anyway** and says that start
+   may still have made a session.
 3. Check the shelf for the session that start may have made.
 4. If it is not there, press **Start anyway**. Start is on again on that machine, and the next
    Start is a new request. A retry with the same key is not offered, because CAO does not keep
-   the key once that session is stopped.
+   the key once that session is stopped. Start pressed on a machine that is still held (the
+   focus moved there since the page last drew its button) is refused with the same text, and
+   nothing is sent.
 5. If a second session shows up later, the first start made it: stop the one you do not need.
+
+On the one-machine page the reads go over REST, and a REST answer carries no clock of the
+machine, so step 2 never comes. The machine says "This machine's answers do not carry its clock,
+…". Check the shelf, then run **Reload desktop plugins** from the command palette (⌘K or
+Ctrl+K), or restart Hermes Desktop: a new load of the plugin starts with no record of Starts, so
+Start is on again. The same holds on a machine the machines page reads over REST (an older
+Hermes without the plugin's RPC methods, or its REST fallback).
 
 **Limit: CAO cannot say that a Start is over.** A Start's time bounds the plugin's request to
 CAO, not CAO's own work. CAO makes the session in a worker that keeps running when the request

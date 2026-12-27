@@ -50,10 +50,14 @@ With several machines, these limits apply (details in
   in time (type an answer, deliver an Ask) after the page said "not known".
 - After a Start the page called "not known", Start is off on that whole machine (every profile),
   and no read turns it back on: CAO cannot tell a caller that a Start is over, and the page
-  cannot tell which CAO a profile's backend sent it to. Once the start's time ran out and a read
-  of that machine reached CAO, the page offers **Start anyway**. Check the shelf first: that
-  Start may still have made a session, and CAO answers a session listing that failed inside as
-  an empty list (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
+  cannot tell which CAO a profile's backend sent it to. Once the start's time ran out and that
+  machine's backend read CAO after the first answer the page got after that time (both on the
+  machine's own clock: the RPC answer's `served_at` and the shelf's `last_good_at`), the page
+  offers **Start anyway**. Check the shelf first: that Start may still have made a session, and
+  CAO answers a session listing that failed inside as an empty list
+  (https://github.com/awslabs/cli-agent-orchestrator/issues/2075). A REST answer carries no clock,
+  so on the one-machine page the machine says to check the shelf and use **Reload desktop
+  plugins** (or restart Hermes Desktop) to turn Start on again.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

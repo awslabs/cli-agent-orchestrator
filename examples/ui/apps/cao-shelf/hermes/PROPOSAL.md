@@ -943,11 +943,22 @@ user's view of it.
 - No read ends a held Start: CAO cannot say that a Start is over, and the page cannot tell which
   CAO a profile's backend sent it to (its `cao_url` can change in Settings, and `localhost` and
   `127.0.0.1` can be one CAO).
-- Once the start's time ran out (its expiry), the next read of that machine that reached CAO and
-  finished after the expiry, through any route, makes the machine offer **Start anyway**, with
-  the text that says to check the shelf first and that the start may still have made a session.
-  The click ends the holds on that machine. The check is on the page's own clock, so the backend
-  sends nothing for it (the shelf has no `complete`, and its snapshot age is not read).
+- A Start pressed on a held machine is refused with the held text, and nothing is sent or
+  recorded (the focus can move there after the page last drew its Start button).
+- Once the start's time ran out (its expiry), the page waits for a list read after it, on the
+  machine's own clock (an answer after the expiry can carry a snapshot read before it). A read's
+  time is when it was sent. The first answer to a read of that machine (any route) sent after
+  the expiry gives a mark: its `served_at`, the backend's wall clock as it answered. An answer of
+  that machine that reached CAO with `last_good_at` (when the poller's last good read of CAO
+  began) at or after the mark makes the machine offer **Start anyway**, with the text that says
+  to check the shelf first and that the start may still have made a session. The click ends the
+  holds on that machine. The routes of one machine share its clock, and the page's clock is never
+  compared with it, so skew does not matter. `generated_at` is not the answer's time: a good
+  snapshot has `generated_at == last_good_at`, and the poller serves that copy unchanged.
+- Only the RPC door's answers carry `served_at`. A REST answer (the one-machine page, the REST
+  fallback, `main`'s Hermes backend) gives no mark: the machine says its answers carry no clock,
+  and the way out is a new load of the plugin (**Reload desktop plugins**, or a restart), which
+  starts with no Starts. The backend sends nothing new for this.
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
