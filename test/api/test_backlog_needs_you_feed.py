@@ -4,6 +4,7 @@ Off by default: then the list is byte-identical to the one before this part, and
 read. On, each row of the backlog's own list is there as `kind`, `id` and `waiting_since` only.
 """
 
+import hashlib
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -43,12 +44,17 @@ from test.api.test_backlog_wakes import (  # noqa: F401
 from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
+from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.api.backlog import serve
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.services import needs_you
+from cli_agent_orchestrator.services import event_store
 from cli_agent_orchestrator.services import status_monitor as status_monitor_module
-from cli_agent_orchestrator.services.backlog import person_rows
+from cli_agent_orchestrator.services.backlog import migration, person_rows
 from cli_agent_orchestrator.services.backlog import refresh as runtime
+from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 FEED = DRY | {"needs_you_feed": True}
@@ -62,6 +68,13 @@ def shared(api):
     assert response.status_code == 200, response.text
     assert set(response.json()) == {"items"}
     return response.json()["items"]
+
+
+def subject(row):
+    """The part of a shared id that names the row's item or group; None for a workplace."""
+    if "group" in row:
+        return "group-" + hashlib.sha256(row["group"].encode()).hexdigest()[:16]
+    return row.get("item_id")
 
 
 def refresh_other(api):
@@ -146,7 +159,6 @@ def test_with_the_backlog_off_the_feed_setting_changes_nothing(own_needs_you, ba
     )
     with client() as api:
         assert shared(api) == []
-        assert needs_you.backlog_source is None
 
 
 # ------------------------------------------------------------------ on
@@ -174,7 +186,7 @@ def test_every_backlog_row_is_listed_as_metadata_only(own_needs_you, tmp_path, c
         (row["kind"], row["waiting_since"]) for row in own
     )
     assert {row["id"] for row in listed} == {
-        ":".join(filter(None, ["backlog:demo", row.get("item_id"), row["reason"]])) for row in own
+        ":".join(filter(None, ["backlog:demo", subject(row), row["reason"]])) for row in own
     }
     for written in ("canary", "rm -rf", "g-1", "alone", "held", "cao backlog"):
         assert written not in text, written
@@ -191,7 +203,29 @@ def test_two_groups_have_two_ids_and_neither_shows_its_group(own_needs_you, tmp_
     assert len(listed) == len(set(listed))
     for row in groups:
         assert row["id"].endswith(row["group"]), "the backlog's own id names the group"
-        assert f"backlog:demo:{row['item_id']}:approval_required" in listed
+        assert f"backlog:demo:{subject(row)}:approval_required" in listed
+
+
+def test_a_group_keeps_its_id_until_the_whole_group_is_approved(own_needs_you, tmp_path, clock):
+    """Its time moves to the oldest item that is left."""
+    _, settings, _ = own_needs_you
+    configure(settings, FEED)
+    with client() as api:
+        start(api, tmp_path, clock)
+        add(api, "a-1", group="alpha")
+        tick(api, clock, 0)
+        clock[0] += 60 * SECOND
+        add(api, "a-2", group="alpha")
+        tick(api, clock, 0)
+        (before,) = shared(api)
+        submit(api, "approve", key="a-1")
+        tick(api, clock, 0)
+        (after,) = shared(api)
+        submit(api, "approve", group="alpha")
+        tick(api, clock, 0)
+        assert shared(api) == []
+    assert after["id"] == before["id"]
+    assert [before["waiting_since"], after["waiting_since"]] == [iso(T0), iso(T0 + 60 * SECOND)]
 
 
 def test_two_workplaces_with_the_same_key_have_their_own_rows(own_needs_you, tmp_path, clock):
@@ -349,12 +383,54 @@ def test_the_feed_opens_one_short_read_per_workplace(own_needs_you, tmp_path, cl
         assert opened == [None, "read", "read"]
 
 
-def test_the_source_is_gone_once_the_server_stops(own_needs_you):
+def test_each_app_lists_only_its_own_backlog(own_needs_you, tmp_path):
+    """Two apps in one process, each with its own database; stopping one leaves the other."""
+
+    def app(name, feed):
+        database = tmp_path / f"{name}.sqlite3"
+        with closing_transaction(sqlite3.connect(database)) as connection:
+            event_store.migrate(connection)
+        for migrate in (migration.migrate, migration.migrate_attempts, migration.migrate_wakes):
+            migrate(database)
+        attempts = runtime.AttemptSettings("effective", 900_000, 900_000, 2)
+        wake = WakeSettings("dry_run", needs_you_feed=feed)
+        made = FastAPI(lifespan=lambda app: serve("effective", app, database, attempts, wake))
+        made.add_api_route("/needs-you", main.needs_you)
+        return TestClient(made, base_url="http://localhost", client=("127.0.0.1", 12345))
+
+    def fill(api, slug):
+        root = tmp_path / slug
+        root.mkdir()
+        register(api, root, slug=slug)
+        path = f"/backlog/workplaces/{slug}"
+        add(api, "draft", path=path)
+        assert api.post(f"{path}/refresh").status_code == 200
+        assert len(needs(api, path)) == 1
+
+    def slugs(api):
+        return [row["id"].split(":")[1] for row in shared(api)]
+
+    with app("one", True) as one:
+        fill(one, "one")
+        with app("off", False) as off:
+            fill(off, "off")
+            assert (slugs(one), slugs(off)) == (["one"], [])
+        with app("two", True) as two:
+            fill(two, "two")
+            assert (slugs(one), slugs(two)) == (["one"], ["two"])
+        assert slugs(one) == ["one"]
+
+
+def test_a_restart_with_the_feed_off_lists_nothing(own_needs_you, tmp_path, clock):
     _, settings, _ = own_needs_you
     configure(settings, FEED)
-    with client():
-        assert needs_you.backlog_source is not None
-    assert needs_you.backlog_source is None
+    with client() as api:
+        start(api, tmp_path, clock)
+        add(api, "draft")
+        tick(api, clock, 0)
+        assert len(shared(api)) == 1
+    assert main.app.state.backlog_needs_you is None
     configure(settings, DRY)
-    with client():
-        assert needs_you.backlog_source is None
+    with client() as api:
+        assert len(needs(api)) == 1
+        assert shared(api) == []

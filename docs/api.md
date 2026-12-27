@@ -130,9 +130,13 @@ unaffected.
     [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
     are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.
     Their keys are `kind`, `id` and `waiting_since`. The `id` is
-    `backlog:<workplace>:<item id>:<reason>`, without the item id for a `backlog_workplace`. It
-    has no title, key or group name. For those and for the command to run, use
-    `cao backlog needs-you`. In a dry run a `late` item is listed too, without the `simulated` mark.
+    `backlog:<workplace>:<item id>:<reason>`, without the item id for a `backlog_workplace`. A
+    group that waits for approval is one item. Its `id` has `group-` and a short digest of the
+    group's name in place of the item id, so it stays the same until the whole group is approved,
+    while `waiting_since` is that of the oldest item that is left. An `id` has no title, key or
+    group name. For those and for the command to run, use `cao backlog needs-you`. In a dry run a
+    `late` item is listed too, without the `simulated` mark. Everyone who can read this list sees
+    these rows, for every workplace.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.

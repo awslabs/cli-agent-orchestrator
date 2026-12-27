@@ -2801,6 +2801,7 @@ def journal(
 
 @app.get("/needs-you")
 async def needs_you(
+    request: Request,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
@@ -2823,7 +2824,8 @@ async def needs_you(
     from cli_agent_orchestrator.services import needs_you as needs_you_service
 
     try:
-        items = await asyncio.to_thread(needs_you_service.collect)
+        backlog = getattr(request.app.state, "backlog_needs_you", None)
+        items = await asyncio.to_thread(needs_you_service.collect, backlog)
     except needs_you_service.NeedsYouUnavailable as exc:
         logger.warning("GET /needs-you could not read a source: %s", exc)
         raise HTTPException(

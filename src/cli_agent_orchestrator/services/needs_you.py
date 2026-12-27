@@ -49,13 +49,10 @@ KIND_WORKER_QUESTION = "worker_question"
 KIND_PLAN_APPROVAL = "plan_approval"
 KIND_UNCONFIRMED_MESSAGES = "unconfirmed_messages"
 
+BacklogSource = Callable[[], List[Dict[str, Any]]]
+
 _WAITING = TerminalStatus.WAITING_USER_ANSWER.value
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
-
-
-# The backlog's rows, or None. Its server part sets this while it runs with the feed on, so with the
-# feed off nothing here touches the backlog.
-backlog_source: Optional[Callable[[], List[Dict[str, Any]]]] = None
 
 
 class NeedsYouUnavailable(Exception):
@@ -144,11 +141,11 @@ def _unconfirmed_items() -> List[Dict[str, Any]]:
     ]
 
 
-def _backlog_items() -> List[Dict[str, Any]]:
-    if backlog_source is None:
+def _backlog_items(source: Optional[BacklogSource]) -> List[Dict[str, Any]]:
+    if source is None:
         return []
     try:
-        return backlog_source()
+        return source()
     except Exception as exc:
         # The rows are worked out from stored JSON, so a fault here need not be a database error.
         raise NeedsYouUnavailable(type(exc).__name__) from exc
@@ -164,10 +161,13 @@ def _sort_key(item: Dict[str, Any]) -> tuple:
     return (moment is None, moment or _EARLIEST, item["kind"], item["id"])
 
 
-def collect() -> List[Dict[str, Any]]:
-    """Every item waiting for a person, oldest first. Blocking: call it off the event loop."""
+def collect(backlog: Optional[BacklogSource] = None) -> List[Dict[str, Any]]:
+    """Every item waiting for a person, oldest first. Blocking: call it off the event loop.
+
+    ``backlog`` reads the rows of the calling app's backlog; None while its feed is off.
+    """
     try:
-        items = _terminal_items() + _plan_items() + _unconfirmed_items() + _backlog_items()
+        items = _terminal_items() + _plan_items() + _unconfirmed_items() + _backlog_items(backlog)
     except (sqlite3.Error, SQLAlchemyError) as exc:
         raise NeedsYouUnavailable(type(exc).__name__) from exc
     return sorted(items, key=_sort_key)

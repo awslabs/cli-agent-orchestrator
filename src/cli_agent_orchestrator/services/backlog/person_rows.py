@@ -5,6 +5,7 @@ item is listed once, under its first reason. The rows go to the backlog's own ro
 ``backlog.wake.needs_you_feed`` on, the shared ``GET /needs-you`` gets them as ``shared`` cuts them.
 """
 
+import hashlib
 import json
 import re
 import shlex
@@ -50,13 +51,16 @@ def _iso(ms: int) -> str:
 def shared(row: dict[str, Any]) -> dict[str, Any]:
     """The row as the shared ``GET /needs-you`` lists it: no title, key, group or ask.
 
-    The row's own id can end with a group's name, which an agent may have written. This one leaves
-    it out: a group's row is named after its oldest item, so two groups still have two ids.
+    The row's own id can end with a group's name, which an agent may have written, and it changes
+    when the group's oldest item is approved. Here a digest of the name stands for the group.
     """
-    item = [row["item_id"]] if "item_id" in row else []
+    if "group" in row:
+        subject = ["group-" + hashlib.sha256(row["group"].encode()).hexdigest()[:16]]
+    else:
+        subject = [row["item_id"]] if "item_id" in row else []
     return {
         "kind": row["kind"],
-        "id": ":".join(["backlog", row["workplace"], *item, row["reason"]]),
+        "id": ":".join(["backlog", row["workplace"], *subject, row["reason"]]),
         "waiting_since": row["waiting_since"],
     }
 
