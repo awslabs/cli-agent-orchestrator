@@ -175,3 +175,17 @@ describe('a write that did not run (5060796688)', () => {
     expect(notSent('')).toBe('The call did not reach this machine, so nothing was sent.')
   })
 })
+
+describe('round 11: the not-known texts give no time (Copilot 5064659253)', () => {
+  // the expiry bounds the plugin's request, not CAO: an accepted answer is typed, and a stored
+  // inbox message delivered, after CAO answered, so no text says when nothing more happens
+  it('Ask and Answer say only that it is not known, and what to check', () => {
+    expect(MACHINE_TEXT.askUnknown).toBe(
+      "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
+    )
+    expect(MACHINE_TEXT.answerUnknown).toBe(
+      'No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.',
+    )
+    for (const text of [MACHINE_TEXT.askUnknown, MACHINE_TEXT.answerUnknown]) expect(text).not.toMatch(/minute|later than/)
+  })
+})
