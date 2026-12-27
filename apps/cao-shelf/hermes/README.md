@@ -8,15 +8,20 @@ controls to ask a conductor, answer a waiting terminal, start a session and stop
 This version does not have remote control (no chat). It does not read CAO output into a
 chat.
 
-When Hermes Desktop has two or more machines connected that the page can read, the page shows a
-section for each machine, and the **Start session** dialog has a **Machine** field. A machine that
-is not connected (an SSH host not opened yet), not reachable, or run as another profile does not
-count: with one machine to read, the page is the one-machine page, with Settings, as long as that
-machine is the one the page's own calls go to (the focused agent's machine, else the window's
-own). If they go to another machine (for example the focused one is not reachable), the one
-machine that can be read keeps its section. Each machine needs its own `cao-server` and this
-plugin. Each machine's backend talks only to the CAO on its own loopback. See
-[Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
+Which page shows depends on the machines Hermes Desktop has connected that the page can read. A
+machine that is not connected (an SSH host not opened yet), not reachable, or run as another
+profile cannot be read; it shows only its status line.
+
+- Two or more machines the page can read: the machines page, with a section for each machine,
+  and a **Machine** field in the **Start session** dialog.
+- One machine the page can read, and it is the machine the page's own calls go to (the focused
+  agent's machine, else the window's own): the one-machine page, with Settings.
+- One machine the page can read, and the page's own calls go to another machine (for example the
+  focused one is not reachable): the machines page, with a section for that machine.
+- No machine the page can read: the one-machine page.
+
+Each machine needs its own `cao-server` and this plugin. Each machine's backend talks only to the
+CAO on its own loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
 
 With several machines, these limits apply (details in
 [Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits)):
