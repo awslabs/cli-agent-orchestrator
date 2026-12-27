@@ -5,7 +5,7 @@ delivery work differently on each one, so a check that passes on tmux can fail o
 Know which backend you're on before you trust a status.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`;
-the `remote` notes against `8e027d8b5b568dd2a858152833ff58a79d07fd0d`.
+the `remote` notes against `b1d3f2b0f6b7e5686c179f5b8f156e95d2b743d2`.
 
 ## What exists
 
@@ -174,7 +174,7 @@ unknown variable: CAO_TERMINAL_ID
 The `unknown variable` line is the #2058 check. The tmux session's own env must not hold
 the first terminal's id: if it did, every window opened later in that session would
 start as that terminal. The runner takes the id back out right after it creates the
-session (`runner/agent.py:871-884`). A second terminal in the session
+session (`runner/agent.py:871-886`). A second terminal in the session
 (`POST /sessions/cao-<id>/terminals?provider=mock_cli&agent_profile=developer`) answers
 201 and leaves it unknown too. Afterwards `/runners` shows `"terminals": []` again.
 
