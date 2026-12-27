@@ -272,6 +272,10 @@ uv run pytest -n auto
 
 ### What CI runs on your pull request
 
+CI (`ci.yml`, `cargo-deny.yml`, `secret-scan.yml`, `zizmor.yml`) runs on every pull request,
+whatever its base branch (`main` or a release branch such as `3.0-beta1`), and on pushes to
+`main` and `3.*` branches.
+
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
 not a superset of it: it additionally `--ignore`s the authenticated Kiro provider
