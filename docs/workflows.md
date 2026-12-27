@@ -213,7 +213,9 @@ The CLI sends every `--input` value as a raw string. The server converts a strin
 in any case), from any client, and ignores surrounding whitespace. It keeps the text
 unchanged for `string` inputs, so `02139` keeps its leading zero. The
 engine then validates the value against the declared type, so a mismatch surfaces as
-an error rather than running with the wrong value.
+an error rather than running with the wrong value. An older `cao-server` does not convert
+strings, so restart the server after upgrading the CLI; otherwise `int` and `bool`
+inputs fail with `must be an int` or `must be a bool`.
 
 ## YAML step fields: `call` and `params`
 
