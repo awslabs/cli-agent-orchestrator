@@ -260,11 +260,13 @@ class _Trickle:
     ``"headers"`` (the status line and headers trickle) or ``"body"`` (they come at once, then the
     body trickles). It records each request line; it never answers a POST."""
 
-    def __init__(self, slow: str, part: str, gap: float = 0.05) -> None:
+    def __init__(
+        self, slow: str, part: str, gap: float = 0.05, stall_after: Optional[int] = None
+    ) -> None:
         import json as _json
         import socket as _socket
 
-        self.slow, self.part, self.gap = slow, part, gap
+        self.slow, self.part, self.gap, self.stall_after = slow, part, gap, stall_after
         self.lines: List[str] = []
         self.answers = {
             "/sessions/cao-trickle": _json.dumps(
@@ -316,6 +318,9 @@ class _Trickle:
                     for i in range(len(rest)):
                         if self.done.is_set():
                             return
+                        if self.stall_after is not None and i >= self.stall_after:
+                            self.done.wait()  # CAO stops sending, and keeps the connection
+                            return
                         conn.sendall(rest[i : i + 1])
                         _time.sleep(self.gap)
                 except OSError:
@@ -338,6 +343,24 @@ def test_a_read_given_a_time_ends_by_it_while_cao_trickles_its_headers() -> None
         took = _time.monotonic() - started
         assert exc.value.code == "cao_timeout"
         assert took < 1.5, f"the read went on for {took:.1f} s past its 0.6 s"
+    finally:
+        srv.close()
+
+
+def test_a_read_that_stalls_near_its_end_ends_by_it_not_one_socket_wait_later() -> None:
+    """Each receive waits at most until the end: CAO sends for 0.6 s, then nothing; the read ends
+    at its 1 s, not a whole socket wait (here 1 s) after the last byte."""
+    import time as _time
+
+    srv = _Trickle("/sessions/cao-trickle", "headers", gap=0.05, stall_after=12)
+    try:
+        client = cao.CaoClient(srv.url)
+        started = _time.monotonic()
+        with pytest.raises(ShelfError) as exc:
+            client.get_session("cao-trickle", within=1.0)
+        took = _time.monotonic() - started
+        assert exc.value.code == "cao_timeout"
+        assert took < 1.35, f"the read went on for {took:.2f} s past its 1 s"
     finally:
         srv.close()
 
