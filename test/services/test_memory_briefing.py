@@ -157,6 +157,17 @@ def test_non_cwd_alias_is_not_visible(tmp_path):
     assert dropped == [{"key": "other", "reason": "unavailable"}]
 
 
+def test_a_double_hyphen_key_selects_its_own_note_before_the_sanitised_one():
+    from cli_agent_orchestrator.services.memory_briefing import resolve_memory_pack
+
+    double, single = note("my--key", "double"), note("my-key", "single")
+    pack = {"keys": ["my--key"]}
+
+    assert resolve_memory_pack(pack, {}, [single, double]) == ([double], [])
+    assert resolve_memory_pack(pack, {}, [single]) == ([single], [])
+    assert resolve_memory_pack({"keys": ["My--Key"]}, {}, [double, single]) == ([single], [])
+
+
 def test_key_and_query_hooks_are_first_message_only():
     from cli_agent_orchestrator.services.memory_briefing import render_memory_pack
 

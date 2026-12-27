@@ -1,9 +1,12 @@
 """An exact read opens the vault note whose key it was given (#1974)."""
 
+import asyncio
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
     Base,
     MemoryRelationshipModel,
@@ -11,6 +14,7 @@ from cli_agent_orchestrator.clients.database import (
     VaultNoteModel,
 )
 from cli_agent_orchestrator.services import (
+    memory_briefing,
     memory_relationship_service,
     memory_service,
     settings_service,
@@ -66,7 +70,7 @@ def open_vault(tmp_path, monkeypatch, engine):
             root=str(tmp_path / "vault"),
             managed_folder="CAO",
             mappings=[
-                FolderMapping(folder="Notes", scope="global"),
+                FolderMapping(folder="Notes", scope="global", inject=True),
                 FolderMapping(
                     folder="Project", scope="project", scope_id=resolve_project_id(tmp_path)
                 ),
@@ -389,3 +393,36 @@ def test_changing_a_notes_key_in_place_leaves_the_other_notes_links(open_vault, 
     open_vault({"Double": "---\ncao: {key: renamed}\n---\nNo link now.", **others})
 
     assert vault_edges() == {("my-key", "other", "active")}
+
+
+@pytest.mark.asyncio
+async def test_related_names_the_key_that_matched_in_several_scopes(open_vault, tmp_path):
+    service = open_vault({"Double": DOUBLE}, project_notes={"Double": DOUBLE})
+
+    result = await service.related("my--key", terminal_context={"cwd": str(tmp_path)})
+
+    assert result["error_kind"] == "ambiguous_scope"
+    assert result["error"].endswith(": my--key")
+
+
+def test_contradictions_are_read_under_the_stored_key(linked_notes, engine):
+    with sessionmaker(bind=engine)() as db:
+        row = db.query(MemoryRelationshipModel).filter_by(source_key="my--key").one()
+        row.type = "contradiction"
+        db.commit()
+
+    (found,) = linked_notes.contradictions_for("global", None, "my--key")
+
+    assert (found.source_key, found.target_key) == ("my--key", "first")
+    assert linked_notes.contradictions_for("global", None, "my-key") == []
+
+
+def test_a_worker_briefing_opens_the_note_under_the_given_key(open_vault, engine, monkeypatch):
+    service = open_vault({"Double": DOUBLE, "Single": SINGLE})
+    monkeypatch.setattr(service, "_get_terminal_context", lambda _id: {"provider": "codex"})
+    monkeypatch.setattr(memory_service, "MemoryService", lambda: service)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+
+    _, record = asyncio.run(memory_briefing.prepare_briefing("worker", {"keys": ["my--key"]}))
+
+    assert record["briefed"] == [{"key": "my--key", "scope": "global"}]

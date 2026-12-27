@@ -121,6 +121,11 @@ def migrate_scope(
             row_key = cast(str, row.key)
             row_scope = cast(str, row.scope)
             row_scope_id = cast(Optional[str], row.scope_id)
+            # Deleting the source sanitises the key, so it would delete another note's file.
+            if memory_service._sanitize_key(row_key) != row_key:
+                report.failed += 1
+                report.errors[row_key] = "native key is not in its stored form; rename the file"
+                continue
             try:
                 native = _read_native_snapshot(memory_service, row)
             except Exception as exc:

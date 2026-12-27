@@ -146,6 +146,36 @@ def test_confirmed_delete_source_removes_native_only_after_a_successful_write(
     assert (fixture.root / "CAO" / "delete-me.md").exists()
 
 
+def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "my-key", "single hyphen")
+    single = svc.get_wiki_path("global", None, "my-key")
+    # Only a file made by hand can have this name: the store sanitises keys.
+    double = single.with_name("my--key.md")
+    double.write_text(
+        single.read_text(encoding="utf-8").replace("single hyphen", "double hyphen"),
+        encoding="utf-8",
+    )
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="my-key").one()
+        values = {
+            column.key: getattr(row, column.key)
+            for column in MemoryMetadataModel.__table__.columns
+            if column.key != "id"
+        }
+        values.update(key="my--key", file_path=str(double))
+        db.add(MemoryMetadataModel(id="hand-made", **values))
+        db.commit()
+
+    report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
+
+    assert (report.migrated, report.deleted_source, report.failed) == (1, 1, 1)
+    assert "rename the file" in report.errors["my--key"]
+    assert "double hyphen" in double.read_text(encoding="utf-8")
+    migrated = fixture.root / "CAO" / "my-key.md"
+    assert "single hyphen" in migrated.read_text(encoding="utf-8")
+
+
 def test_delete_source_targets_native_memory_not_the_new_vault_note(
     tmp_path, monkeypatch, svc
 ) -> None:
