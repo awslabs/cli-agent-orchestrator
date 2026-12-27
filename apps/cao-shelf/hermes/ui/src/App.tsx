@@ -44,6 +44,10 @@ const hostTimer: PollTimer = {
  *  focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
+/** The machine of the one-machine page's Starts on a Desktop without the multi-machine door: the
+ *  SDK names no connection there, and the page reads one machine only (Copilot 5064862657). */
+const LOCAL = '\nthe page\'s machine'
+
 /** Where each full read of the one-machine page went (`restTarget` when it was sent), by its
  *  answer: the cards of a read are that route's, so every call of theirs goes there and nowhere
  *  else. */
@@ -81,7 +85,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // connection (an agent focused since, or another connection made the window's own, is another
   // route); a connection the SDK does not tell is no route at all. The poll follows the focus, as
   // on main. A form (Start, Settings) is pinned to where REST goes when it opens (`pin`). On a
-  // Desktop without the door: `api` itself, as on main. Its Starts are that machine's (`onMachine`).
+  // Desktop without the door: `api` itself, as on main, but for its record of Starts. Its Starts
+  // are that machine's (`onMachine`); without the door, `LOCAL`'s.
   const pinTo = useCallback(
     (at: RestTarget): ShelfApi => onMachine(restOnly(
       api,
@@ -90,13 +95,14 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
     ), at.connectionId),
     [api, offNow],
   )
-  const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : api), [api, door, pinTo])
+  const local = useMemo(() => onMachine(api, LOCAL), [api])
+  const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : local), [local, door, pinTo])
   // a full read every time, as the page did before it used the shared poll; each answer keeps the
   // route it was sent to, and is a read of that machine for its Starts (`onMachine`)
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
-    return onMachine(api, door ? at.connectionId : null).shelf(null).then(r => {
+    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
@@ -144,8 +150,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
   // A Start on the machine a Start here goes to that is not resolved yet, from either page kind
-  // (`starts.ts`), holds Start here too; with the door only, as on main without it
-  const startOff = door && startHeld(restTarget(getHost()).connectionId) ? MACHINE_TEXT.startHeld : null
+  // (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
+  const startOff = startHeld(door ? restTarget(getHost()).connectionId : LOCAL) ? MACHINE_TEXT.startHeld : null
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO

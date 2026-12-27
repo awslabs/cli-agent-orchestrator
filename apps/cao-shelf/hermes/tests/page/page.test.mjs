@@ -17,6 +17,12 @@ globalThis.document = dom.window.document
 Object.defineProperty(globalThis, 'localStorage', { value: dom.window.localStorage, configurable: true })
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
+// the page's monotonic clock (performance.now), which a test moves on (`monoLater`); never back
+const realPerf = performance.now.bind(performance)
+let monoSkew = 0
+performance.now = () => realPerf() + monoSkew
+const monoLater = ms => { monoSkew += ms }
+
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
 const plugin = (await import('../../desktop/plugin.js')).default
@@ -1002,3 +1008,34 @@ test('without the multi-machine door a History drawer is the card\'s own, as on 
   assert.ok(card('pay'), 'the card moved to Needs you')
   assert.equal(document.querySelector('[role=region][aria-label="History of pay"]') === null, true, 'and its drawer closed, as on main')
 })
+
+// ------------------------------- PR #2040 round 12: a Desktop without host.agents holds an unknown Start
+test('5064862657: without the multi-machine door, a REST Start whose outcome is not known holds Start until a complete read after it', async () => {
+  const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
+  let read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
+  await mount({
+    'GET /shelf': () => read(),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    // Hermes Desktop's REST failure: an Error of "<status>: <body>" (api-transport.ts httpStatusError)
+    'POST /sessions': () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }
+  })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 1)
+  assert.ok(text().includes('CAO did not answer the start.'), text())
+  assert.equal(button('Start session').disabled, true, 'Start is on again after a Start whose outcome is not known')
+  assert.ok(button('Start session').title.includes('Start is off on this machine'), button('Start session').title)
+  // a read before the Start's time ran out shows nothing of it
+  await tick(5000)
+  assert.equal(button('Start session').disabled, true, 'a read before the expiry ended the hold')
+  // after it: an incomplete read does not end the hold, a complete one does
+  monoLater(60000)
+  read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: false })
+  await tick(5000)
+  assert.equal(button('Start session').disabled, true, 'an incomplete read ended the hold')
+  read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
+  await tick(5000)
+  assert.equal(button('Start session').disabled, false, 'a complete read after the expiry did not end the hold')
+})
+

@@ -83,7 +83,8 @@ export function readOn(connection: string, sent: number, shelf: unknown): void {
 }
 
 /** `api`, whose Starts are recorded for machine `connection` and whose full reads resolve them.
- *  No connection (a Desktop without the multi-machine door, or the page cannot tell it): `api`. */
+ *  No connection (the page cannot tell it): `api`. A Desktop without the multi-machine door gives
+ *  the one-machine page's own key (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   return {
