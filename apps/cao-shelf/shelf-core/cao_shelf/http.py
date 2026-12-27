@@ -41,6 +41,8 @@ from .validation import check_name, check_terminal_id
 log = logging.getLogger("cao_shelf.http")
 
 MAX_BODY_BYTES = 64 * 1024
+# How often a started server that does not own its data folder tries again by itself (``App``).
+OWNER_RETRY_SECONDS = 5.0
 Response = Tuple[int, Any]
 Route = Tuple[Pattern[str], str, Callable[..., Response]]
 
@@ -50,7 +52,10 @@ class App:
 
     One process owns a data directory (``runtimes.own``). A second server started on the same
     directory builds nothing: it answers every call with ``runtime_elsewhere`` and tries again at
-    each call, so it serves once the first one has exited (``owned``).
+    each call (``owned``). Once started, it also tries every ``OWNER_RETRY_SECONDS`` by itself
+    until it owns the directory or stops, so with no page open it still takes over once the first
+    one has exited, and runs the start-up work it skipped (the poller, the relays' start-up pass
+    and the owed messages) then, once.
     """
 
     config: ConfigStore
@@ -81,12 +86,12 @@ class App:
         self._guard = threading.Lock()
         self._built = False
         self._running = False
+        self._retry_stop = threading.Event()
+        self._retry: Optional[threading.Thread] = None
         try:
             self.owned()
-        except ShelfError:
-            log.warning(
-                "another process owns this CAO Shelf's data folder: refusing calls until it exits"
-            )
+        except ShelfError as err:
+            log.warning("refusing calls until this server owns its data folder: %s", err.message)
 
     def _build(
         self,
@@ -147,13 +152,33 @@ class App:
             self._running = True
             if self._built:
                 self._start()
+            elif self._retry is None:
+                self._retry_stop.clear()
+                self._retry = threading.Thread(
+                    target=self._take_over, name="shelf-owner-retry", daemon=True
+                )
+                self._retry.start()
+
+    def _take_over(self) -> None:
+        """Try to own the data directory every ``OWNER_RETRY_SECONDS`` until it is owned (then
+        ``owned`` starts the runtime) or the server stops."""
+        while not self._retry_stop.wait(OWNER_RETRY_SECONDS):
+            try:
+                self.owned()
+                return
+            except ShelfError:
+                continue
 
     def stop(self) -> None:
+        self._retry_stop.set()
         with self._guard:
             self._running = False
+            retry, self._retry = self._retry, None
             if self._built:
                 self.relays.stop()
                 self.poller.stop()
+        if retry is not None:
+            retry.join(5)
 
 
 def _since(query: Mapping[str, List[str]]) -> Optional[int]:

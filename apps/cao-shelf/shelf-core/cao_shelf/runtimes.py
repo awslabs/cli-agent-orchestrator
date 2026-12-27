@@ -18,12 +18,23 @@ file names its owner (pid, kind, since when) for the refusal's text. Network fil
 honour the lock.
 
 The host builds the runtime and decides the key; ``runtime_for`` holds the table, its lock and the
-directory's lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under the
-same lock), for the same reason: every copy of the host's modules sees one set.
+directory's lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under
+``RUNTIMES_LOCK``), for the same reason: every copy of the host's modules sees one set.
+
+Fork: a child made by ``fork`` closes every lock file it inherited (its copy would keep the lock
+after the owner exits) and starts with an empty table and new locks. Taking a directory's lock
+(open, lock, publish in ``_OWNED``) runs under ``_OWN_LOCK``, a lock of its own, which the fork
+handlers hold across the fork: so no thread is between opening a lock file and publishing it when
+the process forks, and the child closes every one. The handlers never take ``RUNTIMES_LOCK``: it
+is held while a host builds a runtime, and a build may fork (a thread pool, a subprocess), so the
+forking thread would wait for itself, and any other fork for a whole build. A child whose
+``RUNTIMES_LOCK`` was held by another thread gets a new one instead. The lock file is opened
+``O_CLOEXEC`` too (Python's default), so a program a subprocess runs gets no copy.
 """
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -32,23 +43,28 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Dict, Set, TypeVar
 
-from .errors import OWNER_ELSEWHERE_MESSAGE, ShelfError
+from .errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
 
 RUNTIMES_LOCK = threading.Lock()
 RUNTIMES: Dict[Path, Any] = {}
 WARNED: Set[str] = set()
 
 OWNER_FILE = "owner.lock"
-# The open lock file of each data directory this process owns, by resolved path (RUNTIMES_LOCK).
+# Held while a directory's lock is taken and published, and across a fork: never while a runtime
+# builds. Under it: _OWNED, the open lock file of each data directory this process owns.
+_OWN_LOCK = threading.Lock()
 _OWNED: Dict[Path, IO[bytes]] = {}
 
 T = TypeVar("T")
-# a lock file that is a link is not followed (POSIX)
-_NOFOLLOW = 0 if sys.platform == "win32" else os.O_NOFOLLOW
+# a lock file that is a link is not followed (POSIX); no program a subprocess runs gets a copy
+_FLAGS = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+# msvcrt.locking's errors when another process holds the byte
+_WIN_BUSY = frozenset({errno.EACCES, errno.EDEADLK})
 
 
 def _lock(fd: int) -> bool:
-    """Take the exclusive lock on the open file ``fd`` without waiting; False if another has it."""
+    """Take the exclusive lock on the open file ``fd`` without waiting; False if another has it.
+    Any other failure raises its ``OSError``."""
     if sys.platform == "win32":
         import msvcrt
 
@@ -56,8 +72,10 @@ def _lock(fd: int) -> bool:
         try:
             # byte 0 only: the owner's record after it stays readable by the refused process
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return False
+        except OSError as exc:
+            if exc.errno in _WIN_BUSY:
+                return False
+            raise
         return True
     import fcntl
 
@@ -83,12 +101,21 @@ def _owner_text(path: Path) -> str:
     return OWNER_ELSEWHERE_MESSAGE.format(owner=who)
 
 
+def _lock_failed(exc: OSError) -> ShelfError:
+    """The refusal when the lock file cannot be opened or locked for another reason than
+    another owner: it names the OS error (``ENOLCK: No locks available``)."""
+    name = errno.errorcode.get(exc.errno or 0, "")
+    text = exc.strerror or type(exc).__name__
+    error = f"{name}: {text}" if name else text
+    return ShelfError("runtime_elsewhere", OWNER_LOCK_FAILED_MESSAGE.format(error=error))
+
+
 def own(data: Path, kind: str = "") -> None:
     """Make this process the one owner of the data directory ``data``, or refuse
-    (``runtime_elsewhere``) while another process owns it. Taken once per directory per process:
-    asked again, it returns at once. ``kind`` names this process in the lock file (``hermes
-    gateway``, ``Kiro Crew server``). Takes ``RUNTIMES_LOCK``; do not hold it when calling."""
-    with RUNTIMES_LOCK:
+    (``runtime_elsewhere``) while another process owns it or the lock cannot be taken. Taken once
+    per directory per process: asked again, it returns at once. ``kind`` names this process in the
+    lock file (``hermes gateway``, ``Kiro Crew server``)."""
+    with _OWN_LOCK:
         _own(data.resolve(), kind)
 
 
@@ -97,8 +124,16 @@ def _own(key: Path, kind: str) -> None:
         return
     key.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = key / OWNER_FILE
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o600)
-    if not _lock(fd):
+    try:
+        fd = os.open(path, _FLAGS, 0o600)
+    except OSError as exc:
+        raise _lock_failed(exc) from None
+    try:
+        locked = _lock(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise _lock_failed(exc) from None
+    if not locked:
         os.close(fd)
         raise ShelfError("runtime_elsewhere", _owner_text(path))
     f = _OWNED[key] = os.fdopen(fd, "r+b", buffering=0)
@@ -119,14 +154,14 @@ def runtime_for(key: Path, build: Callable[[Path], T], kind: Callable[[], str] =
     with RUNTIMES_LOCK:
         built = RUNTIMES.get(key)
         if built is None:
-            _own(key, kind())
+            own(key, kind())
             built = RUNTIMES[key] = build(key)
         return built
 
 
 def release_for_tests() -> None:
     """Forget every runtime and give up every directory's lock (the host stops its pollers)."""
-    with RUNTIMES_LOCK:
+    with RUNTIMES_LOCK, _OWN_LOCK:
         RUNTIMES.clear()
         for f in _OWNED.values():
             f.close()
@@ -135,7 +170,10 @@ def release_for_tests() -> None:
 
 def _forked() -> None:
     """In a child made by ``fork``: its copies of the lock files would keep the lock after this
-    process exits, and it runs none of this process's runtimes."""
+    process exits, and it runs none of this process's runtimes. ``_OWN_LOCK`` was held across the
+    fork, so every lock file this process had opened is in ``_OWNED``. Another thread that held
+    ``RUNTIMES_LOCK`` (a build) is not in the child and would never release it: new locks."""
+    global RUNTIMES_LOCK, _OWN_LOCK
     for f in _OWNED.values():
         try:
             f.close()
@@ -143,7 +181,19 @@ def _forked() -> None:
             pass
     _OWNED.clear()
     RUNTIMES.clear()
+    RUNTIMES_LOCK = threading.Lock()
+    _OWN_LOCK = threading.Lock()
+
+
+def _before_fork() -> None:
+    _OWN_LOCK.acquire()
+
+
+def _after_fork_in_parent() -> None:
+    _OWN_LOCK.release()
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_forked)
+    os.register_at_fork(
+        before=_before_fork, after_in_parent=_after_fork_in_parent, after_in_child=_forked
+    )

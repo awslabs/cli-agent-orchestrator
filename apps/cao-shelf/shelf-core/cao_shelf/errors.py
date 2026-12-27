@@ -66,6 +66,15 @@ OWNER_ELSEWHERE_MESSAGE = (
     "does not. Use that one (with Hermes: the gateway, as Hermes Desktop does), or stop it. This "
     "page tries again by itself."
 )
+# ``runtime_elsewhere`` when this process cannot take that lock for another reason than another
+# owner (``{error}``: the OS error's name and text, ``ENOLCK: No locks available`` on a file system
+# without locks): it does not run the CAO Shelf, as a second copy could then run beside it (fail
+# closed). It tries again at each call.
+OWNER_LOCK_FAILED_MESSAGE = (
+    "This CAO Shelf cannot lock owner.lock in its data folder ({error}), so it does not run: "
+    "without that lock a second copy could write the same data. Keep the folder on a disk that "
+    "supports file locks. This page tries again by itself."
+)
 
 # ``result_unknown``: a write went out to CAO, and CAO's answer did not come (a read timeout, or
 # the connection was lost after the request was sent). CAO may have done it, so a host must not
