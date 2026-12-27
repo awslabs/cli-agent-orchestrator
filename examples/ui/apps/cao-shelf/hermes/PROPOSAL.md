@@ -922,7 +922,7 @@ user's view of it.
   `not stopped`.
 - The backend checks the expiry again just before each send (the writer is built first, and the
   absolute deadline goes with the call), and reads its monotonic clock before its wall clock. No
-  call with a deadline resolves a name: `localhost` is resolved once per process, and each call
+  call with a deadline resolves a name: `localhost` is resolved once per process (the settings reads too), and each call
   connects to its loopback number, with the same `Host` (the `loopback_numbers` host option).
 - A request CAO got in time can still take effect later (an accepted answer is typed, a stored
   inbox message is delivered), so the not-known texts name no time.

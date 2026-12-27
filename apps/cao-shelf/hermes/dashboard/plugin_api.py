@@ -92,9 +92,9 @@ def _data_dir() -> Path:
 
 def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    config = ConfigStore(data / "config.json")
-    ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
     numbers = OPTIONS.loopback_numbers
+    config = ConfigStore(data / "config.json", once=numbers)
+    ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
     poller = Poller(
         lambda url, obs: CaoClient(url, observer=obs, loopback_numbers=numbers),
         config.get,

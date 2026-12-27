@@ -33,7 +33,8 @@ class HostOptions:
     snapshot_clock: bool = False
     #: The CAO client resolves ``localhost`` once per process and connects to the loopback numbers
     #: it resolved to, so no call with a deadline waits on a resolver. Off: each check resolves
-    #: it, and the connect resolves the name. Read by the host's client factories.
+    #: it, and the connect resolves the name. Read by the host's client factories and its
+    #: ``ConfigStore`` (``once``).
     loopback_numbers: bool = False
 
 

@@ -431,3 +431,55 @@ def test_kiro_crews_server_turns_no_host_option_on(tmp_path):
     assert not any(DEFAULTS.__dict__.values())
     handlers = [type(h).__name__ for h in app.poller.client()._opener.handlers]
     assert "_LoopbackHandler" in handlers and "_NumberedHandler" not in handlers
+
+
+def test_a_localhost_override_is_resolved_once_by_the_hermes_settings(
+    tmp_path, monkeypatch, closed_cao_url
+):
+    """Copilot 5065350421: with ``CAO_SHELF_CAO_URL=http://localhost:...`` every settings read
+    (each poll, each Ask's checks) validates the override. The Hermes host resolves localhost once
+    per process (``loopback_numbers``), its settings reads too, so none of them waits on the
+    resolver again."""
+    from cao_shelf import cao
+
+    port = closed_cao_url.rsplit(":", 1)[1]
+    monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", f"http://localhost:{port}")
+    monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
+    monkeypatch.setattr(cao, "_RESOLVED", {})
+    asked = []
+    real = socket.getaddrinfo
+
+    def counting(host, *args, **kwargs):
+        if str(host).lower() == "localhost":
+            asked.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(port)))]
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", counting)
+    plugin_api.reset_runtime_for_tests()
+    try:
+        config, _, poller, _ = plugin_api.runtime()
+        for _ in range(3):
+            assert config.get()["cao_url"] == f"http://localhost:{port}"
+        poller.tick()
+        assert len(asked) == 1, asked
+    finally:
+        plugin_api.reset_runtime_for_tests()
+
+
+def test_kiro_crews_settings_resolve_a_localhost_override_on_each_read(tmp_path, monkeypatch):
+    """The other host: ``ConfigStore`` without ``once`` resolves on each read, as on main."""
+    from cao_shelf.config import ConfigStore
+
+    asked = []
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: asked.append(host)
+        or [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9889))],
+    )
+    store = ConfigStore(tmp_path / "config.json", {"CAO_SHELF_CAO_URL": "http://localhost:9889"})
+    store.get()
+    store.get()
+    assert asked == ["localhost", "localhost"]
