@@ -111,10 +111,11 @@ def test_delivery_rules_name_only_values_that_the_server_uses() -> None:
 
 
 def test_final_report_names_exactly_its_fields_in_order() -> None:
-    """The final report block names exactly these fields, in order, each followed by a colon."""
+    """The gate report preserves the supplied reference and the order of its fields."""
     block = SKILL_MD.read_text(encoding="utf-8").split("```text\n", 1)[1].split("\n```", 1)[0]
     heads = [line.partition(":")[:2] for line in block.splitlines() if not line[:1].isdigit()]
     assert heads == [(field, ":") for field in REPORT_FIELDS]
+    assert block.splitlines()[1] == "SLICE_REF: <copy the supervisor's SLICE_REF verbatim>"
 
 
 def test_resume_limits_questions_but_carries_the_whole_report_forward() -> None:
@@ -134,11 +135,21 @@ def test_resume_limits_questions_but_carries_the_whole_report_forward() -> None:
         "remaining gaps and whether the retest was used."
     ) in report
     assert (
-        "Every report is cumulative for this part. Keep earlier `ACCEPTED_EDITS` including "
-        "user requests and `REJECTED_FINDINGS` with their reasons. Use the original finding "
-        "numbers and record each decision once. Replace it only if the user changes it. "
-        "Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from all decisions."
+        "Every report is cumulative for this part. Carry forward `ACCEPTED_EDITS` and "
+        "`REJECTED_FINDINGS` with their reasons. Use the original finding numbers and "
+        "record each decision once. Replace it only if the user changes it."
     ) in report
+
+
+def test_cumulative_report_keeps_only_current_user_requests() -> None:
+    """An unnumbered request can change or disappear without leaving a stale edit."""
+    text = SKILL_MD.read_text(encoding="utf-8")
+    report = text.split("**Final turn (`GATE_STATUS`)**")[1].split("## Phase 1:")[0]
+    assert (
+        "List each unnumbered user request once in `ACCEPTED_EDITS`. "
+        "If the user revises it, replace the old wording. If they withdraw it, remove it. "
+        "Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from the current edits and decisions."
+    ) in report.splitlines()
 
 
 def test_clean_review_skips_triage_without_waiving_mastery() -> None:

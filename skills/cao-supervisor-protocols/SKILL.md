@@ -116,7 +116,9 @@ Some workflows pause after each Reviewer report until the user understands the s
 4. The final report closes the gate. It starts with `GATE_STATUS`, and its status is `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or `STOPPED_BEFORE_MASTERY`. Accept only the first report from the active coach with the matching `SLICE_REF`.
 5. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. If the reason is `slice too large`, assign each part of the user's split as its own gate, as in step 1. For any other reason, ask the user whether to waive the gate or to resume it.
    To resume, repeat step 1 with the same `SLICE_REF` and its original review inputs. Include this part's latest cumulative `STOPPED_BEFORE_MASTERY` report with `MASTERY_EVIDENCE`, `ACCEPTED_EDITS`, `REJECTED_FINDINGS` with reasons and `UNDECIDED_FINDINGS`. Start fresh only if this part has no valid report.
-6. After `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or a stop that the user waived, send `ACCEPTED_EDITS` to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides. In a split, do this only after every part is certified, skipped, or waived. Route each edit once. Use the latest reported decision per finding in each part. Only findings with no reported decision are undecided, including on waiver.
+6. Route the slice only after every part is certified (`MASTERY_CERTIFIED`), skipped (`SKIPPED_MECHANICAL`), or waived by the user.
+   For each part, use only its latest valid cumulative `GATE_STATUS` report, even on waiver. It replaces all earlier reports for that part, including user requests. If the part has no valid report, put all its findings in `UNDECIDED_FINDINGS` and assume no edits or rejections.
+   Send each `ACCEPTED_EDITS` entry once to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.
 
 ## Reliability Guidelines
 

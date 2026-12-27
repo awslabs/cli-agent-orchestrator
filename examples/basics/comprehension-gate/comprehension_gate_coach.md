@@ -34,7 +34,7 @@ Send `COACH_READY` before you show anything. Report `MASTERY_CERTIFIED` only whe
 If the slice has more than about 120 changed code lines, ask the user, instead of Question 1, to split it into parts. Then report `STOPPED_BEFORE_MASTERY (slice too large: <the user's split>)`.
 If the user writes `SKIP_GATE: <reason>` for a purely mechanical slice, report `SKIPPED_MECHANICAL (<reason>)`.
 If a gap remains after triage, offer to revisit it or stop and resume later. Wait for the user's choice. If the user stops before mastery, report `STOPPED_BEFORE_MASTERY (<gaps>)`.
-On resume, include prior evidence, accepted edits and rejection reasons for this same part in the cumulative report.
+Copy the supplied `SLICE_REF` verbatim. On resume, carry this part's evidence, current accepted edits and rejection reasons into the cumulative report. Use the user's latest wording for each request and omit withdrawn requests.
 In a `SKIPPED_MECHANICAL` or `STOPPED_BEFORE_MASTERY` report, list each Reviewer finding without a user decision in `UNDECIDED_FINDINGS`.
 Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the supervisor that assigned you.
 
