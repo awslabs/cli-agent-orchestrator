@@ -258,16 +258,18 @@ content changed since the step began. This is the `artifact_present@1` check of
 not count. A task keeps its first baseline when it is reassigned. A step takes a new
 one on every attempt.
 
-- **Paths** are relative to the step's `working_directory`, or to the run's project
-  root. An absolute path, or a path or symlink that leads outside, is refused. Give 1
-  to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
+- **Paths** are relative to the step's `working_directory`. Without one, they are relative
+  to the directory of the terminal in `caller_id`, if you pass it, or else to the run's
+  project root. An absolute path, or a path or symlink that leads outside, is refused.
+  Give 1 to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
 - **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each file
   that failed and says whether it is missing, empty, unchanged or unreadable (for example
-  a folder, or more than 64 MiB). Then it quotes the agent's answer, because that often
-  says why. Of a long answer it quotes the last 512 characters. Secrets that CAO recognizes
-  are redacted. If CAO found no answer on the agent's screen, a line that begins with
-  `[NO RESPONSE` or `[PARTIAL RESPONSE` says so instead. With some providers, for example
-  Cursor CLI, such a step fails before the files are checked, as an HTTP 500 with
+  a folder, or more than 64 MiB). Then it quotes the agent's answer, or the last 512
+  characters of a long one, because that often says why. Secrets that CAO recognizes are
+  redacted. An empty answer, for example an empty turn of Codex CLI, adds no quote. If CAO
+  found no answer on the agent's screen, a line that begins with `[NO RESPONSE` or
+  `[PARTIAL RESPONSE` says so instead. With some providers, for example Cursor CLI, such a
+  step fails before the files are checked, as an HTTP 500 with
   `kind="extraction_failed"`. The step is stored as failed. If an agent ran, a resume
   replays it only with `--decide <step_id>=skip`, and then its `.status` is `failed`. A
   path that is refused, or a file that cannot be read before the step, fails the step
@@ -286,14 +288,15 @@ one on every attempt.
   `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in
   `cao workflow status <run-id> --json`.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
-  changed it: give parallel steps different files. The reads are not part of `timeout`.
-  They share the 30 seconds that the client adds to its own time limit.
+  changed it: give parallel steps different files. The files are read one by one,
+  so background writers have to finish before the agent answers. The reads are not part of
+  `timeout`. They share the 30 seconds that the client adds to its own time limit, if any.
 - **A replay needs the same list.** A replayed step returns its stored result and does not
   read the files again. The order of the list does not matter. With another list a
   completed step diverges, as it does with another prompt.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it
-  without an error and stores the step without a check. When you resume such a run, the
-  stored step diverges although the script is the same. Prepare the files as for any
+  without an error and stores the step without a check. When you resume such a run, a
+  completed step diverges although the script is the same. Prepare the files as for any
   rerun, then run `cao workflow resume <run-id> --decide <step_id>=rerun`.
 - **YAML steps** have no `produces`: the spec is refused as invalid.
 

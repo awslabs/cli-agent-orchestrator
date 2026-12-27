@@ -61,10 +61,10 @@ Its public surface:
   Before a rerun, look at the step in `cao workflow status <run-id> --json`. If its
   `error_kind` is `timeout`, or it is still `running` because `cao-server` stopped, and
   `cao agent status <terminal_id>` still finds its terminal, the agent may still be writing.
-  First close that terminal with `cao agent cancel --delete <terminal_id>`. CAO refuses this
-  command inside an agent's terminal: there, ask the user to run it. Then delete the files that
-  the earlier attempt wrote, or restore the ones that it only edited. Otherwise the same content
-  fails as unchanged.
+  First close that terminal with `cao agent cancel --delete <terminal_id>`. Inside an agent's
+  terminal, CAO refuses this command unless that terminal is the step's `caller_id`. If it
+  refuses, ask the user to run it. Then delete the files that the earlier attempt wrote, or
+  restore the ones that it only edited. Otherwise the same content fails as unchanged.
 - `StepHandle` has six fields: `.step_id`, `.terminal_id`, `.output`, `.status`,
   `.replayed`, and `.waited_seconds`. The last is set only when the call passed
   `timeout_excludes_waiting=True` — the seconds the step spent awaiting user answers;
