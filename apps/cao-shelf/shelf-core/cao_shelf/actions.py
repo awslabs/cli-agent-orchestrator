@@ -940,6 +940,9 @@ class Actions:
                     # read for this stop since, so none is deleted
                     self._plans.pop(req["plan_id"], None)
                     raise ShelfError("plan_expired", "that plan is unknown or older than 5 minutes")
+            # the wait for the other stop can use up the time: no room left for the first call,
+            # refused as before the wait (request_expired), with nothing done
+            self._room(expiry)
             late = False
             for item in items:
                 name = item["name"]

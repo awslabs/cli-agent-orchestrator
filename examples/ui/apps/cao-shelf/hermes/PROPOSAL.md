@@ -918,12 +918,13 @@ user's view of it.
   queued write sends reaches CAO after the page gave up. Only a jump of the backend's wall clock
   can move it.
 - A stop or a stop plan with no room for its first CAO call is refused (`409 request_expired`,
-  no results). Only a stop that has started marks the sessions it has not stopped yet
+  no results), also when its wait for another stop used up that room. Only a stop that has started marks the sessions it has not stopped yet
   `not stopped`.
 - The backend checks the expiry again just before each send (the writer is built first, and the
   absolute deadline goes with the call), and reads its monotonic clock before its wall clock. No
-  call with a deadline resolves a name: `localhost` is resolved once per process (the settings reads too), and each call
-  connects to its loopback number, with the same `Host` (the `loopback_numbers` host option).
+  call with a deadline resolves a name: `localhost` is resolved once per process (the settings
+  reads too), and each call connects to its loopback number, with the same `Host` (the
+  `loopback_numbers` host option).
 - A request CAO got in time can still take effect later (an accepted answer is typed, a stored
   inbox message is delivered), so the not-known texts name no time.
 - REST writes take no `expires_at`.

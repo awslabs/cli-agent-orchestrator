@@ -17,6 +17,7 @@ backend's clock (``served_at``); every write the time its page stops waiting, in
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -593,3 +594,35 @@ def test_without_an_expiry_nothing_changes(rig: ActionsRig) -> None:
     rig.actions.start(START)
     writes = [w for n, w in spy.calls if n in ("post_inbox_message", "create_session")]
     assert writes == [None, None]
+
+
+def test_a_stop_whose_time_ran_out_while_it_waited_for_another_is_refused(tmp_path: Path) -> None:
+    """Copilot 5065350451: 20 s left and a wait of 15 s for another stop leave no room for the
+    first CAO call. The stop is refused (``409 request_expired``, no results) with nothing done,
+    as one with no room before the wait: the page keeps its plan, and nothing of it is used."""
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
+    body = planned(rig, rig.add_stale(1))
+
+    class Waits:
+        held = False
+
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            rig.mono += 15  # another stop ran
+            self.held = True
+            return True
+
+        def release(self) -> None:
+            assert self.held
+            self.held = False
+
+    lock = Waits()
+    rig.actions._stop_lock = lock  # type: ignore[assignment]
+    e = refused(rig.actions.stop_execute, body, expiry=rig.mono + 20)
+    assert expired(e) and HTTP_STATUS[e.code] == 409
+    assert rig.cao.deletes() == [] and lock.held is False
+    plan = rig.actions._plans[body["plan_id"]]
+    assert not plan.consumed, "the refused stop used its plan"
+    # the same plan, sent again in time, stops the session
+    rig.actions._stop_lock = threading.Lock()  # type: ignore[assignment]
+    again = rig.actions.stop_execute(body, expiry=rig.mono + 40)
+    assert [r["outcome"] for r in again["results"]] == ["stopped"]
