@@ -126,6 +126,31 @@ def test_example_fails_when_workers_share_the_checkout(
 
 
 @needs_tmux
+def test_session_is_removed_when_launch_times_out(
+    example: ModuleType,
+    server: CaoServer,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``cao launch`` can time out after cao-server has created the session."""
+    real_run = example.run
+    created: list[str] = []
+
+    def run_with_launch_timeout(*command: str, **kwargs: object) -> str:
+        output = str(real_run(*command, **kwargs))
+        if command[:2] == ("cao", "launch"):
+            created.extend(_example_sessions(server))
+            raise subprocess.TimeoutExpired(command, example.TIMEOUT_SECONDS)
+        return output
+
+    monkeypatch.setattr(example, "run", run_with_launch_timeout)
+    monkeypatch.setattr(example.tempfile, "tempdir", str(tmp_path))
+    assert example.main() == 1
+    assert created, "the launch did not create a session"
+    assert _example_sessions(server) == []
+
+
+@needs_tmux
 def test_reports_reach_the_lead_and_refusal_names_the_reason(
     example: ModuleType, server: CaoServer, tmp_path: Path
 ) -> None:

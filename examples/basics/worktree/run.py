@@ -82,10 +82,16 @@ def wait_until_ready(worker: str) -> None:
     raise ExampleError(f"worker {worker} did not become ready (is mock_cli on cao-server's PATH?)")
 
 
+def worker_ids(session: str) -> list[str]:
+    """The workers that cao-server has in ``session``."""
+    status = json.loads(run("cao", "session", "status", session, "--workers", "--json"))
+    return [worker["id"] for worker in status["workers"]]
+
+
 def create_repo(root: Path) -> Path:
     repo = root / "repo"
     repo.mkdir()
-    git(repo, "init", "--quiet", "--initial-branch=main")
+    git(repo, "init", "--quiet")
     git(repo, "config", "user.name", "CAO example")
     git(repo, "config", "user.email", "example@example.invalid")
     git(repo, "config", "commit.gpgsign", "false")
@@ -114,7 +120,7 @@ def work_as(worker: str, name: str, lead: str, worktree: Path) -> str:
     return commit
 
 
-def demonstrate(root: Path, lead: str, repo: Path) -> None:
+def demonstrate(root: Path, session: str, lead: str, repo: Path) -> None:
     base = git(repo, "rev-parse", "HEAD")
 
     print("\n1. Assign two workers, with an uncommitted file in the main checkout", flush=True)
@@ -168,16 +174,16 @@ def demonstrate(root: Path, lead: str, repo: Path) -> None:
     print("\n5. Assign a worker outside a Git repository", flush=True)
     plain = root / "not-a-repo"
     plain.mkdir()
+    before = worker_ids(session)
     refused = assign(lead, "gamma", plain, fails=True)
     check(refused["success"] is False and "400" in refused["message"], "CAO refuses with a 400")
-    check(refused["terminal_id"] is None, "no worker is created")
+    check(worker_ids(session) == before, "no worker is created")
     check(not any(plain.iterdir()), "nothing is written to the directory")
 
 
 def main() -> int:
     session = f"cao-worktree-{os.getpid()}"
     root = Path(tempfile.mkdtemp(prefix="cao-worktree-")).resolve()
-    launched = False
     try:
         for profile in ("worktree_lead", "worktree_worker"):
             run("cao", "install", str(HERE / f"{profile}.md"), "--provider", PROVIDER)
@@ -187,15 +193,17 @@ def main() -> int:
             *("--headless", "--auto-approve", "--session-name", session),
             *("--working-directory", str(repo)),
         )
-        launched = True
         status = json.loads(run("cao", "session", "status", session, "--json"))
-        demonstrate(root, status["conductor"]["id"], repo)
+        demonstrate(root, session, status["conductor"]["id"], repo)
     except (ExampleError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"\nFAILED: {exc}", file=sys.stderr)
         return 1
     finally:
-        if launched:
-            subprocess.run(["cao", "shutdown", "--session", session], capture_output=True)
+        # A launch that failed or timed out may still have created the session.
+        try:
+            run("cao", "shutdown", "--session", session)
+        except (ExampleError, OSError, subprocess.TimeoutExpired):
+            pass
         shutil.rmtree(root, ignore_errors=True)
     print("\nAll checks passed.")
     return 0

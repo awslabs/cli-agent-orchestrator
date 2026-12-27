@@ -14,8 +14,8 @@ worktree. This is what `assign(..., use_worktree=true)` does.
 
 ## Run it
 
-You need `git`, `tmux`, `uv` and a clone of this repository. Run both commands
-from the root of the clone.
+You need `git` 2.22 or later, `tmux`, `uv` and a clone of this repository. Run
+both commands from the root of the clone.
 
 Use a separate CAO home and port, so your normal CAO setup is not touched. Set
 them in **both** terminals:
