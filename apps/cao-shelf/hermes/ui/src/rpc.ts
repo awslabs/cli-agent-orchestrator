@@ -1,5 +1,6 @@
-import { type ShelfApi, type ShelfError, resultUnknown as isResultUnknown } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, notSent, ownedElsewhere, refusedBeforeRun, sameProfile } from 'shelf-core-ui/logic/machines'
+import type { ShelfApi } from 'shelf-core-ui/api'
+import { type ShelfError, resultUnknown as isResultUnknown } from './shared/api'
+import { MACHINE_TEXT, notSent, ownedElsewhere, refusedBeforeRun, sameProfile } from './shared/machines'
 import type {
   AllHistory,
   AnswerRequest,

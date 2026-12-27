@@ -24,12 +24,10 @@ export default defineConfig({
     css: false,
     coverage: {
       provider: 'v8',
-      // Only the host adapter modules and the shared machine rules. The page components and the
+      // Only the host adapter modules and the machine rules. The page components and the
       // useMachines hook are tested in tests/page, which renders the built desktop/plugin.js in
-      // jsdom (Node's test runner, no coverage). The shared file is outside this folder, and
-      // Vitest drops such a file before `include` unless allowExternal is on.
-      allowExternal: true,
-      include: ['src/api.ts', 'src/ctx.ts', 'src/rpc.ts', 'src/machines.ts', 'src/starts.ts', resolve(here, '../../shelf-core/ui/logic/machines.ts')],
+      // jsdom (Node's test runner, no coverage).
+      include: ['src/api.ts', 'src/ctx.ts', 'src/rpc.ts', 'src/machines.ts', 'src/starts.ts', 'src/shared/machines.ts'],
       reporter: ['text-summary', 'json-summary'],
       // About two points under the measured figures, for all files and for each file, so new files
       // cannot hide a drop in api.ts or ctx.ts (whose floors stay above the 71/90/60/69 they had).
@@ -40,7 +38,7 @@ export default defineConfig({
         'src/rpc.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
         'src/machines.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
         'src/starts.ts': { statements: 94, branches: 98, functions: 89, lines: 95 },
-        '../../shelf-core/ui/logic/machines.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
+        'src/shared/machines.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
       },
     },
   },

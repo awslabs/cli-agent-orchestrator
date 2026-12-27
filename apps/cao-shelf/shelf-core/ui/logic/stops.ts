@@ -9,5 +9,4 @@ export const OUTCOME: Record<StopExecuteResponse['results'][number]['outcome'], 
   skipped_not_in_plan: 'skipped, it was not in the list',
   not_found: 'already gone',
   failed: 'failed',
-  unknown: 'not known whether it stopped',
 }

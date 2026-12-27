@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS } from '../src/rpc'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT } from '../src/shared/machines'
 import { clearStarts, heldReason, onMachine, readOn, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, on the

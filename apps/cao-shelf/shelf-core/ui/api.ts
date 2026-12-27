@@ -27,21 +27,13 @@ import type {
   Unchanged,
 } from './types'
 
-/** A failure from the app backend. Each host normalises its SDK errors into this shape.
- *  `backend_missing`: the machine answered, but it has no CAO Shelf backend to call. */
+/** A failure from the app backend. Each host normalises its SDK errors into this shape. */
 export interface ShelfError {
   status: number | null
-  code: ApiError['code'] | 'backend_unreachable' | 'backend_missing'
+  code: ApiError['code'] | 'backend_unreachable'
   message: string
   retryable: boolean
   detail?: Record<string, unknown>
-}
-
-/** True when a write went to CAO and its answer did not come (`result_unknown`): CAO may have
- *  done it, so the page must not offer the same write again as if nothing happened. A host's own
- *  "no answer in time" for a write is turned into this code too. */
-export function resultUnknown(e: Pick<ShelfError, 'code'> | null | undefined): boolean {
-  return e?.code === 'result_unknown'
 }
 
 export interface ShelfApi {

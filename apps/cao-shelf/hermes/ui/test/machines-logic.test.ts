@@ -1,10 +1,10 @@
-// shelf-core/ui/logic/machines.ts: the host-neutral rules and text for several machines.
+// src/shared/machines.ts: the Hermes page's rules and text for several machines.
 import { describe, it, expect } from 'vitest'
-import type { ShelfError } from 'shelf-core-ui/api'
+import type { ShelfError } from '../src/shared/api'
 import {
   MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, notSent, ownedElsewhere, pageKindOf,
   refusedBeforeRun, sameProfile,
-} from 'shelf-core-ui/logic/machines'
+} from '../src/shared/machines'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 
 const ready: MachineSource = { id: 'vm-1', label: 'Build VM', reach: 'ready' }

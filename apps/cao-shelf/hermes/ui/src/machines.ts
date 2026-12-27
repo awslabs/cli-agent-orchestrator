@@ -1,5 +1,5 @@
 import { host as sdkHost } from '@hermes/plugin-sdk'
-import { MACHINE_TEXT, type MachineSource } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, type MachineSource } from './shared/machines'
 import type { RpcRequest } from './rpc'
 
 // The Hermes Desktop multi-machine door (NousResearch/hermes-agent apps/desktop/src/sdk/index.ts):

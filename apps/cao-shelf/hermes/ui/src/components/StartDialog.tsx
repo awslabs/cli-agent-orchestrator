@@ -1,7 +1,7 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Textarea } from '@hermes/plugin-sdk'
 import { useContext, useEffect, useId, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, directoryOn, machineNotice } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, directoryOn, machineNotice } from '../shared/machines'
 import { modelNotApplied, modelProblem, newStartKey, startModel } from 'shelf-core-ui/logic/shelf'
 import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'

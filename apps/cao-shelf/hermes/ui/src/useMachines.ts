@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { pageKindOf } from 'shelf-core-ui/logic/machines'
+import { pageKindOf } from './shared/machines'
 import { ctxSetInterval } from './ctx'
 import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines, restGoesTo, restTarget } from './machines'
 import { usePageOwner } from './owner'

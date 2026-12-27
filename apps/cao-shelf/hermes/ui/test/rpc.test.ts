@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { MACHINE_TEXT, notSent } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, notSent } from '../src/shared/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, machineNotice } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, machineNotice } from './shared/machines'
 import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from './api'

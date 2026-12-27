@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT } from './shared/machines'
 import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module

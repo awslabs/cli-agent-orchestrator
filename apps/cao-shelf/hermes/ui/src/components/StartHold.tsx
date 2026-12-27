@@ -1,5 +1,5 @@
 import { Button } from '@hermes/plugin-sdk'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT } from '../shared/machines'
 import { heldReason, startAnyway, useStarts } from '../starts'
 
 /** Why Start on a route is off while a Start that may have gone to its CAO is not resolved

@@ -4,7 +4,7 @@ import {
   newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
   retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT } from '../src/shared/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
   ({ connectionId, mode: connectionId === 'local' ? 'local' : 'remote', profile, targetProfile })

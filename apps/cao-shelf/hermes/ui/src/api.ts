@@ -1,4 +1,5 @@
-import type { ShelfApi, ShelfError } from 'shelf-core-ui/api'
+import type { ShelfApi } from 'shelf-core-ui/api'
+import type { ShelfError } from './shared/api'
 import type {
   AnswerRequest,
   AnswerResponse,
@@ -28,7 +29,7 @@ import type {
   ApiError,
 } from 'shelf-core-ui/types'
 
-export type { ShelfError } from 'shelf-core-ui/api'
+export type { ShelfError } from './shared/api'
 
 export interface PluginRest {
   (path: string, options?: { method?: string; body?: unknown }): Promise<unknown>

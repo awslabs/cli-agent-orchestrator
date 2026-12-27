@@ -1,5 +1,5 @@
-import type { ShelfError } from '../api'
-import type { ShelfResponse } from '../types'
+import type { ShelfError } from './api'
+import type { ShelfResponse } from 'shelf-core-ui/types'
 
 /** How the host can reach one machine: `ready` (its backend can be called), `not_connected` (the
  *  host connects to it only when the user opens it), `unreachable`, or `other_profile` (the host
