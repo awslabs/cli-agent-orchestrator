@@ -304,7 +304,9 @@ def test_a_pause_between_the_room_and_the_send_sends_nothing(rig: ActionsRig, me
     if method == "start":
         e = refused(rig.actions.start, START, expiry=rig.mono + actions.START_CALL_SECONDS + 5)
     else:
-        e = refused(rig.actions.ask, "payments-fix", ASK, expiry=rig.mono + 3 * actions.CALL_SECONDS)
+        e = refused(
+            rig.actions.ask, "payments-fix", ASK, expiry=rig.mono + 3 * actions.CALL_SECONDS
+        )
     assert expired(e) and e.not_sent
     assert len(rig.cao.writes()) == before, f"{name} was sent after the write's expiry"
 
