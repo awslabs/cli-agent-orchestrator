@@ -181,8 +181,11 @@ class _NumberedConnection(_LoopbackConnection):
     resolved once (``loopback_addresses``), in order, so the connect resolves no name; the request
     keeps the host's name in ``Host``. A connect that times out says so (``_ConnectTimeout``: not
     sent). With ``end`` (on ``clock``), the connect and every receive end by then too. With
-    ``expiry`` (a write's, on ``clock``), a connect that ends after it sends nothing: it is checked
-    once more just before the send."""
+    ``expiry`` (a write's, on ``clock``), it is checked after the connect and before each send (the
+    headers, then each part of the body): past it before any byte went out, nothing is sent
+    (``_SendExpired``; also when the connect took it past); past it after part of the request went
+    out, the rest is not sent and CAO may have that part, so it is no answer (a timeout after the
+    send)."""
 
     def __init__(
         self,
@@ -194,6 +197,20 @@ class _NumberedConnection(_LoopbackConnection):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._end, self._expiry, self._clock = end, expiry, clock
+        self._sent_any = False
+
+    def send(self, data: Any) -> None:
+        if self.sock is None and self.auto_open:
+            self.connect()  # as ``HTTPConnection.send`` does, so the check below comes after it
+        if self._expiry is not None and self._clock() >= self._expiry:
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+            if not self._sent_any:
+                raise _SendExpired("the write's time ran out before it was sent")
+            raise TimeoutError("the write's time ran out after part of it was sent")
+        self._sent_any = True
+        super().send(data)
 
     def connect(self) -> None:
         read_timeout = self.timeout
@@ -221,9 +238,6 @@ class _NumberedConnection(_LoopbackConnection):
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
-        if self._expiry is not None and self._clock() >= self._expiry:
-            sock.close()  # the name's resolution or the connect took it past the expiry
-            raise _SendExpired("the write's time ran out before it was sent")
         if self._end is not None:
             ending = _EndingSocket(sock.family, sock.type, sock.proto, fileno=sock.detach())
             ending.end, ending.wait, ending.clock = self._end, wait, self._clock

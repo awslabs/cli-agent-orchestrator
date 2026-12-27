@@ -402,6 +402,78 @@ def test_a_write_in_time_is_sent_with_its_expiry_on_the_writer(
         srv.close()
 
 
+def _start_with_a_body(writer: Any) -> ShelfError:
+    return refused(
+        writer.create_session,
+        agent_profile="developer",
+        provider=None,
+        session_name=None,
+        working_directory="/w",
+        initial_message="hello",
+        idempotency_key="k" * 16,
+    )
+
+
+def test_a_pause_after_the_connect_past_the_expiry_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copilot 5065350475: the deadline is checked before each send, not only at the connect. A
+    pause after the connect that takes the write past its expiry, before any byte went out: not
+    sent (``request_expired``)."""
+    srv = _Listener()
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.monotonic, writer.end = (lambda: now[0]), 105.0
+    real = cao._NumberedConnection.connect
+
+    def then_pause(self: Any) -> None:
+        real(self)
+        now[0] += 10
+
+    monkeypatch.setattr(cao._NumberedConnection, "connect", then_pause)
+    try:
+        e = _start_with_a_body(writer)
+        assert expired(e) and e.not_sent
+        import time as _time
+
+        _time.sleep(0.2)
+        assert srv.got == b"", f"CAO was sent {srv.got[:40]!r} after the expiry"
+    finally:
+        srv.close()
+
+
+def test_a_pause_after_the_headers_past_the_expiry_is_not_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copilot 5065350475: the headers went out, then the write's time ran out before its body: the
+    body is not sent, and CAO may have the headers, so it is not a not-sent refusal: no answer
+    (``cao_timeout``, sent), which a host with ``result_unknown`` calls not known."""
+    import http.client as _http
+
+    srv = _Listener()
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.monotonic, writer.end = (lambda: now[0]), 105.0
+    real = _http.HTTPConnection.send
+
+    def then_pause(self: Any, data: Any) -> None:
+        real(self, data)
+        now[0] += 10
+
+    monkeypatch.setattr(_http.HTTPConnection, "send", then_pause)
+    try:
+        e = _start_with_a_body(writer)
+        assert e.code == "cao_timeout" and not e.not_sent
+        assert actions._no_answer(e), "a partly sent write was called not sent"
+        import time as _time
+
+        _time.sleep(0.2)
+        assert srv.got.startswith(b"POST /sessions?"), srv.got[:40]
+        assert srv.got.endswith(b"\r\n\r\n") and b"hello" not in srv.got, "the body went out late"
+    finally:
+        srv.close()
+
+
 def answer_body(rig: ActionsRig) -> Any:
     token = rig.actions.prompt(WAITING)["prompt_token"]
     return {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": token}

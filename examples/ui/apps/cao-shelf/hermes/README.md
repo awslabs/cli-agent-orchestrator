@@ -603,9 +603,10 @@ machine's clock (`served_at`), and every write carries the time, in that clock, 
 stops waiting for it (`expires_at`, set from the latest answer of that route, less half the
 round trip and one second). The plugin sends nothing to CAO for a write whose time has passed
 ("This request reached this machine too late …, so nothing was sent to CAO"), and before each
-CAO call of a write it checks that the call can end in the time left, and checks the time once
-more after it has connected to CAO, just before it sends (a Stop marks the sessions it has not
-stopped yet "not stopped"). So the plugin sends nothing for a write the page gave up on, and the
+CAO call of a write it checks that the call can end in the time left, and checks the time again
+after it has connected to CAO, before each part of the request it sends (a Stop marks the
+sessions it has not stopped yet "not stopped"; when the time ran out after the headers went out,
+the rest is not sent and the write is "not known"). So the plugin sends nothing for a write the page gave up on, and the
 machines' clocks do not need to agree. This bounds the plugin's own request only: a request CAO
 got in time can still take effect after the page said "not known" (CAO types an accepted answer,
 and delivers a stored Ask message when the conductor is ready). The page sends no write to a machine before it has read

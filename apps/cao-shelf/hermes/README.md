@@ -44,8 +44,9 @@ With several machines, these limits apply (details in
 - A write that waits in the machine's Hermes behind a long call of the same connection sends
   nothing to CAO once the page has stopped waiting for it: it carries that time in the machine's
   clock (`expires_at`, from the clock the machine's answers carry) and the backend checks it
-  before each CAO call and again just before the send. A jump of the machine's clock between a
-  read and the write moves that time by the same amount. CAO can still finish a request it got
+  before each CAO call and again before each part of the request it sends (past it after the
+  headers went out: the rest is not sent, and the write is "not known"). A jump of the
+  machine's clock between a read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
 - After a Start the page called "not known", Start is off on that whole machine (every profile)
   until a complete read of the route the start went to (its connection and profile) after the
