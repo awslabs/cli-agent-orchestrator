@@ -6,6 +6,9 @@
   time left; when it runs out, nothing is sent (the same refusal as after the reads).
 * 5060796581: a stop waits for the shared stop lock for a bounded time (a timeout stops nothing),
   and checks its plan's expiry again once it holds the lock, before any DELETE.
+* 5063708395 (round 5): each read before the post (the session too) ends by the budget's end: an
+  absolute deadline across the connect, the headers and the whole body, not only a bound on each
+  socket wait. A CAO that trickles its answer cannot hold the call past it; nothing is sent.
 
 These are shelf-core rules, so Kiro Crew's server and both Hermes doors get them.
 """
@@ -56,10 +59,10 @@ def test_the_ask_budget_is_monotonic_a_wall_clock_set_back_does_not_stretch_it(
         w = real()
         get_session = w.get_session
 
-        def slow(name: str) -> Any:
+        def slow(name: str, **kw: Any) -> Any:
             rig.mono += actions.ASK_CHECK_SECONDS + 1  # the checks took too long...
             rig.now -= 3600  # ...while the wall clock was set back an hour
-            return get_session(name)
+            return get_session(name, **kw)
 
         w.get_session = slow  # type: ignore[method-assign]
         return w
@@ -127,7 +130,7 @@ def test_each_helper_read_waits_at_most_for_the_time_left(tmp_path: Path) -> Non
         get_terminal = w.get_terminal
 
         def slow(tid: str, **kw: Any) -> Any:
-            waits.append(kw.get("read_timeout"))
+            waits.append(kw.get("within"))
             rig.mono += 10
             return get_terminal(tid, **kw)
 
@@ -136,9 +139,10 @@ def test_each_helper_read_waits_at_most_for_the_time_left(tmp_path: Path) -> Non
 
     rig.actions._writer = writer  # type: ignore[method-assign]
     err(rig.actions.ask, name, {"message": "status?", "conductor_id": "c0ffee00"})
-    # 24 s in all: 10 (the usual wait), 10, then the 4 s left
-    assert waits[:2] == [cao.READ_TIMEOUT, cao.READ_TIMEOUT]
-    assert waits[2] == pytest.approx(actions.ASK_CHECK_SECONDS - 20)
+    # each read must end within the time left of the 24 s: 24, 14, then 4
+    assert waits == pytest.approx(
+        [actions.ASK_CHECK_SECONDS, actions.ASK_CHECK_SECONDS - 10, actions.ASK_CHECK_SECONDS - 20]
+    )
 
 
 def test_a_wide_session_read_in_time_is_asked(tmp_path: Path) -> None:
@@ -247,3 +251,145 @@ def test_a_stop_waits_for_a_running_one_then_gives_up(
 def test_the_stop_lock_wait_fits_in_the_pages_deadline() -> None:
     """The page's stop deadline (ui/src/rpc.ts) counts the lock wait; this is the backend's part."""
     assert actions.STOP_LOCK_WAIT_SECONDS == 30.0
+
+
+# ------------------------------------------- 5063708395: an absolute deadline for each read
+class _Trickle:
+    """A loopback CAO that answers each GET at once, but sends the answer to ``slow`` (a path) one
+    byte every ``gap`` seconds: no socket wait is long, the whole answer is. ``part`` is
+    ``"headers"`` (the status line and headers trickle) or ``"body"`` (they come at once, then the
+    body trickles). It records each request line; it never answers a POST."""
+
+    def __init__(self, slow: str, part: str, gap: float = 0.05) -> None:
+        import json as _json
+        import socket as _socket
+
+        self.slow, self.part, self.gap = slow, part, gap
+        self.lines: List[str] = []
+        self.answers = {
+            "/sessions/cao-trickle": _json.dumps(
+                {"name": "cao-trickle", "terminals": [{"id": "c0ffee00", "status": "idle"}]}
+            ).encode(),
+            "/terminals/c0ffee00": _json.dumps({"id": "c0ffee00", "caller_id": None}).encode(),
+        }
+        self.sock = _socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.done = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        import time as _time
+
+        while not self.done.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                line = data.split(b"\r\n", 1)[0].decode()
+                self.lines.append(line)
+                method, path = line.split(" ")[:2]
+                if method != "GET":
+                    continue
+                body = self.answers.get(path, b"{}")
+                head = (
+                    f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+                ).encode()
+                try:
+                    if path != self.slow:
+                        conn.sendall(head + body)
+                        continue
+                    if self.part == "body":
+                        conn.sendall(head)
+                        rest = body
+                    else:
+                        rest = head + body
+                    for i in range(len(rest)):
+                        if self.done.is_set():
+                            return
+                        conn.sendall(rest[i : i + 1])
+                        _time.sleep(self.gap)
+                except OSError:
+                    continue
+
+    def close(self) -> None:
+        self.done.set()
+        self.sock.close()
+
+
+def test_a_read_given_a_time_ends_by_it_while_cao_trickles_its_headers() -> None:
+    import time as _time
+
+    srv = _Trickle("/sessions/cao-trickle", "headers")
+    try:
+        client = cao.CaoClient(srv.url)
+        started = _time.monotonic()
+        with pytest.raises(ShelfError) as exc:
+            client.get_session("cao-trickle", within=0.6)
+        took = _time.monotonic() - started
+        assert exc.value.code == "cao_timeout"
+        assert took < 1.5, f"the read went on for {took:.1f} s past its 0.6 s"
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize(
+    ("slow", "part"),
+    [
+        ("/sessions/cao-trickle", "headers"),
+        ("/sessions/cao-trickle", "body"),
+        ("/terminals/c0ffee00", "headers"),
+        ("/terminals/c0ffee00", "body"),
+    ],
+)
+def test_an_ask_whose_read_trickles_ends_with_its_budget_and_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: str, part: str
+) -> None:
+    """The ask over real sockets: each read before the post ends by the end of the budget, however
+    CAO sends its answer, and the ask then refuses as when its checks take too long."""
+    import time as _time
+
+    from cao_shelf.ledger import Ledger
+    from cao_shelf.poller import Poller
+
+    monkeypatch.setattr(actions, "ASK_CHECK_SECONDS", 0.8)
+    srv = _Trickle(slow, part)
+    try:
+        settings = dict(sup.DEFAULTS, cao_url=srv.url)
+        poller = Poller(
+            lambda url, obs: cao.CaoClient(url, observer=obs),
+            lambda: settings,
+            Ledger(tmp_path / "ledger.json", enabled=False),
+        )
+        acts = actions.Actions(
+            poller, lambda: settings, lambda url, obs: actions.CaoWriter(url, observer=obs)
+        )
+        started = _time.monotonic()
+        e = err(acts.ask, "trickle", {"message": "status?", "conductor_id": "c0ffee00"})
+        took = _time.monotonic() - started
+        assert took < 1.8, f"the ask's reads went on for {took:.1f} s past its 0.8 s budget"
+        assert e.code == "cao_timeout" and e.not_sent is True
+        assert "nothing was sent" in e.message
+        assert not [line for line in srv.lines if line.startswith("POST")], "the ask was posted"
+    finally:
+        srv.close()
+
+
+def test_a_read_with_no_time_left_is_not_made() -> None:
+    srv = _Trickle("/none", "headers")
+    try:
+        with pytest.raises(ShelfError) as exc:
+            cao.CaoClient(srv.url).get_terminal("c0ffee00", within=0)
+        assert exc.value.code == "cao_timeout"
+        assert srv.lines == []
+    finally:
+        srv.close()

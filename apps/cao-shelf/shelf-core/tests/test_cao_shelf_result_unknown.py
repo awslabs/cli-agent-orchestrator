@@ -121,9 +121,9 @@ def test_an_ask_whose_checks_take_too_long_sends_nothing(rig: ActionsRig) -> Non
         w = real()
         get_session = w.get_session
 
-        def slow(name: str) -> Any:
+        def slow(name: str, **kw: Any) -> Any:
             rig.mono += actions.ASK_CHECK_SECONDS + 0.5  # the checks ran past their time
-            return get_session(name)
+            return get_session(name, **kw)
 
         w.get_session = slow  # type: ignore[method-assign]
         return w
@@ -142,9 +142,9 @@ def test_an_ask_whose_checks_end_in_time_is_posted(rig: ActionsRig) -> None:
         w = real()
         get_session = w.get_session
 
-        def slow(name: str) -> Any:
+        def slow(name: str, **kw: Any) -> Any:
             rig.mono += actions.ASK_CHECK_SECONDS - 0.5
-            return get_session(name)
+            return get_session(name, **kw)
 
         w.get_session = slow  # type: ignore[method-assign]
         return w
@@ -188,7 +188,10 @@ def test_a_start_cao_got_without_an_answer_is_result_unknown(
     after_send(rig, "POST", "/sessions", exc)
     e = err(rig.actions.start, dict(START))
     assert (e.code, e.message) == ("result_unknown", START_UNKNOWN_MESSAGE)
-    assert "same request key" in e.message  # a retry with the same key is safe, and says so
+    # CAO's request key does not outlive a deleted first session (terminal_service.py), so a
+    # same-key retry is not safe: the text sends the user to the shelf, and claims no retry
+    assert e.message.endswith("Check the shelf before you start it again.")
+    assert "same request key" not in e.message and "at most one" not in e.message
 
 
 def test_a_start_cao_refused_is_an_ordinary_failure(rig: ActionsRig) -> None:

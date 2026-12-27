@@ -28,6 +28,8 @@ HTTP_STATUS: Dict[str, int] = {
     "runtime_elsewhere": 409,
     # a write went to CAO and CAO's answer did not come (see ASK_UNKNOWN_MESSAGE)
     "result_unknown": 502,
+    # the host runs the call as another profile than the one it was asked for (see served.py)
+    "wrong_profile": 409,
     # remote control
     "no_conductor": 409,
     "relay_exists": 409,
@@ -67,9 +69,19 @@ ANSWER_UNKNOWN_MESSAGE = (
     "CAO did not answer, so it is not known whether the answer was typed. Read the question again "
     "before you answer."
 )
+# A Start is not offered again with the same key: CAO's request key does not outlive a first
+# session that was deleted since, so a retry could start the session (and its first message) twice.
 START_UNKNOWN_MESSAGE = (
-    "CAO did not answer, so it is not known whether the session started. Press Start again without "
-    "changing the form: it sends the same request key, and CAO starts at most one session for it."
+    "CAO did not answer, so it is not known whether the session started. Check the shelf before "
+    "you start it again."
+)
+
+# ``wrong_profile``: the host would run the call as another profile than the one the page asked for
+# (or cannot tell which it runs it as), so nothing was done (``served.check_expected``).
+WRONG_PROFILE_MESSAGE = (
+    "This machine's gateway did not confirm that it runs this call as the Hermes profile the page "
+    "asked for, so nothing was done. Focus an agent of that profile, or make this connection the "
+    "window's own."
 )
 
 RETRYABLE = frozenset({"cao_unreachable", "cao_timeout", "gateway_unavailable"})
@@ -96,8 +108,9 @@ class ShelfError(Exception):
         self.message = message[:300]
         self.detail = detail
         self.http_status = http_status if http_status is not None else HTTP_STATUS[code]
-        # True only when the request certainly never reached CAO (the connection was refused).
-        # Not part of the envelope.
+        # True when the request certainly never reached CAO: a refused connection, a connect that
+        # timed out, or a refusal before the send (an ask whose checks ran out of time). Not part
+        # of the envelope.
         self.not_sent = False
 
     @property

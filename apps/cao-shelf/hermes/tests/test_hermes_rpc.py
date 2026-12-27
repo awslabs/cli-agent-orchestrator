@@ -53,22 +53,35 @@ def closed_cao_url():
 HOST_ENV = "HERMES_PLUGIN_HOST_PROCESS"
 
 
+ROOT = Path("/home/u/.hermes")
+
+
 class _Hermes:
     """The Hermes signals the RPC door reads to tell whether this process owns the profile's shelf:
     ``hermes_cli.plugin_isolation.HOST_PROCESS_ENV`` (set to "1" inside a plugin host) and
     ``hermes_cli.web_server_plugin_profiles.secondary_profile_home()`` (the REST rule: None for the
-    profile whose REST routes this process runs). Default: the launch profile, in-process."""
+    profile whose REST routes this process runs). Default: the launch profile, in-process. And the
+    profile home the call is served in (``hermes_constants.get_hermes_home()``, the scope's override
+    else the process's), named as Hermes names it (``profile_layout_name``, as at Hermes
+    5abc6e4a31: ``<root>/profiles/<name>`` is ``<name>``, else None for the root). Default: the root
+    home, the ``default`` profile."""
 
     def __init__(self, monkeypatch):
         self.secondary = None
         self.asked = 0
+        self.home = ROOT
         package = types.ModuleType("hermes_cli")
         package.__path__ = []
         self.isolation = types.ModuleType("hermes_cli.plugin_isolation")
         self.isolation.HOST_PROCESS_ENV = HOST_ENV
         self.profiles = types.ModuleType("hermes_cli.web_server_plugin_profiles")
         self.profiles.secondary_profile_home = self._secondary_profile_home
-        for module in (package, self.isolation, self.profiles):
+        self.constants = types.ModuleType("hermes_constants")
+        self.constants.get_hermes_home = lambda: self.home
+        self.constants.profile_layout_name = lambda home: (
+            home.name if home.parent.name == "profiles" else None
+        )
+        for module in (package, self.isolation, self.profiles, self.constants):
             monkeypatch.setitem(sys.modules, module.__name__, module)
         monkeypatch.delenv(HOST_ENV, raising=False)
 
@@ -88,14 +101,36 @@ def hermes(monkeypatch):
     runtimes.WARNED.clear()
 
 
+WRITES = {"ask", "answer", "start", "stop.plan", "stop.execute"}
+
+
 @pytest.fixture
-def rpc(tmp_path, monkeypatch, closed_cao_url, hermes):
+def raw(tmp_path, monkeypatch, closed_cao_url, hermes):
+    """The handlers as Hermes calls them."""
     monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("CAO_SHELF_CAO_URL", closed_cao_url)
     monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
     plugin_api.reset_runtime_for_tests()
     yield plugin_rpc.methods(plugin_api)
     plugin_api.reset_runtime_for_tests()
+
+
+@pytest.fixture
+def rpc(raw):
+    """The handlers as the page calls them on a route of the profile the gateway serves (the
+    default): each call names that profile (``expect_profile``), and each answer must name it
+    (``served_profile``), which is then dropped so a test compares the route's own JSON."""
+
+    def door(handler):
+        def call(params, **kwargs):
+            sent = {"expect_profile": "default", **params} if isinstance(params, dict) else params
+            result = handler(sent, **kwargs)
+            assert result.pop("served_profile") == "default"
+            return result
+
+        return call
+
+    return {name: door(handler) for name, handler in raw.items()}
 
 
 class _Recorder:
@@ -358,6 +393,8 @@ def watched(rpc, tmp_path, monkeypatch):
 def _refused(result, unknown=False):
     from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
 
+    # through the `rpc` fixture the profile is already checked and dropped; a raw handler's too
+    assert result.pop("served_profile", "default") == "default"
     assert result == {
         "status": 409,
         "error": {
@@ -563,7 +600,7 @@ def test_both_doors_give_result_unknown_for_an_ask_cao_got_but_did_not_answer(rp
         raise ShelfError("cao_timeout", "CAO did not answer in time")  # read timeout: sent
 
     monkeypatch.setattr(
-        actions.CaoWriter, "get_session", lambda self, name: {"terminals": [{"id": TID}]}
+        actions.CaoWriter, "get_session", lambda self, name, **kw: {"terminals": [{"id": TID}]}
     )
     monkeypatch.setattr(
         actions.Actions, "_conductor_of", lambda self, writer, rows, deadline=None: TID
@@ -663,3 +700,96 @@ def test_the_page_deadlines_use_the_backend_limits():
     assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS
     assert page("CAO_ASK_CHECK_S") == actions.ASK_CHECK_SECONDS
     assert page("STOP_LOCK_WAIT_S") == actions.STOP_LOCK_WAIT_SECONDS
+
+
+# ------------------------------------------- the profile the call ran in (Copilot 5063708307)
+WORK = ROOT / "profiles" / "work"
+
+
+def _wrong_profile(result, served):
+    from cao_shelf.errors import WRONG_PROFILE_MESSAGE
+
+    assert result == {
+        "status": 409,
+        "error": {"code": "wrong_profile", "message": WRONG_PROFILE_MESSAGE, "retryable": False},
+        "served_profile": served,
+    }
+
+
+@pytest.mark.parametrize("method", sorted(WRITES))
+def test_a_gateway_launched_as_a_named_profile_runs_no_write_of_the_default_route(
+    raw, hermes, watched, method
+):
+    """On a secondary URL connection Desktop sends the call without the route's profile, so a
+    gateway launched as `work` would run the `default` route's write in `work`: refused, before
+    the runtime is built and before any CAO call, and the answer names the profile it ran in."""
+    hermes.home = WORK
+    params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "default"}
+    _wrong_profile(raw[method](params, session_id=None), "work")
+    _nothing_built(watched)
+
+
+def test_a_gateway_launched_as_a_named_profile_answers_a_read_and_names_its_profile(
+    raw, hermes, watched
+):
+    """A read changes nothing, so it is answered; its answer names `work`, and the page shows the
+    route as another profile (no actions)."""
+    hermes.home = WORK
+    body = raw["shelf"]({"expect_profile": "default"}, session_id=None)
+    assert body["served_profile"] == "work"
+    assert body["cao"]["reachable"] is False
+
+
+@pytest.mark.parametrize("method", sorted(METHODS))
+def test_every_answer_names_the_profile_it_was_served_in(raw, recorded, hermes, method):
+    hermes.home = WORK
+    params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "work"}
+    result = raw[method](params, session_id=None)
+    assert result["served_profile"] == "work"
+    assert len(recorded) == 1, "a write for the served profile runs"
+
+
+@pytest.mark.parametrize("expect", [None, "", 5, "work"])
+@pytest.mark.parametrize("method", sorted(WRITES))
+def test_a_write_that_names_no_profile_or_another_is_refused(
+    raw, hermes, no_runtime, method, expect
+):
+    params = {"name": "payments-fix", "terminal_id": TID, "body": {}}
+    if expect is not None:
+        params["expect_profile"] = expect
+    _wrong_profile(raw[method](params, session_id=None), "default")
+
+
+def test_a_refusal_names_the_profile_too(raw, hermes, watched):
+    hermes.home = WORK
+    hermes.secondary = SECOND
+    result = raw["start"]({"body": {}, "expect_profile": "work"}, session_id=None)
+    assert result["error"]["code"] == "runtime_elsewhere"
+    assert result["served_profile"] == "work"
+    _nothing_built(watched)
+
+
+def _no_constants(hermes, monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_constants", None)
+
+
+def _home_raises(hermes, monkeypatch):
+    def boom():
+        raise RuntimeError("no home")
+
+    hermes.constants.get_hermes_home = boom
+
+
+@pytest.mark.parametrize("break_hermes", [_no_constants, _home_raises])
+def test_a_hermes_that_cannot_tell_its_profile_runs_no_write(
+    raw, hermes, watched, monkeypatch, caplog, break_hermes
+):
+    break_hermes(hermes, monkeypatch)
+    with caplog.at_level("WARNING", logger=plugin_api.log.name):
+        _wrong_profile(
+            raw["start"]({"body": {}, "expect_profile": "default"}, session_id=None), None
+        )
+        read = raw["shelf"]({}, session_id=None)
+    assert read["served_profile"] is None  # the page shows it as another profile
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1 and "profile" in warnings[0].getMessage(), caplog.text

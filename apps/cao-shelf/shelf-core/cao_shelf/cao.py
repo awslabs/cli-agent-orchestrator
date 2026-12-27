@@ -2,7 +2,8 @@
 
 * ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``).
 * Redirects are refused, environment proxies are ignored, responses are capped at 4 MiB.
-* Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout).
+* Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout). A read can be
+  given a time (``within``) that it ends by, across the connect, the headers and the whole body.
 * Every id and name is validated before it is placed in a URL.
 * CAO failures are mapped to the error codes of api-contract.md.
 
@@ -12,11 +13,13 @@ This class only ever sends ``GET``. The write calls (inbox message, input, start
 
 from __future__ import annotations
 
+import functools
 import http.client
 import ipaddress
 import json
 import re
 import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -88,26 +91,55 @@ class _ConnectTimeout(TimeoutError):
     """Connecting to CAO timed out: the request was not sent."""
 
 
+class _EndingSocket(socket.socket):
+    """A connected socket whose each receive waits at most until ``end`` (``time.monotonic``), so
+    the whole answer, headers and body, ends by then however CAO trickles it."""
+
+    end = 0.0
+    wait = READ_TIMEOUT
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        left = self.end - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the read's time ran out")
+        self.settimeout(min(self.wait, left))
+        return super().recv_into(buffer, nbytes, flags)
+
+
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
-    peer that is not on loopback even if a name resolved elsewhere."""
+    peer that is not on loopback even if a name resolved elsewhere. With ``end`` (monotonic), the
+    connect and every receive end by then too."""
+
+    def __init__(self, *args: Any, end: Optional[float] = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._end = end
 
     def connect(self) -> None:
         read_timeout = self.timeout
+        wait = read_timeout if isinstance(read_timeout, (int, float)) else READ_TIMEOUT
+        connect_wait = CONNECT_TIMEOUT
+        if self._end is not None:
+            connect_wait = min(connect_wait, max(self._end - time.monotonic(), 0.001))
         try:
-            sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+            sock = socket.create_connection((self.host, self.port), timeout=connect_wait)
         except socket.timeout:
             raise _ConnectTimeout("connecting to CAO timed out") from None
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
-        sock.settimeout(read_timeout if isinstance(read_timeout, (int, float)) else READ_TIMEOUT)
+        if self._end is not None:
+            ending = _EndingSocket(sock.family, sock.type, sock.proto, fileno=sock.detach())
+            ending.end, ending.wait = self._end, wait
+            sock = ending
+        sock.settimeout(wait)
         self.sock = sock
 
 
 class _LoopbackHandler(urllib.request.HTTPHandler):
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        return self.do_open(_LoopbackConnection, req)
+        end = getattr(req, "cao_end", None)
+        return self.do_open(functools.partial(_LoopbackConnection, end=end), req)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -169,9 +201,18 @@ class CaoClient:
         *,
         body: Optional[Any] = None,
         read_timeout: float = READ_TIMEOUT,
+        within: Optional[float] = None,
     ) -> Any:
+        """One call. ``within``: the seconds it must end in, the connect, the headers and the whole
+        body together (not only each socket wait); none left: no call, ``cao_timeout``."""
         if method not in self.ALLOWED_METHODS:
             raise ShelfError("internal", "this client may not send that kind of request")
+        end: Optional[float] = None
+        if within is not None:
+            if within <= 0:
+                raise self._transport_error(TimeoutError("no time left for the read"))
+            end = time.monotonic() + within
+            read_timeout = min(read_timeout, within)
         url = self.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(
@@ -184,6 +225,8 @@ class CaoClient:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        if end is not None:
+            setattr(req, "cao_end", end)  # read by the loopback handler's connection
         if self._observer is not None:
             self._observer(method, path)
         try:
@@ -199,6 +242,9 @@ class CaoClient:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
             raise self._transport_error(exc) from None
+        if end is not None and time.monotonic() > end:
+            # an opener that is not the loopback one (a test's), or the last bytes came too late
+            raise self._transport_error(TimeoutError("the read's time ran out"))
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ShelfError("cao_error", "CAO answered with more data than this app accepts")
         try:
@@ -246,9 +292,10 @@ class CaoClient:
             r for r in data[:MAX_SESSIONS] if isinstance(r, dict) and isinstance(r.get("name"), str)
         ]
 
-    def get_session(self, cao_name: str) -> Dict[str, Any]:
+    def get_session(self, cao_name: str, *, within: Optional[float] = None) -> Dict[str, Any]:
+        """One session. ``within``: the seconds the whole read must end in (an ask's checks)."""
         name = check_cao_name(cao_name)
-        data = self._request("GET", f"/sessions/{name}")
+        data = self._request("GET", f"/sessions/{name}", within=within)
         terminals = data.get("terminals") if isinstance(data, dict) else None
         if not isinstance(terminals, list):
             raise ShelfError("cao_incompatible", "CAO session has no terminals list")
@@ -256,11 +303,16 @@ class CaoClient:
         return data  # type: ignore[no-any-return]
 
     def get_terminal(
-        self, terminal_id: str, *, read_timeout: float = READ_TIMEOUT
+        self,
+        terminal_id: str,
+        *,
+        read_timeout: float = READ_TIMEOUT,
+        within: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """One terminal. ``read_timeout`` can be shorter than the usual wait (an ask's checks)."""
+        """One terminal. ``read_timeout`` can be shorter than the usual wait; ``within``: the
+        seconds the whole read must end in (an ask's checks)."""
         tid = check_terminal_id(terminal_id)
-        data = self._request("GET", f"/terminals/{tid}", read_timeout=read_timeout)
+        data = self._request("GET", f"/terminals/{tid}", read_timeout=read_timeout, within=within)
         if not isinstance(data, dict):
             raise ShelfError("cao_incompatible", "CAO terminal is not an object")
         return data

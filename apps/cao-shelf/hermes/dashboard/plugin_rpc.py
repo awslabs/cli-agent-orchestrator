@@ -23,16 +23,28 @@ shelf error code is lost.
 One owner per profile directory: a call is served only in the process that runs the same
 profile's REST routes (``_not_owner``). Elsewhere it is refused with ``runtime_elsewhere`` before
 anything else, and no runtime is built.
+
+The profile the call ran in: every answer, refusals too, names the Hermes profile whose home this
+call is served in (``served_profile``, from ``_served_profile``), and every write must name the
+profile its route is for (``expect_profile``, the route's ``targetProfile``). A write for another
+profile, or for none, is refused with ``wrong_profile`` before any CAO call (shelf-core's
+``served.check_expected``). On a secondary URL connection Desktop sends the call without the
+route's profile, so a gateway launched as a named profile would run the ``default`` route's call in
+that named profile: its writes are refused, and the page shows its reads as another profile.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Dict, Optional
 
 Handler = Callable[..., Dict[str, Any]]
+
+# The methods that change CAO (or plan to): each must name the profile its route is for.
+WRITES = frozenset({"ask", "answer", "start", "stop.plan", "stop.execute"})
 
 
 def _not_owner(api: ModuleType) -> Optional[str]:
@@ -81,6 +93,32 @@ def _not_owner(api: ModuleType) -> Optional[str]:
         return RUNTIME_UNKNOWN_MESSAGE
 
 
+def _served_profile(api: ModuleType) -> Optional[str]:
+    """The Hermes profile whose home this call is served in, named as Hermes names it: the
+    ``<name>`` of ``<root>/profiles/<name>``, else ``default`` (``hermes_constants``:
+    ``get_hermes_home()``, the profile scope's override else the process's home, and
+    ``profile_layout_name()``; ``gateway/host_attach.py`` ``profile_name_for_home`` does the same).
+    None when this Hermes cannot tell (renamed, or raises): every write is refused, warned once."""
+    try:
+        from hermes_constants import get_hermes_home, profile_layout_name
+
+        return profile_layout_name(Path(get_hermes_home())) or "default"
+    except Exception as exc:  # unknown: no write runs
+        from cao_shelf.runtimes import RUNTIMES_LOCK, WARNED
+
+        with RUNTIMES_LOCK:
+            first = "profile_unknown" not in WARNED
+            WARNED.add("profile_unknown")
+        if first:
+            api.log.warning(
+                "CAO Shelf: refusing plugin.cao-shelf.* writes in this process: cannot tell which "
+                "Hermes profile it serves (%s: %s)",
+                type(exc).__name__,
+                exc,
+            )
+        return None
+
+
 def methods(api: ModuleType) -> Dict[str, Handler]:
     """The RPC handlers by bare method name, over ``api`` (a loaded ``plugin_api`` module).
 
@@ -89,6 +127,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     table in ``cao_shelf.runtimes``.
     """
     # plugin_api put shelf-core on sys.path when it loaded
+    from cao_shelf import served as served_rule
     from cao_shelf.errors import ShelfError
     from cao_shelf.validation import check_name, check_terminal_id
 
@@ -153,6 +192,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     def served(name: str, fn: Callable[[Dict[str, Any]], Dict[str, Any]]) -> Handler:
         def handler(params: Any, *, session_id: Any = None, **_kwargs: Any) -> Dict[str, Any]:
             # session_id is None for these calls: the page sends none, so no chat is needed
+            profile = _served_profile(api)
             try:
                 # first: in a process that is not the owner, nothing about the call matters
                 refusal = _not_owner(api)
@@ -160,12 +200,15 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
                     raise ShelfError("runtime_elsewhere", refusal)
                 if not isinstance(params, dict):
                     raise ShelfError("invalid_request", "the params must be a JSON object")
-                return fn(params)
+                if name in WRITES:
+                    served_rule.check_expected(params.get(served_rule.EXPECT_PROFILE), profile)
+                answer = fn(params)
             except ShelfError as err:
-                return {"status": err.http_status, **err.envelope()}
+                answer = {"status": err.http_status, **err.envelope()}
             except Exception as exc:  # the envelope, not the gateway's plugin_rpc_failed
                 api.log.error("unhandled %s in plugin.cao-shelf.%s", type(exc).__name__, name)
-                return {"status": 500, **ShelfError("internal", "internal error").envelope()}
+                answer = {"status": 500, **ShelfError("internal", "internal error").envelope()}
+            return served_rule.named(answer, profile)
 
         handler.__name__ = f"cao_shelf_rpc_{name.replace('.', '_')}"
         return handler

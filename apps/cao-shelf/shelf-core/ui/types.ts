@@ -3,7 +3,7 @@
 
 // errors.schema.json
 export interface ApiError {
-  code: "cao_unreachable" | "cao_timeout" | "cao_auth_required" | "cao_incompatible" | "cao_error" | "not_found" | "not_waiting" | "prompt_changed" | "already_answered" | "conflict_changed" | "plan_expired" | "invalid_request" | "forbidden_host" | "too_many" | "internal" | "runtime_elsewhere" | "result_unknown" | "no_conductor" | "relay_exists" | "relay_cao_mismatch" | "risk_not_acknowledged" | "gateway_unavailable" | "gateway_refused"
+  code: "cao_unreachable" | "cao_timeout" | "cao_auth_required" | "cao_incompatible" | "cao_error" | "not_found" | "not_waiting" | "prompt_changed" | "already_answered" | "conflict_changed" | "plan_expired" | "invalid_request" | "forbidden_host" | "too_many" | "internal" | "runtime_elsewhere" | "result_unknown" | "wrong_profile" | "no_conductor" | "relay_exists" | "relay_cao_mismatch" | "risk_not_acknowledged" | "gateway_unavailable" | "gateway_refused"
   /** Never contains terminal output or message bodies. */
   message: string
   retryable: boolean

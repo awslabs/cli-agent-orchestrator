@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import prompts, tiering
-from .cao import READ_TIMEOUT, CaoClient, cao_session_name, check_cao_name, check_terminal_id
+from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
 from .errors import (
     ANSWER_UNKNOWN_MESSAGE,
     ASK_UNKNOWN_MESSAGE,
@@ -121,7 +121,8 @@ START_READ_TIMEOUT = 30.0
 # yet, up to 200) end within this time, or nothing is sent. So a host's deadline for an ask is an
 # upper bound for the post: the post starts within this time plus one CAO call. Measured on the
 # monotonic clock (``Actions(monotonic=...)``), never on the wall clock that dates caches and plans.
-# The budget is checked before each helper read, and each read waits at most for the time left.
+# The budget is checked before each read, and each read must end within the time left: its connect,
+# its headers and its whole body (``within``), so a CAO that trickles its answer cannot stretch it.
 ASK_CHECK_SECONDS = 24.0
 # How long a stop waits for another stop of this backend to end (``Actions._stop_lock``). A stop
 # that waits longer stops nothing (each session: ``failed``, "not stopped"); a host's deadline for
@@ -323,11 +324,16 @@ class Actions:
         _text_ok(req["message"])
         deadline = self._monotonic() + ASK_CHECK_SECONDS
         writer = self._writer()
-        data = writer.get_session(cao_session_name(name))
-        rows = [r for r in data["terminals"] if _valid_id(r)]
-        if not rows:
-            raise ShelfError("not_found", "that session has no terminals")
-        conductor = self._conductor_of(writer, rows, deadline)
+        try:
+            data = writer.get_session(cao_session_name(name), within=self._time_left(deadline))
+            rows = [r for r in data["terminals"] if _valid_id(r)]
+            if not rows:
+                raise ShelfError("not_found", "that session has no terminals")
+            conductor = self._conductor_of(writer, rows, deadline)
+        except ShelfError as err:
+            if err.code == "cao_timeout":
+                self._time_left(deadline)  # the budget ran out during a read: the same refusal
+            raise
         if conductor is None:
             raise ShelfError(
                 "conflict_changed",
@@ -404,18 +410,17 @@ class Actions:
         """The conductor of these rows, never a helper. Every caller of these rows that the poller
         has not read yet is read here: ``pick_conductor`` takes a missing caller for "no caller",
         so one unread helper row would be named conductor. A failed read raises, and nothing is
-        sent. With a ``deadline`` (monotonic), each read starts only with time left and waits at
-        most for that time."""
+        sent. With a ``deadline`` (monotonic), each read starts only with time left and must end
+        within it (``within``: its headers and whole body too)."""
         callers = dict(self._poller.caller_ids())
         for row in rows:
             tid = str(row["id"])
             if tid not in callers:
-                wait = (
-                    READ_TIMEOUT
-                    if deadline is None
-                    else min(READ_TIMEOUT, self._time_left(deadline))
-                )
-                caller = writer.get_terminal(tid, read_timeout=wait).get("caller_id")
+                if deadline is None:
+                    got = writer.get_terminal(tid)
+                else:
+                    got = writer.get_terminal(tid, within=self._time_left(deadline))
+                caller = got.get("caller_id")
                 is_id = isinstance(caller, str) and _valid_text_id(caller)
                 callers[tid] = caller if is_id else None
         return tiering.pick_conductor(rows, callers, self._poller.role_live_ids())
@@ -635,7 +640,7 @@ class Actions:
             )
         except ShelfError as err:
             if _no_answer(err):
-                # a retry with the same key is safe: CAO starts at most one session per key
+                # not offered again with the same key: CAO's key does not outlive a deleted session
                 raise ShelfError("result_unknown", START_UNKNOWN_MESSAGE) from None
             if err.code != "cao_error":
                 raise
