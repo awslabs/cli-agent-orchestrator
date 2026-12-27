@@ -341,9 +341,10 @@ export const RETRY_RPC_MS = 30000
  *  again, and only a shelf read that it answers ends the refusal. Until then every other call stays
  *  on REST (pr-review F1, Copilot 5064659309): a write needs the clock a read of the gateway gives.
  *  A write the RPC adapter does not send for want of that clock (`NoClock`) goes to REST the same
- *  way, and leaves a refusal as it was. One door at a time: the gateway is asked again only when
- *  no REST call runs, and REST is used only when no RPC call runs (else the call gets the refusal,
- *  and the poll reads again). */
+ *  way, and leaves a refusal as it was. One door at a time: no call goes to the gateway while a
+ *  REST call runs, and none to REST while a gateway call runs (Copilot 5064862737). A call that
+ *  can go to neither is not sent: it gets the refusal, or, with none (a write without the clock is
+ *  on REST), the not-sent `restBusy`; the poll reads again. */
 export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean, now: () => number = () => Date.now()): ShelfApi {
   let refused: unknown = null
   let refusedAt = 0
@@ -355,6 +356,7 @@ export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => b
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
     out[key] = async (...args: unknown[]) => {
       let notSentHere: unknown = null
+      if (refused === null && onRest > 0) throw new Error(notSent(MACHINE_TEXT.restBusy))
       if (refused === null || (key === 'shelf' && onRest === 0 && now() - refusedAt >= RETRY_RPC_MS)) {
         onRpc += 1
         try {

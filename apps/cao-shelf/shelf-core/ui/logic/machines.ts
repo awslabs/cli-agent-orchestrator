@@ -54,6 +54,7 @@ export const MACHINE_TEXT = {
     'Start is off on this machine until a read shows its shelf after the last start, whose ' +
     'result is not known, ran out of time.',
   noClock: "the page has not read this machine's clock yet",
+  restBusy: "another call to this machine is still on the desktop app's REST door",
   focusedProfileMissing:
     "its list of profiles does not have the focused agent's profile yet, so the page does " +
     'not call another profile in its place',

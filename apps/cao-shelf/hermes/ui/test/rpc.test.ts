@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, notSent } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
@@ -781,3 +781,29 @@ describe('round 11: writes stay on REST until a shelf read of the gateway gives 
     expect(rpcCall).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('round 12: no gateway call while a REST call of that route runs (Copilot 5064862737)', () => {
+  const ASK = { message: 'hi', conductor_id: 'abcd1234' }
+
+  it('a read or a write while a clockless write is on REST is not sent, and the gateway is asked after it', async () => {
+    // the gateway serves reads, but without its clock (an older plugin): its writes go to REST
+    const rpcCall = vi.fn(async () => ({ from: 'rpc', served_profile: 'default' }))
+    let done: (v: unknown) => void = () => {}
+    const restCall = vi.fn(() => new Promise(resolve => { done = resolve }))
+    const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+    const api = withRestFallback(makeRpcApi(rpcCall, 'default', () => 0), rest, () => true)
+    await api.shelf(null)
+    const write = api.ask('pay', ASK) // NoClock: on REST, and it has not answered yet
+    await vi.waitFor(() => expect(restCall).toHaveBeenCalledTimes(1))
+    const blocked = notSent(MACHINE_TEXT.restBusy)
+    await expect(api.shelf(null)).rejects.toThrow(blocked)
+    await expect(api.ask('pay', ASK)).rejects.toThrow(blocked)
+    expect(rpcCall).toHaveBeenCalledTimes(1) // only the first read reached the gateway
+    expect(restCall).toHaveBeenCalledTimes(1) // and nothing more went to REST
+    done({ from: 'rest' })
+    expect(await write).toEqual({ from: 'rest' })
+    expect(await api.shelf(null)).toEqual({ from: 'rpc' }) // the gateway again, once REST is done
+    expect(rpcCall).toHaveBeenCalledTimes(2)
+  })
+})
+
