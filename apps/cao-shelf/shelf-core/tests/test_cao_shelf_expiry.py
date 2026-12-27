@@ -18,6 +18,7 @@ backend's clock (``served_at``); every write the time its page stops waiting, in
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -470,6 +471,58 @@ def test_a_pause_after_the_headers_past_the_expiry_is_not_known(
         _time.sleep(0.2)
         assert srv.got.startswith(b"POST /sessions?"), srv.got[:40]
         assert srv.got.endswith(b"\r\n\r\n") and b"hello" not in srv.got, "the body went out late"
+    finally:
+        srv.close()
+
+
+def test_each_send_waits_at_most_until_the_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copilot 5065564091: a send is bounded by the time left to the write's expiry, not by the
+    socket's timeout set at the connect. The connect takes 3 s of the 5 s left: the headers' send
+    may wait 2 s, the body's 1 s (one more second went by)."""
+    srv = _Listener()
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.monotonic, writer.end = (lambda: now[0]), 105.0
+    real_connect = cao._NumberedConnection.connect
+    waits: List[Optional[float]] = []
+    real_sendall = cao._EndingSocket.sendall
+
+    def slow_connect(self: Any) -> None:
+        real_connect(self)
+        now[0] += 3
+
+    def sendall(self: Any, data: Any, *a: Any) -> None:
+        waits.append(self.gettimeout())
+        now[0] += 1
+        real_sendall(self, data, *a)
+
+    monkeypatch.setattr(cao._NumberedConnection, "connect", slow_connect)
+    monkeypatch.setattr(cao._EndingSocket, "sendall", sendall)
+    try:
+        e = _start_with_a_body(writer)  # the listener never answers: the read's time runs out
+        assert e.code == "cao_timeout" and not e.not_sent
+        assert waits == [pytest.approx(2.0), pytest.approx(1.0)], waits
+    finally:
+        srv.close()
+
+
+def test_a_send_that_times_out_is_not_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copilot 5065564091: a send that ran out of time may have sent part of the request: no
+    answer (``cao_timeout``, sent), which a host with ``result_unknown`` calls not known."""
+    import socket as _socket
+
+    srv = _Listener()
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.end = time.monotonic() + 5
+
+    def sendall(self: Any, data: Any, *a: Any) -> None:
+        raise _socket.timeout("timed out")
+
+    monkeypatch.setattr(cao._EndingSocket, "sendall", sendall)
+    try:
+        e = _start_with_a_body(writer)
+        assert e.code == "cao_timeout" and not e.not_sent
+        assert actions._no_answer(e), "a send that timed out was called not sent"
     finally:
         srv.close()
 

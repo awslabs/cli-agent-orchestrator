@@ -925,7 +925,8 @@ user's view of it.
   headers, then each part of the body; the writer is built first, and the absolute deadline goes
   with the call). Past it before any byte went out, nothing is sent (`request_expired`); past it
   after the headers went out, the rest is not sent and the write is not known
-  (`result_unknown`). It reads its monotonic clock before its wall clock. No call with a
+  (`result_unknown`). Each send waits at most the time left; one that runs out of time is not
+  known too. It reads its monotonic clock before its wall clock. No call with a
   deadline resolves a name: `localhost` is resolved once per process (the settings reads too),
   and each call connects to its loopback number, with the same `Host` (the `loopback_numbers`
   host option).

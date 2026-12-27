@@ -104,7 +104,8 @@ monotonic clock is read before the wall clock, the writer is built before the ti
 a call is not made once the deadline has passed, and it is checked after the connect and before
 each send (the headers, then each part of the body): past it before any byte went out, nothing is
 sent (`request_expired`); past it after part of the request went out, the rest is not sent and the
-write is a read timeout after the send (`result_unknown`).
+write is a read timeout after the send (`result_unknown`). Each send waits at most the time left
+to the deadline; a send that runs out of time is `result_unknown` too (part of it may have gone out).
 No call with a deadline resolves a name: `localhost` is resolved once per process, when the
 address is first checked, and each call connects to the loopback number it resolved to (the
 request still sends `Host: localhost:<port>`; the `loopback_numbers` option, below). So nothing a write sends to CAO is sent

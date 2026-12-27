@@ -194,7 +194,8 @@ class _NumberedConnection(_LoopbackConnection):
     headers, then each part of the body): past it before any byte went out, nothing is sent
     (``_SendExpired``; also when the connect took it past); past it after part of the request went
     out, the rest is not sent and CAO may have that part, so it is no answer (a timeout after the
-    send)."""
+    send). Each send waits at most the time left to the expiry (Copilot 5065564091); one that runs
+    out of time may have sent part of the request, so it is no answer too."""
 
     def __init__(
         self,
@@ -207,17 +208,22 @@ class _NumberedConnection(_LoopbackConnection):
         super().__init__(*args, **kwargs)
         self._end, self._expiry, self._clock = end, expiry, clock
         self._sent_any = False
+        self._wait = READ_TIMEOUT
 
     def send(self, data: Any) -> None:
         if self.sock is None and self.auto_open:
             self.connect()  # as ``HTTPConnection.send`` does, so the check below comes after it
-        if self._expiry is not None and self._clock() >= self._expiry:
+        left = None if self._expiry is None else self._expiry - self._clock()
+        if left is not None and left <= 0:
             if self.sock is not None:
                 self.sock.close()
                 self.sock = None
             if not self._sent_any:
                 raise _SendExpired("the write's time ran out before it was sent")
             raise TimeoutError("the write's time ran out after part of it was sent")
+        if left is not None and self.sock is not None:
+            # a receive sets its own wait again (``_EndingSocket``; an expiry comes with an end)
+            self.sock.settimeout(min(self._wait, left))
         self._sent_any = True
         super().send(data)
 
@@ -252,7 +258,7 @@ class _NumberedConnection(_LoopbackConnection):
             ending.end, ending.wait, ending.clock = self._end, wait, self._clock
             sock = ending
         sock.settimeout(wait)
-        self.sock = sock
+        self._wait, self.sock = wait, sock
 
 
 class _LoopbackHandler(urllib.request.HTTPHandler):
