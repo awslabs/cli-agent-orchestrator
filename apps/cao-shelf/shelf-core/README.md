@@ -66,7 +66,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
 | `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
 | `cao_shelf/runtimes.py` | One owner per data directory: the runtime table a host's module copies share (Hermes), and the exclusive OS lock on `data/owner.lock` a process takes before it builds a runtime and keeps until it exits (`own`, `runtime_for`; Hermes only, Kiro Crew's server takes no lock). Another process refuses with `runtime_elsewhere` and the owner's pid; a lock that fails for another reason (`ENOLCK`) is refused too, naming the OS error. Fork-safe: a child closes the lock files it inherited. `flock` may not hold on a network file system. |
-| `cao_shelf/served.py` | The profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`). |
+| `cao_shelf/served.py` | The profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every answer (`served_at`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
 
 ## Files
 

@@ -83,6 +83,26 @@ connection in that profile, so this check is what keeps a write from going to th
 profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 `hermes/tests/test_hermes_rpc.py`.
 
+Every answer also carries `served_at`: the backend's wall clock, in milliseconds, when it
+answered. Every write must carry `expires_at`, a time in that backend clock (milliseconds) after
+which the page has stopped waiting for the write. Hermes runs a page's plugin RPC calls one after
+another, so a write can wait behind a slow call until the page has given up on it. The page sets
+`expires_at` from the latest `served_at` it read from that route: it keeps the offset between
+that clock and its own monotonic clock (taken at the middle of the round trip) and the round
+trip time, and sends `sent + offset + timeout - rtt/2 - 1 s`, which is no later than the moment
+it gives up. A write before the page has read that route's clock is not sent. The backend
+(`served.expiry_of`) refuses a missing, non-number or past `expires_at` before any CAO call
+(`400 invalid_request`, `409 request_expired`) and turns the time left into a deadline on its
+monotonic clock. Before each CAO call of the write, a call that cannot end by that deadline
+(2 s connect plus 10 s read; 32 s for a Start) is not made, and each call is given only the time
+left: an Ask, an answer or a Start is then `409 request_expired` with nothing sent; a stop marks
+the sessions it has not stopped yet `failed` (`not stopped: ...`). So nothing a write sends to
+CAO is sent after `expires_at`. Only a jump of the backend's wall clock between its answers can
+move this time. Reads take no `expires_at`. REST calls (the one-machine page, Kiro Crew) take no
+`expires_at` either: they are not queued behind other calls. Tests:
+`shelf-core/tests/test_cao_shelf_expiry.py`, `hermes/tests/test_hermes_rpc.py`,
+`hermes/ui/test/rpc.test.ts`.
+
 ### Shelf semantics (A implements, B relies on)
 
 * **Terminal role.** The terminal at index 0 of CAO's list is the conductor. Index 0 is "oldest
@@ -264,6 +284,8 @@ profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 | Hermes: another process on this machine owns the data directory (it holds the OS lock on `owner.lock`: a standalone `hermes dashboard` or `hermes serve` beside the gateway); every call is refused, nothing is built, and the call is tried again at the next request, so it serves once that process has exited. The message names its pid when it can. Kiro Crew's server takes no such lock | 409 | `runtime_elsewhere` |
 | Hermes: the lock on `owner.lock` cannot be taken for another reason than another owner (a file system without locks: `ENOLCK`, `EOPNOTSUPP`; or the file cannot be opened): refused the same way, fail closed, with a text that names `owner.lock` and the OS error (`OWNER_LOCK_FAILED_MESSAGE`) | 409 | `runtime_elsewhere` |
 | A Hermes plugin RPC write whose `expect_profile` is missing or is not the profile the call is served in; refused before any CAO call | 409 | `wrong_profile` |
+| A Hermes plugin RPC write whose `expires_at` has passed in the backend's clock, or whose next CAO call could not end by it; nothing (more) is sent to CAO | 409 | `request_expired` (not retryable by itself: the page had stopped waiting; the user can try again) |
+| A Hermes plugin RPC write without a number `expires_at` | 400 | `invalid_request` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
 | CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable). A connect that timed out, like a refused connection, proves nothing was sent |
 | An ask, an answer or a Start went out to CAO and CAO did not answer (a read timeout, or the connection lost after the send) | 502 | `result_unknown` (not retryable: it may have happened; for a Start, check the shelf before starting again, since CAO does not keep the idempotency key once that session is deleted) |

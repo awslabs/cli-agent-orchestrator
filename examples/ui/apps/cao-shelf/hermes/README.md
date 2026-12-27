@@ -76,8 +76,8 @@ Config has no RPC method. If the gateway of the machine that
 loaded its plugins since the install), that machine's section reads over `pluginCtx.rest`, as
 the page does with one machine. This holds only while `pluginCtx.rest` goes to that section's
 own route: the focused agent's machine and profile. After the focus moves, that section makes no
-call until the page reads the machines again. The page asks a gateway that refused again about
-every 30 seconds, and it never uses both ways for one route at the same time.
+call until the page reads the machines again. The page asks a gateway that refused again within
+about a minute, and it never uses both ways for one route at the same time.
 
 On a URL connection that is not the window's own, the focused agent's named profile is read
 over REST only (`restOnly` in `ui/src/rpc.ts`): a gateway call there would run as the gateway's
@@ -305,9 +305,9 @@ sent: a newer draft typed while the call ran stays.
 
 | Action | The page shows | What to do |
 |---|---|---|
-| Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
-| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. Check the shelf before you start it again. | The dialog closes and the shelf is read again. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
+| Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. With several machines, the text adds that it is not sent later than about a minute after you pressed Ask. |
+| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. With several machines, the text adds that it is not typed later than about a minute after you answered. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. With several machines, Start stays off on that machine ("Start is off on this machine until …") until a read shows the shelf after that start's time ran out: from then on, CAO cannot start it any more. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -584,16 +584,23 @@ restart every Hermes process that loads it on that machine: `hermes gateway rest
 and start again any standalone `hermes dashboard` or `hermes serve`. From then on, the lock
 keeps one process per data folder.
 
-**Limit: an Ask that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
-connection one after another. An Ask sent while a long call of the page runs on that machine (a
-Stop of many sessions) waits for it, and the plugin's 24-second check time starts only when the
-Ask runs. So when the page has already said "No answer from this machine in time", that Ask can
-still be sent later. Hermes tells the plugin neither when the call arrived nor the page's deadline,
-and CAO's inbox has no request key, so the plugin cannot refuse it reliably. Check the
-conductor's chat before you ask again, as the page says. The same holds for an Answer: its
-24-second wait and checks start only when it runs, so an Answer the page called "not known" can
-still be typed later if it waited behind such a call. Read the question again before you answer,
-as the page says.
+**Limit: a write that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
+connection one after another, so an Ask, an Answer, a Start or a Stop sent while a long call of
+the page runs on that machine (a Stop of many sessions) waits for it, maybe until the page has
+said "No answer from this machine in time". Hermes tells the plugin neither when the call
+arrived nor the page's deadline, so the page sends one: every answer of the plugin carries that
+machine's clock (`served_at`), and every write carries the time, in that clock, when the page
+stops waiting for it (`expires_at`, set from the latest answer of that route, less half the
+round trip and one second). The plugin sends nothing to CAO for a write whose time has passed
+("This request reached this machine too late …, so nothing was sent to CAO"), and before each
+CAO call of a write it checks that the call can end in the time left (a Stop marks the sessions
+it has not stopped yet "not stopped"). So a write the page gave up on is not sent later, and the
+machines' clocks do not need to agree. The page sends no write to a machine before it has read
+that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
+large NTP step) between the page's read and the write moves that time by the same amount. After
+a Start the page calls "not known", it keeps Start off on that machine until a read shows the
+shelf after the start's time ran out, so a second start cannot go out while the first one could
+still be made. The one-machine page reads over REST, where calls are not queued like this.
 
 ## Where the plugin keeps its data
 
@@ -601,7 +608,9 @@ The plugin writes to `plugin-data/cao-shelf` under the Hermes home. For the defa
 profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 - `owner.lock`: the lock of the one process that runs this CAO Shelf (its pid, kind and since
-  when). The OS drops it when that process exits; the file itself can stay.
+  when). The OS drops it when that process exits; the file itself can stay. Do not remove it,
+  or the folder, while a Hermes process that loaded the plugin still runs (see
+  [Remove the plugin](#remove-the-plugin)).
 - `config.json`: settings (CAO address, thresholds, persist_history).
 - `ledger.json`: closed-helper history. It holds session names, terminal ids, counts and
   times. It holds no message text. It is on by default.
@@ -621,7 +630,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
 | Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf` (step 4 of install). |
-| A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about 30 seconds; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
+| A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about a minute; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
 | A machine, or the page, says "Another process on this machine runs this CAO Shelf (pid …)" | A standalone `hermes dashboard` or `hermes serve` and the gateway serve the same Hermes home, and the other one runs its CAO Shelf. Use that machine through its gateway, or stop the other process. The page asks again by itself; see [Limits](#limits). |
 | A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
 | A machine, or the page, says "This CAO Shelf cannot lock owner.lock in its data folder (ENOLCK: …)" | The Hermes home is on a file system without file locks (some network or FUSE mounts). The plugin refuses to run there rather than risk two copies on the same data. Move the Hermes home to a local disk. See [Limits](#limits). |
@@ -641,7 +650,13 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
    rm ~/.hermes/desktop-plugins/cao-shelf/plugin.js
    ```
 
-3. If you also want to remove settings and history, remove the data folder:
+3. If you also want to remove settings and history, first make every Hermes process that loaded
+   the plugin on this machine exit: `hermes gateway stop` (or restart it), and stop any
+   standalone `hermes dashboard` or `hermes serve`. Disabling the plugin does not unload it from
+   a process that runs it: that process keeps its CAO Shelf runtime and the open lock on
+   `owner.lock`, and can still write `ledger.json`. Removing the folder under it would let
+   another process take a new lock beside it and write the same data. Then remove the data
+   folder:
 
    ```bash
    rm -r ~/.hermes/plugin-data/cao-shelf

@@ -41,8 +41,11 @@ With several machines, these limits apply (details in
   `plugin-data/cao-shelf/owner.lock`, held until that process exits); the other refuses every call
   with `runtime_elsewhere` and says which process runs it, and the page shows that line until the
   owner exits. Use the gateway for that machine. The lock may not hold on a network file system.
-- An Ask that waits in the machine's Hermes behind a long call of the same connection can still
-  be sent after the page said it got no answer in time.
+- A write that waits in the machine's Hermes behind a long call of the same connection sends
+  nothing to CAO once the page has stopped waiting for it: it carries that time in the machine's
+  clock (`expires_at`, from the clock the machine's answers carry) and the backend checks it
+  before each CAO call. A jump of the machine's clock between a read and the write moves that
+  time by the same amount.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
