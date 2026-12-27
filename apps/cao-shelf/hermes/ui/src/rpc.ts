@@ -193,6 +193,14 @@ export function unknownUntil(e: unknown): number | null {
   return typeof until === 'number' && resultUnknown(e) ? until : null
 }
 
+/** Thrown, with no call, for a write before the adapter has read its backend's clock: nothing was
+ *  sent. On REST's own route the write goes there instead (`withRestFallback`). */
+class NoClock extends Error {
+  constructor() {
+    super(notSent(MACHINE_TEXT.noClock))
+  }
+}
+
 /** What the page takes off a write's time in the backend's clock, besides half the round trip of
  *  the answer the clock was read from (ms): so the write expires before the page stops waiting. */
 export const CLOCK_MARGIN_MS = 1000
@@ -254,7 +262,7 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     const sent = clock()
     let until = 0
     if (WRITES.has(name)) {
-      if (backend === null) throw new Error(notSent(MACHINE_TEXT.noClock))
+      if (backend === null) throw new NoClock()
       // every write has its own deadline (RPC_TIMEOUT_MS)
       until = Math.floor(sent + backend.offset + (timeoutMs as number) - backend.rtt / 2 - CLOCK_MARGIN_MS)
       params.expires_at = until
@@ -342,9 +350,13 @@ export const RETRY_RPC_MS = 30000
  *  and a gateway that serves another profile (`wrong_profile`): REST goes to this route's profile.
  *  On another route the refusal is the answer, with no call (it keeps its text).
  *
- *  A refusal holds for `RETRY_RPC_MS` (`now` is the clock); the next call then asks the gateway
- *  again. One door at a time: the gateway is asked again only when no REST call runs, and REST is
- *  used only when no RPC call runs (else the call gets the refusal, and the poll reads again). */
+ *  A refusal holds for `RETRY_RPC_MS` (`now` is the clock); then a shelf read asks the gateway
+ *  again, and only a shelf read that it answers ends the refusal. Until then every other call stays
+ *  on REST (pr-review F1, Copilot 5064659309): a write needs the clock a read of the gateway gives.
+ *  A write the RPC adapter does not send for want of that clock (`NoClock`) goes to REST the same
+ *  way, and leaves a refusal as it was. One door at a time: the gateway is asked again only when
+ *  no REST call runs, and REST is used only when no RPC call runs (else the call gets the refusal,
+ *  and the poll reads again). */
 export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => boolean, now: () => number = () => Date.now()): ShelfApi {
   let refused: unknown = null
   let refusedAt = 0
@@ -355,23 +367,29 @@ export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => b
     const viaRpc = rpc[key] as (...args: unknown[]) => Promise<unknown>
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
     out[key] = async (...args: unknown[]) => {
-      if (refused === null || (onRest === 0 && now() - refusedAt >= RETRY_RPC_MS)) {
-        refused = null
+      let notSentHere: unknown = null
+      if (refused === null || (key === 'shelf' && onRest === 0 && now() - refusedAt >= RETRY_RPC_MS)) {
         onRpc += 1
         try {
-          return await viaRpc(...args)
+          const answer = await viaRpc(...args)
+          if (key === 'shelf') refused = null // the gateway reads again: the refusal ends
+          return answer
         } catch (e) {
-          // the gateway has no plugin RPC, does not own the profile's shelf, or serves another
-          // profile: on REST's own route, REST reads the right profile (nothing ran here)
-          const refusal = toRpcShelfError(e)
-          if (!(e instanceof BackendMissing) && !ownedElsewhere(refusal) && refusal.code !== 'wrong_profile') throw e
-          refused = e
-          refusedAt = now()
+          if (e instanceof NoClock) {
+            notSentHere = e // not sent: REST below, the refusal (if any) stays as it was
+          } else {
+            // the gateway has no plugin RPC, does not own the profile's shelf, or serves another
+            // profile: on REST's own route, REST reads the right profile (nothing ran here)
+            const refusal = toRpcShelfError(e)
+            if (!(e instanceof BackendMissing) && !ownedElsewhere(refusal) && refusal.code !== 'wrong_profile') throw e
+            refused = e
+            refusedAt = now()
+          }
         } finally {
           onRpc -= 1
         }
       }
-      if (onRpc > 0 || !reaches()) throw refused
+      if (onRpc > 0 || !reaches()) throw refused ?? notSentHere
       onRest += 1
       try {
         return await viaRest(...args)

@@ -719,3 +719,60 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
     expect(unknownUntil({ error: { code: 'not_found', message: 'm', retryable: false }, until: 5 })).toBeNull()
   })
 })
+
+describe('round 11: writes stay on REST until a shelf read of the gateway gives its clock (pr-review F1, 5064659309)', () => {
+  const missing = Object.assign(new Error('unknown method'), { code: METHOD_NOT_FOUND })
+  const ASK = { message: 'hi', conductor_id: 'abcd1234' }
+  // a gateway without the plugin's methods until it is restarted; then it serves, with its clock
+  function gateway() {
+    let serving = false
+    let clock = 1000
+    const rpcCall = vi.fn(async (method: string) => {
+      if (!serving) throw missing
+      return method.endsWith('.shelf') ? { from: 'rpc', served_profile: 'default', served_at: 5 } : { from: 'rpc', served_profile: 'default', served_at: 5 }
+    })
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, ask: restCall, start: restCall } as unknown as ShelfApi
+    return {
+      rpcCall, restCall, rest,
+      rpc: makeRpcApi(rpcCall, 'default', () => 0),
+      restart: () => { serving = true },
+      later: (ms: number) => { clock += ms },
+      now: () => clock,
+    }
+  }
+
+  it('the refusal hold ends and the first call is a write: it goes to REST, and the refusal stays', async () => {
+    const g = gateway()
+    const api = withRestFallback(g.rpc, g.rest, () => true, g.now)
+    expect(await api.shelf(null)).toEqual({ from: 'rest' }) // -32601: REST
+    g.restart()
+    g.later(RETRY_RPC_MS)
+    expect(await api.ask('pay', ASK)).toEqual({ from: 'rest' })
+    expect(await api.ask('pay', ASK)).toEqual({ from: 'rest' })
+    expect(g.rpcCall).toHaveBeenCalledTimes(1) // no write was tried on the gateway
+    // a shelf read asks the gateway: it serves and gives its clock, so writes go there again
+    expect(await api.shelf(null)).toEqual({ from: 'rpc' })
+    expect(await api.ask('pay', ASK)).toEqual({ from: 'rpc' })
+    expect(g.rpcCall.mock.calls.map(c => c[0])).toEqual([`${RPC_PREFIX}shelf`, `${RPC_PREFIX}shelf`, `${RPC_PREFIX}ask`])
+    expect(g.restCall).toHaveBeenCalledTimes(3)
+  })
+
+  it('a write the gateway adapter does not send for want of a clock goes to REST on REST\'s route, else is not sent', async () => {
+    // the gateway serves reads, but without its clock (an older plugin): no write can name expires_at
+    const rpcCall = vi.fn(async () => ({ served_profile: 'default' }))
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
+    let reaches = true
+    const api = withRestFallback(makeRpcApi(rpcCall, 'default', () => 0), rest, () => reaches)
+    await api.shelf(null)
+    expect(await api.ask('pay', ASK)).toEqual({ from: 'rest' })
+    reaches = false
+    await expect(api.ask('pay', ASK)).rejects.toThrow(MACHINE_TEXT.noClock)
+    expect(rpcCall).toHaveBeenCalledTimes(1) // only the read: no write reached the gateway
+    expect(restCall).toHaveBeenCalledTimes(1)
+    // no refusal came of it: the next read is the gateway's
+    await api.shelf(null)
+    expect(rpcCall).toHaveBeenCalledTimes(2)
+  })
+})
