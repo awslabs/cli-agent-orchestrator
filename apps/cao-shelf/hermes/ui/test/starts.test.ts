@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShelfApi } from 'shelf-core-ui/api'
-import { RPC_TIMEOUT_MS, makeRpcApi } from '../src/rpc'
+import { RPC_TIMEOUT_MS, makeRpcApi, withRestFallback } from '../src/rpc'
 import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { answerHeld, clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
@@ -613,37 +613,74 @@ describe('answers: an Answer whose call got no reply holds its terminal until it
     }
   })
 
-  it('a REST answer holds its terminal while pending and ends at its reply; one that never answers holds to the deadline only', async () => {
-    const call = pending()
-    const rest = onMachine(makeApi(() => call.p as Promise<never>), 'local')
-    const sent = rest.answer('w1', body).catch(() => null)
-    expect(answerHeld(rest, 'w1')).toBe(true)
-    call.settle.fail(new Error(`502: ${JSON.stringify(unknown)}`))
-    await sent
-    expect(answerHeld(rest, 'w1')).toBe(false)
-    // a call that never answers: the hold ends at the page's deadline of an answer
-    const hung = vi.fn(() => new Promise<never>(() => {}))
-    const stuck = onMachine(makeApi(hung), 'local')
-    void stuck.answer('w2', body)
+  // Copilot 5066704942: a REST write carries no expires_at and its handler has no expiry, so a
+  // REST Answer (the one-machine page, the REST fallback) holds until its call settles, with no
+  // deadline; only a write that carried an expires_at the backend enforces (RPC) ends at one
+  it('a REST answer holds its terminal while pending, past the RPC deadline, and ends when its call settles', async () => {
+    for (const end of ['ok', 'fail'] as const) {
+      clearStarts()
+      const call = pending()
+      const rest = onMachine(makeApi(() => call.p as Promise<never>), 'local')
+      const sent = rest.answer('w1', body).catch(() => null)
+      expect(answerHeld(rest, 'w1')).toBe(true)
+      now += A + 60000
+      expect(answerHeld(rest, 'w1')).toBe(true)
+      await expect(rest.answer('w1', body)).rejects.toThrow(MACHINE_TEXT.answerHeld)
+      if (end === 'ok') call.settle.ok({ delivered: true })
+      else call.settle.fail(new Error(`502: ${JSON.stringify(unknown)}`))
+      await sent
+      expect(answerHeld(rest, 'w1')).toBe(false)
+    }
+  })
+
+  it('a REST fallback answer holds until it settles: one sent for want of the clock, one after a refusal', async () => {
+    const rpcs: Array<() => Promise<unknown>> = [
+      async () => { throw new Error('never called') }, // no read yet: the write goes to REST unsent
+      async () => { throw Object.assign(new Error('unknown method'), { code: -32601 }) }, // RPC sent, refused
+    ]
+    for (const [i, answerRpc] of rpcs.entries()) {
+      clearStarts()
+      const request = vi.fn(async (method: string): Promise<unknown> => (method.endsWith('.answer')
+        ? answerRpc()
+        : { ...fresh(backend - 500), served_profile: 'default', served_at: backend }))
+      const call = pending()
+      const restAnswer = vi.fn(() => call.p as Promise<never>)
+      const rest = { ...makeApi(async () => null), answer: restAnswer } as ShelfApi
+      const m = onMachine(withRestFallback(makeRpcApi(request, 'default', () => now), rest, () => true), 'vm-1')
+      if (i === 1) await m.shelf(null) // the clock: the write is sent over RPC, and refused
+      const sent = m.answer('w1', body).catch(() => null)
+      await vi.waitFor(() => expect(restAnswer).toHaveBeenCalledTimes(1))
+      now += A + 60000
+      expect(answerHeld(m, 'w1')).toBe(true)
+      call.settle.ok({ delivered: true })
+      await sent
+      expect(answerHeld(m, 'w1')).toBe(false)
+    }
+  })
+
+  it('an RPC answer with no reply at all ends at its deadline, while its call is still pending', async () => {
+    const hung = pending()
+    const { m } = await machine('vm-1', () => hung.p)
+    void m.answer('w1', body).catch(() => null)
     now += A - 1
-    expect(answerHeld(stuck, 'w2')).toBe(true)
+    expect(answerHeld(m, 'w1')).toBe(true)
     now += 1
-    expect(answerHeld(stuck, 'w2')).toBe(false)
+    expect(answerHeld(m, 'w1')).toBe(false)
   })
 
   it('a reply that comes after a later answer was sent ends only its own hold', async () => {
     const first = pending()
     let n = 0
     const later = pending()
-    const m = onMachine(makeApi(() => (++n === 1 ? first.p : later.p) as Promise<never>), 'local')
+    const { m } = await machine('vm-1', () => (++n === 1 ? first.p : later.p))
     const one = m.answer('w1', body).catch(() => null)
     now += A // the first one's hold ran out: a second answer goes out
     const two = m.answer('w1', body).catch(() => null)
     expect(answerHeld(m, 'w1')).toBe(true)
-    first.settle.ok({ delivered: true })
+    first.settle.ok({ delivered: true, served_profile: 'default', served_at: backend })
     await one
     expect(answerHeld(m, 'w1')).toBe(true)
-    later.settle.ok({ delivered: true })
+    later.settle.ok({ delivered: true, served_profile: 'default', served_at: backend })
     await two
     expect(answerHeld(m, 'w1')).toBe(false)
   })

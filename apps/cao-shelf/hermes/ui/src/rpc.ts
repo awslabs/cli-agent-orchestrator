@@ -230,6 +230,17 @@ class ServedOther extends Error {
   }
 }
 
+/** The page's deadline (ms, the adapter's clock) of each write body an RPC adapter sent with an
+ *  `expires_at`: its backend does nothing of that write after it (Copilot 5066704942). A body sent
+ *  over REST then has none (`withRestFallback`): a REST write carries no expiry. */
+const DEADLINES = new WeakMap<object, number>()
+
+/** The page's deadline of the write sent with `body` when it went out over RPC with an
+ *  `expires_at`, else undefined (not sent yet, or sent over REST). */
+export function rpcDeadline(body: unknown): number | undefined {
+  return body && typeof body === 'object' ? DEADLINES.get(body) : undefined
+}
+
 /** The calls that change CAO (or plan to): the backend refuses each whose `expect_profile` is not
  *  the profile it serves, before any CAO call (`wrong_profile`). */
 const WRITES: ReadonlySet<string> = new Set(['ask', 'answer', 'start', 'stop.plan', 'stop.execute'])
@@ -265,6 +276,7 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
       if (backend === null) throw new NoClock()
       // every write has its own deadline (RPC_TIMEOUT_MS)
       params.expires_at = Math.floor(sent + backend.offset + (timeoutMs as number) - backend.rtt / 2 - CLOCK_MARGIN_MS)
+      if (given.body && typeof given.body === 'object') DEADLINES.set(given.body, sent + (timeoutMs as number))
     }
     let result: unknown
     try {
@@ -390,6 +402,8 @@ export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => b
         }
       }
       if (onRpc > 0 || !reaches()) throw refused ?? notSentHere
+      // a write refused over RPC (nothing ran) goes to REST with no expiry: its deadline is gone
+      for (const a of args) if (a && typeof a === 'object') DEADLINES.delete(a)
       onRest += 1
       try {
         return await viaRest(...args)

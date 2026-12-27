@@ -970,9 +970,11 @@ Hermes README has the user's view of it.
   call got no reply may still wait in the gateway and run until its `expires_at`, after the
   backend's 30 s `already_answered` guard of a second answer has ended. No other answer to that
   terminal is offered or sent, on any card or page kind, until its reply comes (any reply, the
-  backend's own `result_unknown` too: its handler is done), or else until the page's deadline of
-  that call (51 s from the send), which comes after the `expires_at` it sent. A REST answer is
-  held only until its reply.
+  backend's own `result_unknown` too: its handler is done), or else, for a call that went out
+  over RPC with an `expires_at`, until the page's deadline of that call (51 s from the send),
+  which comes after that `expires_at`. A REST answer (the one-machine page, the REST fallback)
+  carries no `expires_at` and its handler has no expiry, so it is held until its call settles,
+  with no deadline of the page's; Hermes Desktop ends a REST call after 30 s (Copilot 5066704942).
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
   page's deadline, and its request key lives only with the session it made. And CAO answers a
   listing that failed inside as `200 []`. So the shelf the user checks before **Start anyway** is

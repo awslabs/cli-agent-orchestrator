@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
 import { servedAt } from './api'
-import { RPC_TIMEOUT_MS, noReply, resultUnknown } from './rpc'
+import { RPC_TIMEOUT_MS, noReply, resultUnknown, rpcDeadline } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
  *  state of the page bundle, so it lives while the plugin is loaded: navigation, reopening the
@@ -81,15 +81,17 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
   )
 }
 
-/** The page's record of its Answers (Copilot 5066347133, 5066536891), by machine and terminal: the
- *  time after which each does nothing. It is taken at the send, so a card that mounts again (a
- *  reopened page, the other page kind) sends no second answer while the first is pending. A reply
- *  of any kind ends it at once. A call that got no reply keeps it until the page's deadline of that
- *  call: the gateway runs one connection's calls one after another, so such an Answer may still
- *  wait there, and its backend runs it until its `expires_at` (before that deadline), after its
- *  30 s "already answered" guard of a second answer has ended. A call with no answer at all holds
- *  until that deadline only. Module state, as the Starts. */
-const answers = new Map<string, { until: number }>()
+/** The page's record of its Answers (Copilot 5066347133, 5066536891), by machine and terminal. It
+ *  is taken at the send, so a card that mounts again (a reopened page, the other page kind) sends
+ *  no second answer while the first is pending. A reply of any kind ends it at once. How long a
+ *  call with no reply holds depends on its door (Copilot 5066704942). One that went out over RPC
+ *  carried an `expires_at` its backend enforces (`rpcDeadline`): it holds to the page's deadline
+ *  of that call, after which its backend does nothing of it (the gateway runs one connection's
+ *  calls one after another, so it may wait there past the backend's 30 s "already answered"
+ *  guard). One sent over REST (the one-machine page, the REST fallback) carries none and its
+ *  handler has no expiry: it holds until its call settles, with no deadline. Module state, as the
+ *  Starts. Each hold is the body as sent: a copy for that send, the key of its RPC deadline. */
+const answers = new Map<string, object>()
 const answerKey = (connection: string, terminal: string) => `${connection}\n${terminal}`
 
 /** True while an Answer to that terminal of machine `connection` is pending or may still run. */
@@ -97,18 +99,19 @@ function answerHeldOn(connection: string, terminal: string): boolean {
   const key = answerKey(connection, terminal)
   const hold = answers.get(key)
   if (hold === undefined) return false
-  if (clock() < hold.until) return true
+  if (clock() < (rpcDeadline(hold) ?? Infinity)) return true
   answers.delete(key)
   return false
 }
 
-/** Sends `answer` as an Answer to `terminal` on machine `connection`, held from its send. While an
- *  earlier one holds, it is refused with no call (the box draws its buttons from the last render). */
-function answerOn<T>(connection: string, terminal: string, answer: () => Promise<T>): Promise<T> {
+/** Sends `body` with `answer` as an Answer to `terminal` on machine `connection`, held from its
+ *  send. While an earlier one holds, it is refused with no call (the box draws its buttons from the
+ *  last render). */
+function answerOn<B extends object, T>(connection: string, terminal: string, body: B, answer: (body: B) => Promise<T>): Promise<T> {
   if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld))
   const key = answerKey(connection, terminal)
-  const sent = clock()
-  const hold = { until: sent + RPC_TIMEOUT_MS.answer }
+  // its own copy, so the deadline of this send is never another send's of the same object
+  const hold = { ...body }
   answers.set(key, hold)
   changed()
   // only its own hold: one that ran out may have been replaced by a later answer's
@@ -117,11 +120,11 @@ function answerOn<T>(connection: string, terminal: string, answer: () => Promise
     answers.delete(key)
     changed()
   }
-  return answer().then(
+  return answer(hold).then(
     res => { release(); return res },
     (err: unknown) => {
-      if (noReply(err)) hold.until = expiryOf(sent, RPC_TIMEOUT_MS.answer)
-      else release()
+      // no reply comes only from the RPC door: the hold stays to that write's deadline
+      if (!noReply(err)) release()
       throw err
     },
   )
@@ -178,16 +181,16 @@ export function readOn(connection: string, sent: number, shelf: unknown): void {
 
 /** `api`, whose Starts are recorded for machine `connection`, and whose reads count for them, each
  *  from when it was sent, once the page shows it (`shelfShown`). Its Answers hold their terminal
- *  while pending, and after an RPC call that got no reply (`answerHeld`; a REST call's failure
- *  never does). No connection (the page
- *  cannot tell it): `api`. A Desktop without the multi-machine door gives the one-machine page's
+ *  while pending (one sent over RPC to its deadline at most), and after an RPC call that got no
+ *  reply (`answerHeld`; a REST call's failure never does). No connection (the page cannot tell
+ *  it): `api`. A Desktop without the multi-machine door gives the one-machine page's
  *  own key (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   const out: ShelfApi = {
     ...api,
     start: body => startOn(connection, () => api.start(body)),
-    answer: (id, body) => answerOn(connection, id, () => api.answer(id, body)),
+    answer: (id, body) => answerOn(connection, id, body, b => api.answer(id, b)),
     shelf: since => {
       const sent = clock()
       return api.shelf(since).then(r => {

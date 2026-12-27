@@ -623,8 +623,13 @@ or after the machine did not answer it (the text starts "No answer from this mac
 that Answer may still wait in its Hermes and be typed. So the page offers no other answer to that
 terminal: its buttons are off and it says "Answering is off for this terminal: …". Leaving the page
 or coming back, and a switch between one machine and several, keep it. A reply ends it at once.
-With no reply, it ends at most 51 seconds after you pressed it, and the buttons come back at the
-next read of the question. A reply that says "not known" turns nothing more off: the plugin itself
+With no reply, an Answer sent through the machine's gateway ends at most 51 seconds after you
+pressed it (it carries that time, and the plugin does nothing of it after it), and the buttons come
+back at the next read of the question. An Answer sent over REST (the one-machine page, or a machine
+read over REST) carries no time, so it holds until its call ends. Hermes Desktop ends a REST call
+with no reply after 30 seconds (desktop `electron/hardening.ts` `DEFAULT_FETCH_TIMEOUT_MS`; the
+web app's `src/lib/browser-transport.ts` `DEFAULT_TIMEOUT_MS`): the hold ends then, and the plugin
+may still type that answer. A reply that says "not known" turns nothing more off: the plugin itself
 refuses a second answer to the same question for 30 seconds. On a Hermes Desktop without
 `host.agents`, the page holds nothing, as before.
 

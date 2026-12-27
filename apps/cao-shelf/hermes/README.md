@@ -48,9 +48,11 @@ With several machines, these limits apply (details in
   headers went out: the rest is not sent, and the write is "not known"). A jump of the
   machine's clock between a read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
-- An Answer the machine has not answered may still wait in its Hermes and be typed until its time
-  runs out, so that terminal takes no other answer, on any card, until its reply comes or that
-  time runs out (at most 51 s after it was sent).
+- An Answer the machine has not answered may still be typed, so that terminal takes no other
+  answer, on any card, until its reply comes. One sent through the gateway carries its time
+  (`expires_at`): with no reply, the hold ends when that time runs out (at most 51 s after it was
+  sent). One sent over REST carries none: it holds until its call ends, and Hermes Desktop ends a
+  REST call after 30 s, after which the plugin may still type it.
 - After a Start the page called "not known", Start is off on that whole machine (every profile),
   and no read turns it back on: CAO cannot tell a caller that a Start is over, and the page
   cannot tell which CAO a profile's backend sent it to. Once the start's time ran out and that
