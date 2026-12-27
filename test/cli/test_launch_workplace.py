@@ -39,6 +39,8 @@ class Reply:
         self._body = body
 
     def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
         return self._body
 
     def raise_for_status(self):
@@ -444,6 +446,7 @@ def test_attempts_that_are_not_active_are_named(api, person, attempts, said, uns
         Reply(200, {"mode": "effective", "attempts": "read_only"}),
         Reply(200, {"mode": "diagnostic"}),
         Reply(200, []),
+        Reply(200, ValueError("not JSON")),
         Reply(403, {}),
         Reply(503, {}),
         Unreachable("down"),
