@@ -5,7 +5,7 @@ delivery work differently on each one, so a check that passes on tmux can fail o
 Know which backend you're on before you trust a status.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`;
-the `remote` notes against `299c9d6e77537bc35bdd461ef2f81cabaf509aff`.
+the `remote` notes against `8e027d8b5b568dd2a858152833ff58a79d07fd0d`.
 
 ## What exists
 
@@ -174,7 +174,7 @@ unknown variable: CAO_TERMINAL_ID
 The `unknown variable` line is the #2058 check. The tmux session's own env must not hold
 the first terminal's id: if it did, every window opened later in that session would
 start as that terminal. The runner takes the id back out right after it creates the
-session (`runner/agent.py:851-861`). A second terminal in the session
+session (`runner/agent.py:871-884`). A second terminal in the session
 (`POST /sessions/cao-<id>/terminals?provider=mock_cli&agent_profile=developer`) answers
 201 and leaves it unknown too. Afterwards `/runners` shows `"terminals": []` again.
 
@@ -250,3 +250,9 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
 - **`terminal.remote_providers` can only narrow `claude_code,mock_cli`.** A provider
   outside that default is logged as an error and ignored, not enabled
   (`backends/factory.py:111-122`).
+- **On `remote`, a workplace conductor gets no Stop hook.** The hook runs beside the
+  agent and claims work over loopback only, which an agent on a runner never is. So
+  `cao launch --workplace` says waking is manual and passes no hook
+  (`cli/commands/workplace.py:391-394`), and `POST /sessions` refuses
+  `stop_hook_workplace` with 400 (`api/main.py:661-669`). Ask the conductor to check
+  `backlog_list`.
