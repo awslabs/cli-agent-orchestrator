@@ -427,9 +427,15 @@ class TestFailureSemantics:
             assert h.route("s1", "w") is None
             assert h.is_reaping("aaaaaaaa")
             # It comes back still running the pane: the pane is killed on sight.
-            back = RunnerThread(f"ws://127.0.0.1:{h.port}", "a", str(tmp_path / "a2"))
-            back.runner._terminals = dict(r.runner._terminals)
-            back.local.windows = r.local.windows
+            # Handed over before the runner's thread starts, so its first hello
+            # reports the pane. Set after the start, a hello sent first (a busy
+            # CI machine) reported nothing, which settles the reap as gone.
+            back = RunnerThread(
+                f"ws://127.0.0.1:{h.port}",
+                "a",
+                str(tmp_path / "a2"),
+                hosting=dict(r.runner._terminals),
+            )
             try:
                 wait_for(lambda: not h.is_reaping("aaaaaaaa"))
                 assert back.local.windows == {}
