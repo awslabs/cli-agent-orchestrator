@@ -1,9 +1,9 @@
 """Pin disabled backlog output to the stacked base (60aefda11bffad57d238eb512e91bc3881603f59).
 
-The ``cao config list`` digest is that base's output plus the one default line the memory-kind
-change adds, ``memory.injection.note_rulings = []``. Regenerate it by running ``cao config list``
-under the probe below (empty settings) and hashing the stdout; the diff against the previous
-digest's output must be exactly the new default line.
+The ``cao config list`` digest includes the defaults added by the merged changes:
+``memory.injection.note_rulings = []`` and ``act.enabled = false``. Regenerate it by running the
+probe below with empty settings and hashing the stdout. Check the new output against each
+parent to verify that it contains both settings and no other changes.
 """
 
 import hashlib
@@ -93,10 +93,11 @@ def disabled_output(tmp_path_factory, request):
 
 def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     _, output = disabled_output
-    # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`.
+    # Re-pinned by PR #1657, which adds `memory.role_family.enabled = false` to `cao config list`,
+    # and for issue #2056, which adds `act.enabled = false`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "8fed41cfdbb339d1ff46e62a3b47e968334891571c0d136eee46a73e218c8eac"
+        == "04ece35d310b7dbd7abe1273ba759460edb82a6656fc3eedba5700eea7953958"
     )
 
 

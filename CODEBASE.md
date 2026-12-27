@@ -105,12 +105,13 @@ messages, and related state. Paths and defaults are centralized in
 `services/keep_service.py` manages `kept_terminals` marks and the once-a-minute
 reaper for finished children.
 
-[`test/data_stores.md`](test/data_stores.md) says for each table whose data its rows
-are. If you add a table, add its line in the same pull request. "Not decided" is a
-good answer if you say what is open. `test/test_data_store_list.py` finds the tables
-of a plain start, and optional ones that are written in the usual ways: as a model or
-as one SQL string. It is a reminder, not a proof that the list is complete. Of the
-files and folders in CAO's home it checks only path constants, so add others by hand.
+[`test/data_stores.md`](test/data_stores.md) lists the database tables, and the files
+and folders in CAO's home, and says whose data each one holds. If you add one, add its
+line in the same pull request. "Not decided" is a good answer if you say what is open.
+`test/test_data_store_list.py` fails when it finds a table without a line. It is a
+reminder, not a proof: it finds the tables of a plain start, and optional tables that
+are written as a model or as one SQL string. Of the files and folders it checks only
+the path constants.
 
 Terminal output and status changes flow through services such as
 `fifo_reader.py`, `status_monitor.py`, `event_bus.py`, `sse_bus.py`, and
@@ -123,6 +124,10 @@ Workflow specifications and runs are handled by the workflow services and the
 separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
+
+`services/actions/` measures an outward action for `cao act check`: the shared values
+(`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
+and the measurement (`measure.py`). It changes nothing; see [Outward actions](docs/act.md).
 
 `services/remote/` supports the experimental `cao remote` command: a local registry
 of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated

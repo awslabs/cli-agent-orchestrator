@@ -24,6 +24,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "launch_without_wor
 NEW = f"{0x1A2B3C4D:08x}"
 OLD = f"{0x5E6F7A8B:08x}"
 CONDUCTOR = "/backlog/workplaces/demo/conductor"
+CHECK = "cao conductor backlog --workplace demo"
 ORDINARY = {
     "interactive": ["--agents", "dev", "--provider", "claude_code"],
     "headless": ["--agents", "dev", "--headless", "--auto-approve", "--session-name", "s1"],
@@ -353,6 +354,21 @@ def test_a_launch_without_an_answer_says_how_to_bind(api, person):
     assert ordinary.output.endswith("Failed to connect to cao-server: timed out\n")
 
 
+@pytest.mark.parametrize("state", ["pending", "applied"])
+def test_an_error_after_the_bind_says_only_what_is_still_open(api, person, monkeypatch, state):
+    monkeypatch.setattr(launch_module, "wait_for_initial_delivery", lambda *a, **k: None)
+    monkeypatch.setattr(launch_module, "poll_until_done", lambda *a, **k: None)
+    api.replies[("PUT", CONDUCTOR)] = Reply(202, {"status": state})
+    api.replies[("GET", f"/terminals/{NEW}/output")] = Unreachable("timed out")
+    done = launch("--headless", "do it")
+    error = done.output.partition("Failed to connect to cao-server: timed out")[2]
+    assert done.exit_code == 1 and "If the agent started anyway" not in done.output
+    check = f"Its binding was pending. To check: {CHECK}\n"
+    assert error == (
+        "\n" if state == "applied" else f"\nThe agent was started in terminal {NEW}. {check}"
+    )
+
+
 def test_a_conductor_bound_during_the_launch_is_not_replaced(api, person):
     unbound = Reply(200, {"conductor": "unbound", "binding": None})
     api.replies[("GET", CONDUCTOR)] = [unbound, unbound, bound()]
@@ -400,6 +416,58 @@ def test_a_workplace_that_cannot_be_read_names_the_setup_command(api, person, an
     assert done.exit_code == 1 and "cao workplace init demo" in done.output
     assert "If cao-server isn't running, start it" in done.output
     assert len(api.calls) == 1
+
+
+MISSING = "Error: backlog record or route missing\n"
+
+
+@pytest.mark.parametrize(
+    ("attempts", "said", "unsaid"),
+    [
+        ({}, "attempts are off", "settings has an invalid value"),
+        ({"attempts": "invalid_settings"}, "backlog.max_heavy", "cao workplace init"),
+    ],
+)
+def test_attempts_that_are_not_active_are_named(api, person, attempts, said, unsaid):
+    # Without attempts the server has no conductor route, so it answers 404 for the route itself.
+    api.replies[("GET", CONDUCTOR)] = Reply(404, {})
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective"} | attempts)
+    done = launch()
+    assert done.exit_code == 1 and ("POST", "/sessions") not in api.order()
+    assert said in done.output and unsaid not in done.output and MISSING not in done.output
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        Reply(200, {"mode": "effective", "attempts": "effective"}),
+        Reply(200, {"mode": "effective", "attempts": "read_only"}),
+        Reply(200, {"mode": "diagnostic"}),
+        Reply(200, []),
+        Reply(403, {}),
+        Reply(503, {}),
+        Unreachable("down"),
+    ],
+)
+def test_a_missing_conductor_route_stays_that_without_a_clear_status(api, person, status):
+    api.replies[("GET", CONDUCTOR)] = Reply(404, {})
+    api.replies[("GET", "/backlog/status")] = status
+    assert launch().output == MISSING
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (Unreachable("timed out"), "could not reach the backlog server"),
+        (Reply(403, {}), "backlog access refused"),
+        (Reply(503, {}), "backlog storage unavailable"),
+    ],
+)
+def test_another_error_is_not_blamed_on_attempts(api, person, answer, said):
+    api.replies[("GET", CONDUCTOR)] = answer
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective"})
+    assert launch().output == f"Error: {said}\n"
+    assert ("GET", "/backlog/status") not in api.order()
 
 
 def test_a_bad_name_makes_no_request(api, person):

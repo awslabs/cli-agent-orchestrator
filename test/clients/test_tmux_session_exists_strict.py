@@ -280,12 +280,11 @@ class TestConfirmedAnswers:
         subprocess.run(
             ["tmux", "-S", str(tmux_socket), "kill-server"], capture_output=True, check=True
         )
-        # kill-server returns once the kill is delivered, not once the server is
-        # gone. A list-sessions that connects while it is still tearing down is
-        # answered "server exited unexpectedly", which is neither of the markers
-        # this vector is meant to exercise, so the lookup fails closed and the
-        # test flakes. Wait for the process the way every other kill here does.
+        # kill-server can return before the server exits, and a pane child can
+        # keep its listening socket bound even after that. Wait for both before
+        # asking for a confirmed absence rather than a failed lookup.
         assert _wait_until(lambda: not _process_is_alive(server_pid))
+        assert _wait_until(lambda: _socket_is_unbound(tmux_socket))
 
         assert client.session_exists_strict("cao-alive") is False
 

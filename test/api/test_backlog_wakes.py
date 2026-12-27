@@ -449,11 +449,11 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
 @pytest.mark.parametrize(
     ("wake", "count"),
     [
-        (None, 157),
-        ({"mode": "off"}, 157),
-        ({"mode": "bogus"}, 157),
-        ({"mode": "on"}, 157),
-        (DRY, 159),
+        (None, 158),
+        ({"mode": "off"}, 158),
+        ({"mode": "bogus"}, 158),
+        ({"mode": "on"}, 158),
+        (DRY, 160),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):
