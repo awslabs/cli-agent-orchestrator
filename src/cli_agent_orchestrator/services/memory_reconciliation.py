@@ -1420,7 +1420,8 @@ class MemoryReconciliationService:
             raise ApprovedHeadingRefusal(str(error)) from error
         if approved:
             raise ApprovedHeadingRefusal(
-                f"{topic.identity.key} is an approved standing rule; only the operator changes it, with cao memory store … --approved-rule"
+                f"{topic.identity.key} is an approved standing rule. The operator must remove "
+                "its key from memory.injection.note_rulings before retrying heading repair."
             )
         path = topic.file_path
         original = path.read_text(encoding="utf-8")

@@ -1498,10 +1498,14 @@ only `memory.injection.pinned_rules` text is a standing rule.
 there to place their text after the settings rules in the same six-rule slot.
 The list is an explicit approval, not a provenance check: agents may store
 `kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
-**global scope** enters the standing-rules slot. Removing its key unpins it.
+**global scope** enters the standing-rules slot. Remove its key from
+`memory.injection.note_rulings` to unpin it.
 Listing a key immediately pins the note's **current text**: a global ruling written
 before listing (including one written by an agent) is pinned as is. Approval is
-key-based rather than bound to inspected text, so approve a ruling in this order:
+key-based rather than bound to inspected text.
+
+If global scope is vault-mapped, [temporarily unmap it](#removing-state-notes-before-vault-migration)
+before using `cao memory store` to write a native ruling. Approve the ruling in this order.
 
 1. Set the injection mode to v2; only v2 pins listed rulings:
    `cao config set memory.injection.mode v2`.
@@ -1530,7 +1534,7 @@ keys: the vault copy is already written and counted as migrated, but the attempt
 forget is refused and the item is also counted failed; both copies remain. A
 global-scope vault binding causes v2 to
 skip pinned native rulings; fixture quarantine and a `supersedes` relationship
-can also unpin a listed rule without changing its text. The operator can change a listed global rule through the local
+can also unpin a listed rule without changing its text. The operator can change a listed native global rule through the local
 `cao memory store … --approved-rule` command. A listed ruling must fit on one
 line and at most 300 characters after normalization: `--approved-rule` refuses
 one that does not fit. A ruling written before its key was listed is skipped at
@@ -1554,10 +1558,29 @@ and keeps an existing note's kind on append. Older and vault notes remain unset;
 vault-mapped stores reject an explicit `kind` rather than silently dropping it.
 Native-to-vault migration refuses the whole scope before writing anything if
 any source note has `kind=state`; dry-run and apply exit non-zero, naming only
-the affected keys. Remove those notes from the migration scope before retrying.
+the affected keys.
 Migration of other kinds still reports `kind` under `lossy_fields` for each
 affected key because vault notes do not preserve kind.
 CAO does not infer kind from prose or tags. State pointers are text, never executed.
+
+#### Removing state notes before vault migration
+
+1. In `settings.json`, temporarily set `memory.vault.enabled` to `false`.
+   This unmaps all vault scopes while retaining the mapping configuration.
+   The migration scope is the vault's writable mapping, which the configuration
+   requires while the vault is configured. A delete while mapped targets the vault.
+2. Remove the named keys from the native store. For global or project scope, run
+   `cao memory delete KEY --scope global` or `cao memory delete KEY --scope project`.
+   Run the project command from the mapped project's folder. For agent scope,
+   have an agent with the mapped profile call `memory_forget` with the key and
+   `scope="agent"`. An admin can also use `DELETE /memory/{key}?scope=agent&scope_id=PROFILE`.
+   If a key is listed in `memory.injection.note_rulings`, remove it from that list
+   before deleting the note.
+3. Set `memory.vault.enabled` back to `true` and retry `cao memory vault migrate`
+   with the original scope and options.
+
+Vault mappings support global, project and agent scopes. Session and federated
+notes are outside vault migration.
 
 #### Remote memory owners
 
@@ -1694,6 +1717,9 @@ Each wiki file is a markdown document with YAML-like comment header and timestam
 ## 2026-04-16T10:30:00Z
 Always use pytest for testing in this project. Do not use unittest.
 ```
+
+When a native note has a kind, a separate `cao-kind` HTML comment immediately
+follows the ID header and carries the value `fact`, `ruling`, or `state`.
 
 ### What each scope looks like on disk
 

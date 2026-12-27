@@ -11,7 +11,7 @@ editing and vault operations have separate workflows.
 ## What exists
 
 Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance. Each native topic may carry `kind=fact|ruling|state` on a separate line below its original header. Unset and vault notes have no kind. A state note remains recallable but never enters a startup block. Related notes have scoped graph edges.
-Native-to-vault migration refuses the entire scope before writing if any native note has `kind=state`; remove state notes from the migration scope and retry. Other kinds are reported as lossy on migration.
+Native-to-vault migration refuses the entire scope before writing if any native note has `kind=state`. Follow [the native removal steps](../memory.md#removing-state-notes-before-vault-migration) before retrying. Other kinds are reported as lossy on migration.
 
 The deterministic dream stages selected native memory scopes outside the wiki
 tree, tests typed reversible changes against recall, and never changes the source.
@@ -80,7 +80,7 @@ Kind:    ruling
 Tags:    (none)
 ```
 
-The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key to unpin it.
+The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key from `memory.injection.note_rulings` to unpin it.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

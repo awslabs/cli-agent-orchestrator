@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from test.fixtures.vault_factory import build_vault_fixture
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from click.testing import CliRunner
-from sqlalchemy import create_engine
 
+from cli_agent_orchestrator.cli.commands.config import config
 from cli_agent_orchestrator.cli.commands.memory import memory
-from cli_agent_orchestrator.clients.database import Base
-from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.migrate import MigrationReport
 from cli_agent_orchestrator.services.vault.reconcile import ReconcileReport
@@ -212,41 +211,131 @@ def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
     assert "--delete-source requires --confirm-delete-source" in missing_confirmation.output
 
 
-def test_vault_migrate_state_refusal_is_content_free_nonzero(tmp_path, monkeypatch) -> None:
-    from cli_agent_orchestrator.services import settings_service
-    from cli_agent_orchestrator.services.vault import binding, migrate, vault_lock
-    from cli_agent_orchestrator.utils import atomic_file
+@pytest.fixture
+def state_migration(tmp_path, monkeypatch, isolated_memory_db):
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services import memory_relationship_service, memory_service
+    from cli_agent_orchestrator.services.vault import migrate, reconcile, vault_lock
 
-    lock_dir = tmp_path / "locks"
-    monkeypatch.setattr(atomic_file, "LOCK_DIR", lock_dir)
-    monkeypatch.setattr(vault_lock, "LOCK_DIR", lock_dir)
-    engine = create_engine(f"sqlite:///{tmp_path / 'migration.db'}")
-    Base.metadata.create_all(engine)
-    service = MemoryService(base_dir=tmp_path / "memory", db_engine=engine)
-    monkeypatch.setattr(migrate, "MEMORY_BASE_DIR", service.base_dir)
-    asyncio.run(service.store("ZZ-STATE-MARKER", scope="global", key="state-note", kind="state"))
-    fixture = build_vault_fixture(tmp_path)
-    mapping = next(mapping for mapping in fixture.vault.mappings if mapping.writable)
-    vault_binding = VaultBinding(
-        scope="global",
-        scope_id=None,
-        vault_id=fixture.vault.id,
-        root=fixture.vault.root,
-        mapping=mapping,
-    )
-    monkeypatch.setattr(settings_service, "get_vault_config", lambda: _config(fixture.vault))
-    monkeypatch.setattr(binding, "resolve", lambda *_args, **_kwargs: vault_binding)
-    monkeypatch.setattr(
-        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: service
-    )
+    base = tmp_path / "memory"
+    monkeypatch.setattr(memory_service, "MEMORY_BASE_DIR", base)
+    monkeypatch.setattr(migrate, "MEMORY_BASE_DIR", base)
+    monkeypatch.setattr(reconcile, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", database.SessionLocal)
+    monkeypatch.setattr(vault_lock, "LOCK_DIR", tmp_path / "locks")
 
-    result = CliRunner().invoke(memory, ["vault", "migrate", "--scope", "global", "--apply"])
+    def prepare(scope):
+        service = memory_service.MemoryService()
+        scope_id = "reviewer" if scope == "agent" else None
+        context = {"agent_profile": scope_id} if scope_id else None
+        if scope == "project":
+            monkeypatch.chdir(tmp_path)
+            context = {"cwd": str(tmp_path)}
+            scope_id = service.resolve_scope_id(scope, context)
+            assert scope_id is not None
+        for key, content, kind in (
+            ("state-note", "ZZ-STATE-MARKER", "state"),
+            ("keep-note", "Note to migrate", None),
+        ):
+            asyncio.run(
+                service.store(
+                    content,
+                    scope=scope,
+                    key=key,
+                    kind=kind,
+                    terminal_context=context,
+                    _background_compile=False,
+                )
+            )
 
-    assert result.exit_code == 1
-    assert result.exception.__class__.__name__ == "SystemExit"
-    assert "state notes cannot be migrated (keys: state-note)" in result.output
-    assert "ZZ-STATE-MARKER" not in result.output
-    assert not (fixture.root / "CAO" / "state-note.md").exists()
+        root = tmp_path / "vault"
+        managed = root / "Notes"
+        managed.mkdir(parents=True)
+        mapping = {"folder": "Notes", "scope": scope, "writable": True}
+        if scope_id:
+            mapping["scope_id"] = scope_id
+        vault = {
+            "id": "test-vault",
+            "root": str(root),
+            "managed_folder": "Notes",
+            "mappings": [mapping],
+        }
+
+        def set_mapping(enabled):
+            result = CliRunner().invoke(
+                config, ["set", "memory.vault", json.dumps({"enabled": enabled, "vaults": [vault]})]
+            )
+            assert result.exit_code == 0, result.output
+
+        set_mapping(True)
+        args = ["vault", "migrate", "--scope", scope, "--apply"]
+        if scope_id:
+            args += ["--scope-id", scope_id]
+        return (
+            set_mapping,
+            args,
+            service.get_wiki_path(scope, scope_id, "state-note"),
+            managed,
+            context,
+        )
+
+    return prepare
+
+
+@pytest.mark.parametrize(
+    ("scope", "removal"),
+    [
+        ("global", "`cao memory delete KEY --scope global`"),
+        ("project", "`cao memory delete KEY --scope project` from the project's folder"),
+        ("agent", 'memory_forget with scope "agent"'),
+    ],
+)
+def test_vault_migrate_recovers_after_native_state_note_removal(
+    state_migration, monkeypatch, scope, removal
+) -> None:
+    set_mapping, args, native, managed, context = state_migration(scope)
+    runner = CliRunner()
+    refused = runner.invoke(memory, args)
+    assert refused.exit_code == 1
+    assert "state notes cannot be migrated (keys: state-note)" in refused.output
+    assert "ZZ-STATE-MARKER" not in refused.output
+    assert "After unmapping the vault" in refused.output
+    assert removal in refused.output
+    assert "docs/memory.md#removing-state-notes-before-vault-migration" in refused.output
+    assert not list(managed.glob("*.md"))
+
+    set_mapping(False)
+    if scope == "agent":
+        from cli_agent_orchestrator.mcp_server import server
+
+        monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: context)
+        forgotten = asyncio.run(server.memory_forget(key="state-note", scope="agent"))
+        assert forgotten["success"] and forgotten["action"] == "deleted", forgotten
+    else:
+        deleted = runner.invoke(memory, ["delete", "state-note", "--scope", scope, "--yes"])
+        assert deleted.exit_code == 0, deleted.output
+    assert not native.exists()
+
+    set_mapping(True)
+    migrated = runner.invoke(memory, args)
+    assert migrated.exit_code == 0, migrated.output
+    assert "migrated: 1" in migrated.output
+    assert "failed: 0" in migrated.output
+    assert {path.name for path in managed.glob("*.md")} == {"keep-note.md"}
+
+
+def test_vault_migrate_still_refuses_after_deleting_while_mapped(state_migration) -> None:
+    _set_mapping, args, native, managed, _context = state_migration("global")
+    original = native.read_bytes()
+    runner = CliRunner()
+    deleted = runner.invoke(memory, ["delete", "state-note", "--scope", "global", "--yes"])
+    assert deleted.exit_code == 1
+    assert "not found in scope 'global'" in deleted.output
+    assert native.read_bytes() == original
+    refused = runner.invoke(memory, args)
+    assert refused.exit_code == 1
+    assert "state notes cannot be migrated (keys: state-note)" in refused.output
+    assert not list(managed.glob("*.md"))
 
 
 class _FakeVaultSettings:

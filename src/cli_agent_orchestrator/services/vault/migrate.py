@@ -58,12 +58,18 @@ _LINKS_LOSS = "cao.links"
 
 
 class StateNoteMigrationError(ValueError):
-    def __init__(self, keys: list[str]) -> None:
+    def __init__(self, keys: list[str], scope: str) -> None:
         self.keys = tuple(sorted(keys))
+        if scope == "agent":
+            removal = 'use memory_forget with scope "agent" from an agent with that profile'
+        else:
+            removal = f"run `cao memory delete KEY --scope {scope}`"
+            if scope == "project":
+                removal += " from the project's folder"
         super().__init__(
-            "Vault migration refused: state notes cannot be migrated (keys: "
-            + ", ".join(self.keys)
-            + "). Remove these notes from the migration scope and retry."
+            f"Vault migration refused: state notes cannot be migrated (keys: {', '.join(self.keys)}). "
+            f"Remove them from the native store first. After unmapping the vault, {removal}. "
+            "See docs/memory.md#removing-state-notes-before-vault-migration."
         )
 
 
@@ -131,7 +137,7 @@ def migrate_scope(
             if read_kind(native.text) == "state":
                 state_keys.append(row_key)
         if state_keys:
-            raise StateNoteMigrationError(state_keys)
+            raise StateNoteMigrationError(state_keys, scope)
 
         relationships = relationship_service or MemoryRelationshipService()
         refresh_note: Callable[[str], None]

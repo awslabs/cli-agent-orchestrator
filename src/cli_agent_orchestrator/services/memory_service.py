@@ -1084,8 +1084,9 @@ class MemoryService:
         approved = key in get_approved_note_rulings()
         if approved and not approved_rule:
             raise ValueError(
-                f"{key} is an approved standing rule; only the operator changes it, "
-                "with cao memory store … --approved-rule"
+                f"{key} is an approved standing rule. Ask the operator to remove its key from "
+                "memory.injection.note_rulings before retrying. To edit an approved native ruling, "
+                "see docs/memory.md#approving-ruling-notes."
             )
         return approved
 
