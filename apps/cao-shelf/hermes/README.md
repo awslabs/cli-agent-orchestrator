@@ -72,10 +72,10 @@ the example folder.
 | `plugin.yaml` | Plugin manifest (name, version, description) |
 | `dashboard/manifest.json` | Dashboard plugin metadata (tab path, entry point, API file) |
 | `__init__.py` | Registers the RPC methods with `ctx.register_rpc` (when Hermes has plugin RPC). |
-| `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`. |
+| `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`, and builds each data directory's runtime with every shelf-core host option on (`OPTIONS`; see [api-contract.md](../shelf-core/api-contract.md#hermes-only)), for the routes and the RPC methods alike. Kiro Crew's server turns none on. |
 | `dashboard/plugin_rpc.py` | The `plugin.cao-shelf.<name>` RPC methods the page calls on each connected machine. Each makes the same `cao_shelf` call as its REST route, with the same checks (table in [api-contract.md](../shelf-core/api-contract.md#hermes-plugin-rpc-methods)). A call in a process that does not run the same profile's REST routes is refused with `runtime_elsewhere`; so is any call, on either door, while another process owns the data directory (`cao_shelf/runtimes.py`). |
 | `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
-| `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts |
+| `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts. `ui/src/shared/` holds what this page adds to the shared `shelf-core/ui` modules: the machine rules and text, and the Hermes backend's own error codes and stop outcome. |
 | `tests/` | Route tests, RPC method tests, plugin-loader isolation test and page tests (jsdom, with one machine and with several) |
 
 ## Build the page
@@ -91,7 +91,7 @@ npm run check:bundle   # size limit, import allowlist, no injection sinks
 ```
 
 The build imports shared modules from `shelf-core/ui/` through the `shelf-core-ui`
-alias. `desktop/plugin.js` is committed. Rebuild it after every source change and
+alias; what only this page needs is in `ui/src/shared/`. `desktop/plugin.js` is committed. Rebuild it after every source change and
 commit the result.
 
 ## Develop and test

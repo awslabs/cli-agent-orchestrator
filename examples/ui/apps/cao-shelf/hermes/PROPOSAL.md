@@ -815,6 +815,19 @@ user's view of it.
 - Each backend still talks only to its own loopback CAO. Hermes only: Kiro Crew has no
   multi-machine API.
 
+#### Kiro Crew does not change
+
+- What this phase changes in shelf-core's backend is a host option (`cao_shelf/options.py`,
+  `HostOptions`), off by default, or a Hermes-only module (`served.py`, `runtimes.py`). The Hermes
+  host turns every option on in one place (`dashboard/plugin_api.py`, `OPTIONS`), for its REST
+  routes and its RPC door. Kiro Crew's server (`http.App`) turns none on, so each of its answers,
+  codes, texts, timeouts and connects is as on `main`.
+- Kiro Crew's page, bundle, inputs stamp, README and tests are as on `main`, and so are the shared
+  page sources (`shelf-core/ui`) and the schemas its page types are generated from. The Hermes
+  additions to the contract are in api-contract.md, "Hermes only".
+- The check: `main`'s own shelf-core tests pass against this package, except the filesystem guard,
+  which finds the Hermes-only owner lock module (`runtimes.py`).
+
 #### The page
 
 - The page reads `host.agents()` and `host.profileRoutes()`. With two or more machines it can
@@ -835,7 +848,8 @@ user's view of it.
   cards came from, with that read's Stop key. It is refused after the focus moves, until a read of
   the new route replaces the cards. When that REST target is not connected, the one-machine page
   reads and sends nothing.
-- Shared rules and text are in `shelf-core/ui/logic/machines.ts`.
+- The page's machine rules and text, and the Hermes backend's own error codes and stop outcome,
+  are in `ui/src/shared/`, inside the Hermes page's inputs stamp. `shelf-core/ui` is as on `main`.
 
 #### One owner per data directory
 
@@ -879,14 +893,16 @@ user's view of it.
 
 #### Unknown outcomes
 
-- A write CAO got but did not answer is `result_unknown` on both doors. A Hermes refusal before
+- A write CAO got but did not answer is `result_unknown` on both Hermes doors (the
+  `result_unknown` host option). A Hermes refusal before
   the handler ran, or a call that never left, keeps its own reason.
 - A pending Start keeps its body, key and route. An unknown Start closes its dialog with the
   shelf-core text to check the shelf, and is not sent again with its key (CAO does not keep the
   key once that session is deleted).
 - The page owner holds one Stop operation at a time from the moment Stop is pressed, and shows its
   plan read with Cancel.
-- shelf-core bounds the stop lock wait and runs the ask budget on a monotonic clock, and each read
+- With the `write_bounds` host option, shelf-core bounds the stop lock wait and runs the ask
+  budget on a monotonic clock, and each read
   before the ask's post ends within the time left. An RPC answer's wait for the terminal's answer
   lock and its checks end within 24 s, inside the page's deadline, or nothing is typed.
 
@@ -906,7 +922,7 @@ user's view of it.
 - The backend checks the expiry again just before each send (the writer is built first, and the
   absolute deadline goes with the call), and reads its monotonic clock before its wall clock. No
   call with a deadline resolves a name: `localhost` is resolved once per process, and each call
-  connects to its loopback number, with the same `Host`.
+  connects to its loopback number, with the same `Host` (the `loopback_numbers` host option).
 - A request CAO got in time can still take effect later (an accepted answer is typed, a stored
   inbox message is delivered), so the not-known texts name no time.
 - REST writes take no `expires_at`.
@@ -922,9 +938,10 @@ user's view of it.
   known outcome resolves it. A Start whose CAO the page did not know (no read of the route yet,
   or no profile the SDK tells) holds every route of its machine, and only a read through its own
   route resolves it.
-- Only a complete read counts: the shelf's `complete` says that no session's read failed, CAO's
+- Only a complete read counts: the shelf's `complete` (the `complete_reads` host option) says that no session's read failed, CAO's
   list was not cut at 500, none is hidden, and every listed session is on the shelf. The poller
-  publishes a snapshot and the time of its read together, and the age is on its monotonic clock,
+  publishes a snapshot and the time of its read together, and the age is on its monotonic clock
+  (`snapshot_clock`),
   so the age always belongs to that snapshot and a wall clock stepped back does not shorten it.
 - The machine says why Start is off: it waits for the start's time, or that time ran out and the
   read since was not complete. Then **Start anyway**, after the user checks the shelf, ends the
