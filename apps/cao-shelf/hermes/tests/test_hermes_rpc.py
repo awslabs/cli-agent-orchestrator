@@ -1115,7 +1115,8 @@ def test_a_write_queued_past_its_expiry_sends_nothing_to_cao(
     assert cao.writes() == []
 
 
-@pytest.mark.parametrize("value", [None, "soon", True])
+# 10**400: a JSON integer no float can hold is 400, not 500 internal (Copilot 5065564122)
+@pytest.mark.parametrize("value", [None, "soon", True, 10**400])
 @pytest.mark.parametrize("method", sorted(WRITES))
 def test_a_write_without_its_time_is_refused_before_the_runtime(raw, no_runtime, method, value):
     params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "default"}

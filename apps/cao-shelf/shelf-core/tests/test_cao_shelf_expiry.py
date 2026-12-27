@@ -174,7 +174,11 @@ def test_a_pause_between_the_two_clock_readings_does_not_lengthen_the_write(
     assert deadline <= 500.0 + 140.0, f"the pause lengthened the write to {deadline - 500:.0f} s"
 
 
-@pytest.mark.parametrize("value", [None, "1800000000000", True, float("nan"), float("inf"), [1]])
+# 10**400 (and -10**400): a JSON integer no float can hold (Copilot 5065564122)
+@pytest.mark.parametrize(
+    "value",
+    [None, "1800000000000", True, float("nan"), float("inf"), [1], 10**400, -(10**400)],
+)
 def test_a_write_without_a_time_is_refused(clocks: Any, value: Any) -> None:
     e = refused(served.expiry_of, value)
     assert e.code == "invalid_request"

@@ -69,18 +69,22 @@ def named(answer: Mapping[str, Any], served: Optional[str]) -> Dict[str, Any]:
 
 def expiry_of(expires_at: Any) -> float:
     """The monotonic deadline of a write whose page stops waiting at ``expires_at`` (this
-    backend's wall clock, ms). Refused before anything: not a number (``invalid_request``), or
-    already past (``request_expired``: nothing was sent)."""
-    if (
-        isinstance(expires_at, bool)
-        or not isinstance(expires_at, (int, float))
-        or not math.isfinite(expires_at)
-    ):
-        raise ShelfError("invalid_request", "expires_at must be a time in milliseconds")
+    backend's wall clock, ms). Refused before anything: not a finite number, or an integer no
+    float can hold (``10**400``; ``invalid_request``), or already past (``request_expired``:
+    nothing was sent)."""
+    bad = ShelfError("invalid_request", "expires_at must be a time in milliseconds")
+    if isinstance(expires_at, bool) or not isinstance(expires_at, (int, float)):
+        raise bad
+    try:
+        ms = float(expires_at)
+    except OverflowError:  # Copilot 5065564122
+        raise bad from None
+    if not math.isfinite(ms):
+        raise bad
     # the monotonic clock first: a pause before the wall clock is read shortens the time left,
     # never lengthens it (Copilot 5064659230)
     mono = monotonic()
-    left = expires_at / 1000.0 - wall()
+    left = ms / 1000.0 - wall()
     if left <= 0:
         raise ShelfError("request_expired", REQUEST_EXPIRED_MESSAGE)
     return mono + left

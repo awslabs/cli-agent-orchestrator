@@ -91,7 +91,7 @@ another, so a write can wait behind a slow call until the page has given up on i
 that clock and its own monotonic clock (taken at the middle of the round trip) and the round
 trip time, and sends `sent + offset + timeout - rtt/2 - 1 s`, which is no later than the moment
 it gives up. A write before the page has read that route's clock is not sent. The backend
-(`served.expiry_of`) refuses a missing, non-number or past `expires_at` before any CAO call
+(`served.expiry_of`) refuses a missing, non-number, not finite (also an integer no float holds, `10**400`) or past `expires_at` before any CAO call
 (`400 invalid_request`, `409 request_expired`) and turns the time left into a deadline on its
 monotonic clock. Before each CAO call of the write, a call that cannot end by that deadline
 (2 s connect plus 10 s read; 32 s for a Start) is not made, and each call is given only the time
