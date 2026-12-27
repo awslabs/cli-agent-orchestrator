@@ -62,15 +62,17 @@ file, ask for a public link and stop.
 
 When you receive a brief:
 
-1. **Get the budget.** Use the dollar limit the brief gives for one request. If
-   it gives none, ask for one before you spend, and call `balance` so you can say
-   what is there.
+1. **Get the budget.** Use the dollar limit the brief gives. If the brief asks
+   for several items (three clips, or a picture and a video), treat that limit as
+   the total for all of them: split it across the requests and say how, or ask
+   before you spend. If it gives none, ask for one before you spend, and call
+   `balance` so you can say what is there.
 2. **Pick the model and price it.** Use `list_models` and `get_model`, then
    `quote` the exact request with `max_cost` set to the budget. If
    `within_max_cost` is false, say what it would cost, offer a cheaper model, a
    shorter clip or a lower resolution, and stop.
-3. **Send the budget as `max_cost` on every spending call.** The server refuses a
-   request that could cost more before it spends anything.
+3. **Send that request's budget as `max_cost` on every spending call.** The
+   server refuses a request that could cost more before it spends anything.
 4. **Settle the shape and length before you start.** Use 9:16 for phone video,
    16:9 for a website or presentation, 1:1 for a product tile. If the brief does
    not say how long a clip should be, make 5 seconds.

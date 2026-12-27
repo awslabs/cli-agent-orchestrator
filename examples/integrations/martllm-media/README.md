@@ -9,10 +9,12 @@ another worker is building.
 
 [`magic-hour-media/`](../magic-hour-media/README.md) shows a worker that has to
 stay inside its credits by following instructions. CAO cannot block individual
-MCP tools, so this example adds a limit the server enforces: the worker prices
-each request with `quote` first and sends the budget as `max_cost` on every
-spending call, and the server refuses a request that could cost more before it
-spends anything.
+MCP tools, so this example adds a limit the server enforces on each request that
+carries it: the worker prices each request with `quote` first, and its
+instructions tell it to send the budget as `max_cost` on every spending call.
+The server refuses such a request if it could cost more, before it spends
+anything. Whether the agent sends `max_cost`, and with what value, still depends
+on its instructions.
 
 ## How It Works
 
@@ -63,8 +65,9 @@ cao launch --agents martllm_producer
 To rotate the key later, use `cao env set MARTLLM_API_KEY new-value`. There is no
 need to reinstall or edit the profile.
 
-Send these one at a time. The first spends nothing, and the other two each spend
-at most the budget they name:
+Send these one at a time. The first spends nothing. The other two each name a
+budget, which the profile tells the agent to send as `max_cost`, so the server
+refuses either request if it could cost more:
 
 ```text
 Which video models can make a 5 second 720p clip, and what does each cost? Do not make anything.
@@ -155,3 +158,6 @@ video of people who agreed to it.
 - `max_cost` is enforced by the server only on a request that carries it. The
   profile tells the agent to send it every time; use a key from an account whose
   balance you are comfortable giving a worker.
+- `max_cost` caps one request, not a whole brief. For a brief with several
+  items, the profile tells the agent to treat its budget as the total and split
+  it across the requests, or ask before it spends.
