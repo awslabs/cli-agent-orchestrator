@@ -137,15 +137,24 @@ def _copy_installed(source: Path, target: Path) -> None:
         shutil.copytree(source, target, symlinks=True)
 
 
+def _prepare_removal(path: Path) -> None:
+    """Make the folders of a skill writable. Raise if one, or the store, stays read-only."""
+    folders = [] if path.is_symlink() else [folder for folder, _, _ in os.walk(path)]
+    for folder in folders:
+        # A folder of another user refuses this, and can still be writable for the group.
+        with contextlib.suppress(OSError):
+            os.chmod(folder, os.stat(folder).st_mode | stat.S_IRWXU)
+    for folder in (str(path.parent), *folders):
+        if not os.access(folder, os.W_OK):
+            raise PermissionError(errno.EACCES, "Cannot remove from a read-only folder", folder)
+
+
 def _remove_installed(path: Path) -> None:
     """Remove a skill, or the part of it that is there, also if a folder in it is read-only."""
     if path.is_symlink():
         path.unlink()
     elif path.exists():
-        for folder, _, _ in os.walk(path):
-            # A folder of another user refuses this, and can still be writable for the group.
-            with contextlib.suppress(OSError):
-                os.chmod(folder, os.stat(folder).st_mode | stat.S_IRWXU)
+        _prepare_removal(path)
         shutil.rmtree(path)
 
 
@@ -250,6 +259,8 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     # `replaced` must never be half a skill, so it gets its name last.
                     copied_dir = staging_dir / "copied"
                     _copy_installed(destination_dir, copied_dir)
+                    # Before `replaced` exists, so a refusal here has nothing to restore.
+                    _prepare_removal(destination_dir)
                     copied_dir.rename(replaced)
                     _remove_installed(destination_dir)
                 if not _renamed(staged_dir, destination_dir):

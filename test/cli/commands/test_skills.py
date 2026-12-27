@@ -620,25 +620,55 @@ class TestSkillsAddCommand:
         assert "delete" not in result.output
         assert "Installed description" in (installed_dir / "SKILL.md").read_text()
 
+    @pytest.fixture
+    def skill_of_another_user(self, separate_store, monkeypatch):
+        """The installed skill of ``separate_store``; only its owner can change its mode."""
+        real_chmod = os.chmod
+        refused = []
+
+        def refuse_the_old_skill(path, *args, **kwargs):
+            # Not by inode: Linux can give the number of a removed folder to the new one.
+            if separate_store in (Path(path), *Path(path).parents):
+                if "Installed description" in (separate_store / "SKILL.md").read_text():
+                    refused.append(path)
+                    raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real_chmod(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "chmod", refuse_the_old_skill)
+        yield separate_store
+        assert refused
+
     def test_add_force_replaces_a_skill_of_another_user_in_a_mounted_store(
-        self, runner, tmp_path, monkeypatch, separate_store
+        self, runner, tmp_path, skill_of_another_user
     ):
         """The group can be allowed to remove a folder, but only its owner can change its mode."""
         source_dir = tmp_path / "python-testing"
         _create_skill(source_dir, "python-testing", "New description")
-        of_another_user = separate_store.stat().st_ino
-        real_chmod = os.chmod
 
-        def refuse_the_old_skill(path, *args, **kwargs):
-            if os.stat(path).st_ino == of_another_user:
-                raise PermissionError(errno.EPERM, "Operation not permitted")
-            return real_chmod(path, *args, **kwargs)
-
-        monkeypatch.setattr(os, "chmod", refuse_the_old_skill)
         result = runner.invoke(skills, ["add", str(source_dir), "--force"])
 
         assert result.exit_code == 0, result.output
-        assert "New description" in (separate_store / "SKILL.md").read_text()
+        assert "New description" in (skill_of_another_user / "SKILL.md").read_text()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only folder")
+    @pytest.mark.parametrize("read_only", [".", "python-testing/references"])
+    def test_add_force_refuses_before_it_removes_a_part_of_a_skill(
+        self, runner, tmp_path, request, separate_store, read_only
+    ):
+        """A skill that cannot be removed was never away, so there is nothing to recover."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        folder = separate_store.parent / read_only
+        folder.chmod(0o555)
+        request.getfixturevalue("skill_of_another_user")
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert f"Cannot remove from a read-only folder: '{folder}'" in result.output
+        assert "Installed description" in (separate_store / "SKILL.md").read_text()
+        assert (separate_store / "references" / "notes.md").read_text() == "installed notes"
+        assert not list(tmp_path.glob(".skill.*"))
 
     def test_add_force_puts_a_plugin_link_back_into_a_mounted_store(
         self, runner, tmp_path, monkeypatch, plugin_skill
