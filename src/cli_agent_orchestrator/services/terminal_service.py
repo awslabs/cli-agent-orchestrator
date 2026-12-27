@@ -70,7 +70,6 @@ from cli_agent_orchestrator.clients.database import (
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
-    list_open_edges_into,
 )
 from cli_agent_orchestrator.clients.database import create_launch_record as db_create_launch_record
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
@@ -92,6 +91,7 @@ from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
     list_damaged_initial_delivery_terminal_ids,
+    list_open_edges_into,
     list_pending_deferred_init_external_owner_terminal_ids,
     list_pending_initial_delivery_terminal_ids,
     list_siblings_by_group_prefix,

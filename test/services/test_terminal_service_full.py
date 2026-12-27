@@ -10,9 +10,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from cli_agent_orchestrator.clients.database import (
-    IdempotencyRecord,
-)
+from cli_agent_orchestrator.clients.database import IdempotencyRecord
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
 from cli_agent_orchestrator.clients.database import delete_terminal as db_delete_terminal
 from cli_agent_orchestrator.clients.database import get_idempotency_record
