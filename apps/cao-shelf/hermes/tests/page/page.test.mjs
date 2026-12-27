@@ -97,6 +97,8 @@ function shelf(cao, sessions, { stale = false, lastGood = cao.reachable ? READ_A
     cao,
     sessions,
     stale_snapshot: stale,
+    // the backend's word that the read shows every session (a held Start ends only on one)
+    complete: Boolean(cao.reachable) && !stale,
     last_good_at: lastGood,
     counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
     // the backend always sends the thresholds (shelf.schema.json); the tier labels read stale_hours

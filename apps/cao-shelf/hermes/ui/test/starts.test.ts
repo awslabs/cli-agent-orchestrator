@@ -8,7 +8,7 @@ import { clearStarts, onMachine, readOn, startHeld, startOn, subscribeStarts } f
 let now = 0
 const unknown = { error: { code: 'result_unknown', message: 'not known', retryable: false } }
 const known = { error: { code: 'cao_error', message: 'refused', retryable: false } }
-const fresh = (age = 0) => ({ stale_snapshot: false, cao: { reachable: true }, snapshot_age_seconds: age })
+const fresh = (age = 0) => ({ stale_snapshot: false, cao: { reachable: true }, snapshot_age_seconds: age, complete: true })
 const T = RPC_TIMEOUT_MS.start
 
 beforeEach(() => {
@@ -58,6 +58,10 @@ describe('starts: one rule for Start on a machine', () => {
     readOn('vm-1', now + 5000, { ...fresh(0), stale_snapshot: true }) // CAO not read
     readOn('vm-1', now + 5000, { ...fresh(0), cao: { reachable: false } })
     readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true } }) // no age
+    // Copilot 5064862690: a read that may not show every session (one session's read failed, CAO's
+    // list was cut at its cap, or the backend does not say) does not show the Start is not there
+    readOn('vm-1', now + 5000, { ...fresh(0), complete: false })
+    readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true }, snapshot_age_seconds: 0 })
     readOn('vm-1', now + 5000, { revision: 3, unchanged: true })
     readOn('vm-1', now + 5000, null)
     expect(startHeld('vm-1')).toBe(true)

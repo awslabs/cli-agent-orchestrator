@@ -154,6 +154,11 @@ accepted answer, and delivers a stored inbox message when the conductor is ready
 * **`interval_seconds`** is the `poll_seconds` setting; the page asks for the shelf at that interval
   (bounded to 3..60 s, 5 s when absent). It is in the change signature, so a new setting reaches the
   page as a full answer.
+* **`complete`** is true when the read shows every session CAO has: no session's read failed, none
+  CAO lists is unread, and CAO's list was not cut at 500 (`MAX_SESSIONS`). It is false for the last
+  good read while CAO is not answering, and absent before the first read. It is left out of the
+  change signature, so read it from a full answer (no `since`). A page that takes a session's
+  absence as a fact (the Hermes page's held Start) does so from a complete read only.
 * **`revision`** changes only when the shelf changes in a way a viewer would notice. The clock
   alone never changes it (`generated_at`, `last_good_at`, `snapshot_age_seconds` and every
   `idle_seconds` are left out of the change signature); a threshold the clock crosses (stale, warm) shows up as a tier or

@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cao_shelf_support as sup
 import pytest
-from cao_shelf.cao import CaoClient
+from cao_shelf.cao import MAX_SESSIONS, CaoClient
 from cao_shelf.config import DEFAULTS
 from cao_shelf.errors import ShelfError
 from cao_shelf.ledger import Ledger
@@ -63,6 +63,7 @@ def strip(shelf: Dict[str, Any]) -> Dict[str, Any]:
     out = copy.deepcopy(shelf)
     out.pop("revision", None)
     out.pop("interval_seconds", None)  # the served poll setting, not part of the fixture days
+    out.pop("complete", None)  # the poller's word on its read, not part of the fixture days
     return out
 
 
@@ -292,9 +293,9 @@ def test_a_shelf_read_during_a_tick_pairs_the_snapshot_with_its_own_time(rig: Ri
     reader.join(5)
     (shelf,) = seen
     shows_late = "late" in [s["name"] for s in shelf["sessions"]]
-    assert shows_late or shelf["snapshot_age_seconds"] >= 100, (
-        "the old snapshot was served with the new read's time"
-    )
+    assert (
+        shows_late or shelf["snapshot_age_seconds"] >= 100
+    ), "the old snapshot was served with the new read's time"
 
 
 # ---------------------------------------------------------------------------------- failures
@@ -403,6 +404,67 @@ def test_one_bad_session_does_not_stop_the_others_and_is_reported(rig: Rig) -> N
     assert shelf["counts"]["sessions"] == 11
     assert shelf["cao"]["reachable"] is True and shelf["cao"]["error"]["code"] == "cao_incompatible"
     assert shelf["stale_snapshot"] is False
+
+
+# Copilot 5064862690: a read says it is complete only when it shows every session CAO has: no
+# session's read failed, none listed is unread, and CAO's list was not cut at MAX_SESSIONS. A page
+# that uses a session's absence (the Hermes page's held Start) reads it from a complete read only.
+def test_a_read_of_every_session_is_complete(rig: Rig) -> None:
+    rig.tick()
+    assert rig.poller.shelf()["complete"] is True
+
+
+def test_a_read_with_one_failed_session_is_not_complete(rig: Rig) -> None:
+    real = rig.cao._route
+
+    def broken(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if path == "/sessions/cao-infra-audit":
+            return 500, {"detail": "x"}
+        return real(method, path, query, body)
+
+    rig.cao._route = broken  # type: ignore[method-assign]
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert shelf["cao"]["reachable"] is True and shelf["complete"] is False
+    rig.cao._route = real  # type: ignore[method-assign]
+    rig.tick()
+    assert rig.poller.shelf()["complete"] is True
+
+
+def test_a_read_with_a_listed_session_not_read_is_not_complete(rig: Rig) -> None:
+    real = rig.cao._route
+
+    def gone(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if path == "/sessions/cao-infra-audit":
+            return 404, {"detail": "no such session"}  # listed, then not found
+        return real(method, path, query, body)
+
+    rig.cao._route = gone  # type: ignore[method-assign]
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert shelf["cao"]["error"] is None and shelf["complete"] is False
+
+
+def test_a_read_of_a_list_cut_at_the_cap_is_not_complete(rig: Rig) -> None:
+    listed = len(rig.cao.order)
+    for i in range(MAX_SESSIONS - listed):
+        rig.cao.add_session(
+            f"load-{i}", [(f"{0x10000000 + i:08x}", "idle", "2026-11-15T11:59:00.000000Z", None)]
+        )
+    rig.tick()
+    assert rig.poller.shelf()["complete"] is True  # exactly the cap: every session is read
+    rig.cao.add_session("one-more", [("1fffffff", "idle", "2026-11-15T11:59:00.000000Z", None)])
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert shelf["cao"]["error"] is None and shelf["complete"] is False
+
+
+def test_the_last_good_read_while_cao_is_down_is_not_complete(rig: Rig) -> None:
+    rig.tick()
+    rig.cao.mode = "down"
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert shelf["stale_snapshot"] is True and shelf["complete"] is False
 
 
 def test_transport_failure_stops_the_tick_early(rig: Rig) -> None:

@@ -23,7 +23,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from .errors import REQUEST_EXPIRED_MESSAGE, ShelfError
 
@@ -322,12 +322,18 @@ class CaoClient:
         return data
 
     def list_sessions(self) -> List[Dict[str, Any]]:
+        return self.session_list()[0]
+
+    def session_list(self) -> Tuple[List[Dict[str, Any]], bool]:
+        """CAO's sessions, at most ``MAX_SESSIONS``, and whether CAO listed more (cut: the rest are
+        not read)."""
         data = self._request("GET", "/sessions")
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO /sessions is not a list")
-        return [
+        rows = [
             r for r in data[:MAX_SESSIONS] if isinstance(r, dict) and isinstance(r.get("name"), str)
         ]
+        return rows, len(data) > MAX_SESSIONS
 
     def get_session(self, cao_name: str, *, within: Optional[float] = None) -> Dict[str, Any]:
         """One session. ``within``: the seconds the whole read must end in (an ask's checks)."""

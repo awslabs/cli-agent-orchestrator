@@ -10,6 +10,7 @@
     "terminal_backend": null,
     "version": null
   },
+  "complete": false,
   "counts": {
     "by_status": {
       "completed": 0,

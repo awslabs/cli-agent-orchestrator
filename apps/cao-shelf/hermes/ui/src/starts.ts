@@ -62,15 +62,19 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
 /** A full read of machine `connection`, sent at `sent`: its answer shows that machine's CAO as it
  *  was at least at `sent` less the age of the backend's snapshot (`snapshot_age_seconds`, whole
  *  seconds, so one more). A read that does not show CAO (stale, unreachable, no age) shows
- *  nothing. Resolves each not-known Start of that machine whose expiry is before then. */
+ *  nothing; nor does one that may leave a session out (`complete` not true: a session's read
+ *  failed, or CAO's list was cut at its cap; Copilot 5064862690). Resolves each not-known Start of
+ *  that machine whose expiry is before then. */
 export function readOn(connection: string, sent: number, shelf: unknown): void {
   const s = (shelf && typeof shelf === 'object' ? shelf : {}) as {
     stale_snapshot?: unknown
     cao?: { reachable?: unknown }
     snapshot_age_seconds?: unknown
+    complete?: unknown
   }
   const age = s.snapshot_age_seconds
-  if (s.stale_snapshot !== false || s.cao?.reachable !== true || typeof age !== 'number' || !Number.isFinite(age)) return
+  if (s.stale_snapshot !== false || s.cao?.reachable !== true || s.complete !== true
+    || typeof age !== 'number' || !Number.isFinite(age)) return
   const shows = sent - (Math.max(age, 0) + 1) * 1000
   const left = starts.filter(x => !(x.connection === connection && x.expiry !== null && x.expiry <= shows))
   if (left.length === starts.length) return

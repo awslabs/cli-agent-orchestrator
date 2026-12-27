@@ -407,6 +407,7 @@ def change_signature(shelf: Mapping[str, Any]) -> str:
     return json.dumps(strip(shelf), sort_keys=True, separators=(",", ":"))
 
 
+# ``complete`` is read from a full answer (no ``since``) only, so its flip alone keeps the revision
 _VOLATILE = frozenset(
-    {"revision", "generated_at", "last_good_at", "snapshot_age_seconds", "idle_seconds"}
+    {"revision", "generated_at", "last_good_at", "snapshot_age_seconds", "idle_seconds", "complete"}
 )

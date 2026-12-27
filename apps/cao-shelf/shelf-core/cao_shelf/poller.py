@@ -75,6 +75,8 @@ class _State:
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
+    # CAO listed more sessions than MAX_SESSIONS: the rest are not read
+    cut: bool = False
 
 
 def _slim(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -229,7 +231,7 @@ class Poller:
     def _read(self, client: CaoClient, now: float) -> None:
         st = self._st
         tol = float(self._settings()["poll_seconds"]) / 2
-        listed = client.list_sessions()
+        listed, cut = client.session_list()
         names: List[str] = []
         unaddressable: Set[str] = set()
         for row in listed:
@@ -254,6 +256,7 @@ class Poller:
                 st.health_at = now
         with self._lock:
             st.listed = names
+            st.cut = cut
             st.hidden = len(unaddressable)
             for gone in [n for n in st.views if n not in names]:
                 del st.views[gone]
@@ -597,6 +600,11 @@ class Poller:
                 current = st.views.get(s["cao_name"])
                 if current is not None:
                     current.poll_class = s["poll_class"]
+            # every session CAO has is on it: none failed, none listed is unread, the list was not
+            # cut (Copilot 5064862690)
+            shelf["complete"] = (
+                st.partial is None and not st.cut and all(name in st.views for name in st.listed)
+            )
             self._decorate(shelf)
             self._store(shelf)
 
@@ -648,6 +656,7 @@ class Poller:
                 # generated_at is this clock reading; last_good_at stays the last good read, and the
                 # page ages the snapshot from it on its own ticking clock
                 shelf["generated_at"] = tiering._iso(self._now_dt(now))
+            shelf["complete"] = False  # CAO did not answer this read
             self._store(shelf)
 
     # ------------------------------------------------------------------ what the API serves

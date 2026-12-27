@@ -198,6 +198,8 @@ function shelf(cao, sessions) {
     sessions,
     stale_snapshot: false,
     snapshot_age_seconds: 0,
+    // the backend's word that the read shows every session (a held Start ends only on one)
+    complete: Boolean(cao.reachable),
     last_good_at: cao.reachable ? READ_AT : null,
     counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
     thresholds: { stale_hours: 24 }

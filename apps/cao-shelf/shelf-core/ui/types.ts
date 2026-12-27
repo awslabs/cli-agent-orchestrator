@@ -114,6 +114,8 @@ export interface ShelfResponse {
   stale_snapshot: boolean
   /** The poll_seconds setting: the page asks for the shelf at this interval (5 s when absent). */
   interval_seconds?: number
+  /** true when this read shows every session CAO has: no session's read failed, none it lists is unread, and its list was not cut at 500. False for the last good read while CAO is not answering. Absent before the first read. It is not part of the change signature, so read it from a full answer (no since). A page that takes a session's absence as a fact (the Hermes page's held Start) does so from a complete read only. */
+  complete?: boolean
   /** Age of the snapshot at the moment of this answer. It is NOT refreshed by an `unchanged` answer, so the page must not print it: it shows the age from last_good_at against its own clock. */
   snapshot_age_seconds: number
   cao: Cao

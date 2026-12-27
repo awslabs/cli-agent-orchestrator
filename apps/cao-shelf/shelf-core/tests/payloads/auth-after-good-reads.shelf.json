@@ -10,6 +10,7 @@
     "terminal_backend": "tmux",
     "version": "2.5.4"
   },
+  "complete": false,
   "counts": {
     "by_status": {
       "completed": 0,
