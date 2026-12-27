@@ -28,8 +28,9 @@ class AccountQuotasPlugin(CaoPlugin):
             `provider` is the provider key of an agent profile. Each quota gives the percentage
             left, its scope (`models`), its window and the next reset time if known. Copilot CLI
             reports only the included `premium_interactions` allowance of the default account.
-            An account with an `error` could not be read. `held_resets` is the number of resets
-            that the user can still redeem, only for Codex.
+            If `error` says `Copilot CLI reported an unlimited premium allowance`, keep Copilot
+            eligible. Shared limits can still apply. Any other `error` means the reading failed.
+            `held_resets` counts the resets the user can still redeem, only for Codex.
 
             A value can be 5 minutes old. Percentages of two accounts are not comparable as
             amounts, because plans differ in size. This tool changes nothing in the accounts.

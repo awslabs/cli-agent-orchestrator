@@ -254,12 +254,11 @@ class CopilotMeter(BaseModel):
     label: str | None = Field(None, alias="windowDisplayName")
 
     def quota(self) -> Quota:
-        """Return a finite allowance without copying arbitrary window labels.
+        """Convert a finite meter without copying arbitrary window labels.
 
+        :returns: The remaining percentage and any reported reset for this window.
         :raises ReadError: If the balance or reset time cannot be interpreted.
         """
-        if self.unlimited:
-            raise ReadError("Copilot CLI reported an unlimited premium allowance")
         if self.percent is None:
             raise ReadError("Copilot CLI reported an unknown premium percentage")
         try:
@@ -274,7 +273,8 @@ def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
     """Use monthly snapshots only on CLIs that omit the meters field.
 
     :param result: The result of the experimental ``account.getQuota`` request.
-    :raises ReadError: If Copilot did not report a usable premium allowance.
+    :returns: All finite premium limits, including exhausted ones.
+    :raises ReadError: If the allowance is uncapped or a reading is unavailable.
     """
     if "meters" in result:
         meters = result["meters"]
@@ -296,7 +296,11 @@ def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
             )
     if not premium:
         raise ReadError("Copilot CLI reported no premium allowance")
-    return [CopilotMeter.model_validate(meter).quota() for meter in premium]
+    validated = (CopilotMeter.model_validate(meter) for meter in premium)
+    quotas = [meter.quota() for meter in validated if not meter.unlimited]
+    if not quotas:
+        raise ReadError("Copilot CLI reported an unlimited premium allowance")
+    return quotas
 
 
 async def _copilot_result(program: Process) -> dict[str, Any]:
@@ -348,7 +352,11 @@ async def _copilot_result(program: Process) -> dict[str, Any]:
 
 
 async def _copilot_cli() -> Account:
-    """Read the Copilot premium allowance without starting a chat session."""
+    """Read the Copilot premium allowance without starting a chat session.
+
+    :returns: The default account's finite premium limits.
+    :raises ReadError: If Copilot refuses the request or has no finite reading.
+    """
     async with _program("copilot", "--headless", "--no-auto-update", "--stdio") as copilot:
         result = await _copilot_result(copilot)
     return Account(provider="copilot_cli", quotas=_copilot_quotas(result))

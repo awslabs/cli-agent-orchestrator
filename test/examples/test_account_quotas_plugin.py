@@ -29,6 +29,10 @@ BUCKET = "unknown form of the answer: AntigravityUsage.command.data.groups.0.buc
 SESSION = {"group": "session", "percent": 40}
 WINDOW = {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1893474000}
 PREMIUM = {"id": "premium_interactions", "unlimited": False, "percentRemaining": 0}
+UNKNOWN = PREMIUM | {"percentRemaining": None}
+UNLIMITED = UNKNOWN | {"unlimited": True}
+NOTICE = "Copilot CLI reported an unlimited premium allowance"
+UNKNOWN_PERCENT = "Copilot CLI reported an unknown premium percentage"
 SNAPSHOT = {"isUnlimitedEntitlement": False, "remainingPercentage": 78.25}
 
 
@@ -111,12 +115,21 @@ def agy(*buckets, status="SUCCESS"):
 
 
 def monthly_snapshot(**changes):
-    """Make the older Copilot response with two different allowances."""
+    """Make the older Copilot response.
+
+    :param changes: Overrides for the premium allowance.
+    :returns: The monthly premium and chat snapshots.
+    """
     return {"quotaSnapshots": {"premium_interactions": SNAPSHOT | changes, "chat": SNAPSHOT}}
 
 
 def copilot(result, *before):
-    """Record one framed request and send optional messages before its reply."""
+    """Simulate one framed Copilot request.
+
+    :param result: The quota result.
+    :param before: Messages to send before the reply.
+    :returns: Shell steps to record the request and send the messages.
+    """
     steps = [
         'printf "%s\\n" "$@" > "$0.args"',
         "IFS= read -r header && IFS= read -r end || exit 1",
@@ -210,10 +223,10 @@ async def test_antigravity_cli(server, fake):
 
 @pytest.mark.asyncio
 async def test_copilot_cli(server, fake):
-    """Read only premium meters from the reply to one default-account request."""
+    """One default-account request keeps finite limits, even zero, alongside an uncapped one."""
     weekly = PREMIUM | {"windowDuration": "P1W", "resetsAt": "2030-01-01T05:00:00.123Z"}
     monthly = PREMIUM | {"windowDuration": "P1M", "percentRemaining": 42.76}
-    meters = [weekly, PREMIUM | {"id": "chat"}, monthly]
+    meters = [UNLIMITED, weekly, PREMIUM | {"id": "chat"}, monthly]
     notice = {"method": "notification", "params": {"text": "café"}}
     other = {"id": "other", "result": monthly_snapshot()}
     result = monthly_snapshot() | {"meters": meters}
@@ -224,11 +237,8 @@ async def test_copilot_cli(server, fake):
         quota("monthly", "premium_interactions", 42.8),
     ]
     assert (account["error"], account["held_resets"]) == (None, None)
-    assert Path(f"{program}.args").read_text().splitlines() == [
-        "--headless",
-        "--no-auto-update",
-        "--stdio",
-    ]
+    args = Path(f"{program}.args").read_text().splitlines()
+    assert args == ["--headless", "--no-auto-update", "--stdio"]
     header, body = Path(f"{program}.log").read_bytes().split(b"\r\n\r\n", 1)
     assert header == f"Content-Length: {len(body)}".encode()
     assert json.loads(body) == {
@@ -287,13 +297,14 @@ def test_copilot_unknown_window(field, text):
         ([], "no premium"),
         (None, "invalid meters"),
         ([PREMIUM | {"id": "completions"}], "no premium"),
-        ([PREMIUM | {"unlimited": True}], "unlimited"),
-        ([PREMIUM | {"percentRemaining": None}], "unknown"),
+        ([PREMIUM | {"unlimited": True}], NOTICE),
+        ([UNKNOWN], "unknown"),
         ([{"id": "premium_interactions", "unlimited": False}], "unknown"),
         ([PREMIUM | {"percentRemaining": False}], "percentRemaining"),
         ([PREMIUM | {"percentRemaining": 100.1}], "percentRemaining"),
         ([PREMIUM | {"percentRemaining": -0.1}], "percentRemaining"),
-        ([PREMIUM | {"unlimited": "private"}], "unlimited"),
+        ([PREMIUM | {"unlimited": "private"}], "CopilotMeter.unlimited"),
+        ([{"id": "premium_interactions", "percentRemaining": None}], "CopilotMeter.unlimited"),
         ([PREMIUM | {"resetsAt": "1893474000"}], "reset"),
         ([PREMIUM | {"resetsAt": "2030-01-01T00:00:00"}], "reset"),
         ([PREMIUM | {"resetsAt": "private"}], "reset"),
@@ -396,11 +407,10 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
             copilot({"quotaSnapshots": {"chat": SNAPSHOT}}),
             "Copilot CLI reported no premium allowance",
         ),
-        (
-            "copilot",
-            copilot(monthly_snapshot(isUnlimitedEntitlement=True)),
-            "Copilot CLI reported an unlimited premium allowance",
-        ),
+        ("copilot", copilot(monthly_snapshot(isUnlimitedEntitlement=True)), NOTICE),
+        ("copilot", copilot({"meters": [UNLIMITED]}), NOTICE),
+        ("copilot", copilot({"meters": [PREMIUM, UNKNOWN]}), UNKNOWN_PERCENT),
+        ("copilot", copilot({"meters": [UNLIMITED, UNKNOWN]}), UNKNOWN_PERCENT),
         (
             "copilot",
             copilot(monthly_snapshot(remainingPercentage="private")),
@@ -470,16 +480,11 @@ async def test_cancelled_call(server, stubborn):
 @pytest.mark.parametrize("cli", ["claude", "copilot"])
 @pytest.mark.asyncio
 async def test_program_gets_no_session_variable(server, fake, monkeypatch, cli):
-    for name in (
-        "CAO_TERMINAL_ID",
-        "CLAUDECODE",
-        "CLAUDE_CONFIG_DIR",
-        "CODEX_HOME",
-        "COPILOT_HOME",
-    ):
+    account_dirs = {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"}
+    for name in ("CAO_TERMINAL_ID", "CLAUDECODE", *account_dirs):
         monkeypatch.setenv(name, "x")
     program = fake(cli, '/usr/bin/env | /usr/bin/cut -d= -f1 > "$0.names"', "exit")
     await call(server)
     names = Path(f"{program}.names").read_text().splitlines()
-    assert {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"} <= set(names)
+    assert account_dirs <= set(names)
     assert not [name for name in names if name == "CLAUDECODE" or name.startswith("CAO_")]

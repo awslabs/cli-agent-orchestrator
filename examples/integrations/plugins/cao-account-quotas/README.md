@@ -36,7 +36,9 @@ The tool calls the experimental [`account.getQuota`](https://github.com/github/c
 
 The tool uses the [quota meters](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/session-events.ts#L8952-L8977) for each premium window. It reports `week` or `monthly` for known windows and `unknown` otherwise. If the CLI omits a reset time, `resets_at` is `null`.
 
-Only older responses without `meters` use the [monthly snapshot](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L11184-L11240). If the premium allowance is missing, unlimited or unreadable, the Copilot entry has an `error`. The other entries remain available.
+Only older responses without `meters` use the [monthly snapshot](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L11184-L11240). If one premium window is unlimited, the tool still reports every finite limit, including zero. If a limit is unreadable, the Copilot entry has an `error` and no partial result.
+
+If all premium meters or the older snapshot explicitly report an unlimited allowance, `quotas` is empty. The `error` field carries the notice `Copilot CLI reported an unlimited premium allowance`. Shared limits can still apply.
 
 ## Install
 
@@ -62,7 +64,7 @@ To remove the plugin, run `uv pip uninstall cao-account-quotas`. For the global 
 
 Paste this into the profile of your supervisor:
 
-> Before you assign or hand off a task, call `get_account_quotas`. Skip a provider that has an error, or too little left in a window that counts for the model of the task. From the rest, choose the provider that fits the task.
+> Before you assign or hand off a task, call `get_account_quotas`. If `error` says `Copilot CLI reported an unlimited premium allowance`, keep Copilot eligible. Shared limits can still apply. Skip a provider with any other error or too little left in a window that counts for the task. From the rest, choose the provider that fits the task.
 
 CAO takes the provider of a worker from its agent profile, so the supervisor needs a worker profile for each provider. The [cross-provider example](../../../basics/cross-provider/README.md) has such profiles and shows how to write your own.
 
@@ -72,7 +74,7 @@ CAO takes the provider of a worker from its agent profile, so the supervisor nee
 - The tool sees only the logins of this machine.
 - The percentages and reset times go to the model that calls the tool.
 - A good value is no promise that the provider accepts work.
-- A good reading is kept for 5 minutes, separately in each terminal, also after a login with another account.
+- Each terminal keeps numeric readings for 5 minutes, even after an account switch. The tool checks entries with an `error` again on the next call, including the unlimited notice.
 
 ## Note
 
