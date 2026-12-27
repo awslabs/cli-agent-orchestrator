@@ -754,8 +754,12 @@ def test_without_a_home_nothing_is_created(tmp_path, args, code):
     assert tree(home) == [] and tree(folder) == []
 
 
-@pytest.mark.parametrize("answer", [b"n\n", b"\n", b"\x03", b"\x04"])
-def test_a_person_who_declines_at_a_real_terminal_leaves_no_trace(tmp_path, answer):
+# Python prints the question and then starts to read. A Ctrl-C between the two is only noted until the
+# read returns, so Enter follows it. The code tells them apart: 1 is Ctrl-C or Ctrl-D, 0 is "no".
+@pytest.mark.parametrize(
+    ("answer", "code"), [(b"n\n", 0), (b"\n", 0), (b"\x03\n", 1), (b"\x04", 1)]
+)
+def test_a_person_who_declines_at_a_real_terminal_leaves_no_trace(tmp_path, answer, code):
     home, folder = tmp_path / "home", tmp_path / "project"
     home.mkdir()
     folder.mkdir()
@@ -774,7 +778,7 @@ def test_a_person_who_declines_at_a_real_terminal_leaves_no_trace(tmp_path, answ
     try:
         seen = read_until(master, b"[y/N]")
         os.write(master, answer)
-        process.wait(30)
+        assert process.wait(30) == code
     finally:
         process.kill()
         process.wait(30)

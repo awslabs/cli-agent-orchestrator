@@ -51,6 +51,7 @@ from test.api.test_backlog_conductor import (  # noqa: F401
     worker,
 )
 from test.api.test_backlog_late import execute, iso, needs, reasons
+from test.api.test_backlog_needs_you_feed import no_backlog_read, shared
 from test.api.test_backlog_wakes import (  # noqa: F401
     KEY_CANARY,
     SECOND,
@@ -578,6 +579,39 @@ def test_three_failures_in_a_row_pause_the_path_and_you_are_told(world, tmp_path
         assert path_state(database) == ("ok", 0, 0)
         tick(api, clock, SPACING)
         assert len(inbox(database)) == 4
+
+
+@pytest.mark.parametrize("feed", [True, False])
+@pytest.mark.parametrize("path", ["stalled", "failing"])
+def test_the_shared_list_has_the_paused_path_once_and_only_with_the_feed_on(
+    own_needs_you, box, tmp_path, clock, monkeypatch, path, feed
+):
+    """Also not for a caller that the backlog's own route refuses."""
+    database, settings, _ = own_needs_you
+    configure(settings, SENDING | {"needs_you_feed": feed}, mcp=True)
+    with client() as api:
+        small(api, tmp_path, clock, "a-1", "b-1", "c-1", "d-1", "e-1")
+        assert shared(api) == []
+        for _ in range(3):
+            if path == "failing":
+                mark(database, MessageStatus.FAILED)
+                tick(api, clock, SPACING)
+            tick(api, clock, SPACING)
+        assert path_state(database)[0] == path
+        (own,) = [row for row in needs(api) if row["reason"] == f"wake_{path}"]
+        row = {
+            "kind": "backlog_workplace",
+            "id": f"backlog:demo:wake_{path}",
+            "waiting_since": own["waiting_since"],
+        }
+        assert [found for found in shared(api) if "wake_" in found["id"]] == [row] * feed
+        assert len(shared(api)) == len(needs(api)) * feed
+        forwarded = {"X-Forwarded-For": "192.0.2.7"}
+        assert api.get(f"{WORKPLACE}/needs-you", headers=forwarded).status_code == 403
+        with no_backlog_read(monkeypatch):
+            assert api.get("/needs-you", headers=forwarded).json() == {"items": []}
+            if not feed:
+                assert shared(api) == []
 
 
 def test_a_failed_message_holds_its_item_for_the_spacing(world, tmp_path, clock):

@@ -15,11 +15,13 @@ Each returned event contains `seq`, `id` (UUID), `ts` (UTC timestamp), `kind`,
 `kind_version`, `subject_type`, `subject_id`, `actor_type`, `actor_id`,
 `correlation_id`, `traceparent`, `payload` (JSON object), `tenant_id`, and
 `owner_id`. Nullable fields may be null. Core `subject_type` values are
-`session`, `terminal`, `message`, and `assignment` (store markers have no subject).
+`session`, `terminal`, `message`, `assignment`, and `needs_you` (store markers have no
+subject).
 
 Core version-one kinds: `session.created`, `session.ended`, `terminal.created`,
 `terminal.ended`, `message.queued`, `message.delivered`, `message.failed`,
-`message.read`, `assignment.opened`, `assignment.closed`, `store.gap`, `store.pruned`.
+`message.read`, `assignment.opened`, `assignment.closed`, `needs_you.opened`,
+`needs_you.closed`, `store.gap`, `store.pruned`.
 The `terminal.created` payload always includes `caller_id`, including null for a
 root. It can also include `parent`, the launch's resolved lineage parent (the same
 values as its `spawn_edges` row): `version` (this object's schema version, now `1`),
@@ -50,6 +52,36 @@ route, including worker-failure notices, not only user-initiated messages. The
 event store neither captures AG-UI `emit_ui` props nor copies any
 message/prompt/output body.
 
+### Needs-you events
+
+`needs_you.opened` and `needs_you.closed` copy the lifecycle of a `needs_you_record` row, the
+record of an item that waited for a person ([#1768](https://github.com/awslabs/cli-agent-orchestrator/issues/1768)).
+They are written only while `events.enabled` is true, on the same connection and in the same
+transaction as the row change, so the row change and its event commit or roll back together. With
+recording off, nothing is written to `cao_events` and the table behaves exactly as without
+events. The table stays the state: nothing reads these events back, pruning them leaves the table
+alone, and an open item is still found by reading the table.
+
+Both events use `subject_type` `needs_you`, with `subject_id` the record's row id as a string and
+`correlation_id` the item's id, so `GET /journal?correlation_id=<plan id>` returns every record
+for one plan. The payload holds metadata only, never a prompt, answer, plan title, workflow name
+or other free text:
+
+- `needs_you.opened`: `kind` (today always `plan_approval`), `item_id` (the plan id), `raised_at`
+  (the row's stored raise time), and `source`: `refusal` when a refused start opened it, or
+  `backfill` when a database start-up step opened it for an older plan request. A backfilled
+  `raised_at` is the first refusal, which can be much earlier than the event's `ts`.
+- `needs_you.closed`: `kind`, `item_id`, `closed_at` (the approval time), `outcome` (`approved`)
+  and `closed_via` (`approve`). Approving a plan does not write the record, so the row, and this
+  event, are written at the next refusal or the next database start-up step. That step runs at
+  server start and in commands such as `cao init`, `cao task` and `cao schedule`. `closed_at` is
+  the real approval time and the event's `ts` is when the row was closed. The process that closes
+  the row uses its own `events.enabled` to decide whether to write an event, so a command run
+  with events off can close a row with no `needs_you.closed` event.
+
+Rows that existed before recording was on get no `needs_you.opened`; their later close is still
+recorded. The events do not name who answered.
+
 ## HTTP API
 
 `GET /journal?after=0&limit=100&kind=terminal.*` returns ascending `events`,
@@ -79,6 +111,11 @@ it increments a pending gap count, even while recording is disabled, and the
 next successful append records `store.gap`. A process that
 stops before that append cannot persist its pending count; an outbox would be
 needed for stronger guarantees.
+
+Events written in the caller's own transaction (`append_transactional`) are the
+exception: a failed event write rolls back the state change it belongs to. The
+backlog history mirror rolls back its history row and the surrounding write. The
+needs-you journal rolls back its record rows; the plan request upsert stays.
 
 ## Extensions
 

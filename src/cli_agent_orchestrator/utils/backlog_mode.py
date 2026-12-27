@@ -96,8 +96,8 @@ def mcp_enabled(settings: object, local_installation: bool) -> bool:
 
 
 # Slice 3 (3a-1): wakes. Every `backlog.wake.*` key is validated from 3a-1 on, so a settings file
-# written for a later part fails closed the same way here. `needs_you_feed` (3d) is validated and
-# not used yet.
+# with a bad value fails closed the same way in every release. `message` (3b) works in `on`,
+# `needs_you_feed` (3d) in `dry_run` and `on`.
 WAKE_INTEGERS = {
     "max_per_episode": (3, (1, 10)),
     "spacing_seconds": (1_800, (60, 86_400)),

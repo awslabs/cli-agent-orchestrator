@@ -12,7 +12,7 @@ what is open. If you remove or rename a table, do the same with its line.
 |---|---|---|
 | Organisation | Would a row have to say which organisation it belongs to? | `yes`, `no`, `not decided` |
 | Owner | Whose is it? `own`: the row itself would have to say it. `from`: it belongs to something in another store, which exists as long as the row does and says it. `none`: it is about the installation | `own`, `from <store in this list>`, `none`, `not decided` |
-| Key changes | Does the primary key or a unique rule hold something that two owners could both have, such as a chosen name or a copy of one? For files: does the path? `yes` doesn't say how to solve it: if the first table got an internal id, tables that only copy its name could keep their shape | `yes`, `no`, `not decided` |
+| Key changes | Does the primary key or a unique rule hold something that two owners could both have, such as a chosen name or a copy of one? For files: does the path? `yes` doesn't say how to solve it: if the table where the name is chosen got an internal id, tables that only copy the name could keep their shape | `yes`, `no`, `not decided` |
 | Reason | Why, in a few words | text |
 
 ## Tables

@@ -70,6 +70,7 @@ class WakeSettings:
     max_items: int = 3
     late_ready_ms: int = 21_600_000
     message: bool = False
+    needs_you_feed: bool = False
 
     @property
     def sends(self) -> bool:
@@ -98,6 +99,7 @@ class WakeSettings:
             numbers["wake_max_items"],
             numbers["wake_late_ready_hours"] * 3_600_000,
             numbers.get("wake_message") is True,
+            numbers["wake_needs_you_feed"],
         )
 
 

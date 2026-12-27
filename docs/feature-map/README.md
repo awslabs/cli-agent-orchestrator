@@ -70,7 +70,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 5 | [delegation-and-inbox](delegation-and-inbox.md) | handoff, assign, `send_message`, inbox delivery | [Drive](delegation-and-inbox.md#how-to-drive-it) |
 | 6 | [profiles-and-install](profiles-and-install.md) | `cao profile`, `cao install` | [Drive](profiles-and-install.md#how-to-drive-it) |
 | 7 | tool-restrictions-and-security | | to come |
-| 8 | workflows | `cao workflow` | to come |
+| 8 | [workflows](workflows.md) | `cao workflow` | [Drive](workflows.md#how-to-drive-it) |
 | 9 | [flows-and-schedule](flows-and-schedule.md) | `cao schedule`, `/flows` | [Drive](flows-and-schedule.md#how-to-drive-it) |
 | 10 | memory-and-graph | `cao memory`, the vault, worker briefing | [memory-and-graph.md](memory-and-graph.md) |
 | 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
@@ -82,6 +82,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 17 | ci-risk-label | Informational classification of PR changed paths | [ci-risk-label.md](ci-risk-label.md) |
 | 18 | journeys | end-to-end paths across areas: launch, delegate, get the result back | to come |
 | 19 | [updating](updating.md) | `cao update` and uv install receipts | [Drive](updating.md#how-to-drive-it) |
+| 20 | [outward-actions](outward-actions.md) | `cao act check` | [Drive](outward-actions.md#how-to-drive-it) |
 
 ## Adding an entry
 

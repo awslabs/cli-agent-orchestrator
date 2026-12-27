@@ -489,6 +489,7 @@ With auth off or a standalone shared bearer, reads and every other backlog
 request need the same direct connection: a loopback client, a `localhost`,
 `127.0.0.1` or `::1` host, and no `Forwarded`, `X-Real-IP`,
 `X-Original-Forwarded-For` or `X-Forwarded-*` header. Anything else gets 403.
+The shared `GET /needs-you` answers such a request without the backlog's rows.
 
 IdP callers can read, refresh, and submit ordinary requests within their
 installation scopes. For recorded intent the server derives an opaque actor
@@ -960,11 +961,11 @@ as off.
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
 | `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
 | `backlog.wake.message` | absent = false | `true`, `false` | now, in `on` |
-| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
+| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | now |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
 
-With a mode of `dry_run` or `on`, every key in the table is checked, even the
-one this release doesn't use yet. An integer must be a JSON integer, not
+With a mode of `dry_run` or `on`, every key in the table is checked, also
+one that has no effect in that mode. An integer must be a JSON integer, not
 `true` or `false`, and a boolean must be exactly `true` or `false`. A bad
 value, an unknown mode, or a `wake` value that isn't an object (such as
 `"wake": "dry_run"`) makes status report `"wake": "invalid_settings"`, and the
@@ -1333,8 +1334,9 @@ row has the hold's `ask`, and a group's approval row has its `group`. A group na
 goes into the command only if it starts with a letter or digit and has only
 letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
 in. The text output prints `group` and `ask` on their own line and
-shows control characters as `?`. The rows are only here: the shared
-`GET /needs-you` doesn't list them.
+shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
+lists the rows too, as `kind`, `id` and `waiting_since` only, when
+`backlog.wake.needs_you_feed` is `true`. It is off by default.
 
 ### Events
 

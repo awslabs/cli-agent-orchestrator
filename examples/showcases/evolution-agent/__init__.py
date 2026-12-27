@@ -1,4 +1,4 @@
-"""Public names of the evolution-agent kit: run state to search, distillation and review.
+"""Public names for evolution search, SIFT, distillation and review.
 
 The folder name has a hyphen, so it is not importable as a package: put the folder
 on ``sys.path`` and import the modules by their plain names, as this file does.
@@ -15,10 +15,20 @@ from review_gate import (
     build_local_review_evidence,
     run_review_gate,
 )
+from sift import (
+    JUDGES,
+    SiftResult,
+    bradley_terry,
+    pair_schedule,
+    run_sift,
+    tie_break,
+    triage_targets,
+)
 from state import SCHEMA_VERSION, BudgetExceeded, BudgetLedger, EvolutionState, StateError
 from worktree import WorktreeError, WorktreeManager
 
 __all__ = [
+    "JUDGES",
     "SCHEMA_VERSION",
     "ABMCTSController",
     "BoundedEvaluator",
@@ -37,13 +47,19 @@ __all__ = [
     "ReviewGateResult",
     "ReviewVerdict",
     "Selection",
+    "SiftResult",
     "StateError",
     "StopPolicy",
     "WorktreeError",
     "WorktreeManager",
+    "bradley_terry",
     "build_local_review_evidence",
     "count_changed_code_lines",
     "distill_patch",
     "fingerprint",
+    "pair_schedule",
     "run_review_gate",
+    "run_sift",
+    "tie_break",
+    "triage_targets",
 ]

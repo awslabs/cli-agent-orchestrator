@@ -151,7 +151,9 @@ def _call(method, path, *, conflict_body=False, **kwargs):
             422: "invalid backlog input",
             503: "backlog storage unavailable",
         }
-        raise click.ClickException(messages.get(response.status_code, "backlog request failed"))
+        error = click.ClickException(messages.get(response.status_code, "backlog request failed"))
+        error.status_code = response.status_code
+        raise error
     if conflict_body:
         try:
             value = response.json()
