@@ -71,14 +71,14 @@ lead. It then commits and reports as each worker.
 ## With real agents
 
 This uses your normal CAO setup, so run it in terminals without the two variables
-above, with `cao-server` running. Set `PROVIDER` to a CLI that you are logged in
-to:
+above, with `cao-server` running. Set `PROVIDER` to a
+CLI that you are logged in to, and start in the root of the clone:
 
 ```bash
 PROVIDER=claude_code
-cao install examples/basics/worktree/worktree_lead.md --provider $PROVIDER
-cao install examples/basics/worktree/worktree_worker.md --provider $PROVIDER
-cd <your-project>
+cao install examples/basics/worktree/worktree_lead.md --provider $PROVIDER &&
+cao install examples/basics/worktree/worktree_worker.md --provider $PROVIDER &&
+cd <your-project> &&
 cao launch --agents worktree_lead --provider $PROVIDER
 ```
 
