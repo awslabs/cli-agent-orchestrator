@@ -5,9 +5,11 @@ matching credential pattern, or ``None`` when the content looks clean. It is
 used ONLY on ``scope="federated"`` writes.
 """
 
+import time
+
 import pytest
 
-from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
+from cli_agent_orchestrator.services.secret_gate import find_secret_matches, scan_for_secrets
 
 # ---------------------------------------------------------------------------
 # Positive cases — each must return a non-None pattern name.
@@ -371,3 +373,48 @@ class TestAsciiFastPath:
         split = "creds: AK\u200bIAIOSFODNN7EXAMPLE in config"
         assert redact_secrets(split)[0] == "creds: [REDACTED:aws_access_key] in config"
         assert redact_secrets_with_acceptances(split, ())[0] == redact_secrets(split)[0]
+
+
+def test_stripping_only_the_non_ascii_runs_strips_the_same():
+    """The faster strip equals the plain one for every code point, alone and between ASCII."""
+    from cli_agent_orchestrator.services.secret_gate import _INVISIBLE, _strip_invisible
+
+    text = "".join(f"a{chr(point)}" for point in range(0x110000))
+    assert _strip_invisible(text) == _INVISIBLE.sub("", text)
+    runs = "x\u200b\u200d\u00e9\ufeffy\u4e2d\u200bz"
+    assert _strip_invisible(runs) == "x\u00e9y\u4e2dz"
+
+
+class TestFindSecretMatches:
+    """Every match with its first line and whole lines, for a comparison of two versions."""
+
+    AWS = "AKIA" + "ABCDEFGHIJKLMNOP"
+
+    def test_each_match_has_its_line_number_and_whole_lines(self):
+        text = f"a\n  id = {self.AWS} # x\nb\n{self.AWS}"
+        assert find_secret_matches(text) == [
+            ("aws_access_key", 2, f"  id = {self.AWS} # x"),
+            ("aws_access_key", 4, self.AWS),
+        ]
+        assert find_secret_matches("nothing\n") == []
+
+    def test_a_match_over_two_lines_has_both(self):
+        text = "a\npass" + "word:\n  hunter2hunter2 # x\nb\n"
+        [(name, line, lines)] = find_secret_matches(text)
+        assert (name, line) == ("secret_assignment", 2)
+        assert lines == "pass" + "word:\n  hunter2hunter2 # x"
+
+    def test_a_private_key_goes_on_to_its_end_or_the_end_of_the_text(self):
+        key = "-----BEGIN " + "PRIVATE KEY-----\nabc\n-----END " + "PRIVATE KEY-----"
+        assert find_secret_matches(f"a\n{key} x\nb\n") == [("pem_private_key", 2, f"{key} x")]
+        cut_off = key.split("-----END")[0]
+        assert find_secret_matches(cut_off + "b\n")[0][2] == cut_off + "b\n"
+
+    def test_invisible_characters_do_not_hide_a_match(self):
+        assert find_secret_matches(f"AK\u200bIA{self.AWS[4:]}")[0][0] == "aws_access_key"
+
+    def test_many_matches_on_one_line_are_one_and_quick(self):
+        started = time.monotonic()
+        assert len(find_secret_matches(f"{self.AWS} " * 50_000)) == 1
+        assert len(find_secret_matches(f"{self.AWS}\n" * 50_000)) == 50_000
+        assert time.monotonic() - started < 10

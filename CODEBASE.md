@@ -124,6 +124,10 @@ separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
 
+`services/actions/` measures an outward action for `cao act check`: the shared values
+(`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
+and the measurement (`measure.py`). It changes nothing; see [Outward actions](docs/act.md).
+
 `services/remote/` supports the experimental `cao remote` command: a local registry
 of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated
 setup (`connect.py`), and the subprocess seam they share (`runner.py`); see the
