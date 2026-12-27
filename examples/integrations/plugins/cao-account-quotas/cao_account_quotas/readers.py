@@ -307,14 +307,15 @@ async def _copilot_result(program: Process) -> dict[str, Any]:
     """Ask for the default account over Copilot's length-prefixed JSON-RPC stream.
 
     :param program: The headless CLI connected over standard input and output.
-    :raises ReadError: If the response is malformed or Copilot refuses the request.
+    :returns: The quota result matching the request ID.
+    :raises ReadError: If the reply is missing, malformed or a refusal.
     """
     request = b'{"jsonrpc":"2.0","id":"quota","method":"account.getQuota","params":{}}'
     invalid = "invalid response from Copilot CLI"
     assert program.stdin is not None and program.stdout is not None
     try:
+        # Draining this single small write can raise on early exit before we inspect stdout.
         program.stdin.write(f"Content-Length: {len(request)}\r\n\r\n".encode() + request)
-        await program.stdin.drain()
         while True:
             headers = await program.stdout.readuntil(b"\r\n\r\n")
             lengths = [
@@ -342,12 +343,12 @@ async def _copilot_result(program: Process) -> dict[str, Any]:
             if not isinstance(result, dict):
                 raise ReadError(invalid)
             return result
-    except (
-        ConnectionError,
-        asyncio.IncompleteReadError,
-        asyncio.LimitOverrunError,
-        ValueError,
-    ) as problem:
+    except asyncio.IncompleteReadError as problem:
+        # Only readuntil (the header) has no expected length. A missing body is truncated.
+        if problem.expected is None and not problem.partial:
+            raise ReadError("the program ended without an answer") from problem
+        raise ReadError(invalid) from problem
+    except (ConnectionError, asyncio.LimitOverrunError, ValueError) as problem:
         raise ReadError(invalid) from problem
 
 

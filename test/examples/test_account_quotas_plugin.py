@@ -33,6 +33,7 @@ UNKNOWN = PREMIUM | {"percentRemaining": None}
 UNLIMITED = UNKNOWN | {"unlimited": True}
 NOTICE = "Copilot CLI reported an unlimited premium allowance"
 UNKNOWN_PERCENT = "Copilot CLI reported an unknown premium percentage"
+INVALID_REPLY = "invalid response from Copilot CLI"
 SNAPSHOT = {"isUnlimitedEntitlement": False, "remainingPercentage": 78.25}
 
 
@@ -336,7 +337,7 @@ async def test_copilot_bad_frame(server, fake, header):
     response = header.format(size=len(body)) + "\r\n\r\n" + body
     fake("copilot", f"printf '%s' {shlex.quote(response)}", "exit")
     account = (await call(server))["copilot_cli"]
-    assert (account["quotas"], account["error"]) == ([], "invalid response from Copilot CLI")
+    assert (account["quotas"], account["error"]) == ([], INVALID_REPLY)
 
 
 @pytest.mark.asyncio
@@ -344,7 +345,7 @@ async def test_copilot_frame_limit(server, fake, monkeypatch):
     """Reject an oversized frame before waiting for its body."""
     monkeypatch.setattr("cao_account_quotas.readers.TIMEOUT", 1)
     fake("copilot", "printf 'Content-Length: 4194305\\r\\n\\r\\n'")
-    assert (await call(server))["copilot_cli"]["error"] == "invalid response from Copilot CLI"
+    assert (await call(server))["copilot_cli"]["error"] == INVALID_REPLY
 
 
 @pytest.mark.asyncio
@@ -396,11 +397,14 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         ("agy", ["echo me"], "unknown form of the answer: AntigravityUsage"),
         ("agy", ["exit 1"], "agy ended with an error, for example because it is not logged in"),
         ("agy", agy(status="ERROR"), "agy refused the request"),
-        ("copilot", copilot(["private"]), "invalid response from Copilot CLI"),
+        ("copilot", ["exit"], "the program ended without an answer"),
+        ("copilot", ["printf private", "exit"], INVALID_REPLY),
+        ("copilot", ["printf 'Content-Length: 8\\r\\n\\r\\n'", "exit"], INVALID_REPLY),
+        ("copilot", copilot(["private"]), INVALID_REPLY),
         (
             "copilot",
             copilot({}, {"jsonrpc": "1.0", "id": "quota", "result": monthly_snapshot()}),
-            "invalid response from Copilot CLI",
+            INVALID_REPLY,
         ),
         (
             "copilot",
