@@ -1,6 +1,7 @@
 """Skill management commands for CLI Agent Orchestrator."""
 
 import contextlib
+import errno
 import os
 import shutil
 import stat
@@ -113,6 +114,49 @@ def _replaced_skill_path(parent: Path, skill_name: str):
                 click.echo(f"Warning: could not remove {folder}: {exc}", err=True)
 
 
+def _renamed(source: Path, target: Path) -> bool:
+    """Rename a skill. Return False if only a copy can bring it to ``target``.
+
+    That is so for a store that is its own mount, and for a folder that comes from a
+    lower layer of an overlay file system.
+    """
+    try:
+        source.rename(target)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        return False
+    return True
+
+
+def _copy_installed(source: Path, target: Path) -> None:
+    """Copy a skill as it is: a symlink-mode projection stays a link."""
+    if source.is_symlink():
+        target.symlink_to(os.readlink(source))
+    else:
+        shutil.copytree(source, target, symlinks=True)
+
+
+def _remove_installed(path: Path) -> None:
+    """Remove a skill, or the part of it that is there, also if a folder in it is read-only."""
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        for folder, _, _ in os.walk(path):
+            # A folder of another user refuses this, and can still be writable for the group.
+            with contextlib.suppress(OSError):
+                os.chmod(folder, os.stat(folder).st_mode | stat.S_IRWXU)
+        shutil.rmtree(path)
+
+
+def _discard_replaced(replaced: Path, staging_dir: Path) -> None:
+    """Let the staging directory take the old skill along when it is deleted."""
+    try:
+        replaced.rename(staging_dir / "old")
+    except OSError as exc:
+        click.echo(f"Warning: could not remove {replaced}: {exc}", err=True)
+
+
 def _restore_projection_claim(plugin_name: str, skill_name: str) -> None:
     """Give a released name back to its plugin. Call it with the lifecycle lock held."""
     try:
@@ -162,6 +206,9 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # `_staging_root` gives: an agent's glob would match a half-copied skill.
             # Resolved, because a store that is a link can be on another file system.
             staging_root = _staging_root(SKILLS_DIR.resolve())
+            if not os.access(staging_root.parent, os.W_OK):
+                # The CAO home, where the link is, serves too: the swap can copy.
+                staging_root = _staging_root(SKILLS_DIR)
             staging_root.mkdir(mode=0o700, exist_ok=True)
             staging_dir = stack.enter_context(_staging_folder(staging_root))
             staged_dir = staging_dir / "new"
@@ -196,30 +243,43 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                 ) from exc
 
             # A rename moves a symlink-mode projection as the link it is, like a real folder.
+            # Where a rename is impossible, a copy takes its place, and nothing is removed
+            # before its copy is complete.
             try:
-                destination_dir.rename(replaced)
-                staged_dir.rename(destination_dir)
+                if not _renamed(destination_dir, replaced):
+                    # `replaced` must never be half a skill, so it gets its name last.
+                    copied_dir = staging_dir / "copied"
+                    _copy_installed(destination_dir, copied_dir)
+                    copied_dir.rename(replaced)
+                    _remove_installed(destination_dir)
+                if not _renamed(staged_dir, destination_dir):
+                    _copy_installed(staged_dir, destination_dir)
             except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
                 if staged_dir.exists():
                     if os.path.lexists(replaced):
                         try:
-                            replaced.rename(destination_dir)
-                        except OSError as restore_exc:
+                            # What a copy or a removal that stopped halfway left there.
+                            _remove_installed(destination_dir)
+                            if not _renamed(replaced, destination_dir):
+                                _copy_installed(replaced, destination_dir)
+                        except BaseException as restore_exc:  # a second Ctrl+C too
+                            if not os.path.lexists(replaced):
+                                raise
+                            reason = str(restore_exc) or repr(restore_exc)
                             raise RuntimeError(
                                 f"Skill '{skill_name}' could not be replaced, and the installed "
-                                f"version could not be restored ({restore_exc}). Its files are "
-                                f"intact at {replaced}; move that folder back to "
-                                f"{destination_dir} to recover."
+                                f"version could not be restored ({reason}). Its files are "
+                                f"intact at {replaced}; delete {destination_dir} if it exists, and "
+                                f"move that folder there to recover."
                             ) from restore_exc
+                        if os.path.lexists(replaced):
+                            _discard_replaced(replaced, staging_dir)
                     if released:
                         _restore_projection_claim(released, skill_name)
                 raise
             # Deleted together with the staging directory. The new skill is in place, so
             # an error from here on must not stop the refresh of the installed agents.
-            try:
-                replaced.rename(staging_dir / "old")
-            except OSError as exc:
-                click.echo(f"Warning: could not remove {replaced}: {exc}", err=True)
+            _discard_replaced(replaced, staging_dir)
             # Said only now, because the swap above can still fail.
             if released:
                 click.echo(

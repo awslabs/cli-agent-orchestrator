@@ -1,5 +1,7 @@
 """Tests for the skills CLI command group."""
 
+import errno
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -452,6 +454,255 @@ class TestSkillsAddCommand:
         assert result.exit_code == 0, result.output
         assert "New description" in (installed_dir / "SKILL.md").read_text()
         assert skill_store.is_symlink()
+
+    @pytest.fixture
+    def separate_store(self, tmp_path, monkeypatch):
+        """A store with one skill. Nothing can be renamed into it or out of it, as for a mount."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        (installed_dir / "references").mkdir()
+        (installed_dir / "references" / "notes.md").write_text("installed notes")
+        (installed_dir / "latest.md").symlink_to("references/notes.md")
+
+        real_rename = Path.rename
+
+        def refuse_another_disk(self, target):
+            if (skill_store in self.parents) != (skill_store in target.parents):
+                raise OSError(errno.EXDEV, "Cross-device link")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", refuse_another_disk)
+        return installed_dir
+
+    @pytest.mark.parametrize("source", ["another folder", "the installed skill"])
+    def test_add_force_replaces_a_skill_in_a_mounted_store(
+        self, runner, tmp_path, separate_store, source
+    ):
+        """A store that is its own mount should still take a new version of a skill."""
+        source_dir = separate_store
+        if source == "another folder":
+            source_dir = tmp_path / "python-testing"
+            _create_skill(source_dir, "python-testing", "New description")
+        else:
+            _create_skill(separate_store, "python-testing", "New description")
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "Warning" not in result.output
+        assert "New description" in (separate_store / "SKILL.md").read_text()
+        assert (separate_store / "references").exists() == (source == "the installed skill")
+        assert [entry.name for entry in separate_store.parent.iterdir()] == ["python-testing"]
+        assert not list(tmp_path.glob(".skill.*"))
+        assert not list((tmp_path / ".cao-staging").iterdir())
+
+    def test_add_force_replaces_a_skill_from_an_image_layer(self, runner, tmp_path, monkeypatch):
+        """overlayfs can refuse to rename a folder of the image, but not one made since."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+
+        from_the_image = installed_dir.stat().st_ino
+        real_rename = Path.rename
+
+        def refuse_the_image_layer(self, target):
+            if self.stat().st_ino == from_the_image:
+                raise OSError(errno.EXDEV, "Cross-device link")
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", refuse_the_image_layer)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (installed_dir / "SKILL.md").read_text()
+        assert not list(tmp_path.glob(".skill.*"))
+
+    def test_add_force_replaces_read_only_folders_in_a_mounted_store(
+        self, runner, tmp_path, separate_store
+    ):
+        """A skill that came from a read-only source should not be left half removed."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        (separate_store / "references").chmod(0o555)
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (separate_store / "SKILL.md").read_text()
+        assert not (separate_store / "references").exists()
+
+    @pytest.mark.parametrize("error", [OSError(errno.ENOSPC, "No space left"), KeyboardInterrupt()])
+    @pytest.mark.parametrize("step", ["copy the old skill", "copy the new skill"])
+    def test_add_force_keeps_the_skill_of_a_mounted_store_when_a_copy_stops(
+        self, runner, tmp_path, monkeypatch, separate_store, step, error
+    ):
+        """No copy that stops halfway should cost the installed skill, or be taken for it."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        (separate_store / "references").chmod(0o555)
+
+        real_copytree = shutil.copytree
+        stopped = []
+
+        def stop_halfway(source, target, *args, **kwargs):
+            into_the_store = separate_store.parent in Path(target).parents
+            from_the_store = separate_store.parent in Path(source).parents
+            if not stopped and (into_the_store if "new" in step else from_the_store):
+                stopped.append(target)
+                real_copytree(source, target, *args, **kwargs)
+                (target / "SKILL.md").unlink()
+                raise error
+            return real_copytree(source, target, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "copytree", stop_halfway)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert stopped, result.output
+        assert result.exit_code != 0
+        assert "Installed description" in (separate_store / "SKILL.md").read_text()
+        assert (separate_store / "references" / "notes.md").read_text() == "installed notes"
+        assert (separate_store / "latest.md").is_symlink()
+        assert not list(tmp_path.glob(".skill.*"))
+        assert not list((tmp_path / ".cao-staging").iterdir())
+
+    def test_add_force_names_the_old_skill_after_a_second_interrupt(
+        self, runner, tmp_path, monkeypatch, separate_store
+    ):
+        """Ctrl+C during the way back should not leave the only copy in a folder nobody knows."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_copytree = shutil.copytree
+
+        def interrupt_each_copy_into_the_store(source, target, *args, **kwargs):
+            real_copytree(source, target, *args, **kwargs)
+            if target == separate_store:
+                (target / "SKILL.md").unlink()
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(shutil, "copytree", interrupt_each_copy_into_the_store)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        (kept,) = tmp_path.glob(".skill.*/python-testing")
+        assert result.exit_code != 0
+        assert "KeyboardInterrupt" in result.output
+        assert str(kept) in result.output
+        assert "Installed description" in (kept / "SKILL.md").read_text()
+        assert (kept / "references" / "notes.md").read_text() == "installed notes"
+
+    def test_add_force_gives_no_recovery_advice_when_the_old_skill_is_back(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """The advice deletes the folder in the store, which is then the only copy."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_rename = Path.rename
+
+        def interrupt_before_the_new_and_after_the_old(self, target):
+            if target == installed_dir and self.name == "new":
+                raise KeyboardInterrupt
+            real_rename(self, target)
+            if target == installed_dir:
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(Path, "rename", interrupt_before_the_new_and_after_the_old)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "delete" not in result.output
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+
+    def test_add_force_replaces_a_skill_of_another_user_in_a_mounted_store(
+        self, runner, tmp_path, monkeypatch, separate_store
+    ):
+        """The group can be allowed to remove a folder, but only its owner can change its mode."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        of_another_user = separate_store.stat().st_ino
+        real_chmod = os.chmod
+
+        def refuse_the_old_skill(path, *args, **kwargs):
+            if os.stat(path).st_ino == of_another_user:
+                raise PermissionError(errno.EPERM, "Operation not permitted")
+            return real_chmod(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "chmod", refuse_the_old_skill)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (separate_store / "SKILL.md").read_text()
+
+    def test_add_force_puts_a_plugin_link_back_into_a_mounted_store(
+        self, runner, tmp_path, monkeypatch, plugin_skill
+    ):
+        """A linked plugin skill should come back as the link, with its plugin as the owner."""
+        store, installed_dir = plugin_skill
+        if not installed_dir.is_symlink():
+            pytest.skip("this system cannot create symlinks, so the projection is a copy")
+        plugin_folder = installed_dir.readlink()
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+
+        real_rename = Path.rename
+        real_copytree = shutil.copytree
+        stopped = []
+
+        def refuse_another_disk(self, target):
+            if (installed_dir.parent in self.parents) != (installed_dir.parent in target.parents):
+                raise OSError(errno.EXDEV, "Cross-device link")
+            return real_rename(self, target)
+
+        def refuse_the_store(source, target, **kwargs):
+            if target == installed_dir:
+                stopped.append(target)
+                raise OSError(errno.ENOSPC, "No space left")
+            return real_copytree(source, target, **kwargs)
+
+        monkeypatch.setattr(Path, "rename", refuse_another_disk)
+        monkeypatch.setattr(shutil, "copytree", refuse_the_store)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert stopped
+        assert result.exit_code != 0
+        assert installed_dir.readlink() == plugin_folder
+        assert (installed_dir / "SKILL.md").is_file()
+        assert store.get("demo").projected_skill_names == ("python-testing",)
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only folder")
+    def test_add_force_accepts_a_linked_store_in_a_read_only_folder(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """If no folder can be made beside a linked store, the CAO home should serve."""
+        shared = tmp_path / "shared"
+        installed_dir = shared / "skills" / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "skills").symlink_to(shared / "skills")
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", home / "skills"
+        )
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+
+        shared.chmod(0o555)
+        try:
+            result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+        finally:
+            shared.chmod(0o755)
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (installed_dir / "SKILL.md").read_text()
+        assert [entry.name for entry in shared.iterdir()] == ["skills"]
+        assert not list(home.glob(".skill.*"))
 
     def test_add_force_keeps_the_old_skill_private_during_the_swap(
         self, runner, tmp_path, monkeypatch
