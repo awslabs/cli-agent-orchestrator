@@ -58,6 +58,7 @@ class WakeSettings:
     min_interval_ms: int = 300_000
     max_items: int = 3
     late_ready_ms: int = 21_600_000
+    needs_you_feed: bool = False
 
     @property
     def active(self) -> bool:
@@ -80,6 +81,7 @@ class WakeSettings:
             numbers["wake_min_interval_seconds"] * 1000,
             numbers["wake_max_items"],
             numbers["wake_late_ready_hours"] * 3_600_000,
+            numbers["wake_needs_you_feed"],
         )
 
 

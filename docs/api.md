@@ -51,7 +51,9 @@ unaffected.
   `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
   (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
-  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Three kinds:
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan.
+  **A client must skip a `kind` it doesn't know**, because new kinds can be added. Three kinds are
+  always on, and the backlog's two are off by default:
   - `worker_question`: a terminal whose current status reading (see below for each backend) is
     `waiting_user_answer`. The list
     never re-detects a status, reads a pane or runs a command. Where the status comes from
@@ -124,6 +126,18 @@ unaffected.
     so it is empty after a restart.
     [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
     leaves the list.
+  - `backlog_item` and `backlog_workplace`: what waits for a person in the
+    [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
+    are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.
+    Their keys are `kind`, `id` and `waiting_since`. The `id` is
+    `backlog:<workplace>:<item id>:<reason>`, without the item id for a `backlog_workplace`. A
+    group that waits for approval is one item. Its `id` has `group-` and a short digest of the
+    group's name in place of the item id, so it stays the same until the whole group is approved,
+    while `waiting_since` is that of the oldest item that is left. An `id` has no title, key or
+    group name. For those and for the command to run, use `cao backlog needs-you`. In a dry run a
+    `late` item is listed too, without the `simulated` mark. The rows are only for a request that
+    the backlog's own read routes accept ([direct connection](backlog.md#authorization-and-roots));
+    any other request gets the list as if the setting were off.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.

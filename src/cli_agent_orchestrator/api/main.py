@@ -2801,17 +2801,23 @@ def journal(
 
 @app.get("/needs-you")
 async def needs_you(
+    request: Request,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
 
-    Three kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    Metadata only. A client must skip a ``kind`` it doesn't know: kinds can be added.
+
+    Three kinds are always on. ``worker_question``: a terminal whose cached status (the
     status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
     ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
     ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
     ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
     and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
-    have arrived. No prompt, answer, input or plan is ever returned.
+    have arrived. With ``backlog.wake.needs_you_feed`` on, ``backlog_item`` and
+    ``backlog_workplace`` list what waits for a person in the backlog, as ``kind``, ``id`` and
+    ``waiting_since`` only, for a caller that the backlog's own read routes accept. No prompt,
+    answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
@@ -2819,7 +2825,10 @@ async def needs_you(
     from cli_agent_orchestrator.services import needs_you as needs_you_service
 
     try:
-        items = await asyncio.to_thread(needs_you_service.collect)
+        # The backlog answers with its rows' source, or with None for a caller its own reads refuse.
+        backlog = getattr(request.app.state, "backlog_needs_you", None)
+        source = backlog(request) if backlog is not None else None
+        items = await asyncio.to_thread(needs_you_service.collect, source)
     except needs_you_service.NeedsYouUnavailable as exc:
         logger.warning("GET /needs-you could not read a source: %s", exc)
         raise HTTPException(
