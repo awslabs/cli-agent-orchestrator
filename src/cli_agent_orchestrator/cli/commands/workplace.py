@@ -379,10 +379,17 @@ def _live_conductor(name: str, own: str | None = None) -> tuple[str, str, bool]:
     return f"terminal {plain(terminal)}, session {plain(session or 'unknown')}", session, lost
 
 
-def waking(provider: str) -> tuple[bool, str]:
-    """Whether this launch gets the Stop hook, and what to tell the person about it."""
+def waking(provider: str, remote: bool = False) -> tuple[bool, str]:
+    """Whether this launch gets the Stop hook, and what to tell the person about it.
+
+    ``remote``: the server runs its terminals on cao-runners (#745). The hook
+    runs beside the agent and claims work only over loopback, so it can't
+    reach that server, which refuses it.
+    """
     if provider != "claude_code":
         reason = f"{provider} can't be woken by CAO yet."
+    elif remote:
+        reason = "This cao-server runs its agents on cao-runners, where CAO's Stop hook can't claim work."
     elif _backlog("GET", "/status").get("wake") != "on":
         reason = "Real wakes are not on."
     elif stop_hook.find_stop_hook() is None:

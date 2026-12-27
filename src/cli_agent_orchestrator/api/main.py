@@ -658,6 +658,15 @@ def _check_stop_hook(
 ) -> None:
     if caller_id or body.launched_from_terminal_id or body.caller_ceiling is not None:
         raise ValueError("stop_hook_workplace is for an operator's own launch")
+    if getattr(get_backend(), "resolves_paths_locally", True) is False:
+        # The hook runs beside the agent. On a cao-runner it reaches this
+        # server at the runner-facing address, which the hook refuses (it
+        # claims only over loopback), and /wakes/claim takes only a direct
+        # local caller: the launch would succeed and no wake would arrive.
+        raise ValueError(
+            "stop_hook_workplace needs the agent on this server's host; on the remote "
+            "terminal backend it runs on a cao-runner, which cannot claim wakes"
+        )
     provider = provider or resolve_provider(agent_profile, fallback_provider="kiro_cli")
     if provider != ProviderType.CLAUDE_CODE.value:
         raise ValueError(f"stop_hook_workplace needs claude_code (got provider '{provider}')")

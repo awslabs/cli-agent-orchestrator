@@ -270,6 +270,31 @@ class TestPlacementReconciliation:
         wait_for(lambda: a.local.windows == {}, timeout=10)
         wait_for(lambda: not h.is_reaping("dddddddd"))
 
+    def test_a_session_left_by_a_failed_restore_and_undo_is_reaped(
+        self, registry, monitor, make_hub, runners, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(agent_mod, "_INVENTORY_INTERVAL", 0.2)
+        h = make_hub()
+        backend = RemoteBackend()
+        backend._tmp_dir = str(tmp_path / "srv")
+        os.makedirs(backend._tmp_dir)
+        backend.attach_hub(h)
+        h.start()
+        a = runners(h, "a", tmp_path / "a")
+        wait_for(lambda: "a" in h.connected_runners())
+
+        def refuse(session, key, launch_value):
+            raise ValueError("tmux reports another value")
+
+        a.local.restore_session_env = refuse
+        a.local.kill_session = lambda session: False  # the runner's own undo is not confirmed
+        with pytest.raises(Exception, match="another value"):
+            backend.create_session("s1", "w", "eeeeeeee")
+        assert a.runner._terminals == {("s1", "w"): "eeeeeeee"}  # still reported
+        # No row for it on the server: the hub reaps it as unowned.
+        wait_for(lambda: a.local.windows == {}, timeout=10)
+        wait_for(lambda: not h.is_reaping("eeeeeeee"))
+
     def test_a_row_without_a_runner_is_never_claimed_by_a_report(
         self, registry, monitor, make_hub, runners, tmp_path, monkeypatch
     ):
@@ -899,6 +924,33 @@ class TestTerminalGuard:
             )
         # Still reported, so the hub reaps it as a terminal with no row.
         assert runner._terminals == {("s1", "w"): "aaaaaaaa"}
+
+    @pytest.mark.parametrize("kill", ["confirmed", "unconfirmed", "raises"])
+    def test_a_failed_session_env_restore_keeps_its_error_and_tracks_an_unconfirmed_undo(
+        self, tmp_path, kill
+    ):
+        class Refusing(FakeLocalBackend):
+            def restore_session_env(self, session, key, launch_value):
+                raise ValueError("tmux reports another value")
+
+            def kill_session(self, session):
+                if kill == "raises":
+                    raise TerminalBackendError("tmux server gone")
+                return kill == "confirmed" and super().kill_session(session)
+
+        local = Refusing()
+        runner = Runner("ws://unused", TOKEN, "a", backend=local, tmp_dir=str(tmp_path))
+        with pytest.raises(ValueError, match="another value"):  # the restore's, not the kill's
+            runner.dispatch(
+                "create_session",
+                {"session_name": "s1", "window_name": "w", "terminal_id": "aaaaaaaa"},
+            )
+        if kill == "confirmed":
+            assert local.windows == {} and runner._terminals == {}
+        else:
+            # Still reported, so the hub reaps it as a terminal with no row.
+            assert local.windows == {"s1": {"w": "aaaaaaaa"}}
+            assert runner._terminals == {("s1", "w"): "aaaaaaaa"}
 
     def test_a_failed_owner_tag_undoes_the_create(self, tmp_path, monkeypatch):
         local = FakeLocalBackend()

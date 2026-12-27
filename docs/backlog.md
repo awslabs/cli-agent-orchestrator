@@ -999,7 +999,11 @@ and comes back starts a new episode with a count of zero.
 ### Handing work to the conductor
 
 This works for a conductor that runs Claude Code. Other providers have no such
-hook in CAO yet.
+hook in CAO yet. The conductor must also run on the server's own host: the hook
+claims work over loopback only. On the [remote terminal backend](remote-runners.md),
+where agents run on cao-runners, `cao launch --workplace` passes no hook and
+`POST /sessions` refuses `stop_hook_workplace` with `400`; ask the conductor to
+check `backlog_list` instead.
 
 The short way: answer yes to the second question of
 [`cao workplace init`](#set-it-up-with-three-commands), then start the conductor with

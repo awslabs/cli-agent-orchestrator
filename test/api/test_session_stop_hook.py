@@ -80,6 +80,16 @@ def test_only_an_operator_and_only_claude_code(client, hook, create, body, param
     create.assert_not_called()
 
 
+def test_a_server_whose_agents_run_on_cao_runners_refuses_it(client, hook, create, monkeypatch):
+    # The hook runs beside the agent and claims only over loopback (#745).
+    from cli_agent_orchestrator.backends.registry import get_backend
+
+    monkeypatch.setattr(type(get_backend()), "resolves_paths_locally", property(lambda self: False))
+    answer = post(client, {"stop_hook_workplace": "demo"})
+    assert answer.status_code == 400 and "cao-runner" in answer.json()["detail"]
+    create.assert_not_called()
+
+
 @pytest.mark.parametrize(("provider", "status"), [("claude_code", 201), ("codex", 400)])
 def test_the_profiles_provider_counts_when_none_is_sent(client, hook, create, provider, status):
     with patch("cli_agent_orchestrator.api.main.resolve_provider", return_value=provider):

@@ -538,6 +538,26 @@ class Runner:
             f"{self.runner_id} ({failed}); {outcome}"
         )
 
+    def _undo_failed_session(self, session: str, window: str) -> None:
+        """Remove a session whose create failed after tmux made it.
+
+        Forgotten only once the kill is confirmed. Otherwise it stays recorded,
+        so it keeps being reported: the server holds no row for it and reaps
+        it as unowned, as for a window whose owner tag failed (_tag_owner).
+        """
+        try:
+            removed = self.backend.kill_session(session)
+        except Exception as exc:  # noqa: BLE001 - the create is failing either way
+            logger.error(f"could not remove {session} after its create failed: {exc}")
+            removed = False
+        if removed:
+            self._forget((session, window))
+        else:
+            logger.error(
+                f"removing {session} after its create failed was not confirmed; "
+                "it stays reported for reaping"
+            )
+
     def _hello(self) -> Dict[str, Any]:
         with self._lock:
             terminals = [
@@ -848,6 +868,9 @@ class Runner:
                 self._validate_working_directory(args.get("working_directory")),
                 extra_env=args.get("extra_env") or None,
             )
+            # Recorded before the restore, as before the owner tag: a session
+            # that fails below and cannot be removed keeps being reported.
+            self._record(session, name, args["terminal_id"])
             try:
                 # tmux makes the first window's env the session's own: later
                 # windows would inherit this terminal's id (#2058). Put the
@@ -857,9 +880,8 @@ class Runner:
                     session, RUNNER_RESTORED_SESSION_ENV_KEY, args["terminal_id"]
                 )
             except Exception:
-                backend.kill_session(session)
-                raise
-            self._record(session, name, args["terminal_id"])
+                self._undo_failed_session(session, name)
+                raise  # the restore's own error, whatever the undo did
             self._tag_owner(session, name, created_session=True)
             return name
         name = backend.create_window(

@@ -501,6 +501,19 @@ def test_another_provider_cannot_be_woken_yet(api, person):
     assert "backlog_list" in done.output
 
 
+def test_a_server_that_runs_agents_on_cao_runners_passes_no_hook(api, person, monkeypatch):
+    # The hook claims work only over loopback, which an agent on a runner never is (#745).
+    monkeypatch.setattr(launch_module, "server_terminal_backend", lambda: "remote")
+    monkeypatch.setattr(launch_module, "wait_for_initial_delivery", lambda *a, **k: None)
+    monkeypatch.setattr(launch_module, "poll_until_done", lambda *a, **k: None)
+    api.replies[("GET", f"/terminals/{NEW}/output")] = Reply(200, {"output": "done"})
+    done = launch("--headless", "do it")
+    assert done.exit_code == 0, done.output
+    assert not hook_sent(api)
+    assert "cao-runners" in done.output.partition("Proceed?")[0]
+    assert "backlog_list" in done.output
+
+
 @pytest.mark.parametrize("wake", ["dry_run", None, "unavailable", "invalid_settings"])
 def test_without_real_wakes_no_hook_is_passed(api, person, wake):
     api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})

@@ -486,9 +486,12 @@ def launch(
                     if not auto_approve and not click.confirm("Proceed?", default=True):
                         raise click.ClickException("Launch cancelled by user")
 
+        # Asked before the workplace plan, which must not promise a Stop hook
+        # that a terminal on a cao-runner cannot use (see below).
+        remote_terminals = server_terminal_backend() == "remote"
         pass_hook = False
         if workplace is not None:
-            pass_hook, waking = workplaces.waking(provider)
+            pass_hook, waking = workplaces.waking(provider, remote=remote_terminals)
             click.echo(
                 f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
                 f"  Waking: {waking}\n"
@@ -507,7 +510,6 @@ def launch(
         # is not a path on the runner. Refuse an interactive launch BEFORE the
         # agent exists rather than create it and then fail to attach, and let the
         # runner choose its own directory unless one was given explicitly.
-        remote_terminals = server_terminal_backend() == "remote"
         if remote_terminals and not headless:
             raise click.ClickException(
                 "This cao-server runs terminals on cao-runners (terminal backend "

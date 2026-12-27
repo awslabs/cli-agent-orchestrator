@@ -271,6 +271,11 @@ report the server's state as the runner's.
   pre-scripts.
 - **API authentication:** not supported with remote runners in this phase; keep
   the API inside the cluster (see [Security](#security)).
+- **Backlog wakes:** CAO's Stop hook, which hands ready work to a conductor,
+  claims it over loopback only, so it cannot work beside an agent on a runner.
+  `cao launch --workplace` passes no hook on this backend, and `POST /sessions`
+  refuses `stop_hook_workplace` with `400`. Ask the conductor to check
+  `backlog_list` (see [backlog.md](backlog.md#handing-work-to-the-conductor)).
 - **Restart window:** every runner id ever seen is a member until it expires,
   and an unrouted terminal or session can be proven absent only once every
   member has reported. Runners named after their pods get new ids on each
