@@ -114,7 +114,8 @@ each CAO call of the write.
 |---|---|---|
 | `expires_at` missing, not a number, not finite, or an integer no float holds (`10**400`) | `400 invalid_request` | nothing |
 | `expires_at` already past | `409 request_expired` | nothing |
-| An Ask, an answer or a Start whose next CAO call cannot end by the deadline | `409 request_expired` | nothing |
+| An Ask's CAO call up to and including its inbox post, or an answer's or a Start's next CAO call, that cannot end by the deadline | `409 request_expired` | nothing |
+| An Ask whose delivery read, after the inbox post, cannot end by the deadline | `200`, `accepted: true`, `delivery: "unknown"` | the message (it is in the conductor's inbox) |
 | A stop or a stop plan with no room for its first CAO call, or a stop whose wait for another stop left no room (checked once it holds the lock) | `409 request_expired`, no results, nothing of the plan used | nothing |
 | A stop that has started and has no room for its next session | those sessions `failed` (`not stopped: ...`) | the stops before |
 | The deadline passes after part of a request went out, or a send runs out of time | `result_unknown` (a read timeout after the send) | part of that request may have |
@@ -149,6 +150,11 @@ gives the mark. A REST answer's `served_at` is read for this only: it sets no wr
 no door, and REST writes take no `expires_at`. An answer without `served_at` (`main`'s Hermes
 backend) gives no mark: the machine says so, and a new load of the plugin ends the hold
 (`hermes/ui/src/starts.ts`).
+
+**An Answer with no reply.** An RPC Answer whose call got no reply may still wait in the gateway
+and run until its `expires_at`, after the 30 s `already_answered` guard of a second answer has
+ended. So the page offers no other answer to that terminal of that machine until its own deadline
+of that call, which comes after the `expires_at` it sent (`hermes/ui/src/starts.ts`).
 
 ### Shelf semantics (A implements, B relies on)
 

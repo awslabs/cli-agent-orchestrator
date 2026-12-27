@@ -799,12 +799,12 @@ sub-journeys), J11 network isolation.
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
 | 5 | Relay routes + gateway + remote control UI + Hermes risk text + relay prompt template + startup cleanup fix | Add relay routes to `plugin_api.py`. Change F (§2.4): `startup()` retries failed cleanup (`cleanup_pending` state). Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup checks: (a) `app.state.session_relay` or `app.state.session_authority` must be set, so `/api/ws` serves the canonical contract (§3.2 prerequisite 1; `sessions_mode()` alone is not enough); (b) `HERMES_PLUGIN_HOST_PROCESS` must not be `1`, so the backend runs in the dashboard process (§3.2 prerequisite 2; `isolation_mode()` is not used because it reports in-process inside a plugin host); (c) every internal name (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`) must resolve (§3.2 coupling risk); any failure raises `relay_host_unsupported`. Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Create `shelf-core/relay_prompt_template.py` with named host parts (§5.1 step 6); Kiro Crew render must be byte-for-byte identical to `cao-remote-control.json` `prompt`; Hermes render uses `mcp__cao_ops__<tool>` names and plugin `wait`. Profile-integrity check at attach: refuse with `relay_profile_changed` when `display.personality` is set, `agent.system_prompt` differs from the expected render, or the effective fallback chain (`get_fallback_chain`) is not empty. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing`, `relay_model_unavailable`, and `relay_setup_failed` errors. First-turn-failure cleanup (§3.10.3). `/model` switch detection via `session.info` model read (§3.10.4), restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), non-model first-turn failure (`relay_setup_failed`), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model, relay prompt template byte-for-byte test, profile-integrity tests (`relay_profile_changed`). | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
-| M | Several machines on the Hermes page (#2035, in review) | Plugin RPC methods beside the REST routes, so the page reads each machine through its own gateway; a section per machine and a Machine field in Start; one owner per data directory; profile checks on every call; a write expiry; one record of Starts. The rules: §7.1. | Hermes README (full guide and app). RPC tests, page tests with two fake machines. |
+| M | Several machines on the Hermes page (in review, PR #2040 for issue #2035) | Plugin RPC methods beside the REST routes, so the page reads each machine through its own gateway; a section per machine and a Machine field in Start; one owner per data directory; profile checks on every call; a write expiry; one record of Starts. The rules: §7.1. | Hermes README (full guide and app). RPC tests, page tests with two fake machines. |
 
 ### 7.1 Phase M: several machines on the Hermes page
 
-Phase M is #2035 (in review). Each rule below is the one the code keeps; the Hermes README has the
-user's view of it.
+Phase M is PR #2040 (issue #2035, in review). Each rule below is the one the code keeps; the
+Hermes README has the user's view of it.
 
 #### The RPC door
 
@@ -955,6 +955,9 @@ user's view of it.
   holds on that machine. The routes of one machine share its clock, and the page's clock is never
   compared with it, so skew does not matter. `generated_at` is not the answer's time: a good
   snapshot has `generated_at == last_good_at`, and the poller serves that copy unchanged.
+- Only a shelf answer the page shows counts: the Hermes poll hook (`ui/src/shared/useShelf.ts`)
+  passes on each answer the shared hook took (`shelfShown`). A poll that a newer read replaced is
+  dropped there, so its answer marks nothing.
 - The REST shelf route sends `served_at` too (`served.stamped`), so the mark comes over either
   door (the one-machine page, the REST fallback). The page reads a REST answer's `served_at` for
   this mark only: it sets no write clock, ends no gateway refusal, picks no door, and REST writes
@@ -963,6 +966,12 @@ user's view of it.
   plugins**, or a restart), which starts with no Starts.
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
+- The same record holds an RPC Answer whose call got no reply, by machine and terminal: it may
+  still wait in the gateway and run until its `expires_at`, after the backend's 30 s
+  `already_answered` guard of a second answer has ended. No other answer to that terminal is
+  offered or sent until the page's deadline of that call (51 s from the send), which comes after
+  the `expires_at` it sent. A reply of any kind (the backend's own `result_unknown` too: its
+  handler is done) holds nothing, nor does a REST answer.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
   page's deadline, and its request key lives only with the session it made. And CAO answers a
   listing that failed inside as `200 []`. So the shelf the user checks before **Start anyway** is

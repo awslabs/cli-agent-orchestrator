@@ -310,7 +310,7 @@ sent: a newer draft typed while the call ran stays.
 | Action | The page shows | What to do |
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
-| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
+| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. When the machine itself did not answer, that terminal takes no other answer for up to a minute: see "Limit: an Answer the machine did not answer" in [Limits](#limits). |
 | Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that whole machine until you choose **Start anyway**: see "Limit: Start after a not-known Start" in [Limits](#limits) for the steps. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
@@ -613,6 +613,14 @@ got in time can still take effect after the page said "not known" (CAO types an 
 and delivers a stored Ask message when the conductor is ready). The page sends no write to a machine before it has read
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount.
+
+**Limit: an Answer the machine did not answer.** When a machine did not answer an Answer (the
+text starts "No answer from this machine in time"), that Answer may still wait in its Hermes and
+be typed until its time runs out. So the page offers no other answer to that terminal until then:
+its buttons are off and it says "Answering is off for this terminal: …". That is at most 51
+seconds after you pressed it, and leaving the page or coming back keeps it. Then the buttons come
+back at the next read of the question. A machine that did answer (also with "not known") turns
+nothing off: the plugin itself refuses a second answer to the same question for 30 seconds.
 
 **Limit: Start after a not-known Start.** After a Start the page calls "not known", or one
 still waiting for its answer, the page keeps Start off on that whole machine, every profile of
