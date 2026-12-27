@@ -628,8 +628,9 @@ That is the shelf's `complete`. While Start is off, the machine says why. After 
 time ran out, any read of that machine that does not end the hold makes the page offer
 **Start anyway**: a read of the start's route that is not complete (a session's read keeps
 failing, or CAO lists more than 500) or does not reach CAO, or any read through another route
-(another profile, or the page did not know the start's profile), complete or not. Check the shelf first: if the session is not there, **Start anyway** ends the hold on that
-machine. The start's result is still not known, so it can make a second session. The page keeps
+(another profile, or the page did not know the start's profile), complete or not. Check the
+shelf first: if the session is not there, **Start anyway** ends the hold on that machine. The
+start's result is still not known, so it can make a second session. The page keeps
 this record while the plugin is loaded: leaving the page and coming back, or a switch between one
 machine and several, keeps it. The one-machine page reads over REST, where calls are not queued
 like this; it keeps the same record, also on a Hermes Desktop without several machines.
