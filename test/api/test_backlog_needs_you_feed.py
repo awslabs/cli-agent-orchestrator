@@ -7,6 +7,7 @@ read. On, each row of the backlog's own list is there as `kind`, `id` and `waiti
 import hashlib
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from test.api.test_backlog import (  # noqa: F401
     PERSON,
@@ -17,7 +18,7 @@ from test.api.test_backlog import (  # noqa: F401
     submit,
 )
 from test.api.test_backlog_attempts import clock, rows  # noqa: F401
-from test.api.test_backlog_conductor import cao, next_id, terminal  # noqa: F401
+from test.api.test_backlog_conductor import cao, idp, next_id, terminal  # noqa: F401
 from test.api.test_backlog_late import (
     HOUR,
     OFF_FIXTURES,
@@ -95,7 +96,8 @@ def full_world(api, tmp_path, clock):
     tick(api, clock, 6 * HOUR)
 
 
-def assert_empty_without_a_backlog_read(api, monkeypatch):
+@contextmanager
+def no_backlog_read(monkeypatch):
     def forbidden(*_args, **_kwargs):
         raise AssertionError("the backlog was read")
 
@@ -103,7 +105,25 @@ def assert_empty_without_a_backlog_read(api, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(runtime, "connect", forbidden)
         patch.setattr(person_rows, "rows", forbidden)
+        yield
+
+
+def assert_empty_without_a_backlog_read(api, monkeypatch):
+    with no_backlog_read(monkeypatch):
         assert api.get("/needs-you").content == b'{"items":[]}'
+
+
+def own_app(database, feed=True):
+    """A second app with its own backlog database, wakes active, and the shared list's route."""
+    with closing_transaction(sqlite3.connect(database)) as connection:
+        event_store.migrate(connection)
+    for migrate in (migration.migrate, migration.migrate_attempts, migration.migrate_wakes):
+        migrate(database)
+    attempts = runtime.AttemptSettings("effective", 900_000, 900_000, 2)
+    wake = WakeSettings("dry_run", needs_you_feed=feed)
+    made = FastAPI(lifespan=lambda app: serve("effective", app, database, attempts, wake))
+    made.add_api_route("/needs-you", main.needs_you)
+    return TestClient(made, base_url="http://localhost", client=("127.0.0.1", 12345))
 
 
 # ------------------------------------------------------------------ off
@@ -306,6 +326,82 @@ def test_mixed_kinds_are_listed_by_time(own_needs_you, tmp_path, clock, monkeypa
     ]
 
 
+# ------------------------------------------------------------------ who gets the rows
+
+
+@pytest.mark.parametrize(
+    ("headers", "peer"),
+    [
+        ({"Forwarded": "for=127.0.0.1"}, "127.0.0.1"),
+        ({"X-Forwarded-For": "127.0.0.1"}, "127.0.0.1"),
+        ({}, "192.0.2.7"),
+    ],
+    ids=["forwarded", "x-forwarded-for", "not-loopback"],
+)
+@pytest.mark.parametrize("bearer", [None, "stub-shared-bearer"], ids=["auth-off", "shared-bearer"])
+def test_a_caller_the_backlog_refuses_gets_the_list_without_its_rows(
+    own_needs_you, tmp_path, clock, monkeypatch, headers, peer, bearer
+):
+    """As with the feed off: the other kinds are there, and the backlog isn't read."""
+    database, settings, _ = own_needs_you
+    configure(settings, FEED)
+    if bearer is not None:
+        monkeypatch.setenv("CAO_AUTH_LOCAL_TOKEN", bearer)
+        headers = headers | {"Authorization": "Bearer " + bearer}
+    plan = "plan-v1:" + "a" * 64
+    with client() as api:
+        if bearer is not None:
+            api.headers["Authorization"] = "Bearer " + bearer
+        start(api, tmp_path, clock, bound=False)
+        add(api, "draft")
+        tick(api, clock, 0)
+        execute(
+            database,
+            "INSERT INTO workflow_plan_request VALUES (?,'deploy',?,?)",
+            plan,
+            iso(T0),
+            iso(T0),
+        )
+        assert [row["kind"] for row in shared(api)] == ["backlog_item", "plan_approval"]
+        other = TestClient(main.app, base_url="http://localhost", client=(peer, 12345))
+        assert other.get(f"{WORKPLACE}/needs-you", headers=headers).status_code == 403
+        with no_backlog_read(monkeypatch):
+            response = other.get("/needs-you", headers=headers)
+        assert response.status_code == 200, response.text
+        assert [(row["kind"], row["id"]) for row in response.json()["items"]] == [
+            ("plan_approval", plan)
+        ]
+        assert len(shared(api)) == 2, "a direct caller still gets every row"
+
+
+def test_with_a_login_the_list_follows_the_backlogs_own_route(own_needs_you, tmp_path, monkeypatch):
+    """A login needs no direct connection there, and none here."""
+    with own_app(tmp_path / "login.sqlite3") as api:
+        register(api, tmp_path)
+        add(api, "draft")
+        assert api.post(f"{WORKPLACE}/refresh").status_code == 200
+        credential = idp(monkeypatch)
+        for headers in (credential, credential | {"X-Forwarded-For": "192.0.2.7"}):
+            own = api.get(f"{WORKPLACE}/needs-you", headers=headers)
+            listed = api.get("/needs-you", headers=headers)
+            assert (own.status_code, listed.status_code) == (200, 200)
+            assert len(own.json()["items"]) == len(listed.json()["items"]) == 1
+        assert api.get(f"{WORKPLACE}/needs-you").status_code == 401
+        assert api.get("/needs-you").status_code == 401
+
+
+def test_a_server_with_a_login_has_no_active_wakes_and_so_no_rows(own_needs_you, monkeypatch):
+    _, settings, _ = own_needs_you
+    configure(settings, FEED)
+    credential = idp(monkeypatch)
+    with client() as api:
+        status = api.get("/backlog/status", headers=credential).json()
+        assert (status["wake"], status["wake_reason"]) == ("unavailable", "attempts_not_effective")
+        assert api.get(f"{WORKPLACE}/needs-you", headers=credential).status_code == 404
+        with no_backlog_read(monkeypatch):
+            assert api.get("/needs-you", headers=credential).json() == {"items": []}
+
+
 # ------------------------------------------------------------------ faults, and only reading
 
 
@@ -387,16 +483,7 @@ def test_each_app_lists_only_its_own_backlog(own_needs_you, tmp_path):
     """Two apps in one process, each with its own database; stopping one leaves the other."""
 
     def app(name, feed):
-        database = tmp_path / f"{name}.sqlite3"
-        with closing_transaction(sqlite3.connect(database)) as connection:
-            event_store.migrate(connection)
-        for migrate in (migration.migrate, migration.migrate_attempts, migration.migrate_wakes):
-            migrate(database)
-        attempts = runtime.AttemptSettings("effective", 900_000, 900_000, 2)
-        wake = WakeSettings("dry_run", needs_you_feed=feed)
-        made = FastAPI(lifespan=lambda app: serve("effective", app, database, attempts, wake))
-        made.add_api_route("/needs-you", main.needs_you)
-        return TestClient(made, base_url="http://localhost", client=("127.0.0.1", 12345))
+        return own_app(tmp_path / f"{name}.sqlite3", feed)
 
     def fill(api, slug):
         root = tmp_path / slug

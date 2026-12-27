@@ -2816,7 +2816,8 @@ async def needs_you(
     and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
     have arrived. With ``backlog.wake.needs_you_feed`` on, ``backlog_item`` and
     ``backlog_workplace`` list what waits for a person in the backlog, as ``kind``, ``id`` and
-    ``waiting_since`` only. No prompt, answer, input or plan is ever returned.
+    ``waiting_since`` only, for a caller that the backlog's own read routes accept. No prompt,
+    answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
@@ -2824,8 +2825,10 @@ async def needs_you(
     from cli_agent_orchestrator.services import needs_you as needs_you_service
 
     try:
+        # The backlog answers with its rows' source, or with None for a caller its own reads refuse.
         backlog = getattr(request.app.state, "backlog_needs_you", None)
-        items = await asyncio.to_thread(needs_you_service.collect, backlog)
+        source = backlog(request) if backlog is not None else None
+        items = await asyncio.to_thread(needs_you_service.collect, source)
     except needs_you_service.NeedsYouUnavailable as exc:
         logger.warning("GET /needs-you could not read a source: %s", exc)
         raise HTTPException(

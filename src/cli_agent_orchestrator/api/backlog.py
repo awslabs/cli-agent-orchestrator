@@ -6,8 +6,9 @@ import ipaddress
 import json
 import sqlite3
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
-from typing import AsyncIterator, TypeVar, cast
+from typing import AsyncIterator, Callable, TypeVar, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -88,6 +89,17 @@ def _operator(request: Request) -> Principal:
 def _read_access(request: Request) -> None:
     if _local_installation():
         _require_direct_local(request)
+
+
+def _shared_needs_you(
+    coordinator: RefreshCoordinator, request: Request
+) -> Callable[[], list[dict]] | None:
+    """The backlog's rows for `GET /needs-you`, or None for a caller its own reads refuse."""
+    try:
+        _read_access(request)
+    except HTTPException:
+        return None
+    return coordinator.shared_needs_you
 
 
 def _intent_actor(request: Request) -> Principal:
@@ -511,7 +523,7 @@ async def serve(
     if loop is not None and loop.coordinator.wakes is not None:
         if loop.coordinator.wakes.needs_you_feed:
             # On the app, so that `GET /needs-you` lists only the backlog of the app that answers.
-            app.state.backlog_needs_you = loop.coordinator.shared_needs_you
+            app.state.backlog_needs_you = partial(_shared_needs_you, loop.coordinator)
     try:
         yield
     finally:

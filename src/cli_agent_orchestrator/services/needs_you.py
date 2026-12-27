@@ -164,7 +164,8 @@ def _sort_key(item: Dict[str, Any]) -> tuple:
 def collect(backlog: Optional[BacklogSource] = None) -> List[Dict[str, Any]]:
     """Every item waiting for a person, oldest first. Blocking: call it off the event loop.
 
-    ``backlog`` reads the rows of the calling app's backlog; None while its feed is off.
+    ``backlog`` reads the rows of the calling app's backlog; None while its feed is off,
+    or for a caller that the backlog's own read routes refuse.
     """
     try:
         items = _terminal_items() + _plan_items() + _unconfirmed_items() + _backlog_items(backlog)

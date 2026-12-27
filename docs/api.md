@@ -135,8 +135,9 @@ unaffected.
     group's name in place of the item id, so it stays the same until the whole group is approved,
     while `waiting_since` is that of the oldest item that is left. An `id` has no title, key or
     group name. For those and for the command to run, use `cao backlog needs-you`. In a dry run a
-    `late` item is listed too, without the `simulated` mark. Everyone who can read this list sees
-    these rows, for every workplace.
+    `late` item is listed too, without the `simulated` mark. The rows are only for a request that
+    the backlog's own read routes accept ([direct connection](backlog.md#authorization-and-roots));
+    any other request gets the list as if the setting were off.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.

@@ -489,6 +489,7 @@ With auth off or a standalone shared bearer, reads and every other backlog
 request need the same direct connection: a loopback client, a `localhost`,
 `127.0.0.1` or `::1` host, and no `Forwarded`, `X-Real-IP`,
 `X-Original-Forwarded-For` or `X-Forwarded-*` header. Anything else gets 403.
+The shared `GET /needs-you` answers such a request without the backlog's rows.
 
 IdP callers can read, refresh, and submit ordinary requests within their
 installation scopes. For recorded intent the server derives an opaque actor

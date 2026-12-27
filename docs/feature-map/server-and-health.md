@@ -35,7 +35,8 @@ first.
   a terminal row records `terminal.ended`. Disabling events also pauses
   retention until recording is re-enabled.
 - **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
-  (issue #1669, first step). Three kinds of item, metadata only: a `worker_question` is a
+  (issue #1669, first step). Metadata only, with three kinds of item that are always on and two
+  optional ones: a `worker_question` is a
   terminal whose cached status (the status monitor's last reading; on Herdr and Herdr app, the
   newest status row of its current launch) is `waiting_user_answer`, timed from
   `launch_status_events`; a
@@ -49,7 +50,8 @@ first.
   deleted. An `unconfirmed_messages` is a terminal whose inbox messages
   [may not have arrived](../inbox-delivery.md#messages-typed-together). With
   `backlog.wake.needs_you_feed` on (off by default), `backlog_item` and `backlog_workplace` list
-  what [waits for a person in the backlog](../backlog.md#what-needs-you). The needs-you record
+  what [waits for a person in the backlog](../backlog.md#what-needs-you), for a request that the
+  backlog's own read routes accept. The needs-you record
   doesn't have them. Tests: `test/api/test_backlog_needs_you_feed.py`.
 - **The needs-you record** (issue #1768): the `needs_you_record` table keeps when each refused
   plan was raised and when it was approved, with no prompt or answer text. A refusal opens a row;
