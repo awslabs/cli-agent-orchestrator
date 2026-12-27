@@ -34,15 +34,14 @@ export const MACHINE_TEXT = {
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
   notOnMachine: 'This is not available for a machine in the list yet.',
-  // A write the page got no answer to does nothing later than its expires_at, which is at most
-  // its deadline (about a minute for Ask and Answer) after the press (the host's RPC adapter).
+  // The expiry of a write bounds the Shelf's own request, not what CAO does with a request it got
+  // in time: CAO types an accepted answer, and delivers a stored inbox message, after it answers
+  // (Copilot 5064659253). So these texts give no time after which nothing happens.
   askUnknown:
-    'No answer from this machine in time, so it is not known whether the message was sent. It ' +
-    'is not sent later than about a minute after you pressed Ask. ' +
+    'No answer from this machine in time, so it is not known whether the message was sent. ' +
     "Check the conductor's chat before you ask again.",
   answerUnknown:
-    'No answer from this machine in time, so it is not known whether the answer was typed. It ' +
-    'is not typed later than about a minute after you answered. ' +
+    'No answer from this machine in time, so it is not known whether the answer was typed. ' +
     'Read the question again before you answer.',
   startUnknown:
     'No answer from this machine in time, so it is not known whether the session started. Start ' +
