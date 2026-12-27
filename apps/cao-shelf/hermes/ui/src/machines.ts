@@ -280,12 +280,6 @@ export async function readMachines(
   return machines()
 }
 
-/** The machine of the page whose route `pluginCtx.rest()` goes to now (it can be read, and the
- *  focused agent is on its route), or null: none, or the focus is not known. */
-export function restMachine(host: HermesHost | undefined, machines: HostMachine[] | null | undefined): HostMachine | null {
-  return (machines ?? []).find(m => m.reach === 'ready' && restTargets(host, m.route)) ?? null
-}
-
 /** One key per machine and route: a section, its poll, its adapter and its Start state belong to
  *  one route. Another profile on the same machine is another key; a new label is not. */
 export function routeKey(machine: Pick<HostMachine, 'id' | 'route'>): string {

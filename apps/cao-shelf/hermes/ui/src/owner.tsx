@@ -110,8 +110,8 @@ export interface StopScope {
 export const StopScopeContext = createContext<StopScope | null>(null)
 
 /** The route the drawers and panels below it read from: a machine section's route key, or, on the
- *  one-machine page, the key of the route `pluginCtx.rest()` goes to when the page knows it ('' when
- *  it does not). */
+ *  one-machine page, the key of the route its shelf read went to (`readKey`; Copilot 5065031496),
+ *  as its Stop and its cards' calls are ('' when the page does not know it). */
 export const PanelScopeContext = createContext('')
 
 /** The scope of the cards of one CAO address below the current one: a session's History drawer is
@@ -126,10 +126,12 @@ export function CaoScope({ base, children }: { base: string; children: ReactNode
  *  known route it is held by the page owner, so a poll that moves its card to another tier, a change
  *  of the roster, or a switch between one machine and several on the same route does not close it.
  *  Under no known route (a Desktop without the multi-machine door, or no focused agent) it is the
- *  component's own state, as before the owner. */
-export function usePanel(id: string): [boolean, () => void] {
+ *  component's own state, as before the owner. `at`: the route, for a component that provides it
+ *  (the one-machine page), in place of the one around it. */
+export function usePanel(id: string, at?: string): [boolean, () => void] {
   const owner = useContext(PageOwnerContext)
-  const scope = useContext(PanelScopeContext)
+  const around = useContext(PanelScopeContext)
+  const scope = at ?? around
   const held = owner !== null && scope !== ''
   const key = `${scope}\n${id}`
   const [own, setOwn] = useState(false)

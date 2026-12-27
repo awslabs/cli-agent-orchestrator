@@ -9,7 +9,7 @@ import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
 import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
-import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restMachine, restStillAt, restTarget, routeKey } from './machines'
+import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restStillAt, restTarget } from './machines'
 import { restOnly } from './rpc'
 import { clearStarts, heldReason, onMachine, useStarts } from './starts'
 import { StartHold } from './components/StartHold'
@@ -71,7 +71,6 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
-  const [historyOpen, toggleHistory] = usePanel('all-history')
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
@@ -127,7 +126,13 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   )
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
   const cardsOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
-  const stopKey = (door && readKey(machines, readAt ?? restTarget(getHost()))) || ONE_PAGE
+  const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null
+  const stopKey = readRoute ?? ONE_PAGE
+  // the drawers and panels (a card's History, All history) are held under the same route, so they
+  // belong to the route the cards were read from, also before the roster names it (Copilot
+  // 5065031496): the same route's section shows them open after a switch to several machines
+  const panelScope = readRoute ?? ''
+  const [historyOpen, toggleHistory] = usePanel('all-history', panelScope)
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
   const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
   const loadError = error ? error.message : ''
@@ -173,6 +178,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   }), [cardApi, disabledReason, cardsOff, refresh, now, setNotice])
 
   return (
+    <PanelScopeContext.Provider value={panelScope}>
     <ShelfContext.Provider value={ctx}>
       <div className="flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)">
         <div className="flex items-center justify-between gap-2">
@@ -288,6 +294,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         ) : null}
       </div>
     </ShelfContext.Provider>
+    </PanelScopeContext.Provider>
   )
 }
 
@@ -341,20 +348,11 @@ function Page() {
   // reads and sends nothing, and shows each machine's status line (#2035). While a form is open
   // (the page kind is held) the page stays, with the form and its notice, and calls nothing there.
   if (!holding && restDisconnected(getHost(), machines)) return <MachineLines machines={machines || []} />
-  // the drawers of the one-machine page are held under the route pluginCtx.rest() goes to, when
-  // the page knows it (the machines are read before the page shows, so from the first visit): the
-  // same route's section shows them open after a switch to several machines
-  const one = restMachine(getHost(), machines)
-  const scope = one ? routeKey(one) : ''
   // the machines this page does not read (not connected, not reachable, or run as another profile)
   // still show, each with its status line (#2035): they do not count for the page kind
   const others = (machines || []).filter(m => m.reach !== 'ready')
   // the door is the Desktop's: when its machines could not be read in time, the page still pins
-  return (
-    <PanelScopeContext.Provider value={scope}>
-      <ShelfPage door={typeof getHost()?.agents === 'function'} machines={machines ?? null} others={others} />
-    </PanelScopeContext.Provider>
-  )
+  return <ShelfPage door={typeof getHost()?.agents === 'function'} machines={machines ?? null} others={others} />
 }
 
 export default {

@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restMachine, restStillAt, restTarget, restTargets,
+  newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
   retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
@@ -402,16 +402,6 @@ describe('round 4: where pluginCtx.rest() goes (5060796603, 5060796648)', () => 
     expect(restStillAt(host, at)).toBe(false)
     owner = null
     expect(restStillAt(host, at)).toBe(false)
-  })
-
-  it('restMachine is the machine that can be read whose route REST goes to', () => {
-    const host = focusedOn(() => ({ connectionId: 'vm-1', profile: 'default' }))
-    const m = (id: string, reach: 'ready' | 'unreachable' = 'ready') => ({ id, label: id, reach, route: r(id) })
-    expect(restMachine(host, [m('local'), m('vm-1')])?.id).toBe('vm-1')
-    expect(restMachine(host, [m('local'), m('vm-1', 'unreachable')])).toBeNull()
-    expect(restMachine(host, null)).toBeNull()
-    expect(restMachine(host, undefined)).toBeNull()
-    expect(restMachine(focusedOn(() => null), [m('vm-1')])).toBeNull()
   })
 })
 
