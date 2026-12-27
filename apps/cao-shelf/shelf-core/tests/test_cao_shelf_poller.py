@@ -483,6 +483,46 @@ def test_a_read_of_a_list_cut_at_the_cap_is_not_complete(hermes: Rig) -> None:
     assert tiering.change_signature(shelf) == tiering.change_signature(dict(shelf, complete=True))
 
 
+def _with_bad_rows(rig: Rig) -> None:
+    """CAO's list carries rows the shelf cannot read (no name, a name that is not a string, not
+    an object) besides its good ones."""
+    real = rig.cao._route
+
+    def listing(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        status, data = real(method, path, query, body)
+        if method == "GET" and path == "/sessions" and status == 200:
+            return status, data + [{"name": None}, {"name": 7}, "cao-x"]
+        return status, data
+
+    rig.cao._route = listing  # type: ignore[method-assign]
+
+
+def test_a_read_whose_list_has_rows_it_cannot_read_is_not_complete(hermes: Rig) -> None:
+    """Copilot 5065350487: a row of CAO's list that the shelf drops for its shape (``{"name":
+    null}``) is a session it did not read, so the read is not complete. The good rows are read."""
+    hermes.tick()
+    good = [s["name"] for s in hermes.poller.shelf()["sessions"]]
+    _with_bad_rows(hermes)
+    hermes.tick()
+    shelf = hermes.poller.shelf()
+    assert shelf["cao"]["error"] is None and shelf["complete"] is False
+    assert [s["name"] for s in shelf["sessions"]] == good
+
+
+def test_without_the_option_list_sessions_drops_the_bad_rows_as_on_main(rig: Rig) -> None:
+    """Kiro Crew's server: ``list_sessions`` gives the readable rows, as on main, and the shelf
+    has no ``complete``."""
+    rig.tick()
+    before = rig.poller.shelf()
+    _with_bad_rows(rig)
+    rig.tick()
+    after = rig.poller.shelf()
+    assert "complete" not in after
+    assert [s["name"] for s in after["sessions"]] == [s["name"] for s in before["sessions"]]
+    rows = CaoClient("http://127.0.0.1:9889", rig.opener).list_sessions()
+    assert [r["name"] for r in rows] == list(rig.cao.order)
+
+
 def test_the_last_good_read_while_cao_is_down_is_not_complete(hermes: Rig) -> None:
     hermes.tick()
     hermes.cao.mode = "down"

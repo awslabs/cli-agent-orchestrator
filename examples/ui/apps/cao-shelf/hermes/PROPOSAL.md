@@ -945,7 +945,8 @@ user's view of it.
   resolves it; no other read does, so a Start whose profile the page did not know is resolved by
   no read.
 - Only a complete read counts: the shelf's `complete` (the `complete_reads` host option) says that no session's read failed, CAO's
-  list was not cut at 500, none is hidden, and every listed session is on the shelf. The poller
+  list was not cut at 500 and had no row it cannot read (`{"name": null}`), none is hidden, and
+  every listed session is on the shelf. The poller
   publishes a snapshot and the time of its read together, and the age is on its monotonic clock
   (`snapshot_clock`),
   so the age always belongs to that snapshot and a wall clock stepped back does not shorten it.

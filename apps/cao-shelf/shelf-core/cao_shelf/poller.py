@@ -80,7 +80,8 @@ class _State:
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
-    # CAO listed more sessions than MAX_SESSIONS: the rest are not read (``complete_reads``)
+    # CAO listed more sessions than MAX_SESSIONS, or a row the shelf cannot read: those are not
+    # read (``complete_reads``)
     cut: bool = False
 
 
@@ -627,8 +628,8 @@ class Poller:
                 if current is not None:
                     current.poll_class = s["poll_class"]
             if self._options.complete_reads:
-                # every session CAO listed is on it: none failed, the list was not cut (Copilot
-                # 5064862690), none is hidden, and each listed name is a card (none unread, none
+                # every session CAO listed is on it: none failed, the list was not cut nor had a
+                # row it cannot read (Copilot 5064862690, 5065350487), none is hidden, and each listed name is a card (none unread, none
                 # left out for having no terminal it can show; Copilot 5065031433). CAO answers a
                 # listing it could not make as an empty list, which this cannot tell from no
                 # sessions (#2075).

@@ -420,15 +420,15 @@ class CaoClient:
         return self._session_list()[0]
 
     def _session_list(self) -> Tuple[List[Dict[str, Any]], bool]:
-        """CAO's sessions, at most ``MAX_SESSIONS``, and whether CAO listed more (cut: the rest are
-        not read). The poller reads it with the ``complete_reads`` option."""
+        """CAO's sessions, at most ``MAX_SESSIONS``, and whether the list leaves out a session CAO
+        listed (cut: CAO listed more, or a row was dropped for its shape, so it is not read; Copilot
+        5065350487). The poller reads it with the ``complete_reads`` option."""
         data = self._request("GET", "/sessions")
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO /sessions is not a list")
-        rows = [
-            r for r in data[:MAX_SESSIONS] if isinstance(r, dict) and isinstance(r.get("name"), str)
-        ]
-        return rows, len(data) > MAX_SESSIONS
+        head = data[:MAX_SESSIONS]
+        rows = [r for r in head if isinstance(r, dict) and isinstance(r.get("name"), str)]
+        return rows, len(data) > MAX_SESSIONS or len(rows) < len(head)
 
     def get_session(self, cao_name: str, *, within: Optional[float] = None) -> Dict[str, Any]:
         """One session. ``within``: the seconds the whole read must end in (an ask's checks)."""
