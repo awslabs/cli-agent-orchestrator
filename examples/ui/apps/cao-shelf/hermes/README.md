@@ -311,7 +311,7 @@ sent: a newer draft typed while the call ran stays.
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
 | Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a complete read of the route that start went to (every session read, the list not cut) after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. When no read can end it (the read was not complete, or it was of another profile, or the page did not know the start's profile), the machine offers **Start anyway** once the time ran out; see [Limit: Start after a not-known Start](#limit-start-after-a-not-known-start). This holds on a Hermes Desktop without several machines too. If the session is not there, start it again: that is a new request. CAO can still make the first session later (see [the limit](#limits) on Starts), so if a second one shows up, stop the one you do not need. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a complete read of the route that start went to (every session read, the list not cut) after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. When no read can end it (the read was not complete, or it was of another profile, or the page did not know the start's profile), the machine offers **Start anyway** once the time ran out; see "Limit: Start after a not-known Start" in [Limits](#limits). This holds on a Hermes Desktop without several machines too. If the session is not there, start it again: that is a new request. CAO can still make the first session later (see [the limit](#limits) on Starts), so if a second one shows up, stop the one you do not need. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -613,10 +613,9 @@ and delivers a stored Ask message when the conductor is ready). The page sends n
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount.
 
-<a id="limit-start-after-a-not-known-start"></a>**Limit: Start after a not-known Start.** After a
-Start the page calls "not known", or one still waiting for its answer, the page keeps Start off
-on that whole machine, every profile of it, so a second start cannot go out while the plugin
-could still send the first. The page records the route the start went to (the machine's
+**Limit: Start after a not-known Start.** After a Start the page calls "not known", or one
+still waiting for its answer, the page keeps Start off on that whole machine, every profile of
+it, so a second start cannot go out while the plugin could still send the first. The page records the route the start went to (the machine's
 connection and the profile, or no profile when the page did not know it: no focused agent, or a
 Hermes Desktop without several machines). It does not try to tell which CAO a profile's plugin
 starts on: that profile's `cao_url` can change in Settings before a read says so, and two
