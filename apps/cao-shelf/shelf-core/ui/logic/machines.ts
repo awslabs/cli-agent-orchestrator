@@ -7,7 +7,7 @@ import type { ShelfResponse } from '../types'
 export type MachineReach = 'ready' | 'not_connected' | 'unreachable' | 'other_profile'
 
 /** One machine the host is connected to. Each machine has its own backend and its own CAO; on a
- *  host with a backend per profile (Hermes), each profile can have its own CAO (`cao_url`). */
+ *  host with a backend per profile, each profile can have its own CAO (`cao_url`). */
 export interface MachineSource {
   id: string
   label: string
@@ -74,7 +74,7 @@ export const MACHINE_TEXT = {
     "This machine's backend runs this page's calls as another profile than this one, so the page " +
     'shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection ' +
     "the window's own.",
-  // pr-review F1: the backend's Hermes did not say which profile it serves (`served_profile`
+  // pr-review F1: the backend's host did not say which profile it serves (`served_profile`
   // null): focusing another agent does not help, the backend's log says why
   servedUnknown:
     "This machine's backend cannot tell which profile it serves, so the page shows nothing of it " +
