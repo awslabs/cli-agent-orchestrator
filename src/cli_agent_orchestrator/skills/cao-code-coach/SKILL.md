@@ -47,7 +47,7 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 
 ```text
 GATE_STATUS: MASTERY_CERTIFIED | SKIPPED_MECHANICAL (<user reason>) | STOPPED_BEFORE_MASTERY (<gaps>)
-SLICE_REF: <commit or files, identifying the part in a split>
+SLICE_REF: <copy the supervisor's SLICE_REF verbatim>
 MASTERY_EVIDENCE: <what the user explained or traced without help>
 ACTION_REQUIRED: NONE | REVISE_SLICE
 ACCEPTED_EDITS:
@@ -59,7 +59,9 @@ UNDECIDED_FINDINGS: NONE | <each Reviewer finding without a user decision>
 
 Carry forward and update `MASTERY_EVIDENCE` for this part. At each stop, include each area's score or `untested`, what the user demonstrated independently, remaining gaps and whether the retest was used.
 
-Every report is cumulative for this part. Keep earlier `ACCEPTED_EDITS` including user requests and `REJECTED_FINDINGS` with their reasons. Use the original finding numbers and record each decision once. Replace it only if the user changes it. Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from all decisions.
+Every report is cumulative for this part. Carry forward `ACCEPTED_EDITS` and `REJECTED_FINDINGS` with their reasons. Use the original finding numbers and record each decision once. Replace it only if the user changes it.
+
+List each unnumbered user request once in `ACCEPTED_EDITS`. If the user revises it, replace the old wording. If they withdraw it, remove it. Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from the current edits and decisions.
 
 `ACTION_REQUIRED` is `REVISE_SLICE` when `ACCEPTED_EDITS` is not empty. `NONE` says only that no edit was accepted, never that every finding has a decision.
 
