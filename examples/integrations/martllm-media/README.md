@@ -102,10 +102,12 @@ The profile uses these. Every spending tool takes `max_cost` in US dollars.
 | `make_speech` | Read text aloud | Yes |
 | `wait_job`, `get_job` | Wait up to 50 seconds for a job, or read it | No |
 
-A failed request costs nothing. `start_video` and `start_music` take an
-`idempotency_key`, so a retry with the same key never starts or pays for a second
-job. `wait_job` can be called again with the same ID after it returns
-`done: false`, at no cost.
+A failed request costs nothing. `start_video`, `image_to_video` and `start_music`
+take an `idempotency_key`, so a retry with the same key never starts or pays for a
+second video or track. When `image_to_video` makes the picture itself (no
+`image_url`), a retry makes that picture again; pass the first reply's picture
+link as `image_url` to avoid it. `wait_job` can be called again with the same ID
+after it returns `done: false`, at no cost.
 
 The server has more tools than these, for ad accounts, publishing and saving to
 connected apps, stored secrets and an ad studio. The profile tells the agent not

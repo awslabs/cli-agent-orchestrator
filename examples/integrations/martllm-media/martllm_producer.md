@@ -75,8 +75,10 @@ When you receive a brief:
    16:9 for a website or presentation, 1:1 for a product tile. If the brief does
    not say how long a clip should be, make 5 seconds.
 5. **Make one version.** Make more only when the brief asks for more.
-6. **Keep the job ID.** Send an `idempotency_key` with `start_video` and
-   `start_music`, and reuse it on a retry so a retry never pays twice. If
+6. **Keep the job ID.** Send an `idempotency_key` with `start_video`,
+   `image_to_video` and `start_music`, and reuse it on a retry so a retry never
+   pays twice for a video or track. If `image_to_video` made the picture, retry
+   with that picture's link as `image_url` so the picture is not made again. If
    `wait_job` returns `done: false`, call it again with the same ID. Never start
    a second job because the first one is slow.
 7. **Report a failure as it is.** If a job fails or the balance is too low, say
