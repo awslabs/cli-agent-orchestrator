@@ -96,9 +96,14 @@ it gives up. A write before the page has read that route's clock is not sent. Th
 monotonic clock. Before each CAO call of the write, a call that cannot end by that deadline
 (2 s connect plus 10 s read; 32 s for a Start) is not made, and each call is given only the time
 left: an Ask, an answer or a Start is then `409 request_expired` with nothing sent; a stop marks
-the sessions it has not stopped yet `failed` (`not stopped: ...`). So nothing a write sends to
-CAO is sent after `expires_at`. Only a jump of the backend's wall clock between its answers can
-move this time. Reads take no `expires_at`. REST calls (the one-machine page, Kiro Crew) take no
+the sessions it has not stopped yet `failed` (`not stopped: ...`). The deadline goes with each
+call to its send: the monotonic clock is read before the wall clock, the writer is built (and
+`localhost` resolved) before the time left is taken, a call is not made once the deadline has
+passed, and a connect that ends after it sends nothing. So nothing a write sends to CAO is sent
+after `expires_at`. Only a jump of the backend's wall clock between its answers can move this
+time. It bounds the backend's request only: CAO finishes a request it got in time (it types an
+accepted answer, and delivers a stored inbox message when the conductor is ready), so the
+"not known" texts give no time after which nothing happens. Reads take no `expires_at`. REST calls (the one-machine page, Kiro Crew) take no
 `expires_at` either: they are not queued behind other calls. Tests:
 `shelf-core/tests/test_cao_shelf_expiry.py`, `hermes/tests/test_hermes_rpc.py`,
 `hermes/ui/test/rpc.test.ts`.

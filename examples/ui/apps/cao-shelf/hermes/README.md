@@ -93,8 +93,12 @@ route of a secondary URL connection in that profile.
 One page owner (`ui/src/owner.tsx`) sits above the one-machine page and the machines page and
 never unmounts. It holds the notice, each machine's view, the dialog holds, the open **Stop**
 dialog, the tier choice and which History drawers are open on which route, so an operation in flight is not dropped when a section goes away or the page switches
-between one machine and several. The page decides which of the two it shows from the current
-list of machines each time it draws, except while a dialog holds it.
+between one machine and several. It also keeps the list of machines for the calls an operation
+keeps (a Stop whose plan comes after a switch still reaches its machine while that machine is
+listed and ready, and nothing is called once the page is closed). The page decides which of the
+two it shows from the current list of machines each time it draws, except while a dialog holds it.
+The page's Starts are recorded apart from the page, in `ui/src/starts.ts`, for as long as the
+plugin is loaded (see [the limit](#limits) on writes that wait in Hermes).
 
 ```
  Hermes Desktop ── plugin.js
@@ -305,9 +309,9 @@ sent: a newer draft typed while the call ran stays.
 
 | Action | The page shows | What to do |
 |---|---|---|
-| Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. With several machines, the text adds that it is not sent later than about a minute after you pressed Ask. |
-| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. With several machines, the text adds that it is not typed later than about a minute after you answered. |
-| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. With several machines, Start stays off on that machine ("Start is off on this machine until …") until a read shows the shelf after that start's time ran out: from then on, CAO cannot start it any more. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
+| Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
+| Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a read of that machine shows its CAO after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -384,6 +388,11 @@ machines**, each with its name and status line (for example `Lab box · Not conn
 no sessions and no actions, so a machine that is down stays in sight. A section has the machine's name, a status line, that machine's tier buttons and
 terminal counts, its sessions and its **All history** button.
 
+In this section and the ones below, a machine's **route** is that machine and one of its Hermes
+profiles: the page reads and calls a machine through one route, the focused agent's profile when
+the focused agent is on that machine, else `default`. Another profile on the same machine is
+another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
+
 - The tier buttons count that machine's sessions. The choice is one for the page: a tier you
   turn on or off in one section is on or off in every section, and on the page with one machine
   (it is stored as before).
@@ -429,29 +438,29 @@ terminal counts, its sessions and its **All history** button.
   connection to that machine), the page says so and that nothing was sent: the Ask text stays,
   and a **Stop** dialog stays open.
 - With one machine, the page is the same as before. On a Hermes Desktop with several machines it
-  learns the route its REST calls go to before it shows anything, so its drawers stay open when a
+  learns the machine and profile its REST calls go to before it shows anything, so its drawers stay open when a
   second machine connects. A **Start session**, **Settings** or **Stop** opened on it sends only
   to the machine and profile its REST calls went to when it opened: after the focus moves to
   another machine or profile, it sends nothing and says so. Close it and open it again. With no
   focused agent, that is the Hermes window's own connection and profile: once an agent is
   focused, or the window's connection changes, it sends nothing. When Hermes does not tell the
-  window's own connection, the page cannot name the route, so these send nothing and say to focus
+  window's own connection, the page cannot name the machine, so these send nothing and say to focus
   an agent of the machine. The same holds when the list of machines could not be read in time.
   Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
 - On the page with one machine, every call of a card (**Ask**, **Answer** and the question it
   reads, **History**, **Stop**) and **All history** go to the machine and profile the cards were
   read from. After the focus moves, a session of the same name elsewhere is another session, so the
   cards' actions are off and say why, and none of their calls is sent, until the page has read the
-  new route (at its next read, within a few seconds). That read's cards then act on the new route,
-  also when the page reads the new route before its next read of the machines.
+  new machine or profile (at its next read, within a few seconds). That read's cards then act on
+  it, also when the page reads it before its next read of the machines.
 - When the machine the page's REST calls go to is not connected (an SSH host not opened yet), or
   every machine in the list is not connected, the page reads nothing and offers nothing: it shows
   each machine's name and status line, and reads the machine once Hermes has connected it. When
   the list of machines cannot be read, the page reads over REST as before.
 - When a **Start session** fails with a known reason (CAO refused it, say), the dialog keeps the
   form, with what you typed, and the page notice says it too, with the machine's name. If the
-  machine's route changed while it ran, the form starts again for the new route, and the notice
-  still says why the Start failed.
+  machine's Hermes profile changed while it ran, the form starts again for the new profile, and
+  the notice still says why the Start failed.
 - When the focus moves between machines and the list of machines stays the same, the page follows
   it at its next read of the machines (within 30 seconds): for example back to the page with one
   machine, with **Settings**.
@@ -490,8 +499,9 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
    The session starts on the chosen machine's CAO.
 
-While a start is sent, the fields and the machine are off, and a change of the machine's route
-meanwhile does not change the form. When its outcome is not known, the dialog closes, says to
+While a start is sent, the fields and the machine are off, and a change of the machine's Hermes
+profile meanwhile does not change the form. **Start session** stays off on that machine until the
+start has an answer, also if you leave the page and come back. When its outcome is not known, the dialog closes, says to
 check the shelf, and that machine is read again; the next **Start session** is a new request
 with a new key. After a known outcome (an error), the fields are on again; a changed form gets a
 new key.
@@ -593,14 +603,20 @@ machine's clock (`served_at`), and every write carries the time, in that clock, 
 stops waiting for it (`expires_at`, set from the latest answer of that route, less half the
 round trip and one second). The plugin sends nothing to CAO for a write whose time has passed
 ("This request reached this machine too late …, so nothing was sent to CAO"), and before each
-CAO call of a write it checks that the call can end in the time left (a Stop marks the sessions
-it has not stopped yet "not stopped"). So a write the page gave up on is not sent later, and the
-machines' clocks do not need to agree. The page sends no write to a machine before it has read
+CAO call of a write it checks that the call can end in the time left, and checks the time once
+more after it has connected to CAO, just before it sends (a Stop marks the sessions it has not
+stopped yet "not stopped"). So the plugin sends nothing for a write the page gave up on, and the
+machines' clocks do not need to agree. This bounds the plugin's own request only: a request CAO
+got in time can still take effect after the page said "not known" (CAO types an accepted answer,
+and delivers a stored Ask message when the conductor is ready). The page sends no write to a machine before it has read
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount. After
-a Start the page calls "not known", it keeps Start off on that machine until a read shows the
-shelf after the start's time ran out, so a second start cannot go out while the first one could
-still be made. The one-machine page reads over REST, where calls are not queued like this.
+a Start the page calls "not known", or one still waiting for its answer, the page keeps Start
+off on that machine until a read of that machine shows its CAO after the start's time ran out, so
+a second start cannot go out while the first one could still be made. The page keeps this record
+while the plugin is loaded: leaving the page and coming back, or a switch between one machine and
+several, keeps it. It counts the machine, not the profile. The one-machine page reads over REST,
+where calls are not queued like this.
 
 ## Where the plugin keeps its data
 

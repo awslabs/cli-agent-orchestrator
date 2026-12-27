@@ -44,8 +44,9 @@ With several machines, these limits apply (details in
 - A write that waits in the machine's Hermes behind a long call of the same connection sends
   nothing to CAO once the page has stopped waiting for it: it carries that time in the machine's
   clock (`expires_at`, from the clock the machine's answers carry) and the backend checks it
-  before each CAO call. A jump of the machine's clock between a read and the write moves that
-  time by the same amount.
+  before each CAO call and again just before the send. A jump of the machine's clock between a
+  read and the write moves that time by the same amount. CAO can still finish a request it got
+  in time (type an answer, deliver an Ask) after the page said "not known".
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
