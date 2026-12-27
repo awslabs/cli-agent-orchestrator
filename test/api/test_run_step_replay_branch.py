@@ -1507,21 +1507,21 @@ class TestReplayPreservesOriginalResponseStatus:
         if timeout_excludes_waiting:
             body.update(timeout_excludes_waiting=True, max_waiting=30)
         _register_run(run_id)
-        record_step_output(
-            run_id,
-            "s1",
-            {"answer": "not-an-integer"},
-            {
-                "type": "object",
-                "properties": {"answer": {"type": "integer"}},
-                "required": ["answer"],
-            },
-        )
 
         async def _run_with_terminal_ready(**kwargs):
             callback = kwargs["on_step_terminal_ready"]
             assert callback is not None
             callback("fresh-terminal", _route_fingerprint(body))
+            record_step_output(
+                run_id,
+                "s1",
+                {"answer": "not-an-integer"},
+                {
+                    "type": "object",
+                    "properties": {"answer": {"type": "integer"}},
+                    "required": ["answer"],
+                },
+            )
             return _ok_result().model_copy(update={"waited_seconds": 12.5})
 
         with patch(_RUN_STEP, new=AsyncMock(side_effect=_run_with_terminal_ready)):
@@ -1879,6 +1879,47 @@ class TestProducesInAScript:
             assert "'plan.md': missing" in error
             assert "I could not write plan.md: access denied for " in error
             assert secret not in error
+
+    @pytest.mark.parametrize("kind", ["produces_failed", "timeout"])
+    def test_a_rerun_never_stores_the_output_of_the_failed_attempt(self, tmp_path, run, kind):
+        """The first agent returns its output with ``workflow_return`` and the step fails.
+        After a timeout the agent still runs, so its output can arrive later than the failure.
+        """
+        plan = tmp_path / "plan.md"
+
+        def attempt():
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", timeout=0.01, produces=["plan.md"]
+            )
+
+        def returns_output():
+            from cli_agent_orchestrator.services.step_output_store import record_step_output
+
+            record_step_output(run, "s1", {"verdict": "of attempt 1"})
+
+        if kind == "timeout":
+            with (
+                self._agent(),
+                patch(
+                    f"{_AGENT_STEP}.status_monitor.get_status",
+                    return_value=TerminalStatus.PROCESSING,
+                ),
+                pytest.raises(cao_workflow.ShimHTTPError, match="timeout"),
+            ):
+                attempt()
+            returns_output()
+        else:
+            with (
+                self._agent(writes=returns_output),
+                pytest.raises(cao_workflow.ShimHTTPError, match="produces_failed"),
+            ):
+                attempt()
+
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+        with self._agent(writes=lambda: plan.write_text("new")):
+            assert attempt().status == "completed"
+        row = workflow_journal.get_step(run, "s1")
+        assert (row.state, row.attempts, row.output_json) == ("completed", 2, None)
 
     def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
         """The way out that the authoring guide names for a step that wrote only some files."""

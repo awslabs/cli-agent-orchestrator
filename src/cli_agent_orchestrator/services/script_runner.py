@@ -633,7 +633,7 @@ def make_step_terminal_recorder(
     sweep, so YAML and handoff callers are wholly unaffected and reach no journal
     write and no redaction at all (BR-9/SR-9).
 
-    The returned callback takes ``(terminal_id, call_fingerprint)`` and does three
+    The returned callback takes ``(terminal_id, call_fingerprint)`` and does four
     things, in order, for the terminal this step will run on — whether
     ``run_agent_step`` made it or reused one (issue #583, unit
     ``settlement-rewire`` BR-3):
@@ -648,7 +648,9 @@ def make_step_terminal_recorder(
        ``workflow_service`` — which owns ``StepRunState`` and ``run_registry`` —
        imports ``run_agent_step``, so the reverse import would be circular. It
        therefore arrives as this callback's second argument;
-    3. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
+    3. clears the structured output that an earlier attempt at this step returned,
+       before the agent has its prompt;
+    4. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
        crash in the execution window leaves the row ``running`` rather than
        absent (FR-4 guard 1 / INV-2). The row also names ``terminal_id``, because
        the run view and the step screen and transcript routes read a step's
@@ -674,6 +676,9 @@ def make_step_terminal_recorder(
         st.terminal_id = terminal_id
         # BR-2: in-memory publication. The durable column is begin_step's to write.
         st.call_fingerprint = call_fingerprint
+        # The store is keyed by step, not attempt. Cleared here and not when a step fails,
+        # because the agent of a timed-out attempt can return its output after the failure.
+        step_output_store.delete(run_id, step_id)
 
         try:
             workflow_journal.begin_step(
