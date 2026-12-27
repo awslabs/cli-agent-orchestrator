@@ -4,7 +4,7 @@ A merge brought callers that pass ``extra_labels`` and ``pre_write_hook``; the
 remote backend, written before them, raised TypeError on every launch. This
 compares each concrete backend's methods with ``TerminalBackend``'s, so a
 parameter added to the base fails here, not in a launch. So does a default
-dropped, or a parameter added that callers would have to pass.
+dropped or changed, or a parameter added that callers would have to pass.
 """
 
 import inspect
@@ -46,9 +46,9 @@ def _accepts(
     if (
         theirs is not None
         and parameter.default is not inspect.Parameter.empty
-        and theirs.default is inspect.Parameter.empty
+        and theirs.default != parameter.default
     ):
-        return False  # callers may leave it out
+        return False  # callers may leave it out, and then get the base's default
     if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
         if theirs is not None:
             return theirs.kind in (
@@ -115,10 +115,14 @@ def test_the_guard_holds_a_positional_parameter_to_its_kind_and_place():
     assert _accepts(sig(base), sig(keywords_only), c)
 
 
-def test_the_guard_holds_a_default_and_refuses_a_new_required_parameter():
+def test_the_guard_holds_each_default_and_refuses_a_new_required_parameter():
     def base(self, a, b=None, *, c=None): ...
 
     def b_without_default(self, a, b, *, c=None): ...
+
+    def b_other_default(self, a, b=1, *, c=None): ...
+
+    def c_other_default(self, a, b=None, *, c=False): ...
 
     def c_without_default(self, a, b=None, *, c): ...
 
@@ -131,5 +135,7 @@ def test_the_guard_holds_a_default_and_refuses_a_new_required_parameter():
     assert _accepts(sig(base), sig(b_without_default), a)  # a had no default to keep
     assert not _accepts(sig(base), sig(b_without_default), b)
     assert not _accepts(sig(base), sig(c_without_default), c)
+    assert not _accepts(sig(base), sig(b_other_default), b)
+    assert not _accepts(sig(base), sig(c_other_default), c)
     assert _required_extras(sig(base), sig(new_required)) == ["d"]
     assert _required_extras(sig(base), sig(new_optional)) == []
