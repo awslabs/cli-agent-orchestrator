@@ -435,3 +435,21 @@ def test_a_numeric_loopback_address_is_never_resolved(monkeypatch: pytest.Monkey
     )
     with pytest.raises(OSError):
         cao.loopback_addresses("example.test")  # a name that is not loopback: no connect
+
+
+def test_a_name_with_two_loopback_numbers_tries_the_next_when_one_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """As ``create_connection`` does for a name: ``localhost`` resolved to ``::1`` then
+    ``127.0.0.1``, and CAO listens on 127.0.0.1 only."""
+    srv = Scripted(lambda h: send(h, 200, b"[]"))
+    try:
+        url = f"http://localhost:{srv.served.port}"
+        monkeypatch.setattr(cao, "_RESOLVED", {"localhost": ("::1", "127.0.0.1")})
+        assert CaoClient(url).list_sessions() == []
+        monkeypatch.setattr(cao, "_RESOLVED", {"localhost": ("::1",)})
+        with pytest.raises(ShelfError) as exc:
+            CaoClient(url).list_sessions()
+        assert exc.value.code == "cao_unreachable"
+    finally:
+        srv.close()
