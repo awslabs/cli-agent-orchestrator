@@ -7070,8 +7070,9 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
         "status code. `terminal_id` names the step's terminal (read it as a field; "
         "never regex-scrape `message`). It is null when the step failed before it had one, "
-        "and after `provider_error` and `produces_failed` the terminal is already deleted "
-        "unless the request set `teardown` to false."
+        "and after `provider_error` and `produces_failed` a terminal that the step created is "
+        "already deleted unless the request set `teardown` to false. A reused terminal is "
+        "never deleted."
     ),
 )
 async def run_step(
@@ -7111,8 +7112,9 @@ async def run_step(
       status code.
     - ``terminal_id`` names the terminal the step ran on (when known) so a
       caller can report/clean it up without regex-scraping ``message``. After
-      ``provider_error`` and ``produces_failed`` it is already deleted, unless the
-      request set ``teardown=False``.
+      ``provider_error`` and ``produces_failed`` a terminal that the step created is
+      already deleted, unless the request set ``teardown=False``. A reused terminal
+      is never deleted.
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
