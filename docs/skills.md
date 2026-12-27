@@ -104,9 +104,10 @@ cao init
 
 `cao init` seeds only missing skills, so it restores the removed one with the current text and leaves every other skill as it is. Do not do this for a skill you edited: removing it deletes your edits.
 
-An install seeded before the release that added the Optional Comprehension Gate section to `cao-supervisor-protocols` keeps the old text of that skill, so its supervisor has no rules for waiting on the `cao-code-coach` gate and routing its report. To use the gate on such an install, refresh the skill the same way, if you did not edit it:
+To resume a comprehension gate with earlier decisions, both the supervisor and the coach need the updated instructions. After an upgrade, refresh both skills. Skip the removal command for any skill you edited or that `cao skills list` does not show.
 
 ```bash
+cao skills remove cao-code-coach
 cao skills remove cao-supervisor-protocols
 cao init
 ```

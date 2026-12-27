@@ -36,8 +36,7 @@ RULE_LINES = (
     "`UNDECIDED_FINDINGS` is `NONE` in a `MASTERY_CERTIFIED` report. A `SKIPPED_MECHANICAL` or `STOPPED_BEFORE_MASTERY` report lists there each Reviewer finding that has no user decision.",
     "Probe these areas:",
     "Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 2 partial or needed hints, 3 correct independent explanation, 4 deep (reasoning, examples, edge cases). After an answer, say what is correct and what is missing, and end without a new question. Give progressively specific hints only when asked; explain the answer when asked or after the retest.",
-    "Show every line of code that a question needs in the same turn, with `file:line`. Ask about one concrete case. Ask one question per area. If the score is below 3, retest that area once, with a different question. After the last area, if an area is still below 3, name each gap and let the user choose: more questions on a weak area, the findings (if a Reviewer report exists), or a stop. This offer does not count as a new question. In the CAO Gate, if the triage ends with an area still below 3, report `STOPPED_BEFORE_MASTERY (<gaps>)`.",
-    "Take the Reviewer findings one at a time. Ask for the failure prediction (step 1) and for the decision (step 2) in separate turns, as Hard Rule 3 allows one question per turn:",
+    "Ask for the failure prediction (step 1) and for the decision (step 2) in separate turns, as Hard Rule 3 allows one question per turn:",
     "2. Ask for the user's decision and record exactly one: `ACCEPT`, `REJECT_FALSE_POSITIVE (<reason>)`, or `MODIFY (<instruction>)`.",
     "`ACCEPT` and `MODIFY` go to `ACCEPTED_EDITS`; `REJECT_FALSE_POSITIVE` goes to `REJECTED_FINDINGS`. Never decide for the user.",
 )
@@ -116,3 +115,70 @@ def test_final_report_names_exactly_its_fields_in_order() -> None:
     block = SKILL_MD.read_text(encoding="utf-8").split("```text\n", 1)[1].split("\n```", 1)[0]
     heads = [line.partition(":")[:2] for line in block.splitlines() if not line[:1].isdigit()]
     assert heads == [(field, ":") for field in REPORT_FIELDS]
+
+
+def test_resume_limits_questions_but_carries_the_whole_report_forward() -> None:
+    """A second stop must preserve the first coach's evidence, edits and rejection reasons."""
+    text = SKILL_MD.read_text(encoding="utf-8")
+    first, final = text.split("**Final turn (`GATE_STATUS`)**")
+    report = final.split("## Phase 1:")[0].splitlines()
+    assert (
+        "3. For a new gate, show Phase 1 and Question 1 in your terminal, then stop. "
+        "On resume, skip Phase 1. Show only the gaps, untested areas and `UNDECIDED_FINDINGS` "
+        "from the prior `STOPPED_BEFORE_MASTERY` report for this same reviewed part "
+        "(`SLICE_REF`). Wait for the user to continue."
+    ) in first.split("**Turn 1 (`COACH_READY`)**")[1].splitlines()
+    assert (
+        "Carry forward and update `MASTERY_EVIDENCE` for this part. At each stop, include "
+        "each area's score or `untested`, what the user demonstrated independently, "
+        "remaining gaps and whether the retest was used."
+    ) in report
+    assert (
+        "Every report is cumulative for this part. Keep earlier `ACCEPTED_EDITS` including "
+        "user requests and `REJECTED_FINDINGS` with their reasons. Use the original finding "
+        "numbers and record each decision once. Replace it only if the user changes it. "
+        "Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from all decisions."
+    ) in report
+
+
+def test_clean_review_skips_triage_without_waiving_mastery() -> None:
+    """A reviewed part can have zero findings even when other parts have findings."""
+    text = SKILL_MD.read_text(encoding="utf-8")
+    ready = text.split("**Turn 1 (`COACH_READY`)**")[1].split("2. Before you show anything")[0]
+    assert (
+        "1. Read the slice and the Reviewer report. `REVIEWER_FINDINGS: NONE` confirms "
+        "a review with no findings for this part. Skip only Phase 3. If both the report "
+        "and the marker are missing, wait for the review before sending `COACH_READY`."
+    ) in ready.splitlines()
+    triage = text.split("## Phase 3: Joint Triage of Reviewer Findings\n")[1].strip()
+    assert triage.splitlines()[0] == (
+        "Take only undecided Reviewer findings, one at a time. Skip this phase if none "
+        "remain. Never ask the user to decide a settled finding again."
+    )
+
+
+def test_gap_after_triage_requires_a_choice_before_more_questions_or_a_stop() -> None:
+    """The retest limit survives a resume and a gap alone cannot close the gate."""
+    text = SKILL_MD.read_text(encoding="utf-8")
+    grilling, triage = text.split("## Phase 2: Adaptive Grilling")[1].split("## Phase 3:")
+    assert (
+        "If any area is still below 3 after triage, offer to revisit a gap or stop and "
+        "resume later. Wait for the user's choice. If they choose to revisit, return to "
+        "Phase 2 for that gap only."
+    ) in triage.splitlines()
+    assert (
+        "Show every line of code that a question needs in the same turn, with `file:line`. "
+        "Ask about one concrete case. Ask one question per area. If the score is below 3, "
+        "retest that area once, with a different question. On resume, use `MASTERY_EVIDENCE` "
+        "to probe only untested areas and remaining gaps. Count earlier questions and retests "
+        "toward these limits. Beyond the retest, ask each extra question only on explicit request."
+    ) in grilling.splitlines()
+    assert (
+        "After the last area, if any score is below 3, name each gap and offer more questions "
+        "on a weak area, triage (only if findings remain undecided), or a stop. This offer "
+        "does not count as a new question."
+    ) in grilling.splitlines()
+    assert triage.strip().splitlines()[-1] == (
+        "If the user stops, keep all decisions and gaps. In the CAO Gate, report "
+        "`STOPPED_BEFORE_MASTERY (<gaps>)`. In Standalone mode, summarize them without a callback."
+    )

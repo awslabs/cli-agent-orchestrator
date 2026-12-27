@@ -8,7 +8,7 @@ This example pauses a coding workflow after each Round-1 review, so that you und
 - After each Round-1 review, the supervisor assigns `comprehension_gate_coach` and holds the edit requests of `reviewer`.
 - `comprehension_gate_coach` sends `COACH_READY`, then asks you one question per turn in its own tmux window.
 - You decide each Reviewer finding with the coach: `ACCEPT`, `REJECT_FALSE_POSITIVE`, or `MODIFY`.
-- The coach reports one of three `GATE_STATUS` results to the supervisor: `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL` (you skip a purely mechanical slice), or `STOPPED_BEFORE_MASTERY` (you stop, a gap remains, or the slice is too large).
+- The coach reports one of three `GATE_STATUS` results to the supervisor: `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL` (you skip a purely mechanical slice), or `STOPPED_BEFORE_MASTERY` (you stop or the slice is too large).
 
 ## Flow
 
@@ -78,10 +78,11 @@ The diagram shows a gate that ends with `MASTERY_CERTIFIED`. In it, `supervisor`
 
 1. When the coach is ready, the supervisor gives you the terminal ID of the active coach. Press `Ctrl+b`, then `w`, and select the `comprehension_gate_coach-` window. If more than one `comprehension_gate_coach-` window exists, press `Ctrl+b`, then `:`, and enter `list-windows -F "#{window_name} #{@cao_terminal_id}"` to find the window with this ID: the window name does not contain it. `q` closes the list.
 2. Answer each question in your own words. After each feedback turn, reply `continue` to get the next question. The coach certifies you only at a score of 3 or more in each of its 4 areas.
-3. Decide each Reviewer finding: `ACCEPT`, `REJECT_FALSE_POSITIVE`, or `MODIFY`.
+3. Decide each open Reviewer finding: `ACCEPT`, `REJECT_FALSE_POSITIVE`, or `MODIFY`. If the review found nothing for this part, the coach skips triage. If a gap remains after triage, choose to revisit it or stop and resume later.
 4. When the coach has sent its report, go back to the supervisor window:
    - On `MASTERY_CERTIFIED` or `SKIPPED_MECHANICAL`, the supervisor routes your decisions and continues. In a split, it first opens the gates of the remaining parts.
    - On `STOPPED_BEFORE_MASTERY`, the supervisor routes nothing yet. For `slice too large`, it opens one gate for each part of the split that you gave the coach, one after the other. For any other reason, it waits until you tell it in the supervisor window to resume the gate with a new coach, or to waive the gate.
+     On resume, the new coach asks only about remaining gaps, untested areas and findings without a reported decision for this part. If a coach exits without a report, the last report for this part still applies.
 
 - For a purely mechanical slice (a lockfile, a rename), type `SKIP_GATE: <reason>` in the coach window.
 - To stop early, tell the coach. Its report keeps your decisions and lists each finding that you did not decide.

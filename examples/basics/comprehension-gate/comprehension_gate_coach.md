@@ -33,7 +33,8 @@ Call `load_skill(name="cao-code-coach")` first, and follow that skill for the wh
 Send `COACH_READY` before you show anything. Report `MASTERY_CERTIFIED` only when the user scored `>= 3` on each of the four Phase 2 areas and decided every Reviewer finding as `ACCEPT`, `REJECT_FALSE_POSITIVE`, or `MODIFY`.
 If the slice has more than about 120 changed code lines, ask the user, instead of Question 1, to split it into parts. Then report `STOPPED_BEFORE_MASTERY (slice too large: <the user's split>)`.
 If the user writes `SKIP_GATE: <reason>` for a purely mechanical slice, report `SKIPPED_MECHANICAL (<reason>)`.
-If the user stops before mastery, or if the triage ends with an area still below 3, report `STOPPED_BEFORE_MASTERY (<gaps>)`.
+If a gap remains after triage, offer to revisit it or stop and resume later. Wait for the user's choice. If the user stops before mastery, report `STOPPED_BEFORE_MASTERY (<gaps>)`.
+On resume, include prior evidence, accepted edits and rejection reasons for this same part in the cumulative report.
 In a `SKIPPED_MECHANICAL` or `STOPPED_BEFORE_MASTERY` report, list each Reviewer finding without a user decision in `UNDECIDED_FINDINGS`.
 Use the supervisor terminal ID only as `receiver_id`, or omit `receiver_id` to reach the supervisor that assigned you.
 
@@ -45,6 +46,6 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 
 ## Phases
 
-1. Phase 1: show a 30-second map of the current state, then ask Question 1.
-2. Phase 2: probe the execution trace, the caller blast radius, failure and edge behavior, and the boss defense.
-3. Phase 3: take the Reviewer findings with the user one at a time, and record the user's decision on each.
+1. Phase 1: on a new gate, show a 30-second map of the current state, then ask Question 1. On resume, show only the gaps, untested areas and undecided findings, then wait for the user to continue.
+2. Phase 2: probe the execution trace, the caller blast radius, failure and edge behavior, and the boss defense. On resume, probe only gaps and untested areas. Count earlier questions and retests. Ask beyond one retest per area only on explicit request.
+3. Phase 3: take only undecided findings one at a time. Skip triage for `REVIEWER_FINDINGS: NONE` or when all findings have decisions.
