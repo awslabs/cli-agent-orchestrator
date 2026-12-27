@@ -124,8 +124,10 @@ profile's host. The runtime is keyed by the data directory, so each profile keep
 configuration, history and CAO address. The RPC methods for several machines are not always
 run there: with the default `plugins.isolation: in_process`, Hermes runs a secondary profile's
 plugin RPC in the gateway. So the RPC methods refuse with `runtime_elsewhere` in a process that
-does not own the profile's CAO Shelf, and build no runtime there. One case the plugin cannot
-detect remains: a standalone `hermes dashboard` or `hermes serve`. See [Limits](#limits).
+does not own the profile's CAO Shelf, and build no runtime there. A standalone `hermes dashboard`
+or `hermes serve` beside the gateway is refused too: one process holds the OS lock on
+`plugin-data/cao-shelf/owner.lock`, and every other one refuses each call while it does, also when
+the lock cannot be taken at all. See [Limits](#limits).
 
 **Several machines.** Each machine's backend talks only to the CAO on its own loopback. The
 page never sends a CAO address to another machine. The RPC methods have the same checks as
@@ -332,6 +334,11 @@ page showed:
 - Different question: nothing sent. The page reads the new question and clears your typed answer.
 - Answered in the last 30 seconds: nothing sent.
 - No readable text: no way to answer until one is available.
+- With several machines, an Answer sent to a machine's gateway waits for another answer to the same
+  terminal, and makes these checks, for at most 24 seconds; after that nothing is typed and the page
+  says "Another answer to this terminal, or CAO, took too long, so nothing was typed. …". Read the
+  question again and answer. That time is part of the page's own deadline for the Answer, so the
+  page does not report "not known" while the Answer still waits.
 
 ### Start a session
 
@@ -431,10 +438,16 @@ terminal counts, its sessions and its **All history** button.
   window's own connection, the page cannot name the route, so these send nothing and say to focus
   an agent of the machine. The same holds when the list of machines could not be read in time.
   Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
-- A card's **Stop** on the page with one machine goes to the machine and profile that card was
-  read from. After the focus moves, a session of the same name elsewhere is another session, so
-  **Stop** is off and says why until the page has read the new route (at its next read, within a
-  few seconds).
+- On the page with one machine, every call of a card (**Ask**, **Answer** and the question it
+  reads, **History**, **Stop**) and **All history** go to the machine and profile the cards were
+  read from. After the focus moves, a session of the same name elsewhere is another session, so the
+  cards' actions are off and say why, and none of their calls is sent, until the page has read the
+  new route (at its next read, within a few seconds). That read's cards then act on the new route,
+  also when the page reads the new route before its next read of the machines.
+- When the machine the page's REST calls go to is not connected (an SSH host not opened yet), or
+  every machine in the list is not connected, the page reads nothing and offers nothing: it shows
+  each machine's name and status line, and reads the machine once Hermes has connected it. When
+  the list of machines cannot be read, the page reads over REST as before.
 - When a **Start session** fails with a known reason (CAO refused it, say), the dialog keeps the
   form, with what you typed, and the page notice says it too, with the machine's name. If the
   machine's route changed while it ran, the form starts again for the new route, and the notice
@@ -557,7 +570,10 @@ when the owner exits, after a crash too, so there is no stale owner to remove. R
 through its gateway instead (Hermes Desktop's own connection, `hermes webapp`, or a current
 Hermes on the SSH remote), or stop the other process. The lock is `flock` (on Windows,
 `msvcrt.locking`): on a network file system it may not hold, so keep the Hermes home on a local
-disk. A gateway restart can show the line for a few seconds, while the old process finishes
+disk. When the OS refuses the lock for another reason than another owner (a file system without
+file locks: `ENOLCK`, `EOPNOTSUPP`), the process does not run the CAO Shelf either (it fails
+closed): every call answers "This CAO Shelf cannot lock owner.lock in its data folder (…), so it
+does not run: …", with the OS error. A gateway restart can show the line for a few seconds, while the old process finishes
 exiting.
 
 **Limit: an Ask that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
@@ -597,6 +613,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about 30 seconds; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
 | A machine, or the page, says "Another process on this machine runs this CAO Shelf (pid …)" | A standalone `hermes dashboard` or `hermes serve` and the gateway serve the same Hermes home, and the other one runs its CAO Shelf. Use that machine through its gateway, or stop the other process. The page asks again by itself; see [Limits](#limits). |
 | A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
+| A machine, or the page, says "This CAO Shelf cannot lock owner.lock in its data folder (ENOLCK: …)" | The Hermes home is on a file system without file locks (some network or FUSE mounts). The plugin refuses to run there rather than risk two copies on the same data. Move the Hermes home to a local disk. See [Limits](#limits). |
 
 ## Remove the plugin
 

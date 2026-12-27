@@ -62,7 +62,7 @@ the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
 | `history.all` | `GET /api/history` | none |
 | `prompt` | `GET /api/terminals/{id}/prompt` | `terminal_id` |
 | `ask` | `POST /api/sessions/{name}/ask` | `name`, `body` |
-| `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` |
+| `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` (its checks within 24 s, below) |
 | `start` | `POST /api/sessions` | `body` |
 | `stop.plan` | `POST /api/stop/plan` | `body` |
 | `stop.execute` | `POST /api/stop/execute` | `body` |
@@ -210,6 +210,13 @@ profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
   `502 result_unknown`: the keys may have been typed. A provider whose screen changes while
   it waits (a running timer) gets `prompt_changed` on every answer. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
+* The `answer` RPC method has a deadline (the page's), so its checks have a budget
+  (`ANSWER_CHECK_SECONDS`, 24 s, on the monotonic clock): the wait for another answer to the same
+  terminal, the terminal read and the output read end within it, each read within the time left
+  (its headers and body too), and the budget is checked once more before the input. When it runs
+  out, nothing is typed and the prompt is not counted as answered: `504 cao_timeout`, "Another
+  answer to this terminal, or CAO, took too long, so nothing was typed. …". The REST route has no
+  budget: it waits for another answer as long as that takes, as before.
 
 ### Stop and clean-up semantics (the safety contract)
 
@@ -254,7 +261,8 @@ profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
 | The host ran the call in a process that does not own this profile's data directory, or cannot tell (Hermes: plugin RPC of a secondary profile with `plugins.isolation: in_process`); refused before any runtime is built | 409 | `runtime_elsewhere` |
-| Another process on this machine owns the data directory (it holds the OS lock on `owner.lock`: a standalone `hermes dashboard` or `hermes serve` beside the gateway, a second Kiro Crew server); every call is refused, nothing is built, and the call is tried again at the next request, so it serves once that process has exited. The message names its pid when it can | 409 | `runtime_elsewhere` |
+| Another process on this machine owns the data directory (it holds the OS lock on `owner.lock`: a standalone `hermes dashboard` or `hermes serve` beside the gateway, a second Kiro Crew server); every call is refused, nothing is built, and the call is tried again at the next request, so it serves once that process has exited (a started Kiro Crew server also tries every 5 s by itself). The message names its pid when it can | 409 | `runtime_elsewhere` |
+| The lock on `owner.lock` cannot be taken for another reason than another owner (a file system without locks: `ENOLCK`, `EOPNOTSUPP`; or the file cannot be opened): refused the same way, fail closed, with a text that names `owner.lock` and the OS error (`OWNER_LOCK_FAILED_MESSAGE`) | 409 | `runtime_elsewhere` |
 | A Hermes plugin RPC write whose `expect_profile` is missing or is not the profile the call is served in; refused before any CAO call | 409 | `wrong_profile` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
 | CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable). A connect that timed out, like a refused connection, proves nothing was sent |
