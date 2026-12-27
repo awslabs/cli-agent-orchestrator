@@ -6,6 +6,7 @@ import http.server
 import inspect
 import re
 import time
+import urllib.request
 from typing import Any, Callable, Dict, List, Tuple
 
 import cao_shelf_support as sup
@@ -68,7 +69,6 @@ def test_other_urls_are_refused(url: Any) -> None:
 
 
 def test_localhost_resolving_elsewhere_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cao, "_RESOLVED", {})  # nothing resolved yet in this process
     fake_info = [(2, 1, 6, "", ("93.184.216.34", 80))]
     monkeypatch.setattr(cao.socket, "getaddrinfo", lambda *a, **k: fake_info)
     with pytest.raises(ShelfError) as exc:
@@ -80,7 +80,6 @@ def test_localhost_that_does_not_resolve_is_refused(monkeypatch: pytest.MonkeyPa
     def boom(*a: Any, **k: Any) -> Any:
         raise OSError("no")
 
-    monkeypatch.setattr(cao, "_RESOLVED", {})
     monkeypatch.setattr(cao.socket, "getaddrinfo", boom)
     with pytest.raises(ShelfError):
         validate_cao_url("http://localhost:9889")
@@ -119,7 +118,6 @@ def test_client_has_no_write_methods() -> None:
         "inbox_messages",
         "list_profiles",
         "list_sessions",
-        "session_list",
     ]
     for name in public:
         assert not set(name.split("_")) & set(WRITE_WORDS), name
@@ -381,9 +379,10 @@ def test_observer_sees_each_request_without_the_query() -> None:
     assert seen == [("GET", "/terminals/b2ce9908/inbox/messages")]
 
 
-# Copilot 5065031606: ``localhost`` is resolved once, when the address is first checked. Each call
-# then connects to the loopback number it resolved to, so no call with a deadline (its connect, or
-# the construction of a writer) waits on a resolver. CAO still gets the Host it was configured with.
+# Copilot 5065031606, with the ``loopback_numbers`` option (the Hermes host's): ``localhost`` is
+# resolved once, when the address is first checked. Each call then connects to the loopback number
+# it resolved to, so no call with a deadline (its connect, or the construction of a writer) waits
+# on a resolver. CAO still gets the Host it was configured with.
 def test_localhost_is_resolved_once_and_each_call_connects_to_its_number(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -407,7 +406,7 @@ def test_localhost_is_resolved_once_and_each_call_connects_to_its_number(
     monkeypatch.setattr(cao.socket, "getaddrinfo", resolve)
     try:
         url = f"http://localhost:{srv.served.port}"
-        client = CaoClient(url)
+        client = CaoClient(url, loopback_numbers=True)
         assert asked == ["localhost"]
         asked.clear()
 
@@ -418,7 +417,7 @@ def test_localhost_is_resolved_once_and_each_call_connects_to_its_number(
 
         monkeypatch.setattr(cao.socket, "getaddrinfo", stalled)
         assert client.list_sessions() == []
-        writer = actions.CaoWriter(url)
+        writer = actions.CaoWriter(url, loopback_numbers=True)
         writer.end, writer.monotonic = time.monotonic() + 20, time.monotonic
         assert writer.list_sessions() == []
         assert seen["host"] == f"localhost:{srv.served.port}"
@@ -446,10 +445,64 @@ def test_a_name_with_two_loopback_numbers_tries_the_next_when_one_refuses(
     try:
         url = f"http://localhost:{srv.served.port}"
         monkeypatch.setattr(cao, "_RESOLVED", {"localhost": ("::1", "127.0.0.1")})
-        assert CaoClient(url).list_sessions() == []
+        assert CaoClient(url, loopback_numbers=True).list_sessions() == []
         monkeypatch.setattr(cao, "_RESOLVED", {"localhost": ("::1",)})
         with pytest.raises(ShelfError) as exc:
-            CaoClient(url).list_sessions()
+            CaoClient(url, loopback_numbers=True).list_sessions()
         assert exc.value.code == "cao_unreachable"
     finally:
         srv.close()
+
+
+def test_without_the_option_localhost_is_resolved_at_each_check_as_on_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kiro Crew's server turns no option on: each check resolves ``localhost`` (with the URL's
+    port), nothing is kept, and the connect is made to the name."""
+    srv = Scripted(lambda h: send(h, 200, b"[]"))
+    monkeypatch.setattr(cao, "_RESOLVED", {})
+    real = cao.socket.getaddrinfo
+    asked: List[Any] = []
+
+    def resolve(host: Any, port: Any, *a: Any, **k: Any) -> Any:
+        asked.append((host, port))
+        return real(host, port, *a, **k)
+
+    monkeypatch.setattr(cao.socket, "getaddrinfo", resolve)
+    try:
+        url = f"http://localhost:{srv.served.port}"
+        CaoClient(url)
+        CaoClient(url)
+        assert asked[:2] == [("localhost", srv.served.port)] * 2
+        assert cao._RESOLVED == {}
+        assert isinstance(CaoClient(url)._opener, urllib.request.OpenerDirector)
+        handlers = [type(h).__name__ for h in CaoClient(url)._opener.handlers]
+        assert "_LoopbackHandler" in handlers and "_NumberedHandler" not in handlers
+        asked.clear()
+        assert CaoClient(url).list_sessions() == []
+        assert ("localhost", srv.served.port) in asked  # the check, and the connect to the name
+    finally:
+        srv.close()
+
+
+@pytest.mark.parametrize(
+    "info, code_text",
+    [
+        ([(2, 1, 6, "", ("93.184.216.34", 80))], "does not resolve to loopback"),
+        (OSError("no"), "does not resolve"),
+    ],
+)
+def test_with_the_option_a_bad_localhost_is_refused_and_not_kept(
+    monkeypatch: pytest.MonkeyPatch, info: Any, code_text: str
+) -> None:
+    def answer(*a: Any, **k: Any) -> Any:
+        if isinstance(info, Exception):
+            raise info
+        return info
+
+    monkeypatch.setattr(cao, "_RESOLVED", {})
+    monkeypatch.setattr(cao.socket, "getaddrinfo", answer)
+    with pytest.raises(ShelfError) as exc:
+        validate_cao_url("http://localhost:9889", once=True)
+    assert exc.value.code == "forbidden_host" and code_text in exc.value.message
+    assert cao._RESOLVED == {}

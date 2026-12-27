@@ -15,7 +15,7 @@ from typing import Any, Optional
 import pytest
 from cao_shelf import served
 from cao_shelf.errors import HTTP_STATUS, WRONG_PROFILE_MESSAGE, ShelfError
-from cao_shelf_support import validate
+from cao_shelf_support import validate_hermes as validate
 
 
 def test_wrong_profile_is_a_code_of_the_contract() -> None:

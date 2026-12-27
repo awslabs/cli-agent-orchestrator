@@ -1125,8 +1125,7 @@ const OUTCOME = {
   skipped_working: "skipped, it is working or waiting",
   skipped_not_in_plan: "skipped, it was not in the list",
   not_found: "already gone",
-  failed: "failed",
-  unknown: "not known whether it stopped"
+  failed: "failed"
 };
 function StopDialog({ target, onClose }) {
   const { api, now, announce, refresh } = useShelfCtx();

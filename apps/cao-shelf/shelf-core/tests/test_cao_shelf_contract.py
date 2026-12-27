@@ -51,7 +51,6 @@ def strip(shelf: Dict[str, Any]) -> Dict[str, Any]:
     out = dict(shelf)
     out.pop("revision", None)
     out.pop("interval_seconds", None)  # the served poll setting, not part of the fixture days
-    out.pop("complete", None)  # the poller's word on its read, not part of the fixture days
     if "cao" in out:  # the fake CAO is not on 9889
         out["cao"] = dict(out["cao"], base_url="http://127.0.0.1:9889")
     return out
@@ -342,8 +341,9 @@ def test_errors_use_the_envelope_and_never_echo_bodies(stack: Stack) -> None:
 
 @pytest.mark.parametrize("name", ["RUNTIME_ELSEWHERE_MESSAGE", "RUNTIME_UNKNOWN_MESSAGE"])
 def test_the_runtime_elsewhere_refusal_matches_the_schema_whole(name: str) -> None:
-    """A host refuses a call in a process that does not own the data directory with this code; the
-    page shows the message as the machine's status line, so it must not be cut at 300."""
+    """The Hermes host refuses a call in a process that does not own the data directory with this
+    code (Hermes only); the page shows the message as the machine's status line, so it must not be
+    cut at 300."""
     from cao_shelf import errors
 
     message = getattr(errors, name)
@@ -352,7 +352,7 @@ def test_the_runtime_elsewhere_refusal_matches_the_schema_whole(name: str) -> No
     assert err.envelope() == {
         "error": {"code": "runtime_elsewhere", "message": message, "retryable": False}
     }
-    validate("errors.schema.json", err.envelope())
+    sup.validate_hermes("errors.schema.json", err.envelope())
 
 
 def test_malformed_and_oversized_bodies(stack: Stack) -> None:
@@ -574,7 +574,7 @@ def test_the_only_files_written_are_under_data(stack: Stack, tmp_path: Path) -> 
     stack.warm()
     stack.call("PUT", "/api/config", {"poll_seconds": 6})
     written = sorted(p.name for p in (tmp_path / "data").iterdir())
-    assert written == ["config.json", "ledger.json"]  # Kiro Crew's server takes no owner.lock
+    assert written == ["config.json", "ledger.json"]
 
 
 # ---------------------------------------------------------------------------------- relays

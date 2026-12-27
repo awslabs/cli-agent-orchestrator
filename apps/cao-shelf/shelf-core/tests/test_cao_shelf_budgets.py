@@ -24,7 +24,7 @@ import cao_shelf_support as sup
 import pytest
 from cao_shelf import actions, cao
 from cao_shelf.errors import ShelfError
-from cao_shelf_support import ActionsRig
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig
 
 INBOX = "/inbox/messages"
 
@@ -52,7 +52,7 @@ def terminal_reads(rig: ActionsRig) -> int:
 def test_the_ask_budget_is_monotonic_a_wall_clock_set_back_does_not_stretch_it(
     tmp_path: Path,
 ) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     real = rig.actions._writer
 
     def writer() -> Any:
@@ -78,7 +78,7 @@ def test_the_ask_budget_is_monotonic_a_wall_clock_set_back_does_not_stretch_it(
 
 def test_the_wall_clock_alone_does_not_end_the_budget(tmp_path: Path) -> None:
     """A wall clock that jumps ahead is not time spent: the ask is still sent."""
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     rig.now += 3600
     got = rig.actions.ask("payments-fix", {"message": "status?", "conductor_id": "b2ce9908"})
     assert got["accepted"] is True
@@ -94,7 +94,7 @@ def test_actions_default_to_the_monotonic_clock() -> None:
 
 # -------------------------------------------------------- 5060796725: between helper reads
 def test_the_budget_is_checked_between_helper_reads(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     name = wide_session(rig, helpers=6)
     real = rig.actions._writer
 
@@ -120,7 +120,7 @@ def test_the_budget_is_checked_between_helper_reads(tmp_path: Path) -> None:
 
 
 def test_each_helper_read_waits_at_most_for_the_time_left(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     name = wide_session(rig, helpers=3)
     real = rig.actions._writer
     waits: List[Optional[float]] = []
@@ -146,7 +146,7 @@ def test_each_helper_read_waits_at_most_for_the_time_left(tmp_path: Path) -> Non
 
 
 def test_a_wide_session_read_in_time_is_asked(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     name = wide_session(rig, helpers=6)
     got = rig.actions.ask(name, {"message": "status?", "conductor_id": "c0ffee00"})
     assert got["accepted"] is True
@@ -154,7 +154,7 @@ def test_a_wide_session_read_in_time_is_asked(tmp_path: Path) -> None:
 
 
 def test_a_read_timeout_below_the_default_reaches_the_socket(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     client = cao.CaoClient("http://127.0.0.1:9889", rig.opener)
     rig.opener.timeouts.clear()
     client.get_terminal("b2ce9908", read_timeout=3.5)
@@ -202,7 +202,7 @@ def planned(rig: ActionsRig, name: str = "old-0") -> Any:
 def test_a_plan_that_expires_while_the_stop_waits_for_the_lock_stops_nothing(
     tmp_path: Path,
 ) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig)
 
     def other_stops_run() -> None:
@@ -216,12 +216,12 @@ def test_a_plan_that_expires_while_the_stop_waits_for_the_lock_stops_nothing(
 
 
 def test_the_stop_lock_wait_is_bounded_and_a_timeout_stops_nothing(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig)
     lock = _Lock(lambda: None, free=False)
     rig.actions._stop_lock = lock  # type: ignore[assignment]
     got = rig.actions.stop_execute(body)
-    sup.validate("actions.schema.json", got, "StopExecuteResponse")
+    sup.validate_hermes("actions.schema.json", got, "StopExecuteResponse")
     assert lock.timeouts == [actions.STOP_LOCK_WAIT_SECONDS], "the stop waited without a bound"
     [one] = got["results"]
     assert one["outcome"] == "failed" and one["message"].startswith("not stopped")
@@ -236,7 +236,7 @@ def test_a_stop_waits_for_a_running_one_then_gives_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the real lock: a stop held by another thread makes the next one give up in time."""
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig)
     monkeypatch.setattr(actions, "STOP_LOCK_WAIT_SECONDS", 0.05)
     assert rig.actions._stop_lock.acquire()
@@ -246,6 +246,23 @@ def test_a_stop_waits_for_a_running_one_then_gives_up(
         rig.actions._stop_lock.release()
     assert got["results"][0]["outcome"] == "failed"
     assert rig.cao.deletes() == []
+
+
+def test_without_the_option_a_stop_waits_for_the_other_without_a_bound(tmp_path: Path) -> None:
+    """Kiro Crew's server (no ``write_bounds``): the stop waits as long as the other stop takes,
+    and its plan is not checked again after the wait, as it always was."""
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    body = planned(rig)
+
+    def other_stops_run() -> None:
+        rig.now += actions.PLAN_TTL_SECONDS + 1
+
+    lock = _Lock(other_stops_run, free=True)
+    rig.actions._stop_lock = lock  # type: ignore[assignment]
+    got = rig.actions.stop_execute(body)
+    assert lock.timeouts == [-1], "the stop's wait had a bound"
+    assert got["results"][0]["outcome"] == "stopped"
+    assert lock.held is False
 
 
 def test_the_stop_lock_wait_fits_in_the_pages_deadline() -> None:
@@ -336,7 +353,7 @@ def test_a_read_given_a_time_ends_by_it_while_cao_trickles_its_headers() -> None
 
     srv = _Trickle("/sessions/cao-trickle", "headers")
     try:
-        client = cao.CaoClient(srv.url)
+        client = cao.CaoClient(srv.url, loopback_numbers=True)
         started = _time.monotonic()
         with pytest.raises(ShelfError) as exc:
             client.get_session("cao-trickle", within=0.6)
@@ -354,7 +371,7 @@ def test_a_read_that_stalls_near_its_end_ends_by_it_not_one_socket_wait_later() 
 
     srv = _Trickle("/sessions/cao-trickle", "headers", gap=0.05, stall_after=12)
     try:
-        client = cao.CaoClient(srv.url)
+        client = cao.CaoClient(srv.url, loopback_numbers=True)
         started = _time.monotonic()
         with pytest.raises(ShelfError) as exc:
             client.get_session("cao-trickle", within=1.0)
@@ -389,12 +406,16 @@ def test_an_ask_whose_read_trickles_ends_with_its_budget_and_sends_nothing(
     try:
         settings = dict(sup.DEFAULTS, cao_url=srv.url)
         poller = Poller(
-            lambda url, obs: cao.CaoClient(url, observer=obs),
+            lambda url, obs: cao.CaoClient(url, observer=obs, loopback_numbers=True),
             lambda: settings,
             Ledger(tmp_path / "ledger.json", enabled=False),
+            options=HERMES_OPTIONS,
         )
         acts = actions.Actions(
-            poller, lambda: settings, lambda url, obs: actions.CaoWriter(url, observer=obs)
+            poller,
+            lambda: settings,
+            lambda url, obs: actions.CaoWriter(url, observer=obs, loopback_numbers=True),
+            options=HERMES_OPTIONS,
         )
         started = _time.monotonic()
         e = err(acts.ask, "trickle", {"message": "status?", "conductor_id": "c0ffee00"})
@@ -411,7 +432,7 @@ def test_a_read_with_no_time_left_is_not_made() -> None:
     srv = _Trickle("/none", "headers")
     try:
         with pytest.raises(ShelfError) as exc:
-            cao.CaoClient(srv.url).get_terminal("c0ffee00", within=0)
+            cao.CaoClient(srv.url, loopback_numbers=True).get_terminal("c0ffee00", within=0)
         assert exc.value.code == "cao_timeout"
         assert srv.lines == []
     finally:
@@ -443,7 +464,7 @@ def _held(rig: ActionsRig) -> "tuple[threading.Event, threading.Event, threading
 
 
 def test_an_answer_with_a_budget_waits_for_another_answer_only_that_long(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     body = answer_body(rig)
     _, release, other = _held(rig)
     try:
@@ -459,7 +480,7 @@ def test_an_answer_with_a_budget_waits_for_another_answer_only_that_long(tmp_pat
 
 
 def test_an_answer_whose_budget_ends_during_its_checks_types_nothing(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     body = answer_body(rig)
     real = rig.actions._writer
     seen: List[Any] = []
@@ -489,7 +510,7 @@ def test_an_answer_whose_budget_ends_during_its_checks_types_nothing(tmp_path: P
 
 
 def test_an_answer_whose_budget_ends_during_its_last_read_types_nothing(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     body = answer_body(rig)
     real = rig.actions._writer
 
@@ -512,7 +533,7 @@ def test_an_answer_whose_budget_ends_during_its_last_read_types_nothing(tmp_path
 
 
 def test_each_check_of_an_answer_with_a_budget_ends_by_it(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     body = answer_body(rig)
     real = rig.actions._writer
     seen: List[Any] = []
@@ -541,7 +562,7 @@ def test_each_check_of_an_answer_with_a_budget_ends_by_it(tmp_path: Path) -> Non
 
 def test_an_answer_without_a_budget_waits_for_another_answer_as_before(tmp_path: Path) -> None:
     """REST and Kiro Crew: no deadline, so the answer waits for the lock and is then typed."""
-    rig = ActionsRig(tmp_path, "busy").warm()
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
     body = answer_body(rig)
     _, release, other = _held(rig)
     threading.Timer(0.2, release.set).start()

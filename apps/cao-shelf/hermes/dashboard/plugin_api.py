@@ -49,6 +49,7 @@ from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
+from cao_shelf.options import HostOptions  # noqa: E402
 from cao_shelf.poller import Poller  # noqa: E402
 from cao_shelf.validation import check_name, check_terminal_id  # noqa: E402
 
@@ -56,6 +57,16 @@ router = APIRouter()
 log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024
+
+# What this host turns on beyond the shelf-core behaviour it shares with Kiro Crew's server, which
+# turns none of it on (cao_shelf/options.py). For the REST routes and the plugin RPC alike.
+OPTIONS = HostOptions(
+    result_unknown=True,
+    write_bounds=True,
+    complete_reads=True,
+    snapshot_clock=True,
+    loopback_numbers=True,
+)
 
 # One runtime per data directory, in one process. Hermes runs another profile's REST routes in that
 # profile's own plugin host (hermes_cli/web_server_plugin_profiles.py), but its plugin RPC in the
@@ -83,15 +94,18 @@ def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     config = ConfigStore(data / "config.json")
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
+    numbers = OPTIONS.loopback_numbers
     poller = Poller(
-        lambda url, obs: CaoClient(url, observer=obs),
+        lambda url, obs: CaoClient(url, observer=obs, loopback_numbers=numbers),
         config.get,
         ledger,
+        options=OPTIONS,
     )
     actions = Actions(
         poller,
         config.get,
-        lambda url, obs: CaoWriter(url, observer=obs),
+        lambda url, obs: CaoWriter(url, observer=obs, loopback_numbers=numbers),
+        options=OPTIONS,
     )
     poller.start()
     return config, ledger, poller, actions

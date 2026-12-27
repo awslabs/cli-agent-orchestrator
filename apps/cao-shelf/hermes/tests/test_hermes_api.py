@@ -399,3 +399,35 @@ def test_each_profile_data_directory_keeps_its_own_runtime(tmp_path, monkeypatch
         plugin_api.reset_runtime_for_tests()
     assert plugin_api._runtimes.RUNTIMES == {}
     assert not any(p.running() for p in pollers)
+
+
+def test_the_hermes_host_turns_every_host_option_on(client):
+    """The Hermes host is the one that turns shelf-core's host options on (cao_shelf/options.py);
+    Kiro Crew's server turns none on. Its runtime (REST routes and plugin RPC alike) gets them: the
+    poller, the actions, and the CAO clients' loopback numbers."""
+    from cao_shelf.options import HostOptions
+
+    every = {name: True for name in HostOptions.__dataclass_fields__}
+    assert plugin_api.OPTIONS == HostOptions(**every)
+    _, _, poller, actions = plugin_api.runtime()
+    assert poller._options is plugin_api.OPTIONS
+    assert actions._options is plugin_api.OPTIONS
+    handlers = [type(h).__name__ for h in poller.client()._opener.handlers]
+    assert "_NumberedHandler" in handlers
+    writer = actions._writer()
+    assert "_NumberedHandler" in [type(h).__name__ for h in writer._opener.handlers]
+    # the shelf answer says whether its read is complete (CAO is down here: it is not)
+    poller.tick()
+    assert client.get("/api/plugins/cao-shelf/shelf").json()["complete"] is False
+
+
+def test_kiro_crews_server_turns_no_host_option_on(tmp_path):
+    """The other host: http.App passes no options, so its runtime is main's."""
+    from cao_shelf.http import App
+    from cao_shelf.options import DEFAULTS
+
+    app = App(tmp_path / "data", "s" * 32, environ={})
+    assert app.poller._options == DEFAULTS and app.actions._options == DEFAULTS
+    assert not any(DEFAULTS.__dict__.values())
+    handlers = [type(h).__name__ for h in app.poller.client()._opener.handlers]
+    assert "_LoopbackHandler" in handlers and "_NumberedHandler" not in handlers

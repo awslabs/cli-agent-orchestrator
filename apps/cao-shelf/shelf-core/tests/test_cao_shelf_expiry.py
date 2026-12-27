@@ -23,7 +23,8 @@ from typing import Any, List, Optional, Tuple
 import pytest
 from cao_shelf import actions, cao, served
 from cao_shelf.errors import HTTP_STATUS, REQUEST_EXPIRED_MESSAGE, ShelfError
-from cao_shelf_support import ActionsRig, validate
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig
+from cao_shelf_support import validate_hermes as validate
 
 INBOX = "/terminals/b2ce9908/inbox/messages"
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
@@ -180,7 +181,7 @@ def test_a_write_without_a_time_is_refused(clocks: Any, value: Any) -> None:
 # ------------------------------------------------------------------------ actions: each CAO call
 @pytest.fixture
 def rig(tmp_path: Path) -> ActionsRig:
-    return ActionsRig(tmp_path, "busy").warm()
+    return ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
 
 
 def test_the_call_bounds_are_the_clients_own() -> None:
@@ -353,7 +354,7 @@ def test_a_write_whose_connect_ends_after_its_expiry_is_not_sent(
 
     srv = _Listener()
     now = [100.0]
-    writer = actions.CaoWriter(srv.url)
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
     writer.monotonic, writer.end = (lambda: now[0]), 105.0
     real = _socket.create_connection
 
@@ -387,7 +388,7 @@ def test_a_write_in_time_is_sent_with_its_expiry_on_the_writer(
     """The same connect within the expiry: the request goes out (the check is not a refusal)."""
     srv = _Listener()
     now = [100.0]
-    writer = actions.CaoWriter(srv.url)
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
     writer.monotonic, writer.end = (lambda: now[0]), 105.0
     try:
         e = refused(writer.delete_session, "cao-x", within=0.3)
@@ -482,7 +483,7 @@ def planned(rig: ActionsRig, names: List[str]) -> Any:
 
 
 def test_a_queued_stop_plan_reads_nothing(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     names = rig.add_stale(1)
     rig.poller.tick()
     spy = Spy(rig)
@@ -492,7 +493,7 @@ def test_a_queued_stop_plan_reads_nothing(tmp_path: Path) -> None:
 
 
 def test_a_queued_stop_that_runs_after_its_expiry_stops_nothing(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig, rig.add_stale(2))
     spy = Spy(rig)
     assert expired(refused(rig.actions.stop_execute, body, expiry=rig.mono + 1))
@@ -503,7 +504,7 @@ def test_a_queued_stop_that_runs_after_its_expiry_stops_nothing(tmp_path: Path) 
 
 
 def test_a_stop_that_reaches_its_expiry_between_sessions_stops_no_more(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig, rig.add_stale(3))
     real = rig.actions._writer
 
@@ -544,7 +545,7 @@ def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
     """Copilot 5064659207: a pause of 60 s after the room of a stop's read, or of its DELETE, was
     given. The expiry carried by the call refuses it: no DELETE, and that session and the ones
     after it are "not stopped". A session whose read was refused is still in the plan."""
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     names = rig.add_stale(2)
     body = planned(rig, names)
     real = rig.actions._writer
@@ -570,7 +571,7 @@ def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
 
 
 def test_the_wait_for_another_stop_ends_by_the_expiry(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     body = planned(rig, rig.add_stale(1))
     timeouts: List[float] = []
 

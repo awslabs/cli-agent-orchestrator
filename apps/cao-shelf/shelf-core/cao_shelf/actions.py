@@ -20,7 +20,19 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Tuple,
+    TypedDict,
+)
 
 from . import prompts, tiering
 from .cao import (
@@ -39,6 +51,7 @@ from .errors import (
     TRANSPORT_CODES,
     ShelfError,
 )
+from .options import DEFAULTS, HostOptions
 from .poller import Poller
 from .validation import (
     NAME_PATTERN,
@@ -126,6 +139,16 @@ def _least(*times: Optional[float]) -> Optional[float]:
     return min(given) if given else None
 
 
+class _Within(TypedDict, total=False):
+    within: float
+
+
+def _bound(within: Optional[float]) -> _Within:
+    """The ``within`` keyword of one CAO call, only when it has a bound: a call without one is
+    made as it always was (a writer a host or a test supplies need not take ``within``)."""
+    return {} if within is None else {"within": within}
+
+
 def _no_answer(err: ShelfError) -> bool:
     """True when the write went out to CAO and CAO's answer did not come (a read timeout, or the
     connection was lost after the send): CAO may have done it (``result_unknown``). A refused
@@ -138,8 +161,9 @@ START_RESULT_SECONDS = 600.0  # a retry inside this time gets the first launch's
 MAX_START_RESULTS = 100
 ASK_DELIVERY_ROWS = 20
 START_READ_TIMEOUT = 30.0
-# The reads an ask makes before its inbox post (the session, and each helper the poller has not read
-# yet, up to 200) end within this time, or nothing is sent. So a host's deadline for an ask is an
+# With the ``write_bounds`` option (Hermes): the reads an ask makes before its inbox post (the
+# session, and each helper the poller has not read yet, up to 200) end within this time, or nothing
+# is sent. So a host's deadline for an ask is an
 # upper bound for the post: the post starts within this time plus one CAO call. Measured on the
 # monotonic clock (``Actions(monotonic=...)``), never on the wall clock that dates caches and plans.
 # The budget is checked before each read, and each read must end within the time left: its connect,
@@ -156,7 +180,8 @@ ANSWER_LATE_MESSAGE = (
     "Another answer to this terminal, or CAO, took too long, so nothing was typed. Read the "
     "question again before you answer."
 )
-# How long a stop waits for another stop of this backend to end (``Actions._stop_lock``). A stop
+# With ``write_bounds``: how long a stop waits for another stop of this backend to end
+# (``Actions._stop_lock``; without it, as long as it takes). A stop
 # that waits longer stops nothing (each session: ``failed``, "not stopped"); a host's deadline for
 # a stop counts this wait. Once it holds the lock, the stop checks its plan's expiry again.
 STOP_LOCK_WAIT_SECONDS = 30.0
@@ -333,8 +358,12 @@ class Actions:
         *,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        options: HostOptions = DEFAULTS,
     ) -> None:
         self._poller = poller
+        # the host's options (``options.HostOptions``): ``result_unknown`` and ``write_bounds`` are
+        # read here; all off, the writes are Kiro Crew's as they always were
+        self._options = options
         self._settings = settings
         self._factory = writer_factory
         # ``clock`` dates caches, plans and answers; ``monotonic`` measures an operation's budget
@@ -376,20 +405,22 @@ class Actions:
         check_name(name)
         req = validate_object(body, ASK)
         _text_ok(req["message"])
-        deadline = self._monotonic() + ASK_CHECK_SECONDS
+        bounded = self._options.write_bounds
+        deadline = self._monotonic() + ASK_CHECK_SECONDS if bounded else None
 
         def within() -> Optional[float]:
-            return _least(self._time_left(deadline), self._room(expiry))
+            budget = None if deadline is None else self._time_left(deadline)
+            return _least(budget, self._room(expiry))
 
         writer = self._writer_until(expiry)
         try:
-            data = writer.get_session(cao_session_name(name), within=within())
+            data = writer.get_session(cao_session_name(name), **_bound(within()))
             rows = [r for r in data["terminals"] if _valid_id(r)]
             if not rows:
                 raise ShelfError("not_found", "that session has no terminals")
             conductor = self._conductor_of(writer, rows, within)
         except ShelfError as err:
-            if err.code == "cao_timeout":
+            if err.code == "cao_timeout" and deadline is not None:
                 self._time_left(deadline)  # the budget ran out during a read: the same refusal
             raise
         if conductor is None:
@@ -404,13 +435,14 @@ class Actions:
                 "this session changed, reload",
                 detail={"conductor_id": conductor},
             )
-        self._time_left(deadline)
+        if deadline is not None:
+            self._time_left(deadline)
         try:
             message_id = writer.post_inbox_message(
-                conductor, SENDER_ID, req["message"], within=self._room(expiry)
+                conductor, SENDER_ID, req["message"], **_bound(self._room(expiry))
             )
         except ShelfError as err:
-            if not _no_answer(err):
+            if not (self._options.result_unknown and _no_answer(err)):
                 raise
             self._poller.invalidate(name)
             raise ShelfError("result_unknown", ASK_UNKNOWN_MESSAGE) from None
@@ -487,7 +519,7 @@ class Actions:
         for row in rows:
             tid = str(row["id"])
             if tid not in callers:
-                got = writer.get_terminal(tid, within=None if within is None else within())
+                got = writer.get_terminal(tid, **_bound(None if within is None else within()))
                 caller = got.get("caller_id")
                 is_id = isinstance(caller, str) and _valid_text_id(caller)
                 callers[tid] = caller if is_id else None
@@ -501,7 +533,7 @@ class Actions:
         by then: the answer then still comes before the page stops waiting)."""
         try:
             rows = writer.inbox_messages(
-                conductor, limit=ASK_DELIVERY_ROWS, order="desc", within=self._room(expiry)
+                conductor, limit=ASK_DELIVERY_ROWS, order="desc", **_bound(self._room(expiry))
             )
         except ShelfError:
             return "unknown"
@@ -562,7 +594,7 @@ class Actions:
     def _fresh_tail(
         writer: CaoWriter, tid: str, within: Optional[float] = None
     ) -> Tuple[List[str], str]:
-        output = writer.get_output(tid, "full", within=within)
+        output = writer.get_output(tid, "full", **_bound(within))
         return prompts.clean_tail(output), _output_digest(output)
 
     @contextlib.contextmanager
@@ -649,7 +681,7 @@ class Actions:
 
         writer = self._writer_until(expiry)
         with self._answer_lock(tid, left):
-            term = writer.get_terminal(tid, within=left())
+            term = writer.get_terminal(tid, **_bound(left()))
             status = tiering._status(term.get("status"))
             if status != "waiting_user_answer":
                 raise ShelfError(
@@ -673,11 +705,11 @@ class Actions:
             typing = self._room(expiry)  # the input ends by the expiry, or is not sent
             try:
                 # typed input; never the inbox route
-                writer.post_input(tid, req["answer"], within=typing)
+                writer.post_input(tid, req["answer"], **_bound(typing))
             except ShelfError as err:
                 if not _certainly_not_sent(err):
                     self._record_answer(tid, token, now)
-                if _no_answer(err):
+                if self._options.result_unknown and _no_answer(err):
                     raise ShelfError("result_unknown", ANSWER_UNKNOWN_MESSAGE) from None
                 raise
             except Exception:
@@ -751,10 +783,10 @@ class Actions:
                 initial_message=req.get("message") or None,
                 idempotency_key=req["idempotency_key"],
                 model=model,
-                within=creating,
+                **_bound(creating),
             )
         except ShelfError as err:
-            if _no_answer(err):
+            if self._options.result_unknown and _no_answer(err):
                 # not offered again with the same key: CAO's key does not outlive a deleted session
                 raise ShelfError("result_unknown", START_UNKNOWN_MESSAGE) from None
             if err.code != "cao_error":
@@ -815,7 +847,7 @@ class Actions:
         callers, live = self._poller.caller_ids(), self._poller.role_live_ids()
         now = self._now()
         for name in names:
-            read = writer.get_session(cao_session_name(name), within=self._room(expiry))
+            read = writer.get_session(cao_session_name(name), **_bound(self._room(expiry)))
             rows = [r for r in read["terminals"] if _valid_id(r)]
             if not rows:
                 if scope == "named":
@@ -893,13 +925,17 @@ class Actions:
         # one stop at a time; a stop that cannot start in time stops nothing (its host may have
         # given up on it), and nothing of its plan is used
         room = self._room(expiry)  # no time for one call: nothing of the stop is done
-        wait = STOP_LOCK_WAIT_SECONDS if room is None else min(STOP_LOCK_WAIT_SECONDS, room)
-        if not self._stop_lock.acquire(timeout=wait):
-            said = "not stopped: another stop on this machine is still running. Try again."
-            return {"results": [_result(i["name"], "failed", said) for i in items]}
+        bounded = self._options.write_bounds or room is not None
+        if not bounded:
+            self._stop_lock.acquire()  # as long as the other stop takes
+        else:
+            wait = STOP_LOCK_WAIT_SECONDS if room is None else min(STOP_LOCK_WAIT_SECONDS, room)
+            if not self._stop_lock.acquire(timeout=wait):
+                said = "not stopped: another stop on this machine is still running. Try again."
+                return {"results": [_result(i["name"], "failed", said) for i in items]}
         try:
             with self._lock:
-                if plan.expires_at <= self._clock():
+                if bounded and plan.expires_at <= self._clock():
                     # it expired while this stop waited for the other: the sessions were not
                     # read for this stop since, so none is deleted
                     self._plans.pop(req["plan_id"], None)
@@ -950,7 +986,7 @@ class Actions:
                 return "skipped_not_in_plan", "not in this plan, or already handled", False
             plan.consumed.add(name)
         try:
-            data = writer.get_session(cao_session_name(name), within=reading)
+            data = writer.get_session(cao_session_name(name), **_bound(reading))
         except RequestExpired:
             with self._lock:
                 plan.consumed.discard(name)  # nothing was read for it: the plan is not used
@@ -970,13 +1006,13 @@ class Actions:
             return "skipped_working", "the session is working or waiting for an answer", False
         stopping = self._room(expiry)  # raised: the session is not stopped, nothing is sent
         try:
-            writer.delete_session(cao_session_name(name), within=stopping)
+            writer.delete_session(cao_session_name(name), **_bound(stopping))
         except RequestExpired:
             raise  # its connect ended after the expiry: not sent, as above
         except ShelfError as err:
             if err.code == "not_found":
                 return "not_found", "the session is already gone", False
-            if _no_answer(err):
+            if self._options.result_unknown and _no_answer(err):
                 # the plan is used: a second press cannot send it again
                 said = f"CAO did not answer the stop ({err.code}); the next read shows if it ended"
                 return "unknown", said, True

@@ -4,8 +4,10 @@ PR #2040 review (Copilot 5058557026, 5055321400). Ask, answer and start answer `
 when the request went out and CAO's answer did not come (a read timeout, a connection lost after
 the send): CAO may have done it, so the page must not offer the same write again as if nothing
 happened. A stop reports the outcome ``unknown`` for that session. A failure that proves nothing was
-sent (a refused connection, a connect that timed out, an HTTP answer) keeps its own code. Both
-doors (Kiro Crew's server, Hermes REST and RPC) share these actions, so they all give this answer.
+sent (a refused connection, a connect that timed out, an HTTP answer) keeps its own code. This is
+the ``result_unknown`` option, which the Hermes host turns on for its REST routes and plugin RPC
+(``HERMES_OPTIONS``). Kiro Crew's server turns it off: its writes answer as they always did (the
+last tests here, and main's own tests).
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from cao_shelf.errors import (
     START_UNKNOWN_MESSAGE,
     ShelfError,
 )
-from cao_shelf_support import ActionsRig, validate
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig
+from cao_shelf_support import validate_hermes as validate
 
 WAITING = "b94da5c6"
 ASK = {"message": "how is it going?", "conductor_id": "b2ce9908"}
@@ -34,7 +37,7 @@ INBOX = "/terminals/b2ce9908/inbox/messages"
 
 @pytest.fixture
 def rig(tmp_path: Path) -> ActionsRig:
-    return ActionsRig(tmp_path, "busy").warm()
+    return ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
 
 
 def err(fn: Any, *a: Any) -> ShelfError:
@@ -201,7 +204,7 @@ def test_a_start_cao_refused_is_an_ordinary_failure(rig: ActionsRig) -> None:
 
 # ------------------------------------------------------------------------------------- stop
 def test_a_stop_cao_got_without_an_answer_is_unknown_and_halts_the_rest(tmp_path: Path) -> None:
-    rig = ActionsRig(tmp_path, "quiet").warm()
+    rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     plan = rig.actions.stop_plan({"scope": "named", "sessions": ["ci-flakes", "infra-audit"]})
     after_send(rig, "DELETE", "cao-ci-flakes", urllib.error.URLError(socket.timeout("timed out")))
     items = [
@@ -226,10 +229,52 @@ def test_a_connect_that_timed_out_proves_nothing_was_sent(monkeypatch: pytest.Mo
         raise socket.timeout("timed out")
 
     monkeypatch.setattr(cao.socket, "create_connection", no_connect)
-    client = cao.CaoClient("http://127.0.0.1:9889")
+    client = cao.CaoClient("http://127.0.0.1:9889", loopback_numbers=True)
     with pytest.raises(ShelfError) as exc:
         client.health()
     assert exc.value.code == "cao_timeout" and exc.value.not_sent is True
     # a read timeout is not proof: the request may have gone out
     read = cao.CaoClient._transport_error(socket.timeout("timed out"))
     assert read.code == "cao_timeout" and read.not_sent is False
+
+
+# ------------------------------------------------------------------------- without the option
+@pytest.fixture
+def kiro(tmp_path: Path) -> ActionsRig:
+    """Kiro Crew's server: no host option on."""
+    return ActionsRig(tmp_path, "busy").warm()
+
+
+@pytest.mark.parametrize(
+    "exc, code",
+    [
+        (urllib.error.URLError(socket.timeout("timed out")), "cao_timeout"),
+        (ConnectionResetError(104, "reset"), "cao_unreachable"),
+    ],
+)
+def test_without_the_option_a_write_with_no_answer_keeps_its_transport_code(
+    kiro: ActionsRig, exc: BaseException, code: str
+) -> None:
+    after_send(kiro, "POST", INBOX, exc)
+    assert err(kiro.actions.ask, "payments-fix", ASK).code == code
+    after_send(kiro, "POST", "/sessions", exc)
+    assert err(kiro.actions.start, START).code == code
+
+
+def test_without_the_option_an_ask_has_no_check_budget(kiro: ActionsRig) -> None:
+    real = kiro.actions._writer
+
+    def slow_writer() -> Any:
+        w = real()
+        get_session = w.get_session
+
+        def slow(name: str, **kw: Any) -> Any:
+            assert kw == {}  # each call is made as it always was, with no bound
+            kiro.mono += actions.ASK_CHECK_SECONDS + 0.5
+            return get_session(name)
+
+        w.get_session = slow  # type: ignore[method-assign]
+        return w
+
+    kiro.actions._writer = slow_writer  # type: ignore[method-assign]
+    assert kiro.actions.ask("payments-fix", ASK)["accepted"] is True

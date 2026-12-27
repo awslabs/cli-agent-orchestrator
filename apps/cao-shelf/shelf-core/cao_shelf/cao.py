@@ -1,9 +1,11 @@
 """A read-only client for CAO's REST API on loopback.
 
-* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``). ``localhost`` is
-  resolved once, when it is first checked, and each call connects to the loopback number it
-  resolved to (``loopback_addresses``): no call with a deadline waits on a resolver. The request
-  still names the configured host (``Host: localhost:<port>``).
+* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``). A host that turns on
+  ``loopback_numbers`` (``options.HostOptions``; Hermes) resolves ``localhost`` once, when it is
+  first checked, and each call connects to the loopback number it resolved to
+  (``loopback_addresses``): no call with a deadline waits on a resolver. The request still names
+  the configured host (``Host: localhost:<port>``). Without it (Kiro Crew) each check resolves it,
+  and the connect resolves the name.
 * Redirects are refused, environment proxies are ignored, responses are capped at 4 MiB.
 * Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout). A read can be
   given a time (``within``) that it ends by, across the connect, the headers and the whole body.
@@ -81,11 +83,12 @@ def loopback_addresses(host: str) -> Tuple[str, ...]:
         return _RESOLVED.setdefault(key, tuple(found))
 
 
-def validate_cao_url(url: Any) -> str:
+def validate_cao_url(url: Any, *, once: bool = False) -> str:
     """Return the normalised base URL, or raise ``forbidden_host``.
 
     Only ``http`` with a loopback host, no credentials, no path, query or fragment. ``localhost``
-    must resolve, and only to loopback (``loopback_addresses``: once per process).
+    is resolved and every address it resolves to must be loopback. With ``once`` (the
+    ``loopback_numbers`` option), it is resolved once per process (``loopback_addresses``).
     """
 
     def refuse(why: str) -> ShelfError:
@@ -107,13 +110,22 @@ def validate_cao_url(url: Any) -> str:
     host = (parts.hostname or "").lower()
     if host not in _LOOPBACK_NAMES:
         raise refuse("host must be 127.0.0.1, localhost or ::1")
-    if host == "localhost":
+    if host == "localhost" and once:
         try:
             loopback_addresses(host)
         except ConnectionRefusedError:
             raise refuse("localhost does not resolve to loopback") from None
         except OSError:
             raise refuse("localhost does not resolve") from None
+    elif host == "localhost":
+        try:
+            found = {
+                info[4][0] for info in socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
+            }
+        except OSError:
+            raise refuse("localhost does not resolve") from None
+        if not found or not all(_is_loopback(str(a)) for a in found):
+            raise refuse("localhost does not resolve to loopback")
     shown = f"[{host}]" if ":" in host else host
     return f"http://{shown}:{port}" if port else f"http://{shown}"
 
@@ -152,11 +164,25 @@ class _EndingSocket(socket.socket):
 
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
-    peer that is not on loopback. It connects to the host's loopback numbers, resolved once
-    (``loopback_addresses``), in order, so the connect resolves no name; the request keeps the
-    host's name in ``Host``. With ``end`` (on ``clock``), the connect and every receive end by
-    then too. With ``expiry`` (a write's, on ``clock``), a connect that ends after it sends
-    nothing: it is checked once more just before the send."""
+    peer that is not on loopback even if a name resolved elsewhere."""
+
+    def connect(self) -> None:
+        read_timeout = self.timeout
+        sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        if not _is_loopback(str(sock.getpeername()[0])):
+            sock.close()
+            raise ConnectionRefusedError("peer is not on loopback")
+        sock.settimeout(read_timeout if isinstance(read_timeout, (int, float)) else READ_TIMEOUT)
+        self.sock = sock
+
+
+class _NumberedConnection(_LoopbackConnection):
+    """The ``loopback_numbers`` connection (Hermes). It connects to the host's loopback numbers,
+    resolved once (``loopback_addresses``), in order, so the connect resolves no name; the request
+    keeps the host's name in ``Host``. A connect that times out says so (``_ConnectTimeout``: not
+    sent). With ``end`` (on ``clock``), the connect and every receive end by then too. With
+    ``expiry`` (a write's, on ``clock``), a connect that ends after it sends nothing: it is checked
+    once more just before the send."""
 
     def __init__(
         self,
@@ -208,8 +234,15 @@ class _LoopbackConnection(http.client.HTTPConnection):
 
 class _LoopbackHandler(urllib.request.HTTPHandler):
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        return self.do_open(_LoopbackConnection, req)
+
+
+class _NumberedHandler(urllib.request.HTTPHandler):
+    """The ``loopback_numbers`` handler: each request's bounds go to its connection."""
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
         bounds = getattr(req, "cao_bounds", {})  # set by ``CaoClient._request``
-        return self.do_open(functools.partial(_LoopbackConnection, **bounds), req)
+        return self.do_open(functools.partial(_NumberedConnection, **bounds), req)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -217,11 +250,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def build_opener() -> urllib.request.OpenerDirector:
-    """An opener with no proxies, no redirects, loopback-only connections and no cookies."""
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _LoopbackHandler(), _NoRedirect()
-    )
+def build_opener(*, numbers: bool = False) -> urllib.request.OpenerDirector:
+    """An opener with no proxies, no redirects, loopback-only connections and no cookies. With
+    ``numbers`` (the ``loopback_numbers`` option) it connects to resolved loopback numbers."""
+    handler = _NumberedHandler() if numbers else _LoopbackHandler()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), handler, _NoRedirect())
 
 
 def cao_session_name(bare: str) -> str:
@@ -262,9 +295,11 @@ class CaoClient:
         opener: Optional[Any] = None,
         *,
         observer: Optional[Callable[[str, str], None]] = None,
+        loopback_numbers: bool = False,
     ) -> None:
-        self.base_url = validate_cao_url(base_url)
-        self._opener = opener if opener is not None else build_opener()
+        # ``loopback_numbers``: the host option of that name (``options.HostOptions``)
+        self.base_url = validate_cao_url(base_url, once=loopback_numbers)
+        self._opener = opener if opener is not None else build_opener(numbers=loopback_numbers)
         self._observer = observer
 
     # ------------------------------------------------------------------ transport
@@ -368,11 +403,11 @@ class CaoClient:
         return data
 
     def list_sessions(self) -> List[Dict[str, Any]]:
-        return self.session_list()[0]
+        return self._session_list()[0]
 
-    def session_list(self) -> Tuple[List[Dict[str, Any]], bool]:
+    def _session_list(self) -> Tuple[List[Dict[str, Any]], bool]:
         """CAO's sessions, at most ``MAX_SESSIONS``, and whether CAO listed more (cut: the rest are
-        not read)."""
+        not read). The poller reads it with the ``complete_reads`` option."""
         data = self._request("GET", "/sessions")
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO /sessions is not a list")

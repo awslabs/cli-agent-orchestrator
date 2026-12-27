@@ -22,6 +22,7 @@ from . import tiering
 from .cao import SESSION_PREFIX, CaoClient, cao_session_name, validate_cao_url
 from .errors import TRANSPORT_CODES, ShelfError
 from .ledger import Ledger
+from .options import DEFAULTS, HostOptions
 from .validation import NAME_RE, TERMINAL_ID_RE
 
 log = logging.getLogger("cao_shelf.poller")
@@ -68,8 +69,9 @@ class _State:
     conductors: Dict[str, Dict[str, str]] = field(default_factory=dict)
     snapshot: Optional[Dict[str, Any]] = None
     good_at: float = 0.0
-    # the same read's time on the monotonic clock: the snapshot's age is measured on it, so a wall
-    # clock stepped back cannot make an old snapshot look new (Copilot 5065031386)
+    # the same read's time on the monotonic clock (the ``snapshot_clock`` option): the snapshot's
+    # age is measured on it, so a wall clock stepped back cannot make an old snapshot look new
+    # (Copilot 5065031386)
     good_mono: float = 0.0
     failure: Optional[ShelfError] = None
     partial: Optional[ShelfError] = None
@@ -78,7 +80,7 @@ class _State:
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
-    # CAO listed more sessions than MAX_SESSIONS: the rest are not read
+    # CAO listed more sessions than MAX_SESSIONS: the rest are not read (``complete_reads``)
     cut: bool = False
 
 
@@ -104,12 +106,16 @@ class Poller:
         clock: Callable[[], float] = time.time,
         wait: Optional[Callable[[float], Any]] = None,
         monotonic: Optional[Callable[[], float]] = None,
+        options: HostOptions = DEFAULTS,
     ) -> None:
         self._factory = client_factory
         self._settings = settings
         self._ledger = ledger
-        # ``clock`` dates the shelf; ``monotonic`` ages its snapshot. A caller that injects only
-        # ``clock`` (a test's fake time, or a host that keeps one clock) drives both with it.
+        # the host's options (``options.HostOptions``): ``complete_reads``, ``snapshot_clock`` and
+        # ``loopback_numbers`` are read here; all off, the poller is Kiro Crew's as it always was
+        self._options = options
+        # ``clock`` dates the shelf; with ``snapshot_clock``, ``monotonic`` ages its snapshot. A
+        # caller that injects only ``clock`` (a test's fake time) drives both with it.
         self._clock = clock
         if monotonic is None:
             monotonic = time.monotonic if clock is time.time else clock
@@ -157,7 +163,7 @@ class Poller:
     def client(self) -> CaoClient:
         """The read client for the configured CAO address (rebuilt when the address changes)."""
         url = self._settings()["cao_url"]
-        wanted = validate_cao_url(url)
+        wanted = validate_cao_url(url, once=self._options.loopback_numbers)
         with self._lock:
             if self._client is None or self._client.base_url != wanted:
                 self._client = self._factory(url, self.observe)
@@ -215,18 +221,24 @@ class Poller:
     def tick(self) -> None:
         with self._tick_lock:
             now = self._clock()
-            mono = self._monotonic()
+            mono = self._monotonic() if self._options.snapshot_clock else 0.0
             try:
                 client = self.client()
                 self._ledger.set_enabled(bool(self._settings()["persist_history"]))
                 self._read(client, now)
-                # the snapshot and the time of the read it shows change together, under the lock
-                # ``shelf()`` serves them under, so its age is always that snapshot's (Copilot
-                # 5064862681)
-                with self._lock:
-                    self._st.failure = None
-                    self._st.good_at = now
-                    self._st.good_mono = mono
+                if self._options.snapshot_clock:
+                    # the snapshot and the time of the read it shows change together, under the
+                    # lock ``shelf()`` serves them under, so its age is always that snapshot's
+                    # (Copilot 5064862681)
+                    with self._lock:
+                        self._st.failure = None
+                        self._st.good_at = now
+                        self._st.good_mono = mono
+                        self._publish(now)
+                else:
+                    with self._lock:
+                        self._st.failure = None
+                        self._st.good_at = now
                     self._publish(now)
             except ShelfError as err:
                 self._fail(err, now)
@@ -242,7 +254,10 @@ class Poller:
     def _read(self, client: CaoClient, now: float) -> None:
         st = self._st
         tol = float(self._settings()["poll_seconds"]) / 2
-        listed, cut = client.session_list()
+        if self._options.complete_reads:
+            listed, cut = client._session_list()
+        else:
+            listed, cut = client.list_sessions(), False
         names: List[str] = []
         unaddressable: Set[str] = set()
         for row in listed:
@@ -611,17 +626,19 @@ class Poller:
                 current = st.views.get(s["cao_name"])
                 if current is not None:
                     current.poll_class = s["poll_class"]
-            # every session CAO listed is on it: none failed, the list was not cut (Copilot
-            # 5064862690), none is hidden, and each listed name is a card (none unread, none left
-            # out for having no terminal it can show; Copilot 5065031433). CAO answers a listing it
-            # could not make as an empty list, which this cannot tell from no sessions (#2075).
-            shown = {s["cao_name"] for s in shelf["sessions"]}
-            shelf["complete"] = (
-                st.partial is None
-                and not st.cut
-                and shelf["counts"]["hidden_sessions"] == 0
-                and shown == set(st.listed)
-            )
+            if self._options.complete_reads:
+                # every session CAO listed is on it: none failed, the list was not cut (Copilot
+                # 5064862690), none is hidden, and each listed name is a card (none unread, none
+                # left out for having no terminal it can show; Copilot 5065031433). CAO answers a
+                # listing it could not make as an empty list, which this cannot tell from no
+                # sessions (#2075).
+                shown = {s["cao_name"] for s in shelf["sessions"]}
+                shelf["complete"] = (
+                    st.partial is None
+                    and not st.cut
+                    and shelf["counts"]["hidden_sessions"] == 0
+                    and shown == set(st.listed)
+                )
             self._decorate(shelf)
             self._store(shelf)
 
@@ -673,7 +690,8 @@ class Poller:
                 # generated_at is this clock reading; last_good_at stays the last good read, and the
                 # page ages the snapshot from it on its own ticking clock
                 shelf["generated_at"] = tiering._iso(self._now_dt(now))
-            shelf["complete"] = False  # CAO did not answer this read
+            if self._options.complete_reads:
+                shelf["complete"] = False  # CAO did not answer this read
             self._store(shelf)
 
     # ------------------------------------------------------------------ what the API serves
@@ -704,9 +722,11 @@ class Poller:
             if since is not None and since == snap["revision"]:
                 return {"revision": snap["revision"], "unchanged": True}
             out = dict(snap)
-            out["snapshot_age_seconds"] = (
-                max(0, int(self._monotonic() - self._st.good_mono)) if self._st.good_at else 0
-            )
+            if self._options.snapshot_clock:
+                age = self._monotonic() - self._st.good_mono
+            else:
+                age = self._clock() - self._st.good_at
+            out["snapshot_age_seconds"] = max(0, int(age)) if self._st.good_at else 0
             return out
 
     def peek(self) -> Optional[Dict[str, Any]]:
