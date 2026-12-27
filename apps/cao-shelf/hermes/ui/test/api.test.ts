@@ -179,7 +179,7 @@ describe('makeApi', () => {
     })
 
     it('leaves a body that is not JSON, or not the envelope, a plain failure', async () => {
-      for (const text of ['502: Bad Gateway', '502: <html>oops</html>', '502: {"error":"down"}', '502: {"error":{"code":1}}',
+      for (const text of ['502: Bad Gateway', '502: <html>oops</html>', '502: {not json}', '502: {"error":"down"}', '502: {"error":{"code":1}}',
         '502: {"error":{"code":"result_unknown","message":"m","retryable":"no"}}', '502: {"error":{"code":"x","message":"m","retryable":false,"detail":[1]}}',
         `502: ${body} trailing`, 'timeout']) {
         const sent = new Error(text)
@@ -188,6 +188,9 @@ describe('makeApi', () => {
         expect(resultUnknown(e)).toBe(false)
         expect(toShelfError(e).code).toBe('backend_unreachable')
       }
+      // a rejection that is not an Error is passed on as it is
+      const raw = `502: ${body}`
+      expect(await failing(raw).shelf(null).catch(x => x)).toBe(raw)
     })
   })
 })

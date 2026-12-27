@@ -80,13 +80,13 @@ const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typ
 export function restEnvelope(e: unknown): { status: number; error: ApiError } | null {
   const m = /^(\d{3}): (\{[\s\S]*\})$/.exec(bareMessage(e))
   if (!m) return null
-  let body: unknown
+  let body: { error?: unknown } // a JSON text in braces is an object
   try {
     body = JSON.parse(m[2])
   } catch {
     return null
   }
-  const error = isObject(body) ? body.error : undefined
+  const error = body.error
   if (!isObject(error) || typeof error.code !== 'string' || typeof error.message !== 'string'
     || typeof error.retryable !== 'boolean' || (error.detail !== undefined && !isObject(error.detail))) return null
   return { status: Number(m[1]), error: error as unknown as ApiError }
