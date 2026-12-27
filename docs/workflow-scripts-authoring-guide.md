@@ -265,19 +265,23 @@ one on every attempt.
   that failed and says whether it is missing, empty, unchanged or unreadable (for example
   a folder, or more than 64 MiB). Then it quotes the agent's answer, because that often
   says why. Of a long answer it quotes the last 512 characters. Secrets that CAO recognizes
-  are redacted. The step is stored as failed. A resume replays it only with
-  `--decide <step_id>=skip`, and then its `.status` is `failed`. A path that is refused,
-  or a file that cannot be read before the step, fails the step before an agent starts,
-  and the message names the first one.
+  are redacted. If CAO found no answer on the agent's screen, a line that begins with
+  `[NO RESPONSE` or `[PARTIAL RESPONSE` says so instead. The step is stored as failed. If an
+  agent ran, a resume replays it only with `--decide <step_id>=skip`, and then its
+  `.status` is `failed`. A path that is refused, or a file that cannot be read before the
+  step, fails the step before an agent starts, and the message names the first one. If no
+  agent ever ran for the step, `skip` replays nothing: with `idempotent` or `reconcile` a
+  resume runs the step again, whatever you decide, and otherwise the step needs `rerun`.
 - **A rerun reads the files again.** A file that an earlier attempt finished now counts
   as an old one, so the rerun fails if the agent leaves it alone or writes the same
   bytes. This happens after an attempt that wrote only some of its files, that timed
   out after it wrote them, or whose run stopped before the step was stored. A retry in
   the script under a new `step_id` is no different. Before you run the step again,
   delete the files that the earlier attempt wrote (or restore the ones that it only
-  edited), or let the agent write new content to each one. After a timeout, first close
-  the terminal of that step if it is still open, because its agent may still be writing:
-  run `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in
+  edited), or let the agent write new content to each one. After a timeout, or when
+  `cao-server` stopped during the step, first close the terminal of that step if it is
+  still open, because its agent may still be writing: run
+  `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in
   `cao workflow status <run-id> --json`.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
   changed it: give parallel steps different files. The reads are not part of `timeout`.

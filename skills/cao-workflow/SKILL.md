@@ -59,11 +59,12 @@ Its public surface:
   began. Missing, empty and unchanged files fail, and so do the same bytes written again.
   Declare the files whenever a later step reads them, and give parallel steps different files.
   Before a rerun, look at the step in `cao workflow status <run-id> --json`. If its
-  `error_kind` is `timeout` and `cao agent status <terminal_id>` still finds its terminal, the
-  agent may still be writing. First close that terminal with
-  `cao agent cancel --delete <terminal_id>`. CAO refuses this command inside an agent's
-  terminal: there, ask the user to run it. Then delete the files that the earlier attempt
-  wrote, or restore the ones that it only edited. Otherwise the same content fails as unchanged.
+  `error_kind` is `timeout`, or it is still `running` because `cao-server` stopped, and
+  `cao agent status <terminal_id>` still finds its terminal, the agent may still be writing.
+  First close that terminal with `cao agent cancel --delete <terminal_id>`. CAO refuses this
+  command inside an agent's terminal: there, ask the user to run it. Then delete the files that
+  the earlier attempt wrote, or restore the ones that it only edited. Otherwise the same content
+  fails as unchanged.
 - `StepHandle` has six fields: `.step_id`, `.terminal_id`, `.output`, `.status`,
   `.replayed`, and `.waited_seconds`. The last is set only when the call passed
   `timeout_excludes_waiting=True` — the seconds the step spent awaiting user answers;
@@ -384,7 +385,7 @@ class from the message, the state, or the status:
 | `classification` | What it means | What to do |
 | --- | --- | --- |
 | `transient` | a persisted timeout; the artifact may still be usable | **Retry — transient failure**: resume the same run |
-| `artifact_defect` | `error`, `provider_error` and `produces_failed` map here. A `provider_error` is the provider refusing the step in band (authentication, quota, unknown model, rate limit). | **Fix the spec — artifact defect.** For `error`: inspect and repair the script before authoring a new run. If the failing step's `error_kind` is `provider_error`: read its error and tell the user; don't edit the script unless it names the wrong model, and don't resume in a loop. If it is `produces_failed`: the error names what failed and why, and quotes the end of the agent's answer if an agent ran; check that reason, the path and what the prompt asks for. Before you rerun a step with `produces`, whatever its `error_kind`, follow the `produces` entry in "The script API". |
+| `artifact_defect` | `error`, `provider_error` and `produces_failed` map here. A `provider_error` is the provider refusing the step in band (authentication, quota, unknown model, rate limit). | **Fix the spec — artifact defect.** For `error`: inspect and repair the script before authoring a new run. If the failing step's `error_kind` is `provider_error`: read its error and tell the user; don't edit the script unless it names the wrong model, and don't resume in a loop. If it is `produces_failed`: the error names what failed and why, and quotes the end of the agent's answer if one was found; check that reason, the path and what the prompt asks for. Before you rerun a step with `produces`, whatever its `error_kind`, follow the `produces` entry in "The script API". |
 | `cancelled` | the run was deliberately cancelled | **Cancelled by a human**: inspect the intent before taking another action; no automatic retry is promised |
 
 `plan_inputs_changed` surfaces later, from an agent step's `POST /terminals/run-step`, rather than
