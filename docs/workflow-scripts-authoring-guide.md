@@ -271,7 +271,10 @@ same bytes written again do not count.
   out after it wrote them, or whose run stopped before the step was stored. A retry in
   the script under a new `step_id` is no different. Before you run the step again,
   delete the files that the earlier attempt wrote (or restore the ones that it only
-  edited), or let the agent write new content to each one.
+  edited), or let the agent write new content to each one. After a timeout, first close
+  the terminal of that step, because its agent may still be writing: run
+  `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in the
+  error and in `cao workflow status <run-id> --json`.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
   changed it: give parallel steps different files. A replayed step returns its stored
   result and does not read the files again. The reads are not part of `timeout`; they
