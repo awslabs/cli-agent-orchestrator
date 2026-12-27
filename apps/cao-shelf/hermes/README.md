@@ -48,18 +48,12 @@ With several machines, these limits apply (details in
   headers went out: the rest is not sent, and the write is "not known"). A jump of the
   machine's clock between a read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
-- After a Start the page called "not known", Start is off on that whole machine (every profile)
-  until a complete read of the route the start went to (its connection and profile) after the
-  start's time ran out. The page cannot tell which CAO a profile's backend sends a Start to (its
-  `cao_url` can change before a read says, and two addresses can be one CAO), so it does not try.
-  No other read ends it, so a Start whose profile the page did not know (no focused agent, or a
-  Desktop without several machines) is ended by no read. The machine says why Start is off.
-  After the start's time ran out, any read of that machine that does not end the hold (complete
-  or not, through any route) makes the page offer **Start anyway**. Check the shelf first. A
-  complete read is the page's best evidence, not proof: CAO can still make the session later,
-  because it cannot tell a caller that a Start is over, and it answers a session listing that
-  failed inside as an empty list
-  (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
+- After a Start the page called "not known", Start is off on that whole machine (every profile),
+  and no read turns it back on: CAO cannot tell a caller that a Start is over, and the page
+  cannot tell which CAO a profile's backend sent it to. Once the start's time ran out and a read
+  of that machine reached CAO, the page offers **Start anyway**. Check the shelf first: that
+  Start may still have made a session, and CAO answers a session listing that failed inside as
+  an empty list (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
