@@ -92,6 +92,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/hermes/dashboard/plugin_rpc.py",
     "/apps/cao-shelf/hermes/__init__.py",
     "/apps/cao-shelf/shelf-core/cao_shelf/runtimes.py",
+    "/apps/cao-shelf/shelf-core/cao_shelf/served.py",
     "/apps/cao-shelf/kiro-crew/app.json",
     "/apps/cao-shelf/kiro-crew/agents/",
     "/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py",
