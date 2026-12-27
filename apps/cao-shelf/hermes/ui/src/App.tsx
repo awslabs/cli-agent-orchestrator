@@ -125,6 +125,11 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
     () => (read ? pinTo({ connectionId: readConnection, profile: readProfile }) : api),
     [read, readConnection, readProfile, pinTo, api],
   )
+  // the cards and All history are the read route's (Copilot 5066347171, 5066347195): after a read of
+  // another connection or profile they mount again, so no draft, busy state or history of the old
+  // route is kept, also for a session of the same name, tier and CAO address. Without a known route
+  // (no door): '' and main's keys
+  const readScope = read ? `${readConnection ?? ''}\n${readProfile ?? ''}\n` : ''
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
   const cardsOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null
@@ -258,8 +263,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
                 {rows.map(session => (
                   // keyed by the CAO address too: a session of the same name on another CAO is a new card,
                   // so an open history drawer does not keep the old server's rows
-                  // (and its drawer, held by the page owner, is that CAO's)
-                  <CaoScope key={`${cao.base_url}/${session.name}`} base={cao.base_url}>
+                  // (and its drawer, held by the page owner, is that CAO's); and by the read's route
+                  <CaoScope key={`${readScope}${cao.base_url}/${session.name}`} base={cao.base_url}>
                     <StopScopeContext.Provider value={stopScope}>
                       <SessionCard session={session} onNotice={setNotice} />
                     </StopScopeContext.Provider>
@@ -280,8 +285,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             </Button>
           </div>
         ) : null}
-        {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history */}
-        {historyOpen && shelf ? <AllHistory key={cao.base_url} /> : null}
+        {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history;
+            and by the read's route: another profile's history is its backend's own */}
+        {historyOpen && shelf ? <AllHistory key={`${readScope}${cao.base_url}`} /> : null}
         {/* below its button, as All history is */}
         {settingsApi ? (
           <ShelfContext.Provider value={{ ...ctx, api: settingsApi, disabledReason }}>

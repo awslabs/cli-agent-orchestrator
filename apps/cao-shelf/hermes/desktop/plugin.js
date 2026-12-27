@@ -2306,6 +2306,9 @@ function ShelfPage({ door, machines, others = [] }) {
     () => read ? pinTo({ connectionId: readConnection, profile: readProfile }) : api,
     [read, readConnection, readProfile, pinTo, api]
   );
+  const readScope = read ? `${readConnection ?? ""}
+${readProfile ?? ""}
+` : "";
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt);
   const cardsOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null;
@@ -2399,8 +2402,8 @@ function ShelfPage({ door, machines, others = [] }) {
         rows.map((session) => (
           // keyed by the CAO address too: a session of the same name on another CAO is a new card,
           // so an open history drawer does not keep the old server's rows
-          // (and its drawer, held by the page owner, is that CAO's)
-          /* @__PURE__ */ jsx(CaoScope, { base: cao.base_url, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: stopScope, children: /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }) }) }, `${cao.base_url}/${session.name}`)
+          // (and its drawer, held by the page owner, is that CAO's); and by the read's route
+          /* @__PURE__ */ jsx(CaoScope, { base: cao.base_url, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: stopScope, children: /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }) }) }, `${readScope}${cao.base_url}/${session.name}`)
         ))
       ] }, id);
     }),
@@ -2411,7 +2414,7 @@ function ShelfPage({ door, machines, others = [] }) {
         /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": settingsApi !== null, onClick: () => setSettingsApi((v) => v ? null : pin()), children: "Settings" })
       ] })
     ) : null,
-    historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, cao.base_url) : null,
+    historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, `${readScope}${cao.base_url}`) : null,
     settingsApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: settingsApi, disabledReason }, children: /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsApi(null) }) }) : null,
     startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi, disabledReason }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null
   ] }) }) });

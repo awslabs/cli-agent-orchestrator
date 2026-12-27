@@ -3064,6 +3064,40 @@ test('5066347133: an Answer whose call got no reply: no other answer to that ter
   assert.equal(answers, 2)
 })
 
+test('5066347171, 5066347195: one machine, a switch to another profile on one CAO address: no Ask draft and no All history of the old profile', async () => {
+  let hang = false
+  const closed = id => ({ closed: [{ session: 'pay', terminal_id: id, rows: 1, last_at: READ_AT }], complete: true })
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: twoProfiles({
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' }),
+      'GET /history': () => (hang ? new Promise(() => {}) : closed(focus.profile === 'ops' ? 'oooo0001' : 'dddd0001'))
+    })
+  })
+  const card = () => document.querySelector('[data-session="pay"]')
+  const askBox = () => card().querySelector('input[placeholder="Ask the conductor"]')
+  const allHistory = () => [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('All history'))
+  await click(allHistory())
+  assert.ok(text().includes('helper dddd'), text())
+  await type(askBox(), 'status of default?')
+  setFocus(OPS)
+  await polls() // a read of ops: the same session name, tier and CAO address
+  assert.ok(text().includes('2.o'), 'ops was not read')
+  assert.equal(askBox().value, '', 'the default card\'s draft is under ops\'s card')
+  await click(buttonIn(card(), 'Ask'))
+  assert.deepEqual(sent('/sessions/pay/ask'), [], 'the default draft was sent to ops')
+  await click(allHistory()) // All history is open on ops too
+  assert.ok(text().includes('helper oooo'), text())
+  hang = true // the next history read does not answer
+  setFocus(LOCAL)
+  await polls() // back on default, whose All history is open
+  assert.ok(text().includes('2.a'), 'default was not read')
+  assert.ok(regionIn(document.body, 'All history'), 'All history closed')
+  assert.ok(!text().includes('helper oooo'), 'ops\'s history is shown under default')
+  assert.ok(regionIn(document.body, 'All history').textContent.includes('Loading…'))
+})
+
 test('5066347222: a shelf poll the page drops (a new read took its place) does not offer Start anyway; the read it shows does', async () => {
   let snapshot = 'old'
   let old = null
