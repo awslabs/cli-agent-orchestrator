@@ -8,8 +8,10 @@ controls to ask a conductor, answer a waiting terminal, start a session and stop
 This version does not have remote control (no chat). It does not read CAO output into a
 chat.
 
-When Hermes Desktop has two or more machines connected, the page shows a section for each
-machine, and the **Start session** dialog has a **Machine** field. Each machine needs its own
+When Hermes Desktop has two or more machines connected that the page can read, the page shows a
+section for each machine, and the **Start session** dialog has a **Machine** field. A machine that
+is not connected (an SSH host not opened yet), not reachable, or run as another profile does not
+count: with one machine to read, the page is the one-machine page, with Settings. Each machine needs its own
 `cao-server` and this plugin. Each machine's backend talks only to the CAO on its own
 loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
 
@@ -29,6 +31,8 @@ There is one page, with a section for each machine. Its limits (details in
   profile over REST only. Any other named profile there has no actions.
 - A machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two
   CAO Shelf runtimes on one data directory.
+- An Ask that waits in the machine's Hermes behind a long call of the same connection can still
+  be sent after the page said it got no answer in time.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

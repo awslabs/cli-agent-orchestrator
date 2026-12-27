@@ -64,7 +64,7 @@ for 30 seconds, the plugin stops its requests to CAO.
 
 This version does not have remote control (no chat forwarding to a conductor).
 
-**Several machines.** When Hermes Desktop has two or more machines connected, the page does
+**Several machines.** When Hermes Desktop has two or more machines connected that it can read, the page does
 not use `pluginCtx.rest` for every machine: that call always goes to the machine of the focused
 agent. It calls each machine's own Hermes gateway with `host.requestProfile(route,
 "plugin.cao-shelf.<name>", params)`. The Python half (`__init__.py`) registers these methods
@@ -356,8 +356,10 @@ page shows the result and the reason, for example `skipped, it changed since the
 ## Several machines
 
 Hermes Desktop can connect to more than one machine: this computer, an SSH host, a remote
-gateway. When two or more machines are connected, the page shows one section for each
-machine. A section has the machine's name, a status line, that machine's tier buttons and
+gateway. When the page can read two or more of them, it shows one section for each
+machine. A machine that is not connected (an SSH host not opened yet), not reachable, or run as
+another profile does not count: with only one machine to read, the page is the page with one
+machine, with **Settings**. A section has the machine's name, a status line, that machine's tier buttons and
 terminal counts, its sessions and its **All history** button.
 
 - The tier buttons count that machine's sessions. The choice is one for the page: a tier you
@@ -367,7 +369,8 @@ terminal counts, its sessions and its **All history** button.
 - The title's **NEEDS YOU: *N*** counts the sessions that need you on every machine shown. The
   page has one live region; when a session starts to need you it says so with the machine's name,
   for example `Build VM: pay needs you`.
-- **Settings** is on the page only when one machine is connected. Each machine keeps its own
+- **Settings** is on the page only when it can read one machine (a machine that is not
+  connected, not reachable or run as another profile does not count). Each machine keeps its own
   settings, and the plugin reads and saves them over REST only, which reaches only the focused
   agent's machine. The machines page says so at the bottom.
 - Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
@@ -383,6 +386,9 @@ terminal counts, its sessions and its **All history** button.
   tier or the list of machines changes. When the page switches between one machine and several, it
   stays open for the focused agent's machine and profile, the one the page with one machine reads.
   Other drawers close; open them again in their machine's section.
+- One **Stop** runs at a time on the page: from the moment you press **Stop…** until its dialog
+  closes, the other **Stop…** buttons are off and say why. The page holds it while it reads the
+  plan, so a change between one machine and several does not lose it.
 - A **Stop** dialog stays open when its machine stops answering, its session leaves the list or
   the machine leaves the page. **Stop session** is then off and the dialog says why. A stop already
   sent still shows its result. The page sends nothing to a machine that left or cannot be read.
@@ -391,8 +397,15 @@ terminal counts, its sessions and its **All history** button.
   the machine answers.
 - When a machine does not answer an Ask, an Answer, a Start or a Stop in time, the page says that
   it is not known whether it happened, and does not send it again by itself. See
-  [When CAO does not answer](#when-cao-does-not-answer).
-- With one machine, the page is the same as before.
+  [When CAO does not answer](#when-cao-does-not-answer). When Hermes refused the call before it
+  ran (for example `permission_denied` or `runtime_retired`), or the call never left (no
+  connection to that machine), the page says so and that nothing was sent: the Ask text stays,
+  and a **Stop** dialog stays open.
+- With one machine, the page is the same as before. On a Hermes Desktop with several machines it
+  learns the route its REST calls go to before it shows anything, so its drawers stay open when a
+  second machine connects. A **Start session**, **Settings** or **Stop** opened on it sends only
+  to the machine and profile its REST calls went to when it opened: after the focus moves to
+  another machine or profile, it sends nothing and says so. Close it and open it again.
 
 The status line under each machine's name:
 
@@ -426,6 +439,12 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 4. Type the working directory: a path on the chosen machine.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
    The session starts on the chosen machine's CAO.
+
+While a start is sent, and after one whose outcome is not known, the fields and the machine are
+off: **Start** sends the same request again, with the same key, to the same machine and profile,
+so CAO starts at most one session for it. A change of the machine's route meanwhile does not
+change it. After a known outcome (an error), the fields are on again; a changed form gets a new
+key.
 
 ### Set up a second machine
 
@@ -487,6 +506,14 @@ CAO Shelf on the same `plugin-data/cao-shelf`: settings changed on one are not s
 until it restarts, and one can overwrite the other's closed-helper history. Reach that machine
 through its gateway instead (Hermes Desktop's own connection, `hermes webapp`, or a current
 Hermes on the SSH remote).
+
+**Limit: an Ask that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
+connection one after another. An Ask sent while a long call of the page runs on that machine (a
+Stop of many sessions) waits for it, and the plugin's 24-second check time starts only when the
+Ask runs. So when the page has already said "No answer from this machine in time", that Ask can
+still be sent later. Hermes tells the plugin neither when the call arrived nor the page's deadline,
+and CAO's inbox has no request key, so the plugin cannot refuse it reliably. Check the
+conductor's chat before you ask again, as the page says.
 
 ## Where the plugin keeps its data
 

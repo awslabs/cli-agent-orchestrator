@@ -68,7 +68,8 @@ the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
 | `stop.execute` | `POST /api/stop/execute` | `body` |
 
 Config, status and relays have no RPC method: they are read and changed over REST only, so the
-Hermes page shows Settings only when one machine is connected.
+Hermes page shows Settings only on its one-machine page: when it can read fewer than two machines
+(a machine that is not connected, not reachable or run as another profile does not count).
 
 ### Shelf semantics (A implements, B relies on)
 
