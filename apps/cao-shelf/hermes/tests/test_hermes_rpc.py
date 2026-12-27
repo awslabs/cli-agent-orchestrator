@@ -141,8 +141,8 @@ class _Recorder:
         self._calls = calls
 
     def __getattr__(self, method):
-        def call(*args):
-            self._calls.append((self._part, method, args))
+        def call(*args, **kwargs):
+            self._calls.append((self._part, method, args, *([kwargs] if kwargs else [])))
             return {"part": self._part, "method": method}
 
         return call
@@ -244,9 +244,10 @@ def test_a_hermes_without_plugin_rpc_gets_no_methods():
             ("actions", "ask", ("payments-fix", {"k": "v"})),
         ),
         (
+            # the RPC answer has a deadline (the page's), so its checks get the budget
             "answer",
             {"terminal_id": TID, "body": {"k": "v"}},
-            ("actions", "answer", (TID, {"k": "v"})),
+            ("actions", "answer", (TID, {"k": "v"}), {"within": 24.0}),
         ),
         ("start", {"body": {"k": "v"}}, ("actions", "start", ({"k": "v"},))),
         ("stop.plan", {"body": {"k": "v"}}, ("actions", "stop_plan", ({"k": "v"},))),
@@ -700,6 +701,7 @@ def test_the_page_deadlines_use_the_backend_limits():
     assert page("CAO_START_READ_S") == actions.START_READ_TIMEOUT
     assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS
     assert page("CAO_ASK_CHECK_S") == actions.ASK_CHECK_SECONDS
+    assert page("CAO_ANSWER_CHECK_S") == actions.ANSWER_CHECK_SECONDS
     assert page("STOP_LOCK_WAIT_S") == actions.STOP_LOCK_WAIT_SECONDS
 
 

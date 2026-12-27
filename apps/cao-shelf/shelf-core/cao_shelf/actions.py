@@ -105,6 +105,13 @@ def _certainly_not_sent(err: ShelfError) -> bool:
     return err.code == "cao_error" and isinstance(status, int) and 400 <= status < 500
 
 
+def _late(text: str) -> ShelfError:
+    """The refusal of a write whose checks ran out of time: nothing was sent (``cao_timeout``)."""
+    late = ShelfError("cao_timeout", text)
+    late.not_sent = True
+    return late
+
+
 def _no_answer(err: ShelfError) -> bool:
     """True when the write went out to CAO and CAO's answer did not come (a read timeout, or the
     connection was lost after the send): CAO may have done it (``result_unknown``). A refused
@@ -124,6 +131,17 @@ START_READ_TIMEOUT = 30.0
 # The budget is checked before each read, and each read must end within the time left: its connect,
 # its headers and its whole body (``within``), so a CAO that trickles its answer cannot stretch it.
 ASK_CHECK_SECONDS = 24.0
+# The checks an answer with a deadline makes before it types (RPC: the page's deadline): the wait
+# for another answer to that terminal (``Actions._answer_lock``), the terminal and its whole output
+# end within this time, or nothing is typed (``ANSWER_LATE_MESSAGE``). A host's deadline for such an
+# answer counts this time, the input and a margin. Without a deadline (REST, Kiro Crew) the answer
+# waits as long as it takes, as it always has.
+ANSWER_CHECK_SECONDS = 24.0
+ASK_LATE_MESSAGE = "CAO was too slow to check the session, so nothing was sent. Try again."
+ANSWER_LATE_MESSAGE = (
+    "Another answer to this terminal, or CAO, took too long, so nothing was typed. Read the "
+    "question again before you answer."
+)
 # How long a stop waits for another stop of this backend to end (``Actions._stop_lock``). A stop
 # that waits longer stops nothing (each session: ``failed``, "not stopped"); a host's deadline for
 # a stop counts this wait. Once it holds the lock, the stop checks its plan's expiry again.
@@ -392,16 +410,12 @@ class Actions:
             raise ShelfError("not_found", "that session has no terminals")
         return self._conductor_of(writer, rows)
 
-    def _time_left(self, deadline: float) -> float:
-        """The seconds an ask's checks have left; none left: refused, and nothing is sent."""
+    def _time_left(self, deadline: float, late_text: str = ASK_LATE_MESSAGE) -> float:
+        """The seconds the checks of an ask (or of an answer with a budget) have left; none left:
+        refused with ``late_text``, and nothing is sent."""
         left = deadline - self._monotonic()
         if left <= 0:
-            late = ShelfError(
-                "cao_timeout",
-                "CAO was too slow to check the session, so nothing was sent. Try again.",
-            )
-            late.not_sent = True
-            raise late
+            raise _late(late_text)
         return left
 
     def _conductor_of(
@@ -487,21 +501,32 @@ class Actions:
         return list(tail), digest
 
     @staticmethod
-    def _fresh_tail(writer: CaoWriter, tid: str) -> Tuple[List[str], str]:
-        output = writer.get_output(tid, "full")
+    def _fresh_tail(
+        writer: CaoWriter, tid: str, within: Optional[float] = None
+    ) -> Tuple[List[str], str]:
+        output = writer.get_output(tid, "full", within=within)
         return prompts.clean_tail(output), _output_digest(output)
 
     @contextlib.contextmanager
-    def _answer_lock(self, tid: str) -> Iterator[None]:
+    def _answer_lock(self, tid: str, deadline: Optional[float] = None) -> Iterator[None]:
         """Hold the terminal's answer lock. Like CAO's ``_hold_prompt_answer_lock``: the entry is
         counted under ``self._lock`` before the caller waits on it, and removed only when the
-        last caller leaves, so it is never swapped for a new lock while someone waits on it."""
+        last caller leaves, so it is never swapped for a new lock while someone waits on it.
+        With a ``deadline`` (monotonic), the wait ends with it: refused, nothing typed."""
         with self._lock:
             lock, users = self._answer_locks.get(tid, (threading.Lock(), 0))
             self._answer_locks[tid] = (lock, users + 1)
         try:
-            with lock:
-                yield
+            if deadline is None:
+                with lock:
+                    yield
+            else:
+                if not lock.acquire(timeout=self._time_left(deadline, ANSWER_LATE_MESSAGE)):
+                    raise _late(ANSWER_LATE_MESSAGE)  # another answer held it all the budget
+                try:
+                    yield
+                finally:
+                    lock.release()
         finally:
             with self._lock:
                 _, users = self._answer_locks[tid]
@@ -527,7 +552,9 @@ class Actions:
             self._answered[(tid, token)] = now
 
     # --------------------------------------------------------------------------------- answer
-    def answer(self, terminal_id: str, body: Any) -> Dict[str, Any]:
+    def answer(
+        self, terminal_id: str, body: Any, *, within: Optional[float] = None
+    ) -> Dict[str, Any]:
         """Type an answer, but only into the prompt the page showed, and only once.
 
         ``prompt_token`` is what ``prompt()`` returned. Under a per-terminal lock, the terminal
@@ -536,20 +563,29 @@ class Actions:
         later generation, or no readable text), and with ``already_answered`` when this token was
         answered in the last ``ANSWERED_SECONDS``. Only the time between this read and CAO's
         ``/input`` is left unguarded. A send that CAO may have typed counts as answered.
+
+        ``within``: the seconds the checks before the input may take, from now (a host door with a
+        deadline: ``ANSWER_CHECK_SECONDS``): the wait for another answer to the terminal and each
+        read end by then, or the answer is refused with ``ANSWER_LATE_MESSAGE`` and nothing typed.
         """
         tid = check_terminal_id(terminal_id)
         req = validate_object(body, ANSWER)
         _text_ok(req["answer"])
         CaoWriter._fits(req["answer"])  # a bad answer is a 400 whatever the terminal shows
+        deadline = None if within is None else self._monotonic() + within
+
+        def left() -> Optional[float]:
+            return None if deadline is None else self._time_left(deadline, ANSWER_LATE_MESSAGE)
+
         writer = self._writer()
-        with self._answer_lock(tid):
-            term = writer.get_terminal(tid)
+        with self._answer_lock(tid, deadline):
+            term = writer.get_terminal(tid, within=left())
             status = tiering._status(term.get("status"))
             if status != "waiting_user_answer":
                 raise ShelfError(
                     "not_waiting", "that terminal is no longer waiting", detail={"status": status}
                 )
-            tail, digest = self._fresh_tail(writer, tid)
+            tail, digest = self._fresh_tail(writer, tid, left())
             token = _prompt_token(_generations(term)[0], digest)
             now = self._clock()
             if req["prompt_token"] != token or not _readable(tail):
@@ -563,6 +599,7 @@ class Actions:
                 raise ShelfError(
                     "already_answered", "that prompt was answered moments ago; nothing was sent"
                 )
+            left()  # the checks ended by the budget's end, or nothing is typed
             try:
                 writer.post_input(tid, req["answer"])  # typed input; never the inbox route
             except ShelfError as err:

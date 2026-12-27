@@ -416,3 +416,143 @@ def test_a_read_with_no_time_left_is_not_made() -> None:
         assert srv.lines == []
     finally:
         srv.close()
+
+
+# ------------------------------------------- 5064086856: an answer's checks within a budget
+WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
+
+
+def answer_body(rig: ActionsRig) -> Any:
+    token = rig.actions.prompt(WAITING)["prompt_token"]
+    return {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": token}
+
+
+def _held(rig: ActionsRig) -> "tuple[threading.Event, threading.Event, threading.Thread]":
+    """Another answer to WAITING that holds the terminal's answer lock until ``release`` is set."""
+    holding, release = threading.Event(), threading.Event()
+
+    def other() -> None:
+        with rig.actions._answer_lock(WAITING):
+            holding.set()
+            release.wait(10)
+
+    t = threading.Thread(target=other)
+    t.start()
+    assert holding.wait(10)
+    return holding, release, t
+
+
+def test_an_answer_with_a_budget_waits_for_another_answer_only_that_long(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    _, release, other = _held(rig)
+    try:
+        e = err(lambda: rig.actions.answer(WAITING, body, within=0.05))
+    finally:
+        release.set()
+        other.join(10)
+    assert e.code == "cao_timeout" and e.not_sent, (e.code, e.message)
+    assert e.message == actions.ANSWER_LATE_MESSAGE
+    assert rig.cao.writes() == [], "an answer whose budget ended before its checks typed"
+    # nothing was typed, and the prompt is not counted as answered: the same answer goes through
+    assert rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS)["delivered"]
+
+
+def test_an_answer_whose_budget_ends_during_its_checks_types_nothing(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    real = rig.actions._writer
+    seen: List[Any] = []
+
+    def writer() -> Any:
+        w = real()
+        get_terminal, get_output = w.get_terminal, w.get_output
+
+        def slow_terminal(tid: str, **kw: Any) -> Any:
+            seen.append(("terminal", kw.get("within")))
+            got = get_terminal(tid, **kw)
+            rig.mono += actions.ANSWER_CHECK_SECONDS  # the read took the whole budget
+            return got
+
+        def output(tid: str, mode: str = "full", **kw: Any) -> Any:
+            seen.append(("output", kw.get("within")))
+            return get_output(tid, mode, **kw)
+
+        w.get_terminal, w.get_output = slow_terminal, output
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    e = err(lambda: rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS))
+    assert e.code == "cao_timeout" and e.not_sent and e.message == actions.ANSWER_LATE_MESSAGE
+    assert seen == [("terminal", actions.ANSWER_CHECK_SECONDS)], "a read was made with no time"
+    assert rig.cao.writes() == []
+
+
+def test_an_answer_whose_budget_ends_during_its_last_read_types_nothing(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        get_output = w.get_output
+
+        def slow_output(tid: str, mode: str = "full", **kw: Any) -> Any:
+            got = get_output(tid, mode, **kw)
+            rig.mono += actions.ANSWER_CHECK_SECONDS
+            return got
+
+        w.get_output = slow_output
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    e = err(lambda: rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS))
+    assert e.code == "cao_timeout" and e.not_sent and e.message == actions.ANSWER_LATE_MESSAGE
+    assert rig.cao.writes() == []
+
+
+def test_each_check_of_an_answer_with_a_budget_ends_by_it(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    real = rig.actions._writer
+    seen: List[Any] = []
+
+    def writer() -> Any:
+        w = real()
+        get_terminal, get_output = w.get_terminal, w.get_output
+
+        def terminal(tid: str, **kw: Any) -> Any:
+            seen.append(("terminal", kw.get("within")))
+            rig.mono += 1
+            return get_terminal(tid, **kw)
+
+        def output(tid: str, mode: str = "full", **kw: Any) -> Any:
+            seen.append(("output", kw.get("within")))
+            return get_output(tid, mode, **kw)
+
+        w.get_terminal, w.get_output = terminal, output
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    assert rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS)["delivered"]
+    budget = actions.ANSWER_CHECK_SECONDS
+    assert seen == [("terminal", budget), ("output", budget - 1)]
+
+
+def test_an_answer_without_a_budget_waits_for_another_answer_as_before(tmp_path: Path) -> None:
+    """REST and Kiro Crew: no deadline, so the answer waits for the lock and is then typed."""
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    _, release, other = _held(rig)
+    threading.Timer(0.2, release.set).start()
+    try:
+        assert rig.actions.answer(WAITING, body)["delivered"]
+    finally:
+        release.set()
+        other.join(10)
+    assert len(rig.cao.writes()) == 1
+
+
+def test_the_answer_budget_fits_in_the_pages_deadline() -> None:
+    """The page's answer deadline (ui/src/rpc.ts) is this budget, the input and a margin."""
+    assert actions.ANSWER_CHECK_SECONDS == 24.0

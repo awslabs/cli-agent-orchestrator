@@ -128,6 +128,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     """
     # plugin_api put shelf-core on sys.path when it loaded
     from cao_shelf import served as served_rule
+    from cao_shelf.actions import ANSWER_CHECK_SECONDS
     from cao_shelf.errors import ShelfError
     from cao_shelf.validation import check_name, check_terminal_id
 
@@ -175,7 +176,9 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     def answer(params: Dict[str, Any]) -> Dict[str, Any]:
         tid = check_terminal_id(params.get("terminal_id"))
         sent = body(params)
-        return api.runtime()[3].answer(tid, sent)
+        # the page's deadline counts this budget: the wait for another answer and the checks end
+        # by it, or nothing is typed (the REST route has no deadline, so it waits as before)
+        return api.runtime()[3].answer(tid, sent, within=ANSWER_CHECK_SECONDS)
 
     def start(params: Dict[str, Any]) -> Dict[str, Any]:
         sent = body(params)

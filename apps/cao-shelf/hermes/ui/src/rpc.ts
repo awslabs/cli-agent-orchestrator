@@ -36,14 +36,16 @@ export type RpcRequest = (
 // every CAO call connects in at most CAO_CONNECT_S and reads for at most CAO_READ_S (cao.py
 // CONNECT_TIMEOUT, READ_TIMEOUT); the create call reads for CAO_START_READ_S (actions.py
 // START_READ_TIMEOUT); a stop plan or a stop has at most MAX_STOP_TARGETS sessions; an ask's
-// checks before its inbox post end within CAO_ASK_CHECK_S, or nothing is sent (ASK_CHECK_SECONDS); a
-// stop waits at most STOP_LOCK_WAIT_S for another stop of that backend, or stops nothing
-// (STOP_LOCK_WAIT_SECONDS).
+// checks before its inbox post end within CAO_ASK_CHECK_S, or nothing is sent (ASK_CHECK_SECONDS); an
+// answer's wait for another answer to that terminal and its checks before the input end within
+// CAO_ANSWER_CHECK_S, or nothing is typed (ANSWER_CHECK_SECONDS); a stop waits at most
+// STOP_LOCK_WAIT_S for another stop of that backend, or stops nothing (STOP_LOCK_WAIT_SECONDS).
 export const CAO_CONNECT_S = 2
 export const CAO_READ_S = 10
 export const CAO_START_READ_S = 30
 export const MAX_STOP_TARGETS = 25
 export const CAO_ASK_CHECK_S = 24
+export const CAO_ANSWER_CHECK_S = 24
 export const STOP_LOCK_WAIT_S = 30
 const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
 /** Time for the dial and the gateway's own work around the handler. */
@@ -67,7 +69,8 @@ const stopExecuteMs = (n: number) => STOP_LOCK_WAIT_S * 1000 + n * 2 * CALL_MS +
  *  page's only one. The reads keep the default: they are short, and the poll reads again anyway. */
 export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
   start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
-  answer: 3 * CALL_MS + MARGIN_MS, // the terminal, its output, the input
+  // the wait for another answer and the checks (the terminal, its output: bounded), the input
+  answer: CAO_ANSWER_CHECK_S * 1000 + CALL_MS + MARGIN_MS,
   // the checks (bounded), the inbox post and the delivery read
   ask: CAO_ASK_CHECK_S * 1000 + 2 * CALL_MS + MARGIN_MS,
   'stop.plan': stopPlanMs(MAX_STOP_TARGETS),

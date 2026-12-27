@@ -317,11 +317,15 @@ class CaoClient:
             raise ShelfError("cao_incompatible", "CAO terminal is not an object")
         return data
 
-    def get_output(self, terminal_id: str, mode: str = "full") -> str:
+    def get_output(
+        self, terminal_id: str, mode: str = "full", *, within: Optional[float] = None
+    ) -> str:
+        """A terminal's output. ``within``: the seconds the whole read must end in (an answer's
+        checks with a budget)."""
         tid = check_terminal_id(terminal_id)
         if mode not in _OUTPUT_MODES:
             raise ShelfError("invalid_request", "invalid output mode")
-        data = self._request("GET", f"/terminals/{tid}/output", {"mode": mode})
+        data = self._request("GET", f"/terminals/{tid}/output", {"mode": mode}, within=within)
         text = data.get("output") if isinstance(data, dict) else None
         if not isinstance(text, str):
             raise ShelfError("cao_incompatible", "CAO output has no text")
