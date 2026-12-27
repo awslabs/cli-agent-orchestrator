@@ -5,9 +5,11 @@ appends a ``needs_you.opened`` or ``needs_you.closed`` event to ``cao_events``. 
 state and the journal stays a copy: a failed event write rolls the record write back with it,
 pruning the journal never touches the table, and with the journal off nothing changes at all.
 
-The journal-off tests and ``test_failed_record_write_adds_no_event`` pin existing behaviour and
-pass on ``main`` at ``98870e976``. The others fail there, because ``main`` writes no ``needs_you.*``
-event. That includes the two race tests: they assert one ``needs_you.*`` event.
+The journal-off tests, the journal-off case of
+``test_startup_step_without_an_approvals_table_opens_every_request``, and
+``test_failed_record_write_adds_no_event`` pin existing behaviour and pass on ``main`` at
+``98870e976``. The others fail there, because ``main`` writes no ``needs_you.*`` event. That
+includes the race tests: they assert one ``needs_you.*`` event or call a writer with ``journal``.
 """
 
 import json
@@ -329,6 +331,93 @@ def test_startup_step_creates_a_missing_events_table(store: _Store) -> None:
     assert _summary(store.path) == [_opened(record[0], PLAN_A, T1, "backfill")]
 
 
+def _table_names(path: Path) -> set:
+    with closing_transaction(sqlite3.connect(str(path))) as conn:
+        return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+@pytest.mark.parametrize("journal", [True, False], ids=["journal-on", "journal-off"])
+def test_startup_step_without_an_approvals_table_opens_every_request(
+    store: _Store, journal: bool
+) -> None:
+    """A database that has plan requests but no ``workflow_plan_approval`` table: every request is
+    still open, so the backfill opens each one (``approvals_table=False``) and the journal, when
+    on, gets one opened event per row, oldest request first. With the journal off the step leaves
+    ``cao_events`` uncreated."""
+    store.journal(journal)
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        conn.execute(_REQUEST_DDL)
+        # Inserted newest first, so the order of the events comes from the backfill, not the table.
+        conn.execute(
+            "INSERT INTO workflow_plan_request VALUES (?, ?, ?, ?)", (PLAN_B, "backup", T2, T3)
+        )
+        conn.execute(
+            "INSERT INTO workflow_plan_request VALUES (?, ?, ?, ?)", (PLAN_A, "deploy", T1, T3)
+        )
+    assert "workflow_plan_approval" not in _table_names(store.path)
+
+    database_client._migrate_needs_you_record()
+
+    tables = _table_names(store.path)
+    assert "workflow_plan_approval" not in tables
+    assert ("cao_events" in tables) is journal
+    by_plan = {r[2]: r for r in _records(store.path)}
+    assert set(by_plan) == {PLAN_A, PLAN_B}
+    assert by_plan[PLAN_A][1:] == ("plan_approval", PLAN_A, T1, None, None, None, None)
+    assert by_plan[PLAN_B][1:] == ("plan_approval", PLAN_B, T2, None, None, None, None)
+    assert _summary(store.path) == (
+        [
+            _opened(by_plan[PLAN_A][0], PLAN_A, T1, "backfill"),
+            _opened(by_plan[PLAN_B][0], PLAN_B, T2, "backfill"),
+        ]
+        if journal
+        else []
+    )
+
+
+def test_reopened_plan_event_carries_the_new_raise_time(store: _Store) -> None:
+    """After a closed row, a new refusal opens a row raised at this refusal's time (see
+    ``test_refusal_after_closed_row_uses_current_refusal_time``), and its event says the same."""
+    database_client.init_db()
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        conn.execute(
+            "INSERT INTO workflow_plan_request VALUES (?, ?, ?, ?)", (PLAN_A, "deploy", T1, T1)
+        )
+        conn.execute(
+            "INSERT INTO needs_you_record "
+            "(kind, subject_id, launch_id, raised_at, closed_at, outcome, closed_via, closed_by) "
+            "VALUES (?, ?, NULL, ?, ?, ?, NULL, NULL)",
+            ("plan_approval", PLAN_A, T1, T2, "dismissed"),
+        )
+
+    store.now = T3
+    plan_requests.record_refusal(PLAN_A, "deploy")
+
+    _, reopened = _records(store.path)
+    assert reopened[1:] == ("plan_approval", PLAN_A, T3, None, None, None, None)
+    assert _summary(store.path) == [_opened(reopened[0], PLAN_A, T3, "refusal")]
+
+
+def test_startup_close_events_follow_record_order(store: _Store) -> None:
+    """Several rows closed by one start-up step get their events in the order the rows were opened,
+    not in plan-id order."""
+    database_client.init_db()
+    plan_requests.record_refusal(PLAN_B, "backup")
+    plan_requests.record_refusal(PLAN_A, "deploy")
+    store.now = T2
+    approval_store.grant(PLAN_A, "os-account")
+    approval_store.grant(PLAN_B, "os-account")
+
+    database_client._migrate_needs_you_record()
+
+    rec_b, rec_a = _records(store.path)
+    assert (rec_b[2], rec_a[2]) == (PLAN_B, PLAN_A)
+    assert _summary(store.path)[2:] == [
+        _closed(rec_b[0], PLAN_B, T2),
+        _closed(rec_a[0], PLAN_A, T2),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Races: another writer commits between the read and the write
 # ---------------------------------------------------------------------------
@@ -388,6 +477,31 @@ def test_backfill_race_leaves_one_row_and_one_opened_event(store: _Store) -> Non
     assert ran == [True]
     assert len(_records(store.path)) == 1
     assert [e["kind"] for e in _events(store.path)].count("needs_you.opened") == 1
+
+
+def test_backfill_skips_a_plan_approved_before_its_request_by_a_racing_writer(
+    store: _Store,
+) -> None:
+    """The approval commits between the backfill's read and its insert and is no later than the
+    request, so the plan was never open: no row and no opened event."""
+    database_client.init_db()
+    with closing_transaction(sqlite3.connect(str(store.path))) as seed:
+        seed.execute(
+            "INSERT INTO workflow_plan_request VALUES (?, ?, ?, ?)", (PLAN_B, "backup", T2, T2)
+        )
+    ran: List[bool] = []
+
+    def other_writer() -> None:
+        with closing_transaction(sqlite3.connect(str(store.path))) as other:
+            other.execute("INSERT INTO workflow_plan_approval VALUES (?, ?, ?)", (PLAN_B, T1, "os"))
+
+    factory = _hooked_factory("INSERT INTO needs_you_record", other_writer, ran)
+    with closing_transaction(sqlite3.connect(str(store.path), factory=factory)) as conn:
+        assert needs_you_record.backfill_plan_records(conn, journal=True) == 0
+
+    assert ran == [True]
+    assert _records(store.path) == []
+    assert _events(store.path) == []
 
 
 # ---------------------------------------------------------------------------
