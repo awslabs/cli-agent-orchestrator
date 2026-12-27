@@ -252,10 +252,11 @@ handle = step(
 ```
 
 The server reads the files before it creates the terminal and again after the
-answer. The step completes only if each file is new, or its content changed since
-the step began. This is the `artifact_present@1` check of
-[task records](tasks.md#check-kinds) with their baseline rule, so a `touch` or the
-same bytes written again do not count.
+answer. The step completes only if no file is empty, and each one is new or its
+content changed since the step began. This is the `artifact_present@1` check of
+[task records](tasks.md#check-kinds), so a `touch` or the same bytes written again do
+not count. A task keeps its first baseline when it is reassigned. A step takes a new
+one on every attempt.
 
 - **Paths** are relative to the step's `working_directory`, or to the run's project
   root. An absolute path, or a path or symlink that leads outside, is refused. Give 1
@@ -264,9 +265,10 @@ same bytes written again do not count.
   that failed and says whether it is missing, empty, unchanged or unreadable (for example
   a folder, or more than 64 MiB). Then it quotes the agent's answer, because that often
   says why. Of a long answer it quotes the last 512 characters. Secrets that CAO recognizes
-  are redacted. The step is stored as failed, so a resume never replays it as a
-  success. A path that is refused, or a file that cannot be read before the step,
-  fails the step before an agent starts.
+  are redacted. The step is stored as failed. A resume replays it only with
+  `--decide <step_id>=skip`, and then its `.status` is `failed`. A path that is refused,
+  or a file that cannot be read before the step, fails the step before an agent starts,
+  and the message names the first one.
 - **A rerun reads the files again.** A file that an earlier attempt finished now counts
   as an old one, so the rerun fails if the agent leaves it alone or writes the same
   bytes. This happens after an attempt that wrote only some of its files, that timed
@@ -274,15 +276,15 @@ same bytes written again do not count.
   the script under a new `step_id` is no different. Before you run the step again,
   delete the files that the earlier attempt wrote (or restore the ones that it only
   edited), or let the agent write new content to each one. After a timeout, first close
-  the terminal of that step, because its agent may still be writing: run
-  `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in the
-  error and in `cao workflow status <run-id> --json`.
+  the terminal of that step if it is still open, because its agent may still be writing:
+  run `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in
+  `cao workflow status <run-id> --json`.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
-  changed it: give parallel steps different files. The reads are not part of `timeout`;
-  they use the 30 seconds that the client waits longer than that.
+  changed it: give parallel steps different files. The reads are not part of `timeout`.
+  They share the 30 seconds that the client adds to its own time limit.
 - **A replay needs the same list.** A replayed step returns its stored result and does not
-  read the files again. The order of the list does not matter. With another list the step
-  diverges, as it does with another prompt, because nobody checked those files.
+  read the files again. The order of the list does not matter. With another list a
+  completed step diverges, as it does with another prompt.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it
   without an error and stores the step without a check. When you resume such a run, the
   stored step diverges although the script is the same. Prepare the files as for any

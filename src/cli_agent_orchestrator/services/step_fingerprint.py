@@ -157,7 +157,7 @@ class StepCallFields:
         timeout: the per-call bound. Hashed so that a raised timeout after a timeout-failure
             reads as divergence rather than replaying the failure.
         produces: the files the step has to write (issue #639). They decide what was checked
-            before the step counted as completed, so a success for one list says nothing about
+            before the step counted as completed, so a success for one list does not count for
             another. Sorted before hashing, because every file is checked whatever the order.
             Empty means not declared. A row stored by a server that ignored the field was hashed
             without it, so it reads as divergence rather than replaying an unchecked success.

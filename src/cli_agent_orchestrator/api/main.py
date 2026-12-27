@@ -7064,9 +7064,9 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
         'was reached, `kind="provider_error"` means '
         "the provider refused in band (the CLI exited cleanly with an error "
         'payload sitting where the answer belongs), and `kind="produces_failed"` means '
-        "a file declared in `produces` is not new or changed, or could not be checked. "
-        "The HTTP status mirrors `kind` (502 = crashed, provider refusal or missing "
-        "files, 504 = completion or waiting timeout) for "
+        "a file declared in `produces` is missing, empty or unchanged, or could not be checked. "
+        "The HTTP status mirrors `kind` (502 = crashed, provider refusal or failed file "
+        "check, 504 = completion or waiting timeout) for "
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
         "status code. `terminal_id` names the step's terminal and can be null (read it as a "
         "field; never regex-scrape `message`). After `provider_error` and `produces_failed` "
@@ -7103,8 +7103,8 @@ async def run_step(
       => the readiness, completion, or cumulative user-wait budget elapsed;
       ``kind="provider_error"`` => the provider refused in band (issue #638: a
       model/API error printed where the model's answer belongs);
-      ``kind="produces_failed"`` => a file in ``produces`` is not new or changed, or
-      could not be checked before the start (issue #639). The HTTP status
+      ``kind="produces_failed"`` => a file in ``produces`` is missing, empty or
+      unchanged, or could not be checked (issue #639). The HTTP status
       is derived FROM ``kind`` (``timeout`` -> 504 Gateway Timeout, the others ->
       502 Bad Gateway) as a convenience for transport-layer
       consumers — a client that can read the body MUST branch on ``kind``, not the

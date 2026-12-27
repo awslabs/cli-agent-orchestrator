@@ -16,8 +16,8 @@ backend alone, with no per-step tmux/herdr branching.
 Failure contract (RD-2.1 / REL-3.3): ``run_agent_step`` returns an
 ``AgentStepResult`` ONLY on success (status COMPLETED). Every failure mode —
 the readiness/completion wait timing out, the terminal reaching
-``TerminalStatus.ERROR``, an in-band provider refusal, or a declared file that is
-not new or changed — RAISES a narrow exception. It NEVER returns a falsy or
+``TerminalStatus.ERROR``, an in-band provider refusal, or a declared file that
+fails its check — RAISES a narrow exception. It NEVER returns a falsy or
 ``None`` "success". The caller (engine) maps the raised exception to its 3x retry
 policy (FR-5.3); the HTTP handler maps it to an ``HTTPException``.
 """
@@ -138,10 +138,10 @@ class StepExecutionError(Exception):
 
     Raised for a readiness/completion timeout, a terminal that reached
     ``TerminalStatus.ERROR``, an in-band provider error (issue #638,
-    ``"provider_error"``), or a declared file that is not new or changed
-    (issue #639, ``"produces_failed"``). Narrow by design so the caller (engine)
-    can map it to its retry policy and the API boundary can map it to an
-    HTTPException.
+    ``"provider_error"``), or a declared file that is missing, empty, unchanged
+    or unreadable (issue #639, ``"produces_failed"``). Narrow by design so the
+    caller (engine) can map it to its retry policy and the API boundary can map
+    it to an HTTPException.
 
     Carries two structured fields so callers never have to scrape the message:
 
@@ -155,9 +155,9 @@ class StepExecutionError(Exception):
       declared, or a declaration that could not be checked before the start.
     - ``terminal_id`` is the terminal the step ran on (when known), so a
       failed caller can report/clean it up without regex-scraping the message.
-      It is live after ``"timeout"`` and ``"error"``. ``"provider_error"`` and
-      ``"produces_failed"`` delete a terminal that the step created, unless
-      ``teardown=False``.
+      The step does not delete it after ``"timeout"`` and ``"error"``. After
+      ``"provider_error"`` and ``"produces_failed"`` it has tried to delete a terminal
+      that it created, unless ``teardown=False``. It never deletes a reused one.
     """
 
     def __init__(
@@ -485,13 +485,13 @@ def _snapshot_produces(
 ) -> tuple[str, list[tuple[dict, dict]]]:
     """Read the files a step declares, before it starts (issue #639).
 
-    Each path becomes the ``artifact_present@1`` check that task records use, so a
-    step and a task share one meaning of "new or changed". Returns the directory and
-    one ``(check, baseline)`` pair per path. Blocking file I/O: run it off the loop.
+    Each path becomes the ``artifact_present@1`` check that task records use, against
+    the files as they are when this attempt starts. Returns the directory and one
+    ``(check, baseline)`` pair per path. Blocking file I/O: run it off the loop.
 
     Raises:
-        ValueError: the directory or a path is refused, or a file that exists cannot
-            be read. The check could never pass, so no agent should run for it.
+        ValueError: the directory or a path is refused, or a file cannot be
+            read. The check could never pass, so no agent should run for it.
     """
     if working_directory is None:
         raise ValueError("the step's directory is unknown; pass working_directory")
@@ -511,7 +511,7 @@ def _snapshot_produces(
 
 
 def _failed_produces(directory: str, snapshot: list[tuple[dict, dict]]) -> list[str]:
-    """Name each declared file that is not new or changed, with the reason. Blocking file I/O."""
+    """Name each declared file that fails its check, with the reason. Blocking file I/O."""
     failed = []
     for check, baseline in snapshot:
         facts = with_baseline(check, read_facts(check, directory, None, ""), baseline)
@@ -698,11 +698,11 @@ async def run_agent_step(
             remains the HTTP handler's responsibility, since only the handler
             can distinguish which exception type occurred.
         produces: Files that this step has to write (issue #639), relative to
-            ``working_directory``. They are read before the terminal exists and
-            again after the answer. The step fails with ``kind="produces_failed"``
-            unless each one is new or changed and not empty. Not usable with
-            ``use_worktree``, whose directory does not exist yet at the first read;
-            the run-step route refuses that. Default None = no file is read.
+            ``working_directory``. They are read before the terminal is created or
+            reused, and again after the answer. Then the step fails with
+            ``kind="produces_failed"`` unless each one is new or changed and not empty.
+            Not usable with ``use_worktree``, whose directory does not exist yet at the
+            first read; the run-step route refuses that. Default None = no file is read.
 
     Returns:
         ``AgentStepResult`` with status COMPLETED — ONLY on success.
@@ -711,9 +711,9 @@ async def run_agent_step(
         StepExecutionError: readiness/completion wait timed out (``kind="timeout"``),
             the terminal reached ``TerminalStatus.ERROR`` (``kind="error"``), the
             provider refused the call in band (``kind="provider_error"``), or a file in
-            ``produces`` is not new or changed (``kind="produces_failed"``).
+            ``produces`` fails its check (``kind="produces_failed"``).
             ``terminal_id`` carries the terminal so the caller can clean up; see
-            ``StepExecutionError`` for when it is still live.
+            ``StepExecutionError`` for when the step has deleted it.
         StepCancelledError: ``cancel_event`` fired during the completion wait
             (issue #409b) — a cancellation, NOT a run-failure (do not retry).
         ValueError / TimeoutError: propagated from ``terminal_service`` (e.g.
@@ -833,7 +833,7 @@ async def run_agent_step(
                 exc,
             )
 
-    # Read BEFORE the terminal exists: a declaration that can never pass costs no agent,
+    # Read BEFORE the terminal is created: a declaration that can never pass costs no agent,
     # and the agent cannot write before the snapshot. The ``ValueError`` is converted
     # because the run-step route reads a bare one as an unknown terminal (404).
     produces_snapshot = None
@@ -1096,7 +1096,7 @@ async def run_agent_step(
             if failed_produces:
                 # The answer often says why a file is missing, so the failure carries as much
                 # of it as a provider error can. Redacted before the cut, which could halve a
-                # secret. The end is kept: Codex returns the whole turn, conclusion last.
+                # secret. The end is kept: Codex can return a whole turn, conclusion last.
                 answer = redact_secrets(last_message)[0].strip()
                 if len(answer) > PROVIDER_ERROR_MAX_CHARS:
                     answer = "[...] " + answer[-PROVIDER_ERROR_MAX_CHARS:]
