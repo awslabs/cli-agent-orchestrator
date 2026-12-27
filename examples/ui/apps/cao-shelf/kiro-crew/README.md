@@ -697,6 +697,7 @@ Kiro Crew's own.
 | `install.sh` exits 4 | `install.sh` | No trust option was given. The script says what is set and prints the exact command to finish. |
 | `install.sh` exits 5 | `install.sh` | A `kirocrew` command failed. |
 | `install.sh` exits 6 | `install.sh` | `cao-ops-mcp-server` is not on `PATH`. Nothing was installed. |
+| "Another process on this machine runs this CAO Shelf (pid …, Kiro Crew server, since …), and only one may, so this one does not. …" | `runtime_elsewhere` | A second backend runs on the same `data/` folder (a second Kiro Crew, or an old backend that has not exited yet). One process owns the folder at a time (an OS lock on `data/owner.lock`, held until it exits), so this one builds nothing and answers every call with this text; `/health` still answers. Stop the other process, or use the Kiro Crew that runs it. The page asks again by itself and works once the other process has exited. On a network file system the lock may not hold. |
 | Enable is refused | `app_execution_denied` (Kiro Crew) | Third-party Apps are not trusted. See [the trust step](#the-trust-step). |
 | `app 'cao-shelf' has no reachable backend` | Kiro Crew | The gateway could not reach the backend's unsigned `GET /health`, so it dropped the App from the proxy. Check the App's log in Kiro Crew and that the install finished. |
 | "CAO is not reachable at ...", last snapshot dimmed with its age, actions disabled | `cao_unreachable` | Start CAO with `cao-server`, or fix `cao_url` in Settings. The page never shows "no sessions" in this state. It recovers after CAO returns. |
@@ -779,6 +780,8 @@ These are design rules, each backed by a test:
   saved. Before each answer the whole output is read once more, uncached. This only checks that the
   prompt is still the one you read. It is not kept or logged either.
 * Inbox row bodies are passed to the page when you ask for them and are not stored.
+* `data/owner.lock` names the one process that runs this App's backend on the folder (pid,
+  kind, since when). The OS drops its lock when that process exits; the file can stay.
 * `data/` holds `config.json` and, if `persist_history` is on, `ledger.json`. The ledger
   holds closed-helper ids, row counts and times, **no text**. The CAO address it was written
   for is in its header.

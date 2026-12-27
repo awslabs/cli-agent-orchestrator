@@ -36,8 +36,11 @@ With several machines, these limits apply (details in
   profile (`hermes -p work gateway`) refuses the `default` route's writes, and its section shows
   nothing and has no actions, unless the focused agent is on that route (then it is read over
   REST).
-- A machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two
-  CAO Shelf runtimes on one data directory.
+- A machine reached through a standalone `hermes dashboard` or `hermes serve` has two processes on
+  one data directory. The first one that serves a call owns it (an OS lock on
+  `plugin-data/cao-shelf/owner.lock`, held until that process exits); the other refuses every call
+  with `runtime_elsewhere` and says which process runs it, and the page shows that line until the
+  owner exits. Use the gateway for that machine. The lock may not hold on a network file system.
 - An Ask that waits in the machine's Hermes behind a long call of the same connection can still
   be sent after the page said it got no answer in time.
 
@@ -57,7 +60,7 @@ the example folder.
 | `dashboard/manifest.json` | Dashboard plugin metadata (tab path, entry point, API file) |
 | `__init__.py` | Registers the RPC methods with `ctx.register_rpc` (when Hermes has plugin RPC). |
 | `dashboard/plugin_api.py` | FastAPI routes. Imports `cao_shelf` from `../shelf-core/`. |
-| `dashboard/plugin_rpc.py` | The `plugin.cao-shelf.<name>` RPC methods the page calls on each connected machine. Each makes the same `cao_shelf` call as its REST route, with the same checks (table in [api-contract.md](../shelf-core/api-contract.md#hermes-plugin-rpc-methods)). A call in a process that does not run the same profile's REST routes is refused with `runtime_elsewhere`. |
+| `dashboard/plugin_rpc.py` | The `plugin.cao-shelf.<name>` RPC methods the page calls on each connected machine. Each makes the same `cao_shelf` call as its REST route, with the same checks (table in [api-contract.md](../shelf-core/api-contract.md#hermes-plugin-rpc-methods)). A call in a process that does not run the same profile's REST routes is refused with `runtime_elsewhere`; so is any call, on either door, while another process owns the data directory (`cao_shelf/runtimes.py`). |
 | `desktop/plugin.js` | The page. **Build output** from `ui/src/`. Do not edit by hand. |
 | `ui/` | TSX sources, Vite build config, vitest unit tests, build scripts |
 | `tests/` | Route tests, RPC method tests, plugin-loader isolation test and page tests (jsdom, with one machine and with several) |

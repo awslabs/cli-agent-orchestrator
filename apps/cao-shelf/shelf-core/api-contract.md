@@ -254,6 +254,7 @@ profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 | Plan unknown or older than 5 minutes | 409 | `plan_expired` |
 | `cao_url` not loopback http | 400 | `forbidden_host` |
 | The host ran the call in a process that does not own this profile's data directory, or cannot tell (Hermes: plugin RPC of a secondary profile with `plugins.isolation: in_process`); refused before any runtime is built | 409 | `runtime_elsewhere` |
+| Another process on this machine owns the data directory (it holds the OS lock on `owner.lock`: a standalone `hermes dashboard` or `hermes serve` beside the gateway, a second Kiro Crew server); every call is refused, nothing is built, and the call is tried again at the next request, so it serves once that process has exited. The message names its pid when it can | 409 | `runtime_elsewhere` |
 | A Hermes plugin RPC write whose `expect_profile` is missing or is not the profile the call is served in; refused before any CAO call | 409 | `wrong_profile` |
 | CAO refused the connection | 502 | `cao_unreachable` (retryable) |
 | CAO did not answer in time (connect 2 s, read 10 s; 30 s for session start) | 504 | `cao_timeout` (retryable). A connect that timed out, like a refused connection, proves nothing was sent |

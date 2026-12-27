@@ -372,7 +372,9 @@ another profile does not count: with only one machine to read, the page is the p
 machine, with **Settings**, as long as that machine is the one the page's own REST calls go to
 (the focused agent's machine; with no focused agent, the Hermes window's own). When they go to
 another machine, for example the focused one is not reachable, the machine that can be read
-keeps its section. A section has the machine's name, a status line, that machine's tier buttons and
+keeps its section. The page with one machine still lists the other machines under **Other
+machines**, each with its name and status line (for example `Lab box · Not connected. …`), with
+no sessions and no actions, so a machine that is down stays in sight. A section has the machine's name, a status line, that machine's tier buttons and
 terminal counts, its sessions and its **All history** button.
 
 - The tier buttons count that machine's sessions. The choice is one for the page: a tier you
@@ -425,9 +427,21 @@ terminal counts, its sessions and its **All history** button.
   to the machine and profile its REST calls went to when it opened: after the focus moves to
   another machine or profile, it sends nothing and says so. Close it and open it again. With no
   focused agent, that is the Hermes window's own connection and profile: once an agent is
-  focused, or the window's connection changes, it sends nothing. The same holds when the list
-  of machines could not be read in time. Before the page's first read of CAO, its **Stop** is off
-  (`Reading CAO…`).
+  focused, or the window's connection changes, it sends nothing. When Hermes does not tell the
+  window's own connection, the page cannot name the route, so these send nothing and say to focus
+  an agent of the machine. The same holds when the list of machines could not be read in time.
+  Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
+- A card's **Stop** on the page with one machine goes to the machine and profile that card was
+  read from. After the focus moves, a session of the same name elsewhere is another session, so
+  **Stop** is off and says why until the page has read the new route (at its next read, within a
+  few seconds).
+- When a **Start session** fails with a known reason (CAO refused it, say), the dialog keeps the
+  form, with what you typed, and the page notice says it too, with the machine's name. If the
+  machine's route changed while it ran, the form starts again for the new route, and the notice
+  still says why the Start failed.
+- When the focus moves between machines and the list of machines stays the same, the page follows
+  it at its next read of the machines (within 30 seconds): for example back to the page with one
+  machine, with **Settings**.
 
 The status line under each machine's name:
 
@@ -532,11 +546,19 @@ about 30 seconds. Hermes issue: https://github.com/NousResearch/hermes-agent/iss
 a standalone `hermes dashboard` or `hermes serve` (both deprecated by Hermes for this use), or
 through a Desktop SSH connection to a remote Hermes too old for `hermes gateway tickets`, that
 process runs the plugin's REST routes, and it passes the page's RPC calls on to the machine's
-gateway, which runs them. The plugin cannot tell this from inside the gateway, so both can run a
-CAO Shelf on the same `plugin-data/cao-shelf`: settings changed on one are not seen by the other
-until it restarts, and one can overwrite the other's closed-helper history. Reach that machine
+gateway, which runs them. Two processes then serve one `plugin-data/cao-shelf`. Only one of them
+runs the CAO Shelf: the first one that serves a call takes an OS lock on
+`plugin-data/cao-shelf/owner.lock` and keeps it until it exits. The other one builds nothing and
+answers every call with "Another process on this machine runs this CAO Shelf (pid …, hermes …,
+since …), and only one may, so this one does not. …". So the page on the other door shows that
+line, with no actions, until the first process exits. The page asks again by itself (a machine
+section within about 30 seconds, the one-machine page at its next read), and the OS drops the lock
+when the owner exits, after a crash too, so there is no stale owner to remove. Reach that machine
 through its gateway instead (Hermes Desktop's own connection, `hermes webapp`, or a current
-Hermes on the SSH remote).
+Hermes on the SSH remote), or stop the other process. The lock is `flock` (on Windows,
+`msvcrt.locking`): on a network file system it may not hold, so keep the Hermes home on a local
+disk. A gateway restart can show the line for a few seconds, while the old process finishes
+exiting.
 
 **Limit: an Ask that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
 connection one after another. An Ask sent while a long call of the page runs on that machine (a
@@ -551,6 +573,8 @@ conductor's chat before you ask again, as the page says.
 The plugin writes to `plugin-data/cao-shelf` under the Hermes home. For the default
 profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
+- `owner.lock`: the lock of the one process that runs this CAO Shelf (its pid, kind and since
+  when). The OS drops it when that process exits; the file itself can stay.
 - `config.json`: settings (CAO address, thresholds, persist_history).
 - `ledger.json`: closed-helper history. It holds session names, terminal ids, counts and
   times. It holds no message text. It is on by default.
@@ -571,6 +595,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | 401 on every request | Sign in to Hermes. The plugin routes require a session token. |
 | Page shows but cannot read CAO | Run `hermes plugins enable cao-shelf` (step 4 of install). |
 | A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about 30 seconds; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
+| A machine, or the page, says "Another process on this machine runs this CAO Shelf (pid …)" | A standalone `hermes dashboard` or `hermes serve` and the gateway serve the same Hermes home, and the other one runs its CAO Shelf. Use that machine through its gateway, or stop the other process. The page asks again by itself; see [Limits](#limits). |
 | A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
 
 ## Remove the plugin
