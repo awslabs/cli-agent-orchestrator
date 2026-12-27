@@ -209,8 +209,9 @@ blocked-dir rejection). The resolved map is **capped at 32 KiB** and is **journa
 replayed verbatim on resume**, so a resumed run sees byte-identical inputs (deterministic).
 
 The CLI sends every `--input` value as a raw string. The server converts a string for
-`int` inputs (a base-10 integer) and `bool` inputs (`true`/`false`), from any client,
-and keeps it unchanged for `string` inputs, so `02139` keeps its leading zero. The
+`int` inputs (a base-10 integer, with an optional sign) and `bool` inputs (`true`/`false`,
+in any case), from any client, and ignores surrounding whitespace. It keeps the text
+unchanged for `string` inputs, so `02139` keeps its leading zero. The
 engine then validates the value against the declared type, so a mismatch surfaces as
 an error rather than running with the wrong value.
 
