@@ -1857,6 +1857,35 @@ class TestProducesInAScript:
         assert "(decision_required)" in str(halted.value)
         created.assert_not_awaited()
 
+    def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
+        """The way out that the authoring guide names for a step that wrote only some files."""
+        first, second = tmp_path / "first.md", tmp_path / "second.md"
+
+        def rerun(writes):
+            workflow_journal.apply_decisions(run, {"s1": "rerun"})
+            return attempt(writes)
+
+        def attempt(writes):
+            with self._agent(writes):
+                return cao_workflow.step(
+                    "kiro_cli",
+                    "developer",
+                    "write both",
+                    step_id="s1",
+                    recovery="idempotent",
+                    produces=["first.md", "second.md"],
+                )
+
+        with pytest.raises(cao_workflow.ShimHTTPError, match="'second.md': missing"):
+            attempt(lambda: first.write_text("first"))
+        with pytest.raises(cao_workflow.ShimHTTPError, match="'first.md': unchanged"):
+            rerun(lambda: second.write_text("second"))
+
+        first.unlink()
+        second.unlink()
+        handle = rerun(lambda: (first.write_text("first"), second.write_text("second")))
+        assert (handle.status, handle.replayed) == ("completed", False)
+
     def test_a_completed_step_replays_without_reading_the_file(self, tmp_path, run):
         """Pins the limit of this slice: a replay serves the stored result, also when the
         file was deleted after the step."""

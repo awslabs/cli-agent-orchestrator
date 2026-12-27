@@ -265,9 +265,13 @@ same bytes written again do not count.
   more than 64 MiB). The step is stored as failed, so a resume never replays it as a
   success. A path that is refused, or a file that cannot be read before the step,
   fails the step before an agent starts.
-- **A rerun reads the files again.** If the run stopped after the file was written
-  but before the step was stored, a rerun that writes the same bytes fails. Delete
-  the file first, or let the agent write new content.
+- **A rerun reads the files again.** A file that an earlier attempt finished now counts
+  as an old one, so the rerun fails if the agent leaves it alone or writes the same
+  bytes. This happens after an attempt that wrote only some of its files, that timed
+  out after it wrote them, or whose run stopped before the step was stored. A retry in
+  the script under a new `step_id` is no different. Before you run the step again,
+  delete the files that the earlier attempt wrote (or restore the ones that it only
+  edited), or let the agent write new content to each one.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
   changed it: give parallel steps different files. A replayed step returns its stored
   result and does not read the files again. The reads are not part of `timeout`; they
