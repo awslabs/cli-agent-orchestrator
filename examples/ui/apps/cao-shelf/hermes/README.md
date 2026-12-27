@@ -612,14 +612,22 @@ and delivers a stored Ask message when the conductor is ready). The page sends n
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount. After
 a Start the page calls "not known", or one still waiting for its answer, the page keeps Start
-off on that machine until a complete read of that machine shows its CAO after the start's time
+off for the CAO that start went to until a complete read of that CAO after the start's time
 ran out, so a second start cannot go out while the plugin could still send the first. A read is
-complete when it shows every session CAO has: no session's read failed, and CAO's list was not
-cut at 500 sessions (the shelf's `complete`). The page keeps this record while the plugin is
-loaded: leaving the page and coming back, or a switch between one machine and several, keeps
-it. It counts the machine, not the profile. The one-machine page reads over REST, where calls
-are not queued like this; it keeps the same record, also on a Hermes Desktop without several
-machines.
+complete when it shows every session CAO listed: no session's read failed, CAO's list was not
+cut at 500 sessions, and no listed session is left off the shelf (a name the shelf cannot
+address, or a session with no terminal it can show). That is the shelf's `complete`. Profiles
+of one machine can each have their own CAO (`cao_url`), so the page records the CAO the
+profile's plugin said it reads, and a read of another profile's CAO does not end the hold. A
+Start whose CAO the page did not know yet (no read of that profile, or no focused agent) holds
+every profile of that machine, and only a read through its own route ends it. While Start is
+off, the machine says why. If the start's time ran out and the read since was not complete (a
+session's read keeps failing, or CAO lists more than 500), check the shelf: if the session is
+not there, **Start anyway** ends the hold for that CAO. The start's result is still not known,
+so it can make a second session. The page keeps this record while the plugin is loaded:
+leaving the page and coming back, or a switch between one machine and several, keeps it. The
+one-machine page reads over REST, where calls are not queued like this; it keeps the same
+record, also on a Hermes Desktop without several machines.
 
 **Limit: CAO cannot say that a Start is over.** A Start's time bounds the plugin's request to
 CAO, not CAO's own work. CAO makes the session in a worker that keeps running when the request
@@ -628,8 +636,11 @@ wait or run after the plugin gave up. CAO keeps a Start's request key only with 
 made, and cannot tell a caller that the request of a key is still running or is over. So when
 Start is on again after a Start the page called "not known", a complete read after the start's
 time ran out is the page's best evidence that the first start made no session, not proof. If a
-second session shows up later, the first start made it: stop the one you do not need. CAO
-issue: https://github.com/awslabs/cli-agent-orchestrator/issues/2075.
+second session shows up later, the first start made it: stop the one you do not need. CAO also
+answers a session listing that failed inside as an empty list (`GET /sessions` gives `200 []`
+when `list_sessions` in CAO's `session_service.py` hits an error), and the plugin cannot tell
+that from a machine with no sessions, so a complete read can be one of a listing that failed.
+CAO issue: https://github.com/awslabs/cli-agent-orchestrator/issues/2075.
 
 ## Where the plugin keeps its data
 

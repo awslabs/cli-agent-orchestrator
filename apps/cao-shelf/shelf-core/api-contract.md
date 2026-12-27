@@ -95,11 +95,15 @@ it gives up. A write before the page has read that route's clock is not sent. Th
 (`400 invalid_request`, `409 request_expired`) and turns the time left into a deadline on its
 monotonic clock. Before each CAO call of the write, a call that cannot end by that deadline
 (2 s connect plus 10 s read; 32 s for a Start) is not made, and each call is given only the time
-left: an Ask, an answer or a Start is then `409 request_expired` with nothing sent; a stop marks
-the sessions it has not stopped yet `failed` (`not stopped: ...`). The deadline goes with each
-call to its send: the monotonic clock is read before the wall clock, the writer is built (and
-`localhost` resolved) before the time left is taken, a call is not made once the deadline has
-passed, and a connect that ends after it sends nothing. So nothing a write sends to CAO is sent
+left: an Ask, an answer or a Start is then `409 request_expired` with nothing sent. A stop or a
+stop plan with no room for its first CAO call is refused the same way (`409 request_expired`, no
+results, nothing of the plan used); only a stop that has started marks the sessions it has not
+stopped yet `failed` (`not stopped: ...`). The deadline goes with each call to its send: the
+monotonic clock is read before the wall clock, the writer is built before the time left is taken,
+a call is not made once the deadline has passed, and a connect that ends after it sends nothing.
+No call with a deadline resolves a name: `localhost` is resolved once per process, when the
+address is first checked, and each call connects to the loopback number it resolved to (the
+request still sends `Host: localhost:<port>`). So nothing a write sends to CAO is sent
 after `expires_at`. Only a jump of the backend's wall clock between its answers can move this
 time. It bounds the backend's request only: CAO finishes a request it got in time (it types an
 accepted answer, and delivers a stored inbox message when the conductor is ready), so the
@@ -154,11 +158,17 @@ accepted answer, and delivers a stored inbox message when the conductor is ready
 * **`interval_seconds`** is the `poll_seconds` setting; the page asks for the shelf at that interval
   (bounded to 3..60 s, 5 s when absent). It is in the change signature, so a new setting reaches the
   page as a full answer.
-* **`complete`** is true when the read shows every session CAO has: no session's read failed, none
-  CAO lists is unread, and CAO's list was not cut at 500 (`MAX_SESSIONS`). It is false for the last
-  good read while CAO is not answering, and absent before the first read. It is left out of the
-  change signature, so read it from a full answer (no `since`). A page that takes a session's
-  absence as a fact (the Hermes page's held Start) does so from a complete read only.
+* **`complete`** is true when the read shows every session CAO listed: no session's read failed,
+  CAO's list was not cut at 500 (`MAX_SESSIONS`), no session is hidden (`hidden_sessions` is 0),
+  and every listed name is a session of the shelf (none unread, none left out for having no
+  terminal the shelf can show). It is false for the last good read while CAO is not answering, and
+  absent before the first read. It is left out of the change signature, so read it from a full
+  answer (no `since`). A page that takes a session's absence as a fact (the Hermes page's held
+  Start) does so from a complete read only. It is evidence, not proof: CAO answers a listing it
+  could not make as `200 []` (`session_service.list_sessions` catches every error), which the
+  backend cannot tell from no sessions (#2075).
+* **`snapshot_age_seconds`** is measured on the backend's monotonic clock, from the read of the
+  snapshot to the answer: a wall clock stepped back does not make an old snapshot look new.
 * **`revision`** changes only when the shelf changes in a way a viewer would notice. The clock
   alone never changes it (`generated_at`, `last_good_at`, `snapshot_age_seconds` and every
   `idle_seconds` are left out of the change signature); a threshold the clock crosses (stale, warm) shows up as a tier or

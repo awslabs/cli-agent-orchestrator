@@ -47,9 +47,14 @@ With several machines, these limits apply (details in
   before each CAO call and again just before the send. A jump of the machine's clock between a
   read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
-- After a Start the page called "not known", Start on that machine is off until a complete read
-  of it after the start's time ran out. That read is the page's best evidence, not proof: CAO
-  can still make the session later, because it cannot tell a caller that a Start is over
+- After a Start the page called "not known", Start is off for that start's CAO until a complete
+  read of that CAO after the start's time ran out. Profiles of one machine can each have their own
+  CAO (`cao_url`): a read of another profile's CAO does not end it, and a Start whose CAO the page
+  did not know holds every profile of that machine. The machine says why Start is off. When the
+  start's time ran out and the read since was not complete, check the shelf, then **Start
+  anyway** ends the hold. A complete read is the page's best evidence, not proof: CAO can still
+  make the session later, because it cannot tell a caller that a Start is over, and it answers a
+  session listing that failed inside as an empty list
   (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
 
 For install, configuration, a guided tour, troubleshooting and removal, see the

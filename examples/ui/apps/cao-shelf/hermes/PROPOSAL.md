@@ -900,8 +900,13 @@ user's view of it.
   each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so nothing a
   queued write sends reaches CAO after the page gave up. Only a jump of the backend's wall clock
   can move it.
+- A stop or a stop plan with no room for its first CAO call is refused (`409 request_expired`,
+  no results). Only a stop that has started marks the sessions it has not stopped yet
+  `not stopped`.
 - The backend checks the expiry again just before each send (the writer is built first, and the
-  absolute deadline goes with the call), and reads its monotonic clock before its wall clock.
+  absolute deadline goes with the call), and reads its monotonic clock before its wall clock. No
+  call with a deadline resolves a name: `localhost` is resolved once per process, and each call
+  connects to its loopback number, with the same `Host`.
 - A request CAO got in time can still take effect later (an accepted answer is typed, a stored
   inbox message is delivered), so the not-known texts name no time.
 - REST writes take no `expires_at`.
@@ -910,17 +915,26 @@ user's view of it.
 
 - One record of the page's Starts (`ui/src/starts.ts`): module state of the page bundle, so it
   outlives navigation, reopening and a change of page kind.
-- Start on a machine (its connection, whatever the profile) is off while a Start there is in
-  flight or not known, and no read of that machine shows its CAO after that Start's expiry (the
-  read's send time less its snapshot's age). A known outcome resolves it.
-- Only a complete read counts: the shelf's `complete` says that no session's read failed, none
-  CAO lists is unread, and CAO's list was not cut at 500. The poller publishes a snapshot and the
-  time of its read together, so the age always belongs to that snapshot.
+- Profiles of one machine can each have their own CAO (`cao_url`). A Start is recorded with the
+  CAO its route's backend last said it reads (`cao.base_url`, on that machine). Start on a route
+  is off while a Start that may have gone to its CAO is in flight or not known, and no read of
+  that CAO shows it after that Start's expiry (the read's send time less its snapshot's age). A
+  known outcome resolves it. A Start whose CAO the page did not know (no read of the route yet,
+  or no profile the SDK tells) holds every route of its machine, and only a read through its own
+  route resolves it.
+- Only a complete read counts: the shelf's `complete` says that no session's read failed, CAO's
+  list was not cut at 500, none is hidden, and every listed session is on the shelf. The poller
+  publishes a snapshot and the time of its read together, and the age is on its monotonic clock,
+  so the age always belongs to that snapshot and a wall clock stepped back does not shorten it.
+- The machine says why Start is off: it waits for the start's time, or that time ran out and the
+  read since was not complete. Then **Start anyway**, after the user checks the shelf, ends the
+  hold for that CAO (one click; the text says the start's result is not known).
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
-  page's deadline, and its request key lives only with the session it made. So a complete read
-  after the expiry is the page's best evidence that the Start made nothing, not proof (#2075).
+  page's deadline, and its request key lives only with the session it made. And CAO answers a
+  listing that failed inside as `200 []`. So a complete read after the expiry is the page's best
+  evidence that the Start made nothing, not proof (#2075).
 
 ---
 
