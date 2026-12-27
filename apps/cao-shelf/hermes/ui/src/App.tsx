@@ -93,7 +93,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
       api,
       () => !offNow() && restStillAt(getHost(), at),
       () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()),
-    ), at.connectionId, at.profile),
+    ), at.connectionId),
     [api, offNow],
   )
   const local = useMemo(() => onMachine(api, LOCAL), [api])
@@ -103,7 +103,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
-    return onMachine(api, door ? at.connectionId : LOCAL, door ? at.profile : null).shelf(null).then(r => {
+    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })

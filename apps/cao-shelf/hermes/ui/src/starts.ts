@@ -9,26 +9,21 @@ import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
  *  module and calls `register` once on it (desktop `contrib/runtime-loader.ts`), so `clearStarts`
  *  there starts a load with none.
  *
- *  One rule (Copilot 5065350369, 5065350396, 5065350435): a Start that is not resolved (in flight,
- *  or its outcome is not known) holds Start on its whole machine, every profile of it: the page
- *  cannot tell which CAO a route's backend sends a Start to (its settings can change before a read
- *  says, and two addresses can be one CAO), so it does not try. A Start is recorded with the route
- *  it went to: its machine (connection) and its profile, null when the page did not know it. A
- *  known outcome (it started, or a known failure) resolves it. A complete read of that same route
- *  whose snapshot was taken after the Start's expiry resolves it; no other read does (a Start whose
- *  profile was not known has no such route). After its expiry, any other read of its machine
- *  (complete or not, of any route; Copilot 5065564028) lets the user end it (`startAnyway`).
- *  Times are the page's monotonic clock. */
+ *  One rule: a Start that is not resolved (in flight, or its outcome is not known) holds Start on
+ *  its whole machine, every profile of it. A known outcome (it started, or a known failure)
+ *  resolves it at once. No read ends it: CAO cannot say that a Start is over, and the page cannot
+ *  tell which CAO a route's backend sent it to (Copilot 5065350369, 5065350396, 5065350435,
+ *  5065814993). Once its time ran out (its expiry), a read of its machine that reached CAO and
+ *  finished after the expiry, of any route, lets the user end it after checking the shelf
+ *  (`startAnyway`; pr-review F2). Times are the page's monotonic clock. */
 interface Start {
   connection: string
-  /** The profile of the route it was sent on; null when the page did not know it. */
-  profile: string | null
   sent: number
   /** Null while in flight; once its outcome is not known, the time after which it does nothing. */
   expiry: number | null
-  /** A read of its machine came after its expiry and did not end it: the user can end the hold
-   *  after checking the shelf (`startAnyway`; pr-review F2, Copilot 5065564028). */
-  unread: boolean
+  /** A read of its machine that reached CAO finished after its expiry: the user can end the hold
+   *  after checking the shelf (`startAnyway`). */
+  read: boolean
 }
 
 let starts: Start[] = []
@@ -46,10 +41,9 @@ function changed(): void {
  *  its answer came later (a REST Start answers once its backend is done). */
 const expiryOf = (sent: number) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start)
 
-/** Sends `start` as a Start on the route of `profile` on machine `connection`, recorded until its
- *  outcome is known. */
-export function startOn<T>(connection: string, start: () => Promise<T>, profile: string | null = null): Promise<T> {
-  const entry: Start = { connection, profile, sent: clock(), expiry: null, unread: false }
+/** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. */
+export function startOn<T>(connection: string, start: () => Promise<T>): Promise<T> {
+  const entry: Start = { connection, sent: clock(), expiry: null, read: false }
   starts = [...starts, entry]
   changed()
   const settle = (unknown: boolean) => {
@@ -70,52 +64,30 @@ export function startOn<T>(connection: string, start: () => Promise<T>, profile:
   )
 }
 
-/** A full read through the route of `profile` on machine `connection`, sent at `sent`: its answer
- *  shows that route's CAO as it was at least at `sent` less the age of the backend's snapshot
- *  (`snapshot_age_seconds`, whole seconds, so one more). A read that does not show CAO (stale,
- *  unreachable, no age) shows nothing; nor does one that may leave a session out (`complete` not
- *  true; Copilot 5064862690, 5065031433). A complete one resolves each not-known Start of that
- *  route whose expiry is before then (a read with no profile is of no Start's route). Every read
- *  of the machine, complete or not, marks unread each other not-known Start of that machine whose
- *  expiry it was sent after, so the user can end it (Copilot 5065564028: reads that are never
- *  complete, or never of its route, would hold Start for the life of the plugin). */
-export function readOn(connection: string, sent: number, shelf: unknown, profile: string | null = null): void {
-  const s = (shelf && typeof shelf === 'object' ? shelf : {}) as {
-    stale_snapshot?: unknown
-    cao?: { reachable?: unknown }
-    snapshot_age_seconds?: unknown
-    complete?: unknown
-  }
-  const age = s.snapshot_age_seconds
-  const shows = s.stale_snapshot === false && s.cao?.reachable === true && s.complete === true
-    && typeof age === 'number' && Number.isFinite(age)
-    ? sent - (Math.max(age, 0) + 1) * 1000
-    : -Infinity
-  const late = (x: Start) => x.connection === connection && x.expiry !== null && sent >= x.expiry
-  const ended = (x: Start) => late(x) && profile !== null && x.profile === profile && x.expiry! <= shows
-  const left = starts.filter(x => !ended(x))
-  const marked = left.filter(x => late(x) && !x.unread)
-  if (left.length === starts.length && marked.length === 0) return
-  starts = left
-  marked.forEach(x => { x.unread = true })
+/** A read of machine `connection` that finished at `at` (any route): when its answer says it
+ *  reached CAO, it marks each not-known Start of that machine whose expiry is not after `at`, so
+ *  the user can end it. It ends none. */
+export function readOn(connection: string, at: number, shelf: unknown): void {
+  const s = (shelf && typeof shelf === 'object' ? shelf : {}) as { cao?: { reachable?: unknown } }
+  if (s.cao?.reachable !== true) return
+  const marked = starts.filter(x => x.connection === connection && !x.read && x.expiry !== null && at >= x.expiry)
+  if (marked.length === 0) return
+  marked.forEach(x => { x.read = true })
   changed()
 }
 
-/** `api`, whose Starts are recorded for the route of `profile` on machine `connection`, and whose
- *  full reads count for them. No connection (the page cannot tell it): `api`. A Desktop without
- *  the multi-machine door gives the one-machine page's own key (`App.tsx` `LOCAL`). */
-export function onMachine(api: ShelfApi, connection: string | null, profile: string | null = null): ShelfApi {
+/** `api`, whose Starts are recorded for machine `connection`, and whose full reads count for them.
+ *  No connection (the page cannot tell it): `api`. A Desktop without the multi-machine door gives
+ *  the one-machine page's own key (`App.tsx` `LOCAL`). */
+export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   return {
     ...api,
-    start: body => startOn(connection, () => api.start(body), profile),
-    shelf: since => {
-      const sent = clock()
-      return api.shelf(since).then(r => {
-        readOn(connection, sent, r, profile)
-        return r
-      })
-    },
+    start: body => startOn(connection, () => api.start(body)),
+    shelf: since => api.shelf(since).then(r => {
+      readOn(connection, clock(), r)
+      return r
+    }),
   }
 }
 
@@ -125,12 +97,12 @@ const holding = (connection: string | null): Start[] =>
   (connection === null ? starts : starts.filter(x => x.connection === connection))
 
 /** Why Start on that machine is off (see above), or null when it is on: it waits for its Start's
- *  time to run out and a read after it (`startHeld`), or no read can end it (`startIncomplete`: the
- *  user can check the shelf, then `startAnyway`). */
+ *  time to run out and a read after it (`startHeld`), or the user can check the shelf, then
+ *  `startAnyway` (`startCheck`). */
 export function heldReason(connection: string | null): string | null {
   const held = holding(connection)
   if (held.length === 0) return null
-  return held.every(x => x.unread) ? MACHINE_TEXT.startIncomplete : MACHINE_TEXT.startHeld
+  return held.every(x => x.read) ? MACHINE_TEXT.startCheck : MACHINE_TEXT.startHeld
 }
 
 /** True while Start on that machine is off. */
@@ -138,10 +110,11 @@ export function startHeld(connection: string | null): boolean {
   return heldReason(connection) !== null
 }
 
-/** The user checked the shelf and starts anyway (pr-review F2): the holds of that machine that no
- *  read can end (`unread`) end. A Start in flight, or one whose time has not run out, still holds. */
+/** The user checked the shelf and starts anyway (pr-review F2): the holds of that machine that a
+ *  read after their expiry marked end. A Start in flight, or one not read since its time ran out,
+ *  still holds. */
 export function startAnyway(connection: string): void {
-  const ended = new Set(holding(connection).filter(x => x.unread))
+  const ended = new Set(holding(connection).filter(x => x.read))
   if (ended.size === 0) return
   starts = starts.filter(x => !ended.has(x))
   changed()

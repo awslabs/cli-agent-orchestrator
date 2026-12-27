@@ -112,14 +112,13 @@ const MACHINE_TEXT = {
   // (Copilot 5064659253). So these texts give no time after which nothing happens.
   askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
   answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
-  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start's time ran out. Check the shelf before you start it again.",
+  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start's time runs out and the page reads this machine again. Then check the shelf before you choose Start anyway.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
-  startHeld: "Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.",
-  // pr-review F2: the last start's time ran out, and a read of its machine since did not end its
-  // hold (Copilot 5065564028: any read): the read was not complete (a session's read failed, or CAO
-  // listed more than the shelf reads), did not reach CAO, showed a snapshot from before that time,
-  // or was of another profile, or the page did not know the start's profile (Copilot 5065350435)
-  startIncomplete: "Start stays off: the last read of this machine cannot show whether the last start, whose result is not known, started a session (the read was not complete, did not reach CAO, was older than that start's time, or was not of the profile that start went to). Check the shelf first: Start anyway can start that session a second time.",
+  // a Start whose result is not known holds Start on its whole machine; no read ends it
+  // (`starts.ts`). Until its time ran out and a read of the machine reached CAO after that:
+  startHeld: "Start is off on this machine: the last start's result is not known. It stays off until that start's time runs out and the page reads this machine again.",
+  // then: the user checks the shelf and ends the hold (pr-review F2)
+  startCheck: "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time.",
   startAnyway: "Start anyway",
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",
@@ -1014,8 +1013,8 @@ function changed() {
   listeners.forEach((fn) => fn());
 }
 const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
-function startOn(connection, start, profile = null) {
-  const entry = { connection, profile, sent: clock(), expiry: null, unread: false };
+function startOn(connection, start) {
+  const entry = { connection, sent: clock(), expiry: null, read: false };
   starts = [...starts, entry];
   changed();
   const settle = (unknown) => {
@@ -1041,46 +1040,38 @@ function startOn(connection, start, profile = null) {
     }
   );
 }
-function readOn(connection, sent, shelf, profile = null) {
+function readOn(connection, at, shelf) {
   const s = shelf && typeof shelf === "object" ? shelf : {};
-  const age = s.snapshot_age_seconds;
-  const shows = s.stale_snapshot === false && s.cao?.reachable === true && s.complete === true && typeof age === "number" && Number.isFinite(age) ? sent - (Math.max(age, 0) + 1) * 1e3 : -Infinity;
-  const late = (x) => x.connection === connection && x.expiry !== null && sent >= x.expiry;
-  const ended = (x) => late(x) && profile !== null && x.profile === profile && x.expiry <= shows;
-  const left = starts.filter((x) => !ended(x));
-  const marked = left.filter((x) => late(x) && !x.unread);
-  if (left.length === starts.length && marked.length === 0) return;
-  starts = left;
+  if (s.cao?.reachable !== true) return;
+  const marked = starts.filter((x) => x.connection === connection && !x.read && x.expiry !== null && at >= x.expiry);
+  if (marked.length === 0) return;
   marked.forEach((x) => {
-    x.unread = true;
+    x.read = true;
   });
   changed();
 }
-function onMachine(api, connection, profile = null) {
+function onMachine(api, connection) {
   if (connection === null) return api;
   return {
     ...api,
-    start: (body) => startOn(connection, () => api.start(body), profile),
-    shelf: (since) => {
-      const sent = clock();
-      return api.shelf(since).then((r) => {
-        readOn(connection, sent, r, profile);
-        return r;
-      });
-    }
+    start: (body) => startOn(connection, () => api.start(body)),
+    shelf: (since) => api.shelf(since).then((r) => {
+      readOn(connection, clock(), r);
+      return r;
+    })
   };
 }
 const holding = (connection) => connection === null ? starts : starts.filter((x) => x.connection === connection);
 function heldReason(connection) {
   const held = holding(connection);
   if (held.length === 0) return null;
-  return held.every((x) => x.unread) ? MACHINE_TEXT.startIncomplete : MACHINE_TEXT.startHeld;
+  return held.every((x) => x.read) ? MACHINE_TEXT.startCheck : MACHINE_TEXT.startHeld;
 }
 function startHeld(connection) {
   return heldReason(connection) !== null;
 }
 function startAnyway(connection) {
-  const ended = new Set(holding(connection).filter((x) => x.unread));
+  const ended = new Set(holding(connection).filter((x) => x.read));
   if (ended.size === 0) return;
   starts = starts.filter((x) => !ended.has(x));
   changed();
@@ -1132,7 +1123,7 @@ function StartHold({ connection, id }) {
   if (why === null) return null;
   return /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", "data-start-held": id, children: [
     why,
-    why === MACHINE_TEXT.startIncomplete && connection !== null ? /* @__PURE__ */ jsxs(Fragment, { children: [
+    why === MACHINE_TEXT.startCheck && connection !== null ? /* @__PURE__ */ jsxs(Fragment, { children: [
       " ",
       /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: () => startAnyway(connection), children: MACHINE_TEXT.startAnyway })
     ] }) : null
@@ -1961,7 +1952,7 @@ function MachinesPage({ machines, timer }) {
       const door = `${key}
 ${m.door ?? "gateway"}`;
       const reaches = () => onRoster(key) && restTargets(getHost(), route);
-      next.set(door, kept.get(door) ?? onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId, route.profile));
+      next.set(door, kept.get(door) ?? onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId));
       byKey.set(key, next.get(door));
     }
     kept.clear();
@@ -2208,7 +2199,7 @@ function ShelfPage({ door, machines, others = [] }) {
       api,
       () => !offNow() && restStillAt(getHost(), at),
       () => offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()
-    ), at.connectionId, at.profile),
+    ), at.connectionId),
     [api, offNow]
   );
   const local = useMemo(() => onMachine(api, LOCAL), [api]);
@@ -2216,7 +2207,7 @@ function ShelfPage({ door, machines, others = [] }) {
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected));
     const at = restTarget(getHost());
-    return onMachine(api, door ? at.connectionId : LOCAL, door ? at.profile : null).shelf(null).then((r) => {
+    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then((r) => {
       if (r && typeof r === "object") READ_AT.set(r, at);
       return r;
     });

@@ -169,7 +169,7 @@ describe('the profile a call ran in (round 5, Copilot 5063708307)', () => {
 
 describe('Start whose outcome is not known (round 5, Copilot 5063708277)', () => {
   it('offers no retry: it sends the user to the shelf', () => {
-    expect(MACHINE_TEXT.startUnknown).toContain('Check the shelf before you start it again.')
+    expect(MACHINE_TEXT.startUnknown).toContain('Then check the shelf before you choose Start anyway.')
     expect(MACHINE_TEXT.startUnknown).not.toMatch(/same request key|at most one|Press Start again/)
   })
 })

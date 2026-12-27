@@ -103,8 +103,6 @@ function shelf(cao, sessions, { stale = false, lastGood = cao.reachable ? READ_A
     cao,
     sessions,
     stale_snapshot: stale,
-    // the backend's word that the read shows every session (a held Start ends only on one)
-    complete: Boolean(cao.reachable) && !stale,
     last_good_at: lastGood,
     counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
     // the backend always sends the thresholds (shelf.schema.json); the tier labels read stale_hours
@@ -1010,7 +1008,7 @@ test('without the multi-machine door a History drawer is the card\'s own, as on 
 })
 
 // ------------------------------- PR #2040 round 12: a Desktop without host.agents holds an unknown Start
-test('5064862657, 5065350435: without the multi-machine door, a REST Start whose outcome is not known holds Start until Start anyway after a complete read after it', async () => {
+test('5064862657, 5065350435: without the multi-machine door, a REST Start whose outcome is not known holds Start until Start anyway after a read after it', async () => {
   const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
   let read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
   await mount({
@@ -1029,20 +1027,21 @@ test('5064862657, 5065350435: without the multi-machine door, a REST Start whose
   // a read before the Start's time ran out shows nothing of it
   await tick(5000)
   assert.equal(button('Start session').disabled, true, 'a read before the expiry ended the hold')
-  // after it: an incomplete read does not end the hold, a complete one does
+  // after it: a read that did not reach CAO offers nothing
   monoLater(60000)
-  read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: false })
+  read = () => ({ ...shelf(DOWN, [], { stale: true }), snapshot_age_seconds: 40 })
   await tick(5000)
-  assert.equal(button('Start session').disabled, true, 'an incomplete read ended the hold')
-  // Copilot 5065350435: without the door the page cannot tell a Start's profile, so no read ends
-  // its hold on its own; a complete read after the expiry offers Start anyway, which ends it
-  read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
+  assert.equal(button('Start session').disabled, true, 'a read that did not reach CAO ended the hold')
+  assert.equal([...document.querySelectorAll('[data-start-held] button')].some(b => b.textContent === 'Start anyway'), false, 'Start anyway without a read of CAO')
+  // no read ends the hold, a complete one neither; one that reached CAO offers Start anyway
+  read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: true })
   await tick(5000)
-  assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
+  await tick(5000)
+  assert.equal(button('Start session').disabled, true, 'a read ended a Start whose outcome is not known')
   const held = document.querySelector('[data-start-held]')
-  assert.ok(held && held.textContent.includes('Start anyway can start that session a second time.'), held && held.textContent)
+  assert.ok(held && held.textContent.includes('it may still have made a session. Check the shelf first: Start anyway can start that session a second time.'), held && held.textContent)
   await click(button('Start anyway'))
-  assert.equal(document.querySelector('[data-start-held]'), null, 'Start anyway kept the hold')
+  assert.equal(document.querySelector('[data-start-held]') === null, true, 'Start anyway kept the hold')
   assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
   assert.equal(sent('/sessions').length, 1)
 })

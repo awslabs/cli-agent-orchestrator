@@ -163,7 +163,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         setSent(null)
         if (resultUnknown(err)) {
           // not known whether it started: no retry is offered, and Start on its machine is off
-          // until a complete read of its route made after the start's time ran out (`starts.ts`)
+          // until the user chooses Start anyway, offered once the start's time ran out and a read
+          // of the machine reached CAO after it (`starts.ts`)
           notify(messageOf(err))
           request.refresh?.()
           onClose()

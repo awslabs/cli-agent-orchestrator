@@ -46,23 +46,20 @@ export const MACHINE_TEXT = {
     'Read the question again before you answer.',
   startUnknown:
     'No answer from this machine in time, so it is not known whether the session started. Start ' +
-    "is off on this machine until a read shows the shelf after the start's time ran out. " +
-    'Check the shelf before you start it again.',
+    "stays off on this machine until the start's time runs out and the page reads this machine " +
+    'again. Then check the shelf before you choose Start anyway.',
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
+  // a Start whose result is not known holds Start on its whole machine; no read ends it
+  // (`starts.ts`). Until its time ran out and a read of the machine reached CAO after that:
   startHeld:
-    'Start is off on this machine until a read shows its shelf after the last start, whose ' +
-    'result is not known, ran out of time.',
-  // pr-review F2: the last start's time ran out, and a read of its machine since did not end its
-  // hold (Copilot 5065564028: any read): the read was not complete (a session's read failed, or CAO
-  // listed more than the shelf reads), did not reach CAO, showed a snapshot from before that time,
-  // or was of another profile, or the page did not know the start's profile (Copilot 5065350435)
-  startIncomplete:
-    'Start stays off: the last read of this machine cannot show whether the last start, whose ' +
-    'result is not known, started a session (the read was not complete, did not reach CAO, was ' +
-    "older than that start's time, or was not of the profile that start went to). Check the " +
-    'shelf first: Start anyway can start that session a second time.',
+    "Start is off on this machine: the last start's result is not known. It stays off until " +
+    "that start's time runs out and the page reads this machine again.",
+  // then: the user checks the shelf and ends the hold (pr-review F2)
+  startCheck:
+    "Start is off on this machine: the last start's result is not known, and it may still have " +
+    'made a session. Check the shelf first: Start anyway can start that session a second time.',
   startAnyway: 'Start anyway',
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",

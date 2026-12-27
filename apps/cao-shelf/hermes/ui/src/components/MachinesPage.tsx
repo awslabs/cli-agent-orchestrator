@@ -78,7 +78,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       const reaches = () => onRoster(key) && restTargets(getHost(), route)
       next.set(door, kept.get(door) ?? onMachine(m.door === 'rest'
         ? restOnly(rest, reaches)
-        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId, route.profile))
+        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId))
       byKey.set(key, next.get(door)!)
     }
     kept.clear()
