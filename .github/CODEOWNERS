@@ -106,6 +106,8 @@
 /apps/cao-shelf/hermes/__init__.py @awslabs/multiq
 /apps/cao-shelf/shelf-core/cao_shelf/runtimes.py @awslabs/multiq
 /apps/cao-shelf/shelf-core/cao_shelf/served.py @awslabs/multiq
+# The host options: all off is Kiro Crew's server as on main; only the Hermes host turns them on.
+/apps/cao-shelf/shelf-core/cao_shelf/options.py @awslabs/multiq
 # The App's permissions (app.json) and the relay agent's tool grants and denials.
 /apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
