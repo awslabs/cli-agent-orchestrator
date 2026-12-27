@@ -118,7 +118,7 @@ each CAO call of the write.
 | An Ask whose delivery read, after the inbox post, cannot end by the deadline | `200`, `accepted: true`, `delivery: "unknown"` | the message (it is in the conductor's inbox) |
 | A stop or a stop plan with no room for its first CAO call, or a stop whose wait for another stop left no room (checked once it holds the lock) | `409 request_expired`, no results, nothing of the plan used | nothing |
 | A stop that has started and has no room for its next session | those sessions `failed` (`not stopped: ...`) | the stops before |
-| The deadline passes after part of a request went out, or a send runs out of time | `result_unknown` (a read timeout after the send) | part of that request may have |
+| The deadline passes after part of a request went out, or a send runs out of time (a read timeout after the send) | an Ask, an Answer or a Start: `502 result_unknown`. A stop: `200`, that session's outcome `unknown`, and the sessions after it `failed` (`not attempted: CAO stopped answering`). An Ask's delivery read: `200`, `delivery: "unknown"`, as in the row above | part of that request may have |
 
 **The per-call bounds.**
 

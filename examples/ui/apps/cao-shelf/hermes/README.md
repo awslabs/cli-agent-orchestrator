@@ -187,9 +187,13 @@ plugins**.
 Hermes loads the Python routes (`dashboard/plugin_api.py`) at the first request. The page with
 one machine uses only these routes, so it needs no restart. The page with several machines also
 calls the plugin's RPC methods (`__init__.py`). The gateway registers them only when it loads
-its plugins. Step 4 asks a running gateway to load them. If no gateway was running, or you
-update a plugin that was already enabled, run `hermes gateway restart` once. An open page asks
-that gateway again within about a minute, so you do not need to reopen it.
+its plugins. Step 4 asks a running gateway to load them. If no gateway was running, run
+`hermes gateway restart` once. If you update a plugin that was already enabled, restart every
+Hermes process that loads it on that machine: `hermes gateway restart`, and stop and start again
+any standalone `hermes dashboard` or `hermes serve`. A process that keeps the old plugin takes no
+lock, so two processes could write one data folder (see "Limit: updating from a plugin without
+the lock" in [Limits](#limits)). An open page asks that gateway again within about a minute, so
+you do not need to reopen it.
 
 The plugin has two halves, and each has its own switch:
 
