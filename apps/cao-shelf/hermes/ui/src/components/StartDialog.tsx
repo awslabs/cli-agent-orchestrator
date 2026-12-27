@@ -41,7 +41,7 @@ interface SentStart {
  *  dialog closes with the text that says to check the shelf, that route's shelf is read again, and
  *  the next Start is a new dialog with a new key. The page's record of its Starts (`starts.ts`,
  *  through the route's adapter) keeps Start off on that machine while a start there is in flight
- *  or not known, until a read shows its CAO after the start's time ran out: then the shelf shows
+ *  or not known, until a read of its route shows it after the start's time ran out: then the shelf shows
  *  whether it started, and a new Start cannot be a second one. After a known failure the form stays, with its
  *  key and what was typed, and the page notice says it too (if the route changed meanwhile, the form
  *  starts again for the new route, so only the notice keeps it); an edit after a known outcome gets
@@ -162,8 +162,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       .catch(err => {
         setSent(null)
         if (resultUnknown(err)) {
-          // not known whether it started: no retry is offered, and Start for the CAO it went to is
-          // off until a complete read of that CAO made after the start's time ran out (`starts.ts`)
+          // not known whether it started: no retry is offered, and Start on its machine is off
+          // until a complete read of its route made after the start's time ran out (`starts.ts`)
           notify(messageOf(err))
           request.refresh?.()
           onClose()

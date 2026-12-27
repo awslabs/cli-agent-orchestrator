@@ -128,9 +128,9 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
           </>
         ) : null}
       </div>
-      {/* a Start that may have gone to this route's CAO and is not resolved yet holds its Start
-          (`starts.ts`; this section's reads, through its adapter, resolve it), and says why */}
-      <StartHold connection={machine.route?.connectionId ?? id} profile={machine.route?.profile ?? null} id={id} />
+      {/* a Start on this machine (any profile) that is not resolved yet holds its Start
+          (`starts.ts`; this section's reads, through its adapter, count for it), and says why */}
+      <StartHold connection={machine.route?.connectionId ?? id} id={id} />
       {shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? (
         <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.lastRead}</div>
       ) : null}

@@ -47,14 +47,17 @@ With several machines, these limits apply (details in
   before each CAO call and again just before the send. A jump of the machine's clock between a
   read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
-- After a Start the page called "not known", Start is off for that start's CAO until a complete
-  read of that CAO after the start's time ran out. Profiles of one machine can each have their own
-  CAO (`cao_url`): a read of another profile's CAO does not end it, and a Start whose CAO the page
-  did not know holds every profile of that machine. The machine says why Start is off. When the
-  start's time ran out and the read since was not complete, check the shelf, then **Start
-  anyway** ends the hold. A complete read is the page's best evidence, not proof: CAO can still
-  make the session later, because it cannot tell a caller that a Start is over, and it answers a
-  session listing that failed inside as an empty list
+- After a Start the page called "not known", Start is off on that whole machine (every profile)
+  until a complete read of the route the start went to (its connection and profile) after the
+  start's time ran out. The page cannot tell which CAO a profile's backend sends a Start to (its
+  `cao_url` can change before a read says, and two addresses can be one CAO), so it does not try.
+  No other read ends it, so a Start whose profile the page did not know (no focused agent, or a
+  Desktop without several machines) is ended by no read. The machine says why Start is off. When
+  the start's time ran out and the read since could not end the hold (the read of its route was
+  not complete, or a complete read of that machine came through another route), check the shelf,
+  then **Start anyway** ends the hold. A complete read is the page's best evidence, not proof: CAO can still make the session
+  later, because it cannot tell a caller that a Start is over, and it answers a session listing
+  that failed inside as an empty list
   (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
 
 For install, configuration, a guided tour, troubleshooting and removal, see the

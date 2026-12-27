@@ -90,8 +90,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     const key = routeKey(m)
     const api = apis.get(key)
     const refresh = () => refreshers.current.get(key)?.()
-    // a Start that may have gone to that route's CAO, not resolved yet, holds its Start (`startHeld`)
-    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id, m.route?.profile ?? null)
+    // a Start on that machine (any profile), not resolved yet, holds its Start (`startHeld`)
+    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id)
     return api ? [{ id: m.id, key, label: m.label, api, ready, refresh }] : []
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)

@@ -931,21 +931,24 @@ user's view of it.
 
 - One record of the page's Starts (`ui/src/starts.ts`): module state of the page bundle, so it
   outlives navigation, reopening and a change of page kind.
-- Profiles of one machine can each have their own CAO (`cao_url`). A Start is recorded with the
-  CAO its route's backend last said it reads (`cao.base_url`, on that machine). Start on a route
-  is off while a Start that may have gone to its CAO is in flight or not known, and no read of
-  that CAO shows it after that Start's expiry (the read's send time less its snapshot's age). A
-  known outcome resolves it. A Start whose CAO the page did not know (no read of the route yet,
-  or no profile the SDK tells) holds every route of its machine, and only a read through its own
-  route resolves it.
+- A Start is recorded with the route it went to: its machine (connection) and its profile (none
+  when the page did not know it). Start is off on that whole machine, every profile, while a
+  Start there is in flight or not known: the page cannot tell which CAO a route's backend starts
+  on (its `cao_url` can change before a read says, and `localhost` and `127.0.0.1` can be one
+  CAO), so it does not try. A known outcome resolves it. A complete read of that same route
+  whose snapshot is after that Start's expiry (the read's send time less its snapshot's age)
+  resolves it; no other read does, so a Start whose profile the page did not know is resolved by
+  no read.
 - Only a complete read counts: the shelf's `complete` (the `complete_reads` host option) says that no session's read failed, CAO's
   list was not cut at 500, none is hidden, and every listed session is on the shelf. The poller
   publishes a snapshot and the time of its read together, and the age is on its monotonic clock
   (`snapshot_clock`),
   so the age always belongs to that snapshot and a wall clock stepped back does not shorten it.
-- The machine says why Start is off: it waits for the start's time, or that time ran out and the
-  read since was not complete. Then **Start anyway**, after the user checks the shelf, ends the
-  hold for that CAO (one click; the text says the start's result is not known).
+- The machine says why Start is off: it waits for the start's time, or that time ran out and no
+  read can end the hold (the read of its route since was not complete, or a complete read of the
+  machine came through another route: another profile, or its profile was not known). Then **Start anyway**, after the user checks the
+  shelf, ends those holds on that machine (one click; the text says the start's result is not
+  known).
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the

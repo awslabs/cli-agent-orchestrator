@@ -1809,7 +1809,14 @@ test('5064659182: an unknown Start on the window\'s machine holds the one-machin
   monoLater(RPC_START_MS + 2000)
   await tick(5000)
   await polls()
-  assert.equal(button('Start session').disabled, false, 'a read of the window\'s machine after the expiry did not end the hold')
+  // Copilot 5065350435: its profile was not known, so a read of the machine after the expiry does
+  // not end the hold; it offers Start anyway, and the user ends it
+  assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
+  const held = document.querySelector('[data-start-held]')
+  assert.ok(held && held.textContent.startsWith(START_INCOMPLETE), held && held.textContent)
+  await click(buttonIn(held, 'Start anyway'))
+  assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
+  assert.equal(rest.filter(r => r.path === '/sessions').length, 0)
 })
 
 // Copilot 5064659197: the record is the page bundle's, not a page component's
@@ -2640,19 +2647,61 @@ test('5064298627: one machine: it becomes not connected while Settings is open; 
 
 // ------------------------------------------------------------------- round 13 (Copilot, pr-review)
 const START_HELD = 'Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.'
-const START_INCOMPLETE = 'Start stays off: the last read of this machine was not complete, so it may not show the session of the last start, whose result is not known. Check the shelf first: Start anyway can start that session a second time.'
+const START_INCOMPLETE = 'Start stays off: the last read of this machine cannot show whether the last start, whose result is not known, started a session (the read was not complete, or not of the profile that start went to). Check the shelf first: Start anyway can start that session a second time.'
 const SERVED_UNKNOWN = "This machine's backend cannot tell which profile it serves, so the page shows nothing of it and sends nothing. The gateway log on that machine says why."
 const caoAt = port => ({ reachable: true, base_url: `http://127.0.0.1:${port}`, version: `v${port}` })
 
-test('5065031533: one machine, two profiles with their own CAO: a complete read of ops does not end a held Start of default', async () => {
-  let defaultComplete = true
+// Copilot 5065350369, 5065350396: the page cannot tell which CAO a profile's backend starts on
+// (its settings can change before a read says; two addresses can be one CAO), so a Start that is
+// not known holds every profile of its machine, and only a complete read of its own route ends it
+for (const [name, opsAt] of [['two ports', 'http://127.0.0.1:9999'], ['5065350396: one CAO by two addresses', 'http://127.0.0.1:9889']]) {
+  test(`one machine, two profiles (${name}): a Start not known on default holds ops; a complete read of ops does not end it`, async () => {
+    let defaultComplete = true
+    await mount({
+      machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+      focused: LOCAL,
+      restRoutes: {
+        'GET /shelf': () => (focus.profile === 'ops'
+          ? shelf({ ...caoAt(9999), base_url: opsAt }, [session('pay')])
+          : { ...shelf({ ...caoAt(9889), base_url: 'http://localhost:9889' }, [session('pay')]), complete: defaultComplete }),
+        'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+        'POST /sessions': () => Promise.reject(new Error(`502: ${JSON.stringify(unknownEnvelope('CAO did not answer the start.'))}`))
+      }
+    })
+    await click(button('Start session'))
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    assert.equal(sent('/sessions').length, 1)
+    assert.equal(button('Start session').disabled, true, 'no hold after the unknown Start')
+    monoLater(RPC_START_MS + 2000)
+    setFocus(OPS)
+    await polls()
+    assert.ok(text().includes('v9999'), 'ops was not read')
+    assert.equal(button('Start session').disabled, true, 'a Start not known on default left Start on for ops')
+    // a complete read of ops cannot show default's Start: the user can end the hold, no read does
+    const held = () => document.querySelector('[data-start-held]')
+    assert.ok(held() && held().textContent.startsWith(START_INCOMPLETE), held() && held().textContent)
+    // back on default: its read is not complete, so no read can end the hold; the user can
+    setFocus(LOCAL)
+    defaultComplete = false
+    await polls()
+    assert.ok(text().includes('v9889'), 'default was not read')
+    assert.equal(button('Start session').disabled, true, 'a complete read of ops ended the hold')
+    assert.equal(sent('/sessions').length, 1)
+    // pr-review F2: the page says why, and the user who checked the shelf can start anyway
+    assert.ok(held() && held().textContent.startsWith(START_INCOMPLETE), held() && held().textContent)
+    await click(buttonIn(held(), 'Start anyway'))
+    assert.equal(held(), null, 'Start anyway kept the hold')
+    assert.equal(button('Start session').disabled, false)
+  })
+}
+
+test('5065350435: one machine, a Start with no focused agent (profile not known), then focus on default: Start anyway, not an end by itself', async () => {
   await mount({
     machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
-    focused: LOCAL,
+    focused: null,
     restRoutes: {
-      'GET /shelf': () => (focus.profile === 'ops'
-        ? shelf(caoAt(9999), [session('pay')])
-        : { ...shelf(caoAt(9889), [session('pay')]), complete: defaultComplete }),
+      'GET /shelf': () => shelf(caoAt(9889), [session('pay')]),
       'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
       'POST /sessions': () => Promise.reject(new Error(`502: ${JSON.stringify(unknownEnvelope('CAO did not answer the start.'))}`))
     }
@@ -2661,25 +2710,19 @@ test('5065031533: one machine, two profiles with their own CAO: a complete read 
   await type(dirInput(), '/w')
   await click(button('Start'))
   assert.equal(sent('/sessions').length, 1)
-  assert.equal(button('Start session').disabled, true, 'no hold after the unknown Start')
-  monoLater(RPC_START_MS + 2000)
-  setFocus(OPS)
-  await polls()
-  assert.ok(text().includes('v9999'), 'ops was not read')
-  assert.equal(button('Start session').disabled, false, 'ops has its own CAO, but default\'s Start holds it')
-  // back on default: ops's complete read did not end its Start, and default's read is not complete
+  const held = () => document.querySelector('[data-start-held]')
   setFocus(LOCAL)
-  defaultComplete = false
+  await polls() // before the expiry: it holds and says it waits
+  assert.ok(held() && held().textContent === START_HELD, held() && held().textContent)
+  monoLater(RPC_START_MS + 2000)
   await polls()
-  assert.ok(text().includes('v9889'), 'default was not read')
-  assert.equal(button('Start session').disabled, true, 'a complete read of another CAO ended the hold')
-  assert.equal(sent('/sessions').length, 1)
-  // pr-review F2: the page says why, and the user who checked the shelf can start anyway
-  const held = document.querySelector('[data-start-held]')
-  assert.ok(held && held.textContent.startsWith(START_INCOMPLETE), held && held.textContent)
-  await click(buttonIn(held, 'Start anyway'))
-  assert.equal(document.querySelector('[data-start-held]'), null, 'Start anyway kept the hold')
+  // a complete read of the machine after the expiry: it does not end the hold, the user can
+  assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
+  assert.ok(held() && held().textContent.startsWith(START_INCOMPLETE), held() && held().textContent)
+  await click(buttonIn(held(), 'Start anyway'))
+  assert.equal(held(), null, 'Start anyway kept the hold')
   assert.equal(button('Start session').disabled, false)
+  assert.equal(sent('/sessions').length, 1)
 })
 
 test('pr-review F2: a machine section says why its Start is off; Start anyway shows only once the time ran out and the read was not complete', async () => {

@@ -46,46 +46,46 @@ describe('starts: one rule for Start on a machine', () => {
     expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('a Start not known holds until a read of that machine shows its CAO after the expiry', async () => {
-    await expect(startOn('vm-1', async () => { now += 5000; throw unknown })).rejects.toBe(unknown)
+  it('a Start not known holds until a read of its route shows its CAO after the expiry', async () => {
+    await expect(startOn('vm-1', async () => { now += 5000; throw unknown }, 'default')).rejects.toBe(unknown)
     expect(startHeld('vm-1')).toBe(true)
     // the expiry: the RPC Start's deadline after it was sent (1000 + T)
     now = 1000 + T
-    readOn('vm-1', now, fresh(0)) // the snapshot can be up to 1 s older than its age says
+    readOn('vm-1', now, fresh(0), 'default') // the snapshot can be up to 1 s older than its age says
     expect(startHeld('vm-1')).toBe(true)
-    readOn('vm-1', now + 1000, fresh(1)) // the snapshot is 1-2 s old: before the expiry
+    readOn('vm-1', now + 1000, fresh(1), 'default') // the snapshot is 1-2 s old: before the expiry
     expect(startHeld('vm-1')).toBe(true)
-    readOn('local', now + 5000, fresh(0)) // another machine
-    readOn('vm-1', now + 5000, { ...fresh(0), stale_snapshot: true }) // CAO not read
-    readOn('vm-1', now + 5000, { ...fresh(0), cao: { reachable: false } })
-    readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true } }) // no age
+    readOn('local', now + 5000, fresh(0), 'default') // another machine
+    readOn('vm-1', now + 5000, { ...fresh(0), stale_snapshot: true }, 'default') // CAO not read
+    readOn('vm-1', now + 5000, { ...fresh(0), cao: { reachable: false } }, 'default')
+    readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true } }, 'default') // no age
     // Copilot 5064862690: a read that may not show every session (one session's read failed, CAO's
     // list was cut at its cap, or the backend does not say) does not show the Start is not there
-    readOn('vm-1', now + 5000, { ...fresh(0), complete: false })
-    readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true }, snapshot_age_seconds: 0 })
-    readOn('vm-1', now + 5000, { revision: 3, unchanged: true })
-    readOn('vm-1', now + 5000, null)
+    readOn('vm-1', now + 5000, { ...fresh(0), complete: false }, 'default')
+    readOn('vm-1', now + 5000, { stale_snapshot: false, cao: { reachable: true }, snapshot_age_seconds: 0 }, 'default')
+    readOn('vm-1', now + 5000, { revision: 3, unchanged: true }, 'default')
+    readOn('vm-1', now + 5000, null, 'default')
     expect(startHeld('vm-1')).toBe(true)
-    readOn('vm-1', now + 1000, fresh(0))
+    readOn('vm-1', now + 1000, fresh(0), 'default')
     expect(startHeld('vm-1')).toBe(false)
   })
 
   it('a not-known answer that came after the deadline (a REST Start) expires when it came', async () => {
     const s = pending()
-    const sent = startOn('local', () => s.p).catch(() => null)
+    const sent = startOn('local', () => s.p, 'default').catch(() => null)
     now += T + 20_000
     s.settle.fail(unknown)
     await sent
-    readOn('local', 1000 + T + 1000, fresh(0))
+    readOn('local', 1000 + T + 1000, fresh(0), 'default')
     expect(startHeld('local')).toBe(true)
-    readOn('local', now + 1000, fresh(0))
+    readOn('local', now + 1000, fresh(0), 'default')
     expect(startHeld('local')).toBe(false)
   })
 
   it('a read while a Start is in flight does not resolve it', async () => {
     const s = pending()
-    void startOn('vm-1', () => s.p)
-    readOn('vm-1', now + 10 * T, fresh(0))
+    void startOn('vm-1', () => s.p, 'default')
+    readOn('vm-1', now + 10 * T, fresh(0), 'default')
     expect(startHeld('vm-1')).toBe(true)
   })
 
@@ -117,7 +117,7 @@ describe('onMachine: the adapter of one machine', () => {
 
   it('records its Starts, and its reads resolve them from the time each read was sent', async () => {
     const a = api()
-    const m = onMachine(a, 'vm-1')
+    const m = onMachine(a, 'vm-1', 'default')
     await expect(m.start({} as never)).rejects.toBe(unknown)
     expect(startHeld('vm-1')).toBe(true)
     now = 1000 + T
@@ -131,7 +131,7 @@ describe('onMachine: the adapter of one machine', () => {
 
   it('a read sent before the expiry that answers after it does not resolve it', async () => {
     const a = api()
-    const m = onMachine(a, 'vm-1')
+    const m = onMachine(a, 'vm-1', 'default')
     await m.start({} as never).catch(() => null)
     let answer!: (v: ReturnType<typeof fresh>) => void
     a.shelf.mockImplementationOnce(() => new Promise(ok => { answer = ok }))
@@ -148,109 +148,150 @@ describe('onMachine: the adapter of one machine', () => {
   })
 })
 
-// Copilot 5065031533: profiles on one machine can each have their own CAO (`cao_url`). A Start is
-// recorded with the CAO its route's backend last said it reads (`cao.base_url`), and only a read of
-// that CAO ends it. When the page does not know it, the Start holds every route of its machine, and
-// only a read through its own route ends it.
-describe('starts: by the CAO a Start went to', () => {
-  const at = (port: number, extra: Record<string, unknown> = {}) =>
-    ({ ...fresh(0), cao: { reachable: true, base_url: `http://127.0.0.1:${port}` }, ...extra })
+// Copilot 5065350369, 5065350396, 5065350435: the page cannot tell which CAO a route's backend
+// sends a Start to (its settings can change before a read says; two addresses can be one CAO), so a
+// Start holds its whole machine, every profile. Only a complete read of its own route ends it; a
+// Start whose profile the page did not know is ended by no read, only by Start anyway after a
+// complete read of its machine.
+describe('starts: by the route a Start went to, held on its whole machine', () => {
+  const at = (url: string, extra: Record<string, unknown> = {}) =>
+    ({ ...fresh(0), cao: { reachable: true, base_url: url }, ...extra })
+  const A = 'http://127.0.0.1:9889'
+  const B = 'http://127.0.0.1:9999'
   const failed = async (profile: string | null) =>
     expect(startOn('vm-1', async () => { throw unknown }, profile)).rejects.toBe(unknown)
+  const after = () => { now = 1000 + T + 5000 }
 
-  it('a complete read of another profile\'s CAO on the same machine does not end it', async () => {
-    readOn('vm-1', now, at(9889), 'default')
-    readOn('vm-1', now, at(9999), 'ops')
+  it('5065350369: settings change between the read and the Start: the hold stays on the route', async () => {
+    readOn('vm-1', now, at(A), 'default') // default reads A
+    readOn('vm-1', now, at(B), 'ops')
+    // Settings move default to B; the Start goes to B before a read says so
     await failed('default')
-    expect(startHeld('vm-1', 'default')).toBe(true)
-    expect(startHeld('vm-1', 'ops')).toBe(false) // another CAO: its Start is on
-    now = 1000 + T + 5000
-    readOn('vm-1', now, at(9999), 'ops')
-    expect(startHeld('vm-1', 'default')).toBe(true)
-    // another profile that reads the same CAO: a read of that CAO
-    readOn('vm-1', now, at(9889), 'review')
-    expect(startHeld('vm-1', 'default')).toBe(false)
+    after()
+    // a complete read of ops (B, where the Start went) does not end it: ops is another route; it
+    // lets the user end it (Start anyway), no more
+    readOn('vm-1', now, at(B), 'ops')
+    expect(startHeld('vm-1')).toBe(true)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    // nor does a read of default sent before the expiry, whatever CAO it names
+    readOn('vm-1', 1000 + T - 1, at(B), 'default')
+    expect(startHeld('vm-1')).toBe(true)
+    // a complete read of default after the expiry (of B now) does
+    readOn('vm-1', now, at(B), 'default')
+    expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('a read of the same CAO on another machine does not end it', async () => {
-    readOn('vm-1', now, at(9889), 'default')
+  it('5065350396: two profiles reach one CAO by two addresses: the other profile stays held', async () => {
+    readOn('vm-1', now, at('http://localhost:9889'), 'default')
+    readOn('vm-1', now, at('http://127.0.0.1:9889'), 'ops')
     await failed('default')
-    now = 1000 + T + 5000
-    readOn('vm-2', now, at(9889), 'default')
-    expect(startHeld('vm-1', 'default')).toBe(true)
+    expect(startHeld('vm-1')).toBe(true)
+    after()
+    readOn('vm-1', now, at('http://127.0.0.1:9889'), 'ops')
+    expect(startHeld('vm-1')).toBe(true)
+    readOn('vm-1', now, at('http://localhost:9889'), 'default')
+    expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('a Start whose CAO the page did not know holds the whole machine, and only its route ends it', async () => {
+  it('two profiles with distinct ports: the Start of one holds the other, and only its own route ends it', async () => {
+    readOn('vm-1', now, at(A), 'default')
+    readOn('vm-1', now, at(B), 'ops')
     await failed('default')
-    readOn('vm-1', now, at(9999), 'ops')
-    expect(startHeld('vm-1', 'ops')).toBe(true)
-    now = 1000 + T + 5000
-    readOn('vm-1', now, at(9999), 'ops')
-    expect(startHeld('vm-1', 'default')).toBe(true)
-    expect(startHeld('vm-1', 'ops')).toBe(true)
-    readOn('vm-1', now, at(9889), 'default')
-    expect(startHeld('vm-1', 'ops')).toBe(false)
-    expect(startHeld('vm-1', 'default')).toBe(false)
+    expect(startHeld('vm-1')).toBe(true) // ops too: the whole machine
+    after()
+    readOn('vm-1', now, at(B, { complete: false }), 'ops') // not complete, of another route: nothing
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    readOn('vm-1', now, at(B), 'ops') // complete, of another route: Start anyway, not an end
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    readOn('vm-1', now, at(A), 'default')
+    expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('a route whose CAO is not known yet is held by any Start on its machine', async () => {
-    readOn('vm-1', now, at(9889), 'default')
+  it('a Start on a known profile, then reads only through a route with no profile: Start anyway, never an end', async () => {
     await failed('default')
-    expect(startHeld('vm-1', 'fresh-profile')).toBe(true)
-    expect(startHeld('vm-1', null)).toBe(true)
+    after()
+    readOn('vm-1', now, at(A, { complete: false }), null)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    readOn('vm-1', now, at(A), null) // no profile: of no Start's route
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(false)
+  })
+
+  it('a read of another machine does not end it', async () => {
+    await failed('default')
+    after()
+    readOn('vm-2', now, at(A), 'default')
+    expect(startHeld('vm-1')).toBe(true)
+    expect(startHeld('vm-2')).toBe(false)
+  })
+
+  it('5065350435: a Start whose profile was not known, then a focus change: Start anyway after a complete read', async () => {
+    await failed(null)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    readOn('vm-1', now, at(A), 'default') // before the expiry: nothing
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(true)
+    after()
+    readOn('vm-1', now, at(A, { complete: false }), 'default') // not complete: nothing
+    readOn('vm-1', now, at(A), null) // a read of its own route does not end it on its own
+    expect(startHeld('vm-1')).toBe(true)
+    // focus moved to default: its complete read makes Start anyway available, and ends nothing
+    readOn('vm-1', now, at(A), 'default')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    readOn('vm-1', now, at(A), 'default') // no change once marked
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(false)
   })
 
   it('onMachine passes its profile on', async () => {
-    const a = { shelf: vi.fn(async () => at(9889)), start: vi.fn(async () => { throw unknown }) } as unknown as ShelfApi
+    const a = { shelf: vi.fn(async () => at(A)), start: vi.fn(async () => { throw unknown }) } as unknown as ShelfApi
     const m = onMachine(a, 'vm-1', 'default')
-    await m.shelf(null)
     await expect(m.start({} as never)).rejects.toBe(unknown)
-    readOn('vm-1', 1000 + T + 5000, at(9999), 'ops')
-    now = 1000 + T + 5000
-    expect(startHeld('vm-1', 'ops')).toBe(false)
+    after()
+    readOn('vm-1', now, at(A), 'ops')
+    expect(startHeld('vm-1')).toBe(true)
     await m.shelf(null)
-    expect(startHeld('vm-1', 'default')).toBe(false)
+    expect(startHeld('vm-1')).toBe(false)
   })
 })
 
-// pr-review F2: a held Start says why, and once its time ran out and a read of its CAO was not
-// complete, the user can end the hold after checking the shelf (Start anyway).
+// pr-review F2: a held Start says why, and once its time ran out and no read can end it, the user
+// can end the hold after checking the shelf (Start anyway).
 describe('starts: why Start is off, and Start anyway', () => {
-  const at = (extra: Record<string, unknown> = {}) =>
-    ({ ...fresh(0), cao: { reachable: true, base_url: 'http://127.0.0.1:9889' }, ...extra })
-
   it('says it waits for the time to run out, then that the read was not complete', async () => {
-    readOn('vm-1', now, at(), 'default')
-    expect(heldReason('vm-1', 'default')).toBeNull()
+    expect(heldReason('vm-1')).toBeNull()
     const s = pending()
     const sent = startOn('vm-1', () => s.p, 'default').catch(() => null)
-    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld) // in flight
-    startAnyway('vm-1', 'default') // a Start in flight is not released
-    expect(startHeld('vm-1', 'default')).toBe(true)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // in flight
+    startAnyway('vm-1') // a Start in flight is not released
+    expect(startHeld('vm-1')).toBe(true)
     s.settle.fail(unknown)
     await sent
-    readOn('vm-1', now, at({ complete: false }), 'default') // before the time ran out
-    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld)
-    startAnyway('vm-1', 'default') // its time has not run out: not released
-    expect(startHeld('vm-1', 'default')).toBe(true)
+    readOn('vm-1', now, { ...fresh(0), complete: false }, 'default') // before the time ran out
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    startAnyway('vm-1') // its time has not run out: not released
+    expect(startHeld('vm-1')).toBe(true)
     now = 1000 + T + 5000
-    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld) // no read since
-    readOn('vm-1', now, at({ complete: false }), 'default')
-    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startIncomplete)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // no read since
+    readOn('vm-1', now, { ...fresh(0), complete: false }, 'default')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
     expect(heldReason(null)).toBe(MACHINE_TEXT.startIncomplete)
-    startAnyway('vm-1', 'default')
-    expect(startHeld('vm-1', 'default')).toBe(false)
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('Start anyway ends only the holds of that CAO', async () => {
-    readOn('vm-1', now, at(), 'default')
-    readOn('vm-1', now, { ...at(), cao: { reachable: true, base_url: 'http://127.0.0.1:9999' } }, 'ops')
+  it('Start anyway shows only once every hold of the machine is one no read can end, and ends those', async () => {
     await startOn('vm-1', async () => { throw unknown }, 'default').catch(() => null)
     await startOn('vm-1', async () => { throw unknown }, 'ops').catch(() => null)
     now = 1000 + T + 5000
-    readOn('vm-1', now, at({ complete: false }), 'default')
-    startAnyway('vm-1', 'default')
-    expect(startHeld('vm-1', 'default')).toBe(false)
-    expect(startHeld('vm-1', 'ops')).toBe(true)
+    readOn('vm-1', now, { ...fresh(0), complete: false }, 'default')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // ops's hold can still end by a read
+    startAnyway('vm-1') // ends default's; ops's still holds
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    readOn('vm-1', now, fresh(0), 'ops')
+    expect(startHeld('vm-1')).toBe(false)
   })
 })

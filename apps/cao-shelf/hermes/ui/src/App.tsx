@@ -156,10 +156,10 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
-  // A Start that may have gone to the CAO a Start here goes to and is not resolved yet, from either
-  // page kind (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
+  // A Start on this machine that is not resolved yet, from either page kind and any profile
+  // (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
   const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null }
-  const startOff = heldReason(startAt.connectionId, startAt.profile)
+  const startOff = heldReason(startAt.connectionId)
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
@@ -208,7 +208,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             </Button>
           </div>
         </div>
-        <StartHold connection={startAt.connectionId} profile={startAt.profile} id={door ? startAt.connectionId ?? '' : ''} />
+        <StartHold connection={startAt.connectionId} id={door ? startAt.connectionId ?? '' : ''} />
         {shelf && shelf.stale_snapshot && everRead ? (
           <div className="text-(--ui-text-secondary)">
             Showing the last read. CAO is not answering, so actions are off.

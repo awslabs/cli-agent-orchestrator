@@ -1010,7 +1010,7 @@ test('without the multi-machine door a History drawer is the card\'s own, as on 
 })
 
 // ------------------------------- PR #2040 round 12: a Desktop without host.agents holds an unknown Start
-test('5064862657: without the multi-machine door, a REST Start whose outcome is not known holds Start until a complete read after it', async () => {
+test('5064862657, 5065350435: without the multi-machine door, a REST Start whose outcome is not known holds Start until Start anyway after a complete read after it', async () => {
   const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
   let read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
   await mount({
@@ -1034,8 +1034,16 @@ test('5064862657: without the multi-machine door, a REST Start whose outcome is 
   read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: false })
   await tick(5000)
   assert.equal(button('Start session').disabled, true, 'an incomplete read ended the hold')
+  // Copilot 5065350435: without the door the page cannot tell a Start's profile, so no read ends
+  // its hold on its own; a complete read after the expiry offers Start anyway, which ends it
   read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
   await tick(5000)
-  assert.equal(button('Start session').disabled, false, 'a complete read after the expiry did not end the hold')
+  assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
+  const held = document.querySelector('[data-start-held]')
+  assert.ok(held && held.textContent.includes('Start anyway can start that session a second time.'), held && held.textContent)
+  await click(button('Start anyway'))
+  assert.equal(document.querySelector('[data-start-held]'), null, 'Start anyway kept the hold')
+  assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
+  assert.equal(sent('/sessions').length, 1)
 })
 

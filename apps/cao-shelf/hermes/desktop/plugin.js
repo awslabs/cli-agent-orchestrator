@@ -115,9 +115,11 @@ const MACHINE_TEXT = {
   startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start's time ran out. Check the shelf before you start it again.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
   startHeld: "Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.",
-  // pr-review F2: the last start's time ran out, and the read of its CAO since was not complete
-  // (a session's read failed, or CAO listed more than the shelf reads), so it may not show it
-  startIncomplete: "Start stays off: the last read of this machine was not complete, so it may not show the session of the last start, whose result is not known. Check the shelf first: Start anyway can start that session a second time.",
+  // pr-review F2: the last start's time ran out, and the read since could not end its hold: the
+  // read of its route was not complete (a session's read failed, or CAO listed more than the shelf
+  // reads), or the read was of another profile, or the page did not know the start's profile
+  // (Copilot 5065350435)
+  startIncomplete: "Start stays off: the last read of this machine cannot show whether the last start, whose result is not known, started a session (the read was not complete, or not of the profile that start went to). Check the shelf first: Start anyway can start that session a second time.",
   startAnyway: "Start anyway",
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",
@@ -1004,26 +1006,16 @@ function PageOwner({ children }) {
   ] });
 }
 let starts = [];
-let endpoints = /* @__PURE__ */ new Map();
 let version = 0;
 const listeners = /* @__PURE__ */ new Set();
 const clock = () => performance.now();
-const routeOf = (connection, profile) => JSON.stringify([connection, profile]);
-const endpointOf = (connection, profile) => profile === null ? void 0 : endpoints.get(routeOf(connection, profile));
 function changed() {
   version += 1;
   listeners.forEach((fn) => fn());
 }
 const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
 function startOn(connection, start, profile = null) {
-  const entry = {
-    connection,
-    route: routeOf(connection, profile),
-    endpoint: endpointOf(connection, profile) ?? null,
-    sent: clock(),
-    expiry: null,
-    unread: false
-  };
+  const entry = { connection, profile, sent: clock(), expiry: null, unread: false };
   starts = [...starts, entry];
   changed();
   const settle = (unknown) => {
@@ -1051,13 +1043,11 @@ function startOn(connection, start, profile = null) {
 }
 function readOn(connection, sent, shelf, profile = null) {
   const s = shelf && typeof shelf === "object" ? shelf : {};
-  const base = typeof s.cao?.base_url === "string" ? s.cao.base_url : null;
-  const route = routeOf(connection, profile);
-  if (base !== null && profile !== null) endpoints.set(route, base);
-  const of = (x) => x.connection === connection && x.expiry !== null && (x.endpoint !== null ? x.endpoint === base : x.route === route);
+  const settled = (x) => x.connection === connection && x.expiry !== null;
+  const mine = (x) => settled(x) && profile !== null && x.profile === profile;
   const age = s.snapshot_age_seconds;
   if (s.stale_snapshot !== false || s.cao?.reachable !== true || s.complete !== true || typeof age !== "number" || !Number.isFinite(age)) {
-    const late = starts.filter((x) => of(x) && !x.unread && sent >= x.expiry);
+    const late = starts.filter((x) => mine(x) && !x.unread && sent >= x.expiry);
     if (late.length === 0) return;
     late.forEach((x) => {
       x.unread = true;
@@ -1066,9 +1056,13 @@ function readOn(connection, sent, shelf, profile = null) {
     return;
   }
   const shows = sent - (Math.max(age, 0) + 1) * 1e3;
-  const left = starts.filter((x) => !(of(x) && x.expiry <= shows));
-  if (left.length === starts.length) return;
+  const left = starts.filter((x) => !(mine(x) && x.expiry <= shows));
+  const others = left.filter((x) => settled(x) && !x.unread && x.expiry <= shows);
+  if (left.length === starts.length && others.length === 0) return;
   starts = left;
+  others.forEach((x) => {
+    x.unread = true;
+  });
   changed();
 }
 function onMachine(api, connection, profile = null) {
@@ -1085,21 +1079,17 @@ function onMachine(api, connection, profile = null) {
     }
   };
 }
-function holding(connection, profile) {
-  if (connection === null) return starts;
-  const mine = endpointOf(connection, profile);
-  return starts.filter((x) => x.connection === connection && (mine === void 0 || x.endpoint === null || x.endpoint === mine));
-}
-function heldReason(connection, profile = null) {
-  const held = holding(connection, profile);
+const holding = (connection) => connection === null ? starts : starts.filter((x) => x.connection === connection);
+function heldReason(connection) {
+  const held = holding(connection);
   if (held.length === 0) return null;
   return held.every((x) => x.unread) ? MACHINE_TEXT.startIncomplete : MACHINE_TEXT.startHeld;
 }
-function startHeld(connection, profile = null) {
-  return heldReason(connection, profile) !== null;
+function startHeld(connection) {
+  return heldReason(connection) !== null;
 }
-function startAnyway(connection, profile = null) {
-  const ended = new Set(holding(connection, profile).filter((x) => x.unread));
+function startAnyway(connection) {
+  const ended = new Set(holding(connection).filter((x) => x.unread));
   if (ended.size === 0) return;
   starts = starts.filter((x) => !ended.has(x));
   changed();
@@ -1116,7 +1106,6 @@ function useStarts() {
 }
 function clearStarts() {
   starts = [];
-  endpoints = /* @__PURE__ */ new Map();
   changed();
 }
 const CLOCK_MS = 15e3;
@@ -1146,15 +1135,15 @@ function useNeedsNotice(shelf) {
   }, [shelf]);
   return said;
 }
-function StartHold({ connection, profile, id }) {
+function StartHold({ connection, id }) {
   useStarts();
-  const why = heldReason(connection, profile);
+  const why = heldReason(connection);
   if (why === null) return null;
   return /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", "data-start-held": id, children: [
     why,
     why === MACHINE_TEXT.startIncomplete && connection !== null ? /* @__PURE__ */ jsxs(Fragment, { children: [
       " ",
-      /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: () => startAnyway(connection, profile), children: MACHINE_TEXT.startAnyway })
+      /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: () => startAnyway(connection), children: MACHINE_TEXT.startAnyway })
     ] }) : null
   ] });
 }
@@ -1702,7 +1691,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
         ] })
       ) : null
     ] }),
-    /* @__PURE__ */ jsx(StartHold, { connection: machine.route?.connectionId ?? id, profile: machine.route?.profile ?? null, id }),
+    /* @__PURE__ */ jsx(StartHold, { connection: machine.route?.connectionId ?? id, id }),
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
     ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
       /* @__PURE__ */ jsx(CaoScope, { base: cards.cao.base_url, children: groups ? tierItems(cards).filter(([tier]) => tiers[tier]).map(([tier, tierLabel]) => {
@@ -1992,7 +1981,7 @@ ${m.door ?? "gateway"}`;
     const key = routeKey(m);
     const api = apis.get(key);
     const refresh = () => refreshers.current.get(key)?.();
-    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id, m.route?.profile ?? null);
+    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id);
     return api ? [{ id: m.id, key, label: m.label, api, ready, refresh }] : [];
   });
   const startable = choices.filter((m) => m.ready).map((m) => m.id);
@@ -2269,8 +2258,8 @@ function ShelfPage({ door, machines, others = [] }) {
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = off ? MACHINE_TEXT.notConnected : loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
-  const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null };
-  const startOff = heldReason(startAt.connectionId, startAt.profile);
+  const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL };
+  const startOff = heldReason(startAt.connectionId);
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
   useEffect(() => {
     if (door) report(stopKey, routeReason);
@@ -2306,7 +2295,7 @@ function ShelfPage({ door, machines, others = [] }) {
         }
       ) })
     ] }),
-    /* @__PURE__ */ jsx(StartHold, { connection: startAt.connectionId, profile: startAt.profile, id: door ? startAt.connectionId ?? "" : "" }),
+    /* @__PURE__ */ jsx(StartHold, { connection: startAt.connectionId, id: door ? startAt.connectionId ?? "" : "" }),
     shelf && shelf.stale_snapshot && everRead ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "Showing the last read. CAO is not answering, so actions are off." }) : null,
     off ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", "data-testid": "not-connected", children: MACHINE_TEXT.notConnected }) : loadError ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: loadError }) : null,
     /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", role: "status", "aria-live": "polite", "data-testid": "live-region", children: [
