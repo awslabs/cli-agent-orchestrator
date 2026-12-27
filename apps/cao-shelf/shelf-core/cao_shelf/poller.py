@@ -68,6 +68,9 @@ class _State:
     conductors: Dict[str, Dict[str, str]] = field(default_factory=dict)
     snapshot: Optional[Dict[str, Any]] = None
     good_at: float = 0.0
+    # the same read's time on the monotonic clock: the snapshot's age is measured on it, so a wall
+    # clock stepped back cannot make an old snapshot look new (Copilot 5065031386)
+    good_mono: float = 0.0
     failure: Optional[ShelfError] = None
     partial: Optional[ShelfError] = None
     version: Optional[str] = None
@@ -100,11 +103,17 @@ class Poller:
         *,
         clock: Callable[[], float] = time.time,
         wait: Optional[Callable[[float], Any]] = None,
+        monotonic: Optional[Callable[[], float]] = None,
     ) -> None:
         self._factory = client_factory
         self._settings = settings
         self._ledger = ledger
+        # ``clock`` dates the shelf; ``monotonic`` ages its snapshot. A caller that injects only
+        # ``clock`` (a test's fake time, or a host that keeps one clock) drives both with it.
         self._clock = clock
+        if monotonic is None:
+            monotonic = time.monotonic if clock is time.time else clock
+        self._monotonic = monotonic
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
@@ -206,6 +215,7 @@ class Poller:
     def tick(self) -> None:
         with self._tick_lock:
             now = self._clock()
+            mono = self._monotonic()
             try:
                 client = self.client()
                 self._ledger.set_enabled(bool(self._settings()["persist_history"]))
@@ -216,6 +226,7 @@ class Poller:
                 with self._lock:
                     self._st.failure = None
                     self._st.good_at = now
+                    self._st.good_mono = mono
                     self._publish(now)
             except ShelfError as err:
                 self._fail(err, now)
@@ -694,7 +705,7 @@ class Poller:
                 return {"revision": snap["revision"], "unchanged": True}
             out = dict(snap)
             out["snapshot_age_seconds"] = (
-                max(0, int(self._clock() - self._st.good_at)) if self._st.good_at else 0
+                max(0, int(self._monotonic() - self._st.good_mono)) if self._st.good_at else 0
             )
             return out
 

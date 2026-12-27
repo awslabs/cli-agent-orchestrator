@@ -513,6 +513,34 @@ def test_a_read_with_a_hidden_session_is_not_complete(rig: Rig) -> None:
     assert shelf["cao"]["error"] is None and shelf["complete"] is False
 
 
+# Copilot 5065031386: the age of the snapshot is on the monotonic clock, kept beside the wall-clock
+# dates: a wall clock stepped back does not make an old snapshot look new.
+def test_a_wall_clock_stepped_back_does_not_make_the_snapshot_look_new(tmp_path: Path) -> None:
+    opener = sup.FakeOpener(sup.FakeCao("busy"))
+    wall, mono = [START], [500.0]
+    poller = Poller(
+        lambda url, obs: CaoClient(url, opener, observer=obs),
+        lambda: dict(DEFAULTS),
+        Ledger(tmp_path / "ledger.json", enabled=False),
+        clock=lambda: wall[0],
+        monotonic=lambda: mono[0],
+    )
+    poller.tick()
+    assert poller.shelf()["snapshot_age_seconds"] == 0
+    wall[0] -= 3600  # the wall clock steps back an hour; 90 s pass
+    mono[0] += 90
+    assert poller.shelf()["snapshot_age_seconds"] == 90, "the old snapshot looks new"
+    wall[0] += 7200  # and forward: the age is still the time that passed
+    assert poller.shelf()["snapshot_age_seconds"] == 90
+
+
+def test_one_injected_clock_drives_the_age_too(rig: Rig) -> None:
+    """A test (or host) that injects only ``clock`` keeps one clock for both."""
+    rig.tick(0)
+    rig.now += 30
+    assert rig.poller.shelf()["snapshot_age_seconds"] == 30
+
+
 def test_transport_failure_stops_the_tick_early(rig: Rig) -> None:
     rig.cao.mode = "down"
     rig.tick()
