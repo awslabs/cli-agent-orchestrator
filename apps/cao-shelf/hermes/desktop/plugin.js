@@ -113,6 +113,9 @@ const MACHINE_TEXT = {
   otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own.",
   servedOther: "This machine's backend runs this page's calls as another profile than this one, so the page shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection the window's own.",
   routeMoved: "The desktop app now sends this page's calls to another machine or profile than the one this was opened on, so nothing is sent. Close it and open it again.",
+  routeUnknown: "The desktop app does not tell which machine this page's calls go to, so nothing is sent. Focus an agent of the machine you mean, and open this again.",
+  readMoved: "The desktop app now sends this page's calls to another machine or profile than the one these sessions were read from. Stop is off until the page has read it.",
+  otherMachines: "Other machines",
   stopBusy: "Another Stop is open. Finish or cancel it first.",
   stopPlanning: "Another Stop is being planned. Wait for it, or cancel it.",
   planning: "Reading what Stop would end…"
@@ -361,7 +364,7 @@ function restTarget(host2) {
 }
 function restStillAt(host2, target) {
   const now = restTarget(host2);
-  return now.connectionId === target.connectionId && now.profile === target.profile;
+  return target.connectionId !== null && now.connectionId === target.connectionId && now.profile === target.profile;
 }
 function restGoesTo(host2, machine) {
   const at = restTarget(host2).connectionId;
@@ -628,9 +631,10 @@ function makeRpcApi(request, profile) {
 }
 function restOnly(rest, reaches, refusal = MACHINE_TEXT.otherProfile) {
   const out = {};
+  const says = typeof refusal === "function" ? refusal : () => refusal;
   for (const key of Object.keys(rest)) {
     const viaRest = rest[key];
-    out[key] = (...args) => reaches() ? viaRest(...args) : Promise.reject(new Error(refusal));
+    out[key] = (...args) => reaches() ? viaRest(...args) : Promise.reject(new Error(says()));
   }
   return out;
 }
@@ -1253,7 +1257,7 @@ function SessionCard({ session, onNotice }) {
   const owner = usePageOwner();
   const held = scope && owner ? { scope, owner } : null;
   const busyStop = held?.owner.stopping;
-  const stopOff = disabledReason || (busyStop === "planning" ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null);
+  const stopOff = disabledReason || scope?.off || (busyStop === "planning" ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState(null);
@@ -1594,6 +1598,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
         return;
       }
       setError(messageOf(err));
+      notify(messageOf(err));
       setSpent(true);
     }).finally(() => setBusy(false));
   };
@@ -1834,10 +1839,14 @@ function useMachines(host2 = getHost()) {
     let issued = 0;
     let shown = 0;
     const known = newRouteCache();
+    let restAt = "";
     const apply = (read2, next) => {
       if (dead || read2 < shown) return;
       shown = read2;
-      setMachines((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+      const at = JSON.stringify(restTarget(host2));
+      const moved = at !== restAt;
+      restAt = at;
+      setMachines((prev) => !moved && JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
     };
     const read = () => {
       const n = ++issued;
@@ -1974,25 +1983,34 @@ const hostTimer = {
   }
 };
 const ONE_PAGE = "\none-machine page";
-function ShelfPage({ door, routeId }) {
+const READ_AT = /* @__PURE__ */ new WeakMap();
+const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
+function ShelfPage({ door, routeId, others = [] }) {
   const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
   const [historyOpen, toggleHistory] = usePanel("all-history");
   const api = useMemo(() => makeApi(getCtx().rest), []);
-  const pin = useCallback(() => {
-    if (!door) return api;
+  const pinTo = useCallback((at) => restOnly(api, () => restStillAt(getHost(), at), pinRefusal(at)), [api]);
+  const pin = useCallback(() => door ? pinTo(restTarget(getHost())) : api, [api, door, pinTo]);
+  const apiFn = useMemo(() => () => {
     const at = restTarget(getHost());
-    return restOnly(api, () => restStillAt(getHost(), at), MACHINE_TEXT.routeMoved);
-  }, [api, door]);
-  const stopKey = routeId || ONE_PAGE;
-  const stopScope = useMemo(
-    () => door ? { key: stopKey, label: "", pin, gone: MACHINE_TEXT.routeMoved } : null,
-    [door, stopKey, pin]
-  );
-  const apiFn = useMemo(() => () => api.shelf(null), [api]);
+    return api.shelf(null).then((r) => {
+      if (r && typeof r === "object") READ_AT.set(r, at);
+      return r;
+    });
+  }, [api]);
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer });
   const shelf = data;
+  const readAt = door && shelf && READ_AT.get(shelf) || null;
+  const stopPin = useCallback(() => readAt ? pinTo(readAt) : pin(), [readAt, pinTo, pin]);
+  const readMoved = readAt !== null && !restStillAt(getHost(), readAt);
+  const stopOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
+  const stopKey = routeId || ONE_PAGE;
+  const stopScope = useMemo(
+    () => door ? { key: stopKey, label: "", pin: stopPin, gone: MACHINE_TEXT.routeMoved, off: stopOff } : null,
+    [door, stopKey, stopPin, stopOff]
+  );
   const loadError = error ? error.message : "";
   const sessions = useMemo(() => shelf && shelf.sessions || [], [shelf]);
   const visible = sessions.filter((s) => tiers[s.tier]);
@@ -2045,6 +2063,16 @@ function ShelfPage({ door, routeId }) {
       notice ? /* @__PURE__ */ jsx("div", { children: notice }) : null,
       needsNotice ? /* @__PURE__ */ jsx("div", { "data-testid": "needs-notice", children: needsNotice }) : null
     ] }),
+    others.length > 0 ? (
+      // the machines this page cannot read: each one's status line, and nothing to act on
+      /* @__PURE__ */ jsxs("section", { className: "flex flex-col gap-1", "aria-label": MACHINE_TEXT.otherMachines, "data-testid": "other-machines", children: [
+        /* @__PURE__ */ jsx("div", { className: "text-xs font-medium text-(--ui-text-tertiary)", children: MACHINE_TEXT.otherMachines }),
+        others.map((m) => /* @__PURE__ */ jsxs("div", { "data-other-machine": m.id, children: [
+          /* @__PURE__ */ jsx("span", { className: "font-medium", children: m.label }),
+          /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: ` · ${machineView(m, null, null).line}` })
+        ] }, m.id))
+      ] })
+    ) : null,
     shelf && shelf.counts ? /* @__PURE__ */ jsxs(Fragment, { children: [
       /* @__PURE__ */ jsx(TierToggles, { data: shelf, visible: tiers, onToggle: toggle }),
       /* @__PURE__ */ jsx(HonestLine, { data: shelf })
@@ -2093,7 +2121,8 @@ function Page() {
   if (kind === "several") return /* @__PURE__ */ jsx(MachinesPage, { machines: machines || [], timer: hostTimer });
   const one = restMachine(getHost(), machines);
   const scope = one ? routeKey(one) : "";
-  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: scope, children: /* @__PURE__ */ jsx(ShelfPage, { door: typeof getHost()?.agents === "function", routeId: scope }) });
+  const others = (machines || []).filter((m) => m.reach !== "ready");
+  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: scope, children: /* @__PURE__ */ jsx(ShelfPage, { door: typeof getHost()?.agents === "function", routeId: scope, others }) });
 }
 const App = {
   id: "cao-shelf",
