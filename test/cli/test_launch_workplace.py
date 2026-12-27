@@ -98,6 +98,8 @@ def api(tmp_path, monkeypatch):
         "cli_agent_orchestrator.utils.agent_profiles.load_agent_profile", lambda name: profile
     )
     monkeypatch.setattr(launch_module, "sync_backend_from_server", lambda: None)
+    # A local (non-remote) server: the /health backend probe is not under test here.
+    monkeypatch.setattr(launch_module, "server_terminal_backend", lambda: None)
     monkeypatch.setattr(launch_module, "wait_until_terminal_status", lambda *a, **k: True)
     monkeypatch.setattr(launch_module, "_is_waiting_on_user", lambda terminal: False)
     backend = patch.object(launch_module, "get_backend").start()

@@ -251,6 +251,19 @@ ALLOWED: Dict[str, str] = {
         "names the key only to take the first terminal's id back out of the new "
         "session's env, so a window opened later does not inherit it; writes no id"
     ),
+    "runner/protocol.py::<module>": (
+        "defines RUNNER_RESTORED_SESSION_ENV_KEY, the session env key a runner "
+        "takes back out after create_session (#2058); names it, writes no id"
+    ),
+    "runner/agent.py::_create": (
+        "passes the key to restore_session_env so the first terminal's id leaves "
+        "the runner's tmux session env, as _keep_terminal_id_out_of_session does "
+        "on the server; writes no id"
+    ),
+    "backends/remote_backend.py::restore_session_env": (
+        "compares the key with the one the runner already restored, to skip a "
+        "second round trip; writes no id"
+    ),
     # -- reads of another process's identity -------------------------------
     "utils/private_home.py::<module>": (
         "defines TERMINAL_ID_ENV, a second module-level spelling of the key used "
@@ -275,6 +288,9 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "cli/commands/task.py::_user_actor": 1,
     "hooks/stop_hook.py::run": 1,
     "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
+    "runner/protocol.py::<module>": 2,
+    "runner/agent.py::_create": 1,
+    "backends/remote_backend.py::restore_session_env": 1,
     "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
     "cli/commands/workplace.py::_require_person": 1,

@@ -40,6 +40,8 @@ what is open. If you remove or rename a table, do the same with its line.
 | `backlog_wakes` | yes | from `backlog_workplaces` | yes | Record of wake-ups for an agent, also of dry runs that sent nothing. The key holds the workplace name |
 | `backlog_workplaces` | yes | own | yes | A person chooses the short name that is the key. Has `tenant_id` and `owner_id`, which nothing fills |
 | `cao_events` | yes | own | no | Event journal. Has `tenant_id` and `owner_id`, always empty. `store.gap` and `store.pruned` rows are about the installation and belong to nobody |
+| `cao_schema_migration_backups` | no | none | no | Where the schema runner put the backup it took before each upgrade |
+| `cao_schema_migrations` | no | none | no | Which schema versions were applied to the database, and when |
 | `decision_records` | yes | own | no | Model and routing decisions; they outlive the terminal |
 | `delegation_edges` | yes | own | no | Which agent gave work to which |
 | `ephemeral_agents` | yes | own | no | Temporary agents. CAO makes the name. `owner_id` is a terminal or a workflow step, not a person |
