@@ -582,7 +582,10 @@ Stop of many sessions) waits for it, and the plugin's 24-second check time start
 Ask runs. So when the page has already said "No answer from this machine in time", that Ask can
 still be sent later. Hermes tells the plugin neither when the call arrived nor the page's deadline,
 and CAO's inbox has no request key, so the plugin cannot refuse it reliably. Check the
-conductor's chat before you ask again, as the page says.
+conductor's chat before you ask again, as the page says. The same holds for an Answer: its
+24-second wait and checks start only when it runs, so an Answer the page called "not known" can
+still be typed later if it waited behind such a call. Read the question again before you answer,
+as the page says.
 
 ## Where the plugin keeps its data
 
