@@ -19,8 +19,9 @@ honour the lock.
 
 The host builds the runtime and decides the key; ``runtime_for`` holds the table, its lock and the
 directory's lock. Hermes is the one host that uses this table and the lock: Kiro Crew's server
-(``http.App``) builds its own runtime and takes no lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under
-``RUNTIMES_LOCK``), for the same reason: every copy of the host's modules sees one set.
+(``http.App``) builds its own runtime and takes no lock. ``WARNED`` holds the keys of the warnings
+a host logs once per process (under ``RUNTIMES_LOCK``), for the same reason: every copy of the
+host's modules sees one set.
 
 Fork: a child made by ``fork`` closes every lock file it inherited (its copy would keep the lock
 after the owner exits) and starts with an empty table and new locks. Taking a directory's lock
