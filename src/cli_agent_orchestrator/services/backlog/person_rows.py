@@ -1,8 +1,8 @@
 """Slice 3 (3a-2): what in a workplace is waiting for a person, built at read time (§5.2).
 
 Every row comes from committed rows in the caller's read transaction, and nothing is written. An
-item is listed once, under its first reason. The rows go only to the backlog's own route and leaf:
-the shared ``GET /needs-you`` doesn't read them.
+item is listed once, under its first reason. The rows go to the backlog's own route and leaf. With
+``backlog.wake.needs_you_feed`` on, the shared ``GET /needs-you`` gets them as ``shared`` cuts them.
 """
 
 import json
@@ -45,6 +45,20 @@ def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> 
 
 def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def shared(row: dict[str, Any]) -> dict[str, Any]:
+    """The row as the shared ``GET /needs-you`` lists it: no title, key, group or ask.
+
+    The row's own id can end with a group's name, which an agent may have written. This one leaves
+    it out: a group's row is named after its oldest item, so two groups still have two ids.
+    """
+    item = [row["item_id"]] if "item_id" in row else []
+    return {
+        "kind": row["kind"],
+        "id": ":".join(["backlog", row["workplace"], *item, row["reason"]]),
+        "waiting_since": row["waiting_since"],
+    }
 
 
 def _own_leaf(leaf: dict) -> bool:

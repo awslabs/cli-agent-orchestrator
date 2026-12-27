@@ -47,7 +47,10 @@ first.
   refusals (no readable plan identifier, approval store unreadable) record nothing. If the write
   fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
   deleted. An `unconfirmed_messages` is a terminal whose inbox messages
-  [may not have arrived](../inbox-delivery.md#messages-typed-together).
+  [may not have arrived](../inbox-delivery.md#messages-typed-together). With
+  `backlog.wake.needs_you_feed` on (off by default), `backlog_item` and `backlog_workplace` list
+  what [waits for a person in the backlog](../backlog.md#what-needs-you). The needs-you record
+  doesn't have them. Tests: `test/api/test_backlog_needs_you_feed.py`.
 - **The needs-you record** (issue #1768): the `needs_you_record` table keeps when each refused
   plan was raised and when it was approved, with no prompt or answer text. A refusal opens a row;
   the next refusal or server start closes rows whose plan is approved. With events enabled, the

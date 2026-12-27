@@ -958,7 +958,7 @@ as off.
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
 | `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
 | `backlog.wake.message` | absent = false | `true`, `false` | validated only |
-| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
+| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | now |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
 
 With a mode of `dry_run` or `on`, every key in the table is checked, even the
@@ -1198,8 +1198,9 @@ row has the hold's `ask`, and a group's approval row has its `group`. A group na
 goes into the command only if it starts with a letter or digit and has only
 letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
 in. The text output prints `group` and `ask` on their own line and
-shows control characters as `?`. The rows are only here: the shared
-`GET /needs-you` doesn't list them.
+shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
+lists the rows too, as `kind`, `id` and `waiting_since` only, when
+`backlog.wake.needs_you_feed` is `true`. It is off by default.
 
 ### Events
 

@@ -432,6 +432,24 @@ class RefreshCoordinator:
         with connect(self.database, "read") as connection:
             return {"items": person_rows.rows(connection, slug, self.wakes)}
 
+    def shared_needs_you(self) -> list[dict]:
+        """Slice 3 (3d): every workplace's rows for the shared ``GET /needs-you``. Writes nothing.
+
+        One short read transaction per workplace, so a writer never waits for all of them.
+        """
+        return [
+            person_rows.shared(row)
+            for slug in self._slugs()
+            for row in self.needs_you(slug)["items"]
+        ]
+
+    def _slugs(self) -> list[str]:
+        with connect(self.database) as connection:
+            return [
+                row[0]
+                for row in connection.execute("SELECT slug FROM backlog_workplaces ORDER BY slug")
+            ]
+
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
             return store.item_attempts(connection, slug, item_id, after, limit)
@@ -1077,13 +1095,7 @@ class RefreshCoordinator:
 
     def refresh_due(self, workplaces: list[str] | None = None) -> list[dict]:
         if workplaces is None:
-            with connect(self.database) as connection:
-                workplaces = [
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT slug FROM backlog_workplaces ORDER BY slug"
-                    )
-                ]
+            workplaces = self._slugs()
         receipts = []
         for slug in workplaces:
             try:

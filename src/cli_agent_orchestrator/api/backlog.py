@@ -16,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 from starlette.routing import Mount
 
 from cli_agent_orchestrator.security import auth
+from cli_agent_orchestrator.services import needs_you as shared_needs_you
 from cli_agent_orchestrator.services.backlog.models import (
     ATTEMPT_STATE_ADAPTER,
     DIGEST_ADAPTER,
@@ -508,9 +509,13 @@ async def serve(
     app.router.routes[mount:] = [*added, *before[mount:]]
     app.openapi_schema = None
     job = asyncio.create_task(loop.run()) if loop is not None else None
+    if loop is not None and loop.coordinator.wakes is not None:
+        if loop.coordinator.wakes.needs_you_feed:
+            shared_needs_you.backlog_source = loop.coordinator.shared_needs_you
     try:
         yield
     finally:
+        shared_needs_you.backlog_source = None
         for route in added:
             app.router.routes.remove(route)
         app.openapi_schema = None
