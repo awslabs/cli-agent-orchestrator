@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **160 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **161 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **160 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// **161 as of this merged branch.** Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 160;
+const COMMAND_COUNT: usize = 161;
 
 /// What the TUI does with a command.
 ///
@@ -214,7 +214,7 @@ pub struct Command {
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 160 commands in a second place, which is a worse trade than
+/// other way would mean re-listing 161 commands in a second place, which is a worse trade than
 /// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
 /// this crate exists, and the table is not a public API. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
@@ -295,6 +295,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::ProfileCreate,
     CommandId::ProfileFind,
     CommandId::ProfileList,
+    CommandId::ProfilePreview,
     CommandId::ProfileRemove,
     CommandId::ProfileShow,
     CommandId::ProfileTemplates,
@@ -380,7 +381,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkplaceInit,
 ];
 
-/// One variant per leaf command — **all 160**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 161**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -552,6 +553,8 @@ pub enum CommandId {
     ProfileFind,
     /// `cao profile list`
     ProfileList,
+    /// `cao profile preview`
+    ProfilePreview,
     /// `cao profile remove`
     ProfileRemove,
     /// `cao profile show`
@@ -1578,7 +1581,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "--template", required: true, kind: ParamKind::Text }, Param { name: "--config", required: true, kind: ParamKind::Text }, Param { name: "--output-dir", required: false, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:318); OQ-6",
+                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:409); OQ-6",
             ),
         },
         CommandId::ProfileFind => Command {
@@ -1599,6 +1602,21 @@ fn entry(id: CommandId) -> Command {
             params: &[],
             handoff_reason: None,
         },
+        CommandId::ProfilePreview => Command {
+            id: CommandId::ProfilePreview,
+            parent: Some("profile"),
+            leaf_name: "preview",
+            summary: "Preview worker grants and workflow step arguments.",
+            // Searches the CLI's configured stores. Keep CLI-only until the TUI can
+            // distinguish the server's installation and home from its own.
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "--provider", required: true, kind: ParamKind::Text },
+                Param { name: "--step-tools-json", required: false, kind: ParamKind::Text },
+                Param { name: "name", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::ProfileRemove => Command {
             id: CommandId::ProfileRemove,
             parent: Some("profile"),
@@ -1607,7 +1625,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: Some(
-                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:250); OQ-6",
+                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:336); OQ-6",
             ),
         },
         CommandId::ProfileShow => Command {
@@ -1627,7 +1645,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.list_templates (profile.py:277); OQ-6",
+                "no HTTP route: agent_scaffold.list_templates (profile.py:347); OQ-6",
             ),
         },
         CommandId::ProfileValidate => Command {
@@ -1638,7 +1656,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name_or_path", required: true, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: schema validation is local (profile.py:207); OQ-6",
+                "no HTTP route: schema validation is local (profile.py:298); OQ-6",
             ),
         },
 
@@ -2543,7 +2561,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredeighteen`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2556,7 +2574,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 118 HIDE, totalling 160.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 119 HIDE, totalling 161.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2565,7 +2583,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 160` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 161` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2639,30 +2657,31 @@ mod tests {
     /// setting as `wakes`. Together they give **24/18/115 = 157**. `cao workplace init` asks a
     /// person at a terminal two questions, so it is HIDE too, giving **24/18/116 = 158**.
     /// `cao act check` (#2056) is one more HIDE: it reads the repository of the current folder and
-    /// has no HTTP route, giving **24/18/117 = 159** on main.
-    /// Adding the hidden `cao memory store` leaf gives **24/18/118 = 160**.
+    /// has no HTTP route, giving **24/18/117 = 159**.
+    /// The local `cao profile preview` command adds one HIDE, giving **24/18/118 = 160** on main.
+    /// Adding the hidden `cao memory store` leaf gives **24/18/119 = 161**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_onehundredeighteen() {
+    fn the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 118, "expected 118 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 119, "expected 119 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            160,
-            "the three policy counts must account for all 160 leaf commands of the Click tree"
+            161,
+            "the three policy counts must account for all 161 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 160 does not prove 160 *distinct* commands were counted: a
+        // The three counts summing to 161 does not prove 161 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            160,
-            "DISPLAY_ORDER must list 160 DISTINCT commands; a duplicate would let one command go \
+            161,
+            "DISPLAY_ORDER must list 161 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2682,9 +2701,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredeighteen`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 160` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 161` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick
@@ -2807,6 +2826,7 @@ mod tests {
                     CommandId::ProfileCreate => CommandId::ProfileCreate,
                     CommandId::ProfileFind => CommandId::ProfileFind,
                     CommandId::ProfileList => CommandId::ProfileList,
+                    CommandId::ProfilePreview => CommandId::ProfilePreview,
                     CommandId::ProfileRemove => CommandId::ProfileRemove,
                     CommandId::ProfileShow => CommandId::ProfileShow,
                     CommandId::ProfileTemplates => CommandId::ProfileTemplates,
@@ -2972,6 +2992,7 @@ mod tests {
                 CommandId::ProfileCreate,
                 CommandId::ProfileFind,
                 CommandId::ProfileList,
+                CommandId::ProfilePreview,
                 CommandId::ProfileRemove,
                 CommandId::ProfileShow,
                 CommandId::ProfileTemplates,

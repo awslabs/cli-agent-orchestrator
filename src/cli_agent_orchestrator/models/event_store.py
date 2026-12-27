@@ -86,6 +86,30 @@ class StorePruned(EventPayload):
     last_seq: int
 
 
+class NeedsYouOpened(EventPayload):
+    """A ``needs_you_record`` row was opened (issue #1768). The table is the state; this is a copy.
+
+    ``kind`` and ``item_id`` are the row's ``kind`` and ``subject_id``; ``raised_at`` is its stored
+    raise time, which a ``backfill`` can set earlier than the event's ``ts``. No prompt, answer,
+    plan title or workflow name.
+    """
+
+    kind: str = Field(max_length=48)
+    item_id: str = Field(max_length=128)
+    raised_at: str = Field(max_length=64)
+    source: Literal["refusal", "backfill"]
+
+
+class NeedsYouClosed(EventPayload):
+    """A ``needs_you_record`` row was closed. ``closed_at`` is the row's stored close time."""
+
+    kind: str = Field(max_length=48)
+    item_id: str = Field(max_length=128)
+    closed_at: str = Field(max_length=64)
+    outcome: str = Field(max_length=48)
+    closed_via: str = Field(max_length=48)
+
+
 class TaskEvent(EventPayload):
     task_id: str = Field(max_length=128)
     kind: str = Field(max_length=48)
@@ -110,10 +134,14 @@ CORE_KINDS: dict[str, type[EventPayload]] = {
     "assignment.closed": AssignmentClosed,
     "store.gap": StoreGap,
     "store.pruned": StorePruned,
+    "needs_you.opened": NeedsYouOpened,
+    "needs_you.closed": NeedsYouClosed,
 }
 
 EXTENSION_KINDS: dict[str, type[EventPayload]] = {}
-RESERVED_NAMESPACES = frozenset({"audit", "store", "session", "terminal", "message", "assignment"})
+RESERVED_NAMESPACES = frozenset(
+    {"audit", "store", "session", "terminal", "message", "assignment", "needs_you"}
+)
 
 
 def register_namespace(namespace: str, payload_model: type[EventPayload]) -> None:
