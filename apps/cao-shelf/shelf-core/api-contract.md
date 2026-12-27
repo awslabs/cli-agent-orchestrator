@@ -92,7 +92,8 @@ after the page gave up. Tests:
 `hermes/ui/test/rpc.test.ts`.
 
 **What the backend sends.** Every RPC answer carries `served_at`: the backend's wall clock, in
-milliseconds, when it answered. REST answers do not.
+milliseconds, when it answered. So does every answer of the Hermes REST shelf route (`GET /shelf`),
+for the Start anyway mark only (below); other REST answers do not.
 
 **What the page sends.** Every RPC write carries `expires_at`: a time in that backend clock
 (milliseconds) after which the page has stopped waiting for the write.
@@ -143,8 +144,11 @@ So nothing a write sends to CAO is sent after `expires_at`.
 **Start anyway.** The page reads `served_at` for one more thing. After a held Start's expiry, the
 first answer to a read of that machine sent after the expiry gives a mark, its `served_at`. Start
 anyway is offered once an answer of that machine reached CAO (`cao.reachable`) with `last_good_at`
-(when the poller's last good read of CAO began, on the same clock) at or after the mark. A REST
-answer carries no `served_at`, so it gives no mark (`hermes/ui/src/starts.ts`).
+(when the poller's last good read of CAO began, on the same clock) at or after the mark. Either door
+gives the mark. A REST answer's `served_at` is read for this only: it sets no write clock and picks
+no door, and REST writes take no `expires_at`. An answer without `served_at` (`main`'s Hermes
+backend) gives no mark: the machine says so, and a new load of the plugin ends the hold
+(`hermes/ui/src/starts.ts`).
 
 ### Shelf semantics (A implements, B relies on)
 
@@ -300,8 +304,8 @@ The schemas under `schemas/` and the sections above are what every host serves, 
 server serves exactly that. The Hermes host turns on shelf-core's host options
 (`cao_shelf/options.py`, `HostOptions`; all off by default) in one place
 (`hermes/dashboard/plugin_api.py`, `OPTIONS`), for its REST routes and its plugin RPC alike. Its
-answers then add the fields, codes and limits below, and its RPC door adds `served_profile`,
-`served_at` and `expires_at` (above). The shared schemas, and the page types generated from them
+answers then add the fields, codes and limits below, its RPC door adds `served_profile`,
+`served_at` and `expires_at`, and its REST shelf route adds `served_at` (above). The shared schemas, and the page types generated from them
 (`shelf-core/ui/types.ts`), do not have these: the Hermes page has its own
 (`hermes/ui/src/shared/`), and the backend tests check Hermes answers against the schemas widened
 by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:

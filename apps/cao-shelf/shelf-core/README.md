@@ -69,7 +69,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
 | `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
-| `cao_shelf/served.py` | Hermes only (its RPC door): the profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every answer (`served_at`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
+| `cao_shelf/served.py` | Hermes only: the profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every RPC answer and on the REST shelf route's (`served_at`; `stamped`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
 | `cao_shelf/options.py` | `HostOptions`: what a host turns on beyond the behaviour every host shares, all off by default. Kiro Crew's server (`http.App`) turns none on, so it behaves as it always has. The Hermes host turns them all on (`hermes/dashboard/plugin_api.py`, `OPTIONS`): `result_unknown` for a write CAO got but did not answer, the ask's check budget and the stop lock wait (`write_bounds`), and connecting to `localhost`'s loopback numbers resolved once (`loopback_numbers`). See api-contract.md, "Hermes only". |
 
 ## Files

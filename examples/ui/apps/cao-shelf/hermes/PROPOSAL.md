@@ -955,10 +955,12 @@ user's view of it.
   holds on that machine. The routes of one machine share its clock, and the page's clock is never
   compared with it, so skew does not matter. `generated_at` is not the answer's time: a good
   snapshot has `generated_at == last_good_at`, and the poller serves that copy unchanged.
-- Only the RPC door's answers carry `served_at`. A REST answer (the one-machine page, the REST
-  fallback, `main`'s Hermes backend) gives no mark: the machine says its answers carry no clock,
-  and the way out is a new load of the plugin (**Reload desktop plugins**, or a restart), which
-  starts with no Starts. The backend sends nothing new for this.
+- The REST shelf route sends `served_at` too (`served.stamped`), so the mark comes over either
+  door (the one-machine page, the REST fallback). The page reads a REST answer's `served_at` for
+  this mark only: it sets no write clock, ends no gateway refusal, picks no door, and REST writes
+  take no `expires_at`. A backend without it (`main`'s) gives no mark: the machine says its
+  answers carry no clock, and the way out is a new load of the plugin (**Reload desktop
+  plugins**, or a restart), which starts with no Starts.
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
