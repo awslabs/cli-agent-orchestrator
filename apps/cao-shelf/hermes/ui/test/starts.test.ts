@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS, makeRpcApi } from '../src/rpc'
+import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { clearStarts, heldReason, onMachine, readOn, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
@@ -221,7 +222,7 @@ describe('starts: Start anyway only after a read of CAO that began after the exp
     }
   })
 
-  it('an answer without the backend\'s clock (REST, an older backend) gives no mark: it says so, and the way out', async () => {
+  it('an answer without the backend\'s clock (main\'s backend) gives no mark: it says so, and the way out', async () => {
     await failed()
     after()
     const rest = (readAt: number) => fresh(readAt) // no served_at
@@ -232,7 +233,7 @@ describe('starts: Start anyway only after a read of CAO that began after the exp
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startNoClock)
     startAnyway('vm-1') // not offered: nothing ends
     expect(startHeld('vm-1')).toBe(true)
-    // an answer with the clock gives the mark; a read after it Start anyway, REST or not
+    // an answer with the clock gives the mark; a read after it Start anyway, with the clock or not
     await read('vm-1')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     backend += 5000
@@ -254,6 +255,81 @@ describe('starts: Start anyway only after a read of CAO that began after the exp
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     await poll('vm-1')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+})
+
+// round 18b: the REST shelf route names the backend's clock too (`served_at`), so a Start over
+// REST (the one-machine page, the REST fallback) gets Start anyway the same way as over RPC
+describe('starts: Start anyway over REST', () => {
+  /** The one-machine page's adapter: `pluginCtx.rest()` to this branch's backend, whose shelf
+   *  answers name its clock as it answers (`served_at`); a Start CAO got and did not answer. */
+  function overRest(readAt: () => number) {
+    const rest = vi.fn(async (path: string) => {
+      if (path === '/sessions') {
+        now += 5000 // the backend answers once it is done: before the page's deadline
+        throw new Error(`502: ${JSON.stringify(unknown)}`)
+      }
+      return { ...fresh(readAt()), served_at: backend }
+    })
+    return { rest, m: onMachine(makeApi(rest), 'local') }
+  }
+
+  it('a snapshot read before the expiry does not offer it; the next answer with a new last_good_at does', async () => {
+    let readAt = backend - 500
+    const { m } = overRest(() => readAt)
+    await m.shelf(null)
+    await expect(m.start({} as never)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    // before the expiry: reads of CAO end nothing and offer nothing
+    for (let i = 0; i < 3; i += 1) {
+      now += 5000
+      backend += 5000
+      readAt = backend - 500
+      await m.shelf(null)
+      expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    }
+    startAnyway('local')
+    expect(startHeld('local')).toBe(true)
+    // after it: the poller is busy, each answer carries the snapshot read before the expiry
+    const before = readAt
+    after()
+    for (let i = 0; i < 3; i += 1) {
+      backend += 5000
+      readAt = before
+      await m.shelf(null)
+      expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+      now += 5000
+    }
+    // the next answer with a new read of CAO, begun after the first answer after the expiry
+    backend += 5000
+    readAt = backend - 500
+    await m.shelf(null)
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startCheck)
+    startAnyway('local')
+    expect(startHeld('local')).toBe(false)
+  })
+
+  it('a REST answer whose CAO is down offers nothing; main\'s backend (no served_at) keeps the way out', async () => {
+    const down = vi.fn(async (path: string) => {
+      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      return { ...fresh(backend - 500), cao: { reachable: false }, served_at: backend }
+    })
+    const m = onMachine(makeApi(down), 'local')
+    await m.start({} as never).catch(() => null)
+    after()
+    await m.shelf(null)
+    backend += 5000
+    await m.shelf(null)
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    clearStarts()
+    const main = onMachine(makeApi(async (path: string) => {
+      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      return fresh(backend + 60_000)
+    }), 'local')
+    await main.start({} as never).catch(() => null)
+    now += T + 5000
+    await main.shelf(null)
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startNoClock)
   })
 })
 

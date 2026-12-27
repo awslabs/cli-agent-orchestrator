@@ -46,8 +46,8 @@ export const MACHINE_TEXT = {
     'Read the question again before you answer.',
   startUnknown:
     'No answer from this machine in time, so it is not known whether the session started. Start ' +
-    "stays off on this machine until the start's time runs out and the page reads this machine " +
-    'again. Then check the shelf before you choose Start anyway.',
+    "stays off on this machine until the start's time has run out and this machine has read CAO " +
+    'since then. Then check the shelf before you choose Start anyway.',
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
@@ -55,8 +55,8 @@ export const MACHINE_TEXT = {
   // (`starts.ts`). Until its time ran out and the machine read CAO after that, on its own clock:
   startHeld:
     "Start is off on this machine: the last start's result is not known. It stays off until " +
-    "that start's time runs out and the page reads this machine again.",
-  // its machine's answers carry no clock (REST, an older backend): no Start anyway (Copilot 5065981858)
+    "that start's time has run out and this machine has read CAO since then.",
+  // its machine's answers carry no clock (`main`'s backend): no Start anyway (Copilot 5065981858)
   startNoClock:
     "Start is off on this machine: the last start's result is not known. This machine's answers do " +
     'not carry its clock, so the page cannot tell when the shelf is newer than that start. Check ' +

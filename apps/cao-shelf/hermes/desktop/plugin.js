@@ -112,12 +112,12 @@ const MACHINE_TEXT = {
   // (Copilot 5064659253). So these texts give no time after which nothing happens.
   askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
   answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
-  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start's time runs out and the page reads this machine again. Then check the shelf before you choose Start anyway.",
+  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start's time has run out and this machine has read CAO since then. Then check the shelf before you choose Start anyway.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
   // a Start whose result is not known holds Start on its whole machine; no read ends it
   // (`starts.ts`). Until its time ran out and the machine read CAO after that, on its own clock:
-  startHeld: "Start is off on this machine: the last start's result is not known. It stays off until that start's time runs out and the page reads this machine again.",
-  // its machine's answers carry no clock (REST, an older backend): no Start anyway (Copilot 5065981858)
+  startHeld: "Start is off on this machine: the last start's result is not known. It stays off until that start's time has run out and this machine has read CAO since then.",
+  // its machine's answers carry no clock (`main`'s backend): no Start anyway (Copilot 5065981858)
   startNoClock: "Start is off on this machine: the last start's result is not known. This machine's answers do not carry its clock, so the page cannot tell when the shelf is newer than that start. Check the shelf, then use Reload desktop plugins (⌘K or Ctrl+K) to turn Start on again. That can start that session a second time.",
   // then: the user checks the shelf and ends the hold (pr-review F2)
   startCheck: "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time.",
@@ -311,6 +311,16 @@ function bareMessage(e) {
   return message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "").replace(/^\w*Error: /, "").trim();
 }
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const SERVED_AT = /* @__PURE__ */ new WeakMap();
+function servedAt(answer) {
+  return answer && typeof answer === "object" ? SERVED_AT.get(answer) ?? null : null;
+}
+function apartFromClock(answer) {
+  if (!isObject(answer) || !("served_at" in answer)) return answer;
+  const { served_at: at, ...data } = answer;
+  if (typeof at === "number" && Number.isFinite(at)) SERVED_AT.set(data, at);
+  return data;
+}
 function restEnvelope(e) {
   const m = /^(\d{3}): (\{[\s\S]*\})$/.exec(bareMessage(e));
   if (!m) return null;
@@ -337,7 +347,8 @@ async function call(rest, path, options) {
 }
 function makeApi(rest) {
   return {
-    shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`),
+    // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
+    shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`).then(apartFromClock),
     history: (name) => call(rest, `/sessions/${enc(name)}/history`),
     historyRows: (name, terminalId) => call(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
     allHistory: () => call(rest, "/history"),
@@ -646,10 +657,6 @@ class ServedOther extends Error {
   }
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
-const SERVED_AT = /* @__PURE__ */ new WeakMap();
-function servedAt(answer) {
-  return answer && typeof answer === "object" ? SERVED_AT.get(answer) ?? null : null;
-}
 function makeRpcApi(request, profile, clock2 = () => performance.now()) {
   let backend = null;
   async function call2(name, given, foreground = true) {
@@ -680,9 +687,7 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
     if (result && typeof result === "object") {
       const answer = { ...result };
       delete answer.served_profile;
-      delete answer.served_at;
-      if (typeof r.served_at === "number" && Number.isFinite(r.served_at)) SERVED_AT.set(answer, r.served_at);
-      return answer;
+      return apartFromClock(answer);
     }
     return result;
   }

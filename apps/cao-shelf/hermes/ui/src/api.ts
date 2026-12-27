@@ -72,6 +72,26 @@ export function bareMessage(e: unknown): string {
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 
+const SERVED_AT = new WeakMap<object, number>()
+
+/** The backend's wall clock (ms) as it answered `answer` (`served_at`): every RPC answer names it,
+ *  and so does this branch's REST shelf route; null for any other answer (`main`'s backend). The
+ *  page reads it for its Start anyway mark only (`starts.ts`). The RPC door's write clock is read
+ *  from its own answers (`makeRpcApi`), so a REST answer's clock never times a write: REST writes
+ *  take no `expires_at`, as on `main`. */
+export function servedAt(answer: unknown): number | null {
+  return answer && typeof answer === 'object' ? (SERVED_AT.get(answer) ?? null) : null
+}
+
+/** `answer` without `served_at`, the backend's word and not the route's data; it stays readable
+ *  (`servedAt`) when it is a time. An answer without it is passed on as it came. */
+export function apartFromClock<T>(answer: T): T {
+  if (!isObject(answer) || !('served_at' in answer)) return answer
+  const { served_at: at, ...data } = answer
+  if (typeof at === 'number' && Number.isFinite(at)) SERVED_AT.set(data, at)
+  return data as T
+}
+
 /** The backend's error envelope that a REST failure carries, or null (Copilot 5064862672). Hermes
  *  Desktop throws an HTTP answer of 400 or more as an `Error` whose message is `"<status>: <body>"`
  *  (desktop `electron/api-transport.ts` `httpStatusError`). The backend's body is shelf-core's
@@ -107,7 +127,8 @@ async function call<T>(rest: PluginRest, path: string, options?: { method?: stri
 
 export function makeApi(rest: PluginRest): ShelfApi {
   return {
-    shelf: (since: number | null) => call<ShelfResponse | Unchanged>(rest, since === null ? '/shelf' : `/shelf?since=${since}`),
+    // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
+    shelf: (since: number | null) => call<ShelfResponse | Unchanged>(rest, since === null ? '/shelf' : `/shelf?since=${since}`).then(apartFromClock),
     history: (name: string) => call<HistoryResponse>(rest, `/sessions/${enc(name)}/history`),
     historyRows: (name: string, terminalId: string) => call<HistoryRows>(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
     allHistory: () => call<AllHistory>(rest, '/history'),

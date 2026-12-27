@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
-import { RPC_TIMEOUT_MS, resultUnknown, servedAt } from './rpc'
+import { servedAt } from './api'
+import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
  *  state of the page bundle, so it lives while the plugin is loaded: navigation, reopening the
@@ -17,12 +18,12 @@ import { RPC_TIMEOUT_MS, resultUnknown, servedAt } from './rpc'
  *  (`startAnyway`; pr-review F2), when the shelf shown was read from CAO after the expiry (Copilot
  *  5065981858: an answer after the expiry can carry a snapshot read before it). That is told on
  *  the backend's own clock, so the page's clock is never compared with it: the first answer to a
- *  read of its machine (any route) sent after the expiry gives a mark, the backend's clock as it
- *  answered (`served_at`, RPC only); then an answer of that machine that reached CAO, whose last
+ *  read of its machine (any route, RPC or REST) sent after the expiry gives a mark, the backend's
+ *  clock as it answered (`served_at`); then an answer of that machine that reached CAO, whose last
  *  good read of CAO began at or after the mark (`last_good_at`), lets the user end it. The routes
- *  of one machine share its clock. An answer without the backend's clock (REST, an older backend)
- *  gives no mark: the page says so, and the way out is a new load of the plugin. `expiry` and
- *  `sent` are the page's monotonic clock. */
+ *  of one machine share its clock. An answer without the backend's clock (`main`'s backend) gives
+ *  no mark: the page says so, and the way out is a new load of the plugin. `expiry` and `sent` are
+ *  the page's monotonic clock. */
 interface Start {
   connection: string
   sent: number

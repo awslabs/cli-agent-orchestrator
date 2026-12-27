@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, toShelfError, messageOf } from '../src/api'
+import { makeApi, toShelfError, messageOf, servedAt } from '../src/api'
 import { resultUnknown } from '../src/rpc'
 
 describe('toShelfError', () => {
@@ -191,6 +191,62 @@ describe('makeApi', () => {
       // a rejection that is not an Error is passed on as it is
       const raw = `502: ${body}`
       expect(await failing(raw).shelf(null).catch(x => x)).toBe(raw)
+    })
+  })
+
+  // round 18b (Copilot 5065981858): the REST shelf route names the backend's clock as it answers
+  // (`served_at`), for the page's Start anyway mark and nothing else. A write over REST stays
+  // main's: its body as given, no `expires_at` (the RPC door's write clock is its own).
+  describe('the backend\'s clock on a REST shelf answer', () => {
+    const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+
+    it('is kept off the shelf and readable for the Start anyway mark (servedAt); the answer itself is not changed', async () => {
+      const answer = { revision: 3, last_good_at: '2031-01-01T00:00:00Z', served_at: 1234 }
+      const r = await makeApi(vi.fn(async () => answer)).shelf(null)
+      expect(r).toEqual({ revision: 3, last_good_at: '2031-01-01T00:00:00Z' })
+      expect(servedAt(r)).toBe(1234)
+      expect(answer.served_at).toBe(1234)
+      const stub = await makeApi(vi.fn(async () => ({ revision: 3, unchanged: true, served_at: 99 }))).shelf(3)
+      expect(stub).toEqual({ revision: 3, unchanged: true })
+      expect(servedAt(stub)).toBe(99)
+    })
+
+    it('an answer without it (main\'s backend) is the answer itself, with no clock; one that is not a time gives none', async () => {
+      const main = { revision: 3 }
+      const r = await makeApi(vi.fn(async () => main)).shelf(null)
+      expect(r).toBe(main)
+      expect(servedAt(r)).toBeNull()
+      for (const bad of ['1234', null, Number.NaN, Infinity]) {
+        const odd = await makeApi(vi.fn(async () => ({ revision: 3, served_at: bad }))).shelf(null)
+        expect(odd).toEqual({ revision: 3 })
+        expect(servedAt(odd)).toBeNull()
+      }
+      expect(servedAt(null)).toBeNull()
+      expect(servedAt(7)).toBeNull()
+    })
+
+    it('a write after it is main\'s: the body as given, no expires_at', async () => {
+      const calls: Array<{ path: string; method: string; body: unknown }> = []
+      const rest = vi.fn(async (path: string, opts?: { method?: string; body?: unknown }) => {
+        calls.push({ path, method: opts?.method || 'GET', body: opts?.body })
+        return path === '/shelf' ? { revision: 3, served_at: 5_000_000 } : {}
+      })
+      const api = makeApi(rest)
+      await api.shelf(null)
+      const ask = { message: 'hi', conductor_id: 'c' }
+      const answer = { answer: 'y', expect_status: 'waiting_user_answer' as const, prompt_token: 'p' }
+      const plan = { scope: 'named' as const, sessions: ['pay'] }
+      const stop = { plan_token: 't', sessions: [] }
+      await api.start(START)
+      await api.ask('pay', ask)
+      await api.answer('t1', answer)
+      await api.stopPlan(plan as never)
+      await api.stopExecute(stop as never)
+      expect(calls.slice(1).map(c => c.body)).toEqual([START, ask, answer, plan, stop])
+      for (const c of calls.slice(1)) {
+        expect(c.body).not.toHaveProperty('expires_at')
+        expect(c.body).not.toHaveProperty('expect_profile')
+      }
     })
   })
 })

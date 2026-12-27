@@ -21,7 +21,7 @@ import type {
   StopPlanRequest,
   Unchanged,
 } from 'shelf-core-ui/types'
-import { bareMessage, toShelfError } from './api'
+import { apartFromClock, bareMessage, toShelfError } from './api'
 
 /** One gateway call to one machine: `host.requestProfile` bound to that machine's route.
  *  `foreground` marks a user action, so a backend that must be started first starts sooner.
@@ -227,14 +227,6 @@ class ServedOther extends Error {
  *  the profile it serves, before any CAO call (`wrong_profile`). */
 const WRITES: ReadonlySet<string> = new Set(['ask', 'answer', 'start', 'stop.plan', 'stop.execute'])
 
-const SERVED_AT = new WeakMap<object, number>()
-
-/** The backend's wall clock (ms) as it answered `answer`, when it came through the RPC door
- *  (`served_at`); null for any other answer (a REST answer has none). */
-export function servedAt(answer: unknown): number | null {
-  return answer && typeof answer === 'object' ? (SERVED_AT.get(answer) ?? null) : null
-}
-
 /** A `ShelfApi` over one machine's plugin RPC methods, for the route of Hermes profile `profile`
  *  (the route's `targetProfile`). Each call goes to that machine only and names that profile
  *  (`expect_profile`). Each answer names the profile it was served in (`served_profile`): a gateway
@@ -290,11 +282,9 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     if (result && typeof result === 'object') {
       const answer = { ...(result as Record<string, unknown>) }
       // the backend's words for the checks above, not the route's data; its clock stays readable
-      // (`servedAt`)
+      // for the Start anyway mark (`servedAt`)
       delete answer.served_profile
-      delete answer.served_at
-      if (typeof r.served_at === 'number' && Number.isFinite(r.served_at)) SERVED_AT.set(answer, r.served_at)
-      return answer as T
+      return apartFromClock(answer) as T
     }
     return result as T
   }

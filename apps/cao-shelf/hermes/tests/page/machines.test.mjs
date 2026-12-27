@@ -63,11 +63,12 @@ async function flush() {
  *  launched as that named profile), and the backend's clock (`served_at`; `clock`: ms it is off the
  *  test's). `focused` is the focused chat's owner (setFocus changes it),
  *  `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes to the
- *  focused agent's machine. `retain: false` mounts a Desktop without retainProfileSocket. `hang`:
- *  the roster never answers. */
+ *  focused agent's machine; its shelf answers name the backend's clock as this branch's REST route
+ *  does (`served_at`), or, with `restClock: false`, do not (`main`'s backend). `retain: false`
+ *  mounts a Desktop without retainProfileSocket. `hang`: the roster never answers. */
 async function mount(args) {
   lastMount = args
-  const { machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false } = args
+  const { machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false, restClock = true } = args
   ticks = []
   rest = []
   rpc = []
@@ -106,10 +107,14 @@ async function mount(args) {
     const served = 'servesAs' in m ? m.servesAs : r.targetProfile
     // and this backend's clock as it answers (`served_at`, ms): `clock` shifts it from the test's
     const servedAt = machineNow(m)
-    // a shelf of `shelf()` that reached CAO: its poller's last good read began half a second before,
-    // on this clock (Poller.tick, `last_good_at`)
-    if (method === `${RPC}shelf` && result && result.last_good_at === READ_AT) result = { ...result, last_good_at: isoSeconds(servedAt - 500) }
+    if (method === `${RPC}shelf`) result = readJustNow(result, servedAt)
     return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, served_profile: served, served_at: servedAt } : result
+  }
+  // this branch's REST shelf route names the backend's clock as it answers, as the RPC door does
+  const restStamp = (path, method, result) => {
+    if (!restClock || method !== 'GET' || !path.startsWith('/shelf') || !result || typeof result !== 'object') return result
+    const servedAt = machineNow()
+    return { ...readJustNow(result, servedAt), served_at: servedAt }
   }
   if (hang) host.agents = () => new Promise(() => {})
   host.activeConnectionId = () => active
@@ -127,7 +132,7 @@ async function mount(args) {
     rest: (path, opts = {}) => {
       rest.push({ path, method: opts.method || 'GET', body: opts.body })
       const handler = restRoutes[`${opts.method || 'GET'} ${path}`]
-      return handler ? Promise.resolve(handler(opts.body)) : Promise.reject(new Error(`no route ${path}`))
+      return handler ? Promise.resolve(handler(opts.body)).then(r => restStamp(path, opts.method || 'GET', r)) : Promise.reject(new Error(`no route ${path}`))
     },
     setInterval: (fn, ms) => {
       const entry = { fn, ms, stops: 0 }
@@ -201,6 +206,10 @@ async function choose(select, value) {
 }
 
 const READ_AT = '2026-12-14T00:00:00Z'
+/** A shelf of `shelf()` that reached CAO, answered at `servedAt`: its poller's last good read
+ *  began half a second before, on that clock (Poller.tick, `last_good_at`). */
+const readJustNow = (result, servedAt) =>
+  (result && result.last_good_at === READ_AT ? { ...result, last_good_at: isoSeconds(servedAt - 500) } : result)
 const up = version => ({ reachable: true, base_url: 'http://127.0.0.1:9889', version })
 const DOWN = { reachable: false, base_url: 'http://127.0.0.1:9889', error: { message: 'connection refused' } }
 
@@ -777,6 +786,42 @@ test('a gateway that does not own the profile: the focused machine reads over RE
   assert.deepEqual(rpc.filter(c => c.machine !== 'vm-1').map(c => c.method), [`${RPC}shelf`, `${RPC}shelf`])
   assert.equal(status('vm-2'), ELSEWHERE)
 })
+
+// Round 18b: the REST fallback's shelf answers name the machine's clock (`served_at`), for the
+// Start anyway mark only. A not-known Start over the fallback gets Start anyway after a read of CAO
+// begun after the first answer after the expiry; its writes go as on main, with no expires_at, and
+// none goes to the gateway (round 11: a write needs the clock a read of the gateway gives)
+for (const [name, local] of [['-32601', { label: 'MacBook' }], ['runtime_elsewhere', refusing('MacBook')]]) {
+  test(`round 18b: the REST fallback (${name}): a Start not known gets Start anyway over REST; its writes take no expires_at`, async () => {
+    await mount({
+      machines: { local, 'vm-1': twoMachines()['vm-1'] },
+      focused: { connectionId: 'local', profile: 'default' },
+      restRoutes: {
+        'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+        'GET /profiles': () => ({ profiles: [{ name: 'dev-r' }] }),
+        'POST /sessions': () => Promise.reject(new Error(`502: ${JSON.stringify(unknownEnvelope('CAO did not answer the start.'))}`))
+      }
+    })
+    assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.r')
+    await click(button('Start session'))
+    await choose(machineSelect(), 'local')
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    const starts = rest.filter(r => r.path === '/sessions')
+    assert.equal(starts.length, 1)
+    assert.equal('expires_at' in starts[0].body || 'expect_profile' in starts[0].body, false, JSON.stringify(starts[0].body))
+    assert.deepEqual(actionsOn('local'), [], 'a write went to the gateway')
+    const held = () => document.querySelector('[data-start-held="local"]')
+    assert.equal(held() && held().textContent, START_HELD)
+    await readAgain() // reads of CAO before the expiry: nothing
+    assert.equal(held() && held().textContent, START_HELD)
+    monoLater(RPC_START_MS + 2000)
+    await polls() // the first answer after the expiry: the mark, its snapshot older
+    assert.equal(held() && held().textContent, START_HELD)
+    await anywayOverRest('[data-start-held="local"]')
+    assert.deepEqual(actionsOn('local'), [])
+  })
+}
 
 test('the first read of the machines does not answer: the one-machine page comes after a short wait', async () => {
   await mount({
@@ -1763,11 +1808,12 @@ test('5063708263/5063708291: after an unknown Start the dialog closes, says to c
   assert.notEqual(keys[1], keys[0], 'the new Start reused the unknown one\'s key')
 })
 
-test('5064422085: the hold outlives a switch to the one-machine page: its REST reads carry no clock, so Start is off until the plugin is loaded again', async () => {
+test('5064422085: the hold outlives a switch to the one-machine page; with main\'s backend (no clock on its REST answers) Start is off until the plugin is loaded again', async () => {
   const machines = twoMachines({ start: () => { throw new Error('Request timed out') } }, {})
   await mount({
     machines,
     focused: LOCAL,
+    restClock: false,
     restRoutes: {
       'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
       'GET /profiles': () => ({ profiles: [{ name: 'dev' }] })
@@ -1862,11 +1908,11 @@ test('5064659182: an unknown Start on the window\'s machine holds the one-machin
   await tick(5000)
   await polls()
   // Copilot 5065350435: a read of the machine after the expiry does not end the hold (its profile
-  // was not known, and no read ends one); its REST reads carry no clock, so no Start anyway either
+  // was not known, and no read ends one); a read of CAO after it offers Start anyway, over REST too
   assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
   assert.equal(rest.filter(r => r.path === '/sessions').length, 0)
-  await noClockUntilReload('[data-start-held]')
-  assert.equal(button('Start session').disabled, false, 'a new load of the plugin did not end the hold')
+  await anywayOverRest('[data-start-held]')
+  assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
 })
 
 // Copilot 5064659197: the record is the page bundle's, not a page component's
@@ -1913,7 +1959,7 @@ test('5064659197: after an unknown Start the page is opened again: Start stays o
   await startAnyway('[data-start-held="vm-1"]')
 })
 
-test('5063708263: one machine: an unknown Start over REST closes with the backend\'s text and holds until the plugin is loaded again; a known failure keeps the form and its key; an edit gets a new key', async () => {
+test('5063708263: one machine: an unknown Start over REST closes with the backend\'s text and holds until Start anyway; a known failure keeps the form and its key; an edit gets a new key', async () => {
   const bodies = []
   let answer = () => ({ error: { code: 'result_unknown', message: START_UNKNOWN_BACKEND, retryable: false } })
   await mount({
@@ -1932,15 +1978,16 @@ test('5063708263: one machine: an unknown Start over REST closes with the backen
   assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
   assert.ok(text().includes(START_UNKNOWN_BACKEND), text())
   assert.ok(rest.filter(r => r.path === '/shelf').length > reads, 'the shelf was not read again')
-  // Start on that machine is off (the same record); its REST reads carry no clock, so no Start
-  // anyway: a new load of the plugin ends it
+  // Start on that machine is off (the same record). Its REST shelf answers name the machine's
+  // clock (round 18b), so a read of CAO after the first answer after the expiry offers Start anyway
   assert.equal(button('Start session').disabled, true, 'Start was on again right after an unknown Start')
   monoLater(RPC_START_MS + 2000)
   await tick(5000)
   await polls()
   assert.equal(button('Start session').disabled, true, 'a read after the expiry ended the hold')
-  await noClockUntilReload('[data-start-held]')
-  assert.equal(button('Start session').disabled, false, 'a new load of the plugin did not end the hold')
+  assert.equal(document.querySelector('[data-start-held]').textContent, START_HELD, 'Start anyway on the first answer after the expiry')
+  await anywayOverRest('[data-start-held]')
+  assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
   // a new Start: a new key; a known failure keeps the form and its key...
   await click(button('Start session'))
   await type(dirInput(), '/w')
@@ -1960,7 +2007,7 @@ test('5063708263: one machine: an unknown Start over REST closes with the backen
 })
 // the page's deadline of an RPC Start (rpc.ts RPC_TIMEOUT_MS.start): (2 s + 30 s) + 15 s
 const RPC_START_MS = 47000
-const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start\'s time runs out and the page reads this machine again. Then check the shelf before you choose Start anyway.'
+const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start\'s time has run out and this machine has read CAO since then. Then check the shelf before you choose Start anyway.'
 // No read ends a held Start (round 17): after its time ran out and a read of its machine reached
 // CAO, the page offers Start anyway; the user's click ends the hold on that machine
 async function startAnyway(where) {
@@ -1975,8 +2022,16 @@ async function readAgain() {
   monoLater(2000)
   await polls()
 }
-// A REST answer does not carry the machine's clock (`served_at` is the RPC door's): no Start
-// anyway. The way out is a new load of the plugin (Reload desktop plugins, or a restart).
+// Round 18b: this branch's REST shelf answers name the machine's clock (`served_at`), so Start
+// anyway comes over REST as over RPC: after a read of CAO begun after the first answer after the
+// expiry. Only for the Start anyway mark: REST writes stay main's (no `expires_at`).
+async function anywayOverRest(where) {
+  await readAgain()
+  await startAnyway(where)
+  for (const w of rest.filter(r => r.method !== 'GET')) assert.equal(w.body && 'expires_at' in w.body, false, `a REST write with expires_at: ${w.path}`)
+}
+// `main`'s backend: its REST answers do not carry the machine's clock, so no Start anyway. The way
+// out is a new load of the plugin (Reload desktop plugins, or a restart).
 async function noClockUntilReload(where) {
   const held = () => document.querySelector(where)
   assert.equal(held() && held().textContent, START_NO_CLOCK)
@@ -2726,14 +2781,15 @@ test('5064298627: one machine: it becomes not connected while Settings is open; 
 
 
 // ------------------------------------------------------------------- round 13 (Copilot, pr-review)
-const START_HELD = "Start is off on this machine: the last start's result is not known. It stays off until that start's time runs out and the page reads this machine again."
+const START_HELD = "Start is off on this machine: the last start's result is not known. It stays off until that start's time has run out and this machine has read CAO since then."
 const START_CHECK = "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time."
 const SERVED_UNKNOWN = "This machine's backend cannot tell which profile it serves, so the page shows nothing of it and sends nothing. The gateway log on that machine says why."
 const caoAt = port => ({ reachable: true, base_url: `http://127.0.0.1:${port}`, version: `v${port}` })
 
 // Copilot 5065350369, 5065350396: a Start that is not known holds every profile of its machine,
 // and no read ends it: not a complete read of ops (another port, or one CAO by two addresses), nor
-// a complete read of default, the route it went to
+// a complete read of default, the route it went to. A read of CAO after the expiry, of either
+// profile (one machine, one clock), offers Start anyway
 for (const [name, opsAt] of [['two ports', 'http://127.0.0.1:9999'], ['5065350396: one CAO by two addresses', 'http://127.0.0.1:9889']]) {
   test(`one machine, two profiles (${name}): a Start not known on default holds ops; no complete read of either ends it`, async () => {
     await mount({
@@ -2761,7 +2817,7 @@ for (const [name, opsAt] of [['two ports', 'http://127.0.0.1:9999'], ['506535039
     assert.ok(text().includes('v9999'), 'ops was not read')
     assert.equal(button('Start session').disabled, true, 'a Start not known on default left Start on for ops')
     const held = () => document.querySelector('[data-start-held]')
-    assert.equal(held() && held().textContent, START_NO_CLOCK)
+    assert.equal(held() && held().textContent, START_HELD)
     // back on default, the route the Start went to: its complete reads end nothing either
     setFocus(LOCAL)
     for (let i = 0; i < 3; i += 1) {
@@ -2770,8 +2826,8 @@ for (const [name, opsAt] of [['two ports', 'http://127.0.0.1:9999'], ['506535039
       assert.equal(button('Start session').disabled, true, 'a complete read of the Start\'s own route ended the hold')
     }
     assert.equal(sent('/sessions').length, 1)
-    // pr-review F2: the page says why; REST reads carry no clock, so the way out is a new load
-    await noClockUntilReload('[data-start-held]')
+    // pr-review F2: the page says why, and offers Start anyway over REST
+    await anywayOverRest('[data-start-held]')
     assert.equal(button('Start session').disabled, false)
   })
 }
@@ -2818,7 +2874,7 @@ test('5065814993: one machine, a Start not known, then Settings change its profi
   assert.ok(text().includes('v9889'), 'the old CAO was not read')
   assert.equal(button('Start session').disabled, true, 'a complete read of the old CAO ended the hold')
   assert.equal(sent('/sessions').length, 1)
-  await noClockUntilReload('[data-start-held]')
+  await anywayOverRest('[data-start-held]')
   assert.equal(button('Start session').disabled, false)
 })
 
@@ -2842,17 +2898,17 @@ test('5065350435: one machine, a Start with no focused agent (profile not known)
   assert.ok(held() && held().textContent === START_HELD, held() && held().textContent)
   monoLater(RPC_START_MS + 2000)
   await polls()
-  // a read of the machine after the expiry: it does not end the hold; a new load of the plugin does
+  // a read of the machine after the expiry: it does not end the hold; Start anyway does
   assert.equal(button('Start session').disabled, true, 'a read ended a Start whose profile was not known')
   assert.equal(sent('/sessions').length, 1)
-  await noClockUntilReload('[data-start-held]')
+  await anywayOverRest('[data-start-held]')
   assert.equal(button('Start session').disabled, false)
 })
 
 const DOWN_AT = { reachable: false, base_url: 'http://127.0.0.1:9999', error: { message: 'connection refused' } }
 // Copilot 5065564028: after the Start's time ran out, reads of ops, that do not reach CAO or are
-// never complete, end nothing; REST reads carry no clock, so they offer no Start anyway either
-// (the RPC door's reads do: the machines page tests)
+// never complete, end nothing; one that does not reach CAO offers no Start anyway, and one of CAO
+// after the first answer after the expiry does
 test('5065564028: one machine, a Start not known on default, then reads of ops that are never complete: none ends it', async () => {
   let opsUp = false
   await mount({
@@ -2874,7 +2930,9 @@ test('5065564028: one machine, a Start not known on default, then reads of ops t
   monoLater(RPC_START_MS + 2000)
   setFocus(OPS)
   await polls() // ops's backend does not reach CAO: nothing to check, no Start anyway
-  assert.ok(held() && held().textContent === START_NO_CLOCK, held() && held().textContent)
+  assert.ok(held() && held().textContent === START_HELD, held() && held().textContent)
+  await readAgain()
+  assert.ok(held() && held().textContent === START_HELD, held() && held().textContent)
   opsUp = true
   for (let i = 0; i < 3; i += 1) {
     await polls()
@@ -2882,7 +2940,7 @@ test('5065564028: one machine, a Start not known on default, then reads of ops t
     assert.equal(button('Start session').disabled, true, 'a read of ops ended the hold')
   }
   assert.equal(sent('/sessions').length, 1)
-  await noClockUntilReload('[data-start-held]')
+  await anywayOverRest('[data-start-held]')
   assert.equal(button('Start session').disabled, false)
 })
 

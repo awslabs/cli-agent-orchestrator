@@ -6,6 +6,7 @@ import {
   RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
   rpcTimeoutMs, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
+import { makeApi, servedAt } from '../src/api'
 
 /** The adapter of a route for the profile its gateway serves (`default`): each answer names that
  *  profile, as the backend's answers do (`plugin_rpc.py`). The answer object itself is marked, so a
@@ -259,6 +260,65 @@ describe('withRestFallback', () => {
     await expect(api.shelf(null)).rejects.toBe(other)
     expect(rpcCall).toHaveBeenCalledTimes(2)
     expect(restCall).not.toHaveBeenCalled()
+  })
+
+  // round 18b: the REST shelf route names the backend's clock (`served_at`), for the Start anyway
+  // mark only. It must not end a gateway's refusal (round 11: a write needs the clock a read of
+  // the gateway gives), give the RPC door a clock, or put an `expires_at` on a REST write.
+  describe('a REST shelf answer with the backend\'s clock changes no door', () => {
+    const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+    function doors(gateway: (method: string) => unknown) {
+      const request = vi.fn(async (method: string, _params: Record<string, unknown>) => {
+        const out = gateway(method)
+        if (out instanceof Error) throw out
+        return out
+      })
+      const restCalls: Array<{ path: string; body: unknown }> = []
+      const rest = makeApi(async (path, opts) => {
+        restCalls.push({ path, body: opts?.body })
+        return path === '/shelf' ? { revision: 1, last_good_at: '2031-01-01T00:00:00Z', served_at: 7_000_000 } : { session: 'cao-x', conductor_id: 'c1' }
+      })
+      let clock = 1000
+      const api = withRestFallback(makeRpcApi(request, 'default', () => 0), rest, () => true, () => clock)
+      return { request, restCalls, api, later: (ms: number) => { clock += ms } }
+    }
+
+    for (const [name, gateway] of [
+      ['no plugin RPC (-32601)', () => missing],
+      ['runtime_elsewhere', () => ({ ...elsewhere, served_profile: 'default', served_at: 0 })],
+    ] as const) {
+      it(`${name}: the write stays on REST, with its body as given`, async () => {
+        const d = doors(gateway)
+        const shelf = await d.api.shelf(null)
+        expect(servedAt(shelf)).toBe(7_000_000) // readable for the Start anyway mark
+        expect(shelf).not.toHaveProperty('served_at')
+        expect(await d.api.start(START)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+        expect(d.request).toHaveBeenCalledTimes(1) // the shelf only: the write was not sent to the gateway
+        expect(d.restCalls.map(c => c.path)).toEqual(['/shelf', '/sessions'])
+        expect(d.restCalls[1].body).toBe(START)
+        expect(d.restCalls[1].body).not.toHaveProperty('expires_at')
+        // the refusal is asked again only by a read of the gateway, as before
+        d.later(RETRY_RPC_MS)
+        await d.api.shelf(null)
+        expect(d.request).toHaveBeenCalledTimes(2)
+        await d.api.start(START)
+        expect(d.request).toHaveBeenCalledTimes(2)
+        expect(d.restCalls.filter(c => c.path === '/sessions').every(c => c.body === START)).toBe(true)
+      })
+    }
+
+    it('a gateway that answers: its own clock times its writes, not the REST answer\'s', async () => {
+      let served = false
+      const d = doors(method => (served || !method.endsWith('.shelf') ? { revision: 1, served_profile: 'default', served_at: 50_000 } : missing))
+      await d.api.shelf(null) // REST, with a clock of 7_000_000
+      served = true
+      d.later(RETRY_RPC_MS)
+      await d.api.shelf(null) // the gateway answers: RPC again, its clock 50_000 at the page's 0
+      await d.api.start(START)
+      const write = d.request.mock.calls.at(-1)!
+      expect(write[0]).toBe(`${RPC_PREFIX}start`)
+      expect(write[1].expires_at).toBe(50_000 + RPC_TIMEOUT_MS.start - CLOCK_MARGIN_MS)
+    })
   })
 
   describe('a refusal is asked again later', () => {

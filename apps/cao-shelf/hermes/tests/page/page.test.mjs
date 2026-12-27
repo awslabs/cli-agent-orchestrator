@@ -22,6 +22,10 @@ const realPerf = performance.now.bind(performance)
 let monoSkew = 0
 performance.now = () => realPerf() + monoSkew
 const monoLater = ms => { monoSkew += ms }
+// the backend's wall clock (ms), which moves on with the page's (`monoLater`)
+const backendNow = () => Date.now() + monoSkew
+// the backend's ISO time, as tiering._iso writes it (whole seconds)
+const isoSeconds = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
 const { act } = await import('react')
 const { createRoot } = await import('react-dom/client')
@@ -37,18 +41,22 @@ async function flush() {
 }
 
 /** Render the page. `routes` maps "METHOD /path" to a handler returning the response body,
- *  or throwing to stand for a failed request. */
-async function mount(routes) {
+ *  or throwing to stand for a failed request. Each shelf answer names the backend's clock as this
+ *  branch's REST route does (`served_at`, ms), or, with `clock: false`, does not (`main`'s
+ *  backend). */
+async function mount(routes, { clock = true } = {}) {
   ticks = []
   calls = []
   let page = null
+  const stamp = (path, method, r) =>
+    (clock && method === 'GET' && path.startsWith('/shelf') && r && typeof r === 'object' ? { ...r, served_at: backendNow() } : r)
   plugin.register({
     rest: (path, opts = {}) => {
       calls.push({ path, method: opts.method || 'GET', body: opts.body })
       const handler = routes[`${opts.method || 'GET'} ${path}`]
       if (!handler) return Promise.reject(new Error(`no route ${path}`))
       try {
-        return Promise.resolve(handler(opts.body))
+        return Promise.resolve(handler(opts.body)).then(r => stamp(path, opts.method || 'GET', r))
       } catch (err) {
         return Promise.reject(err)
       }
@@ -1008,7 +1016,8 @@ test('without the multi-machine door a History drawer is the card\'s own, as on 
 })
 
 // ------------------------------- PR #2040 round 12: a Desktop without host.agents holds an unknown Start
-test('5064862657, 5065350435, 5065981858: without the multi-machine door, a REST Start whose outcome is not known holds Start until a new load of the plugin', async () => {
+// With main's backend, whose REST answers do not name its clock, the way out is a new load
+test('5064862657, 5065350435, 5065981858: without the multi-machine door and with main\'s backend, a REST Start whose outcome is not known holds Start until a new load of the plugin', async () => {
   const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
   let read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
   const routes = {
@@ -1017,7 +1026,7 @@ test('5064862657, 5065350435, 5065981858: without the multi-machine door, a REST
     // Hermes Desktop's REST failure: an Error of "<status>: <body>" (api-transport.ts httpStatusError)
     'POST /sessions': () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }
   }
-  await mount(routes)
+  await mount(routes, { clock: false })
   await click(button('Start session'))
   await type(input('Working directory'), '/tmp/x')
   await click(button('Start'))
@@ -1034,7 +1043,7 @@ test('5064862657, 5065350435, 5065981858: without the multi-machine door, a REST
   await tick(5000)
   assert.equal(button('Start session').disabled, true, 'a read that did not reach CAO ended the hold')
   assert.equal([...document.querySelectorAll('[data-start-held] button')].some(b => b.textContent === 'Start anyway'), false, 'Start anyway without a read of CAO')
-  // no read ends the hold, a complete one neither. A REST answer does not carry the backend's
+  // no read ends the hold, a complete one neither. main's REST answers do not carry the backend's
   // clock (Copilot 5065981858), so none shows the shelf is newer than the Start: no Start anyway
   read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: true })
   await tick(5000)
@@ -1046,8 +1055,68 @@ test('5064862657, 5065350435, 5065981858: without the multi-machine door, a REST
   assert.equal(sent('/sessions').length, 1)
   // the way out: a new load of the plugin (Reload desktop plugins) starts with no Starts
   await act(async () => root.unmount())
-  await mount(routes)
+  await mount(routes, { clock: false })
   assert.equal(document.querySelector('[data-start-held]') === null, true, 'a new load of the plugin kept the hold')
   assert.equal(button('Start session').disabled, false, 'a new load of the plugin did not end the hold')
 })
+
+// ------------------------------- PR #2040 round 18b: Start anyway over REST
+// This branch's REST shelf route names the backend's clock as it answers (`served_at`), so the
+// one-machine page gets Start anyway as the machines page does over RPC (Copilot 5065981858): the
+// first answer to a read sent after the expiry gives the mark, and a later answer whose read of CAO
+// began at or after it (`last_good_at`) offers Start anyway. That clock is for the mark only:
+// writes over REST stay main's, with no expires_at.
+test('5065981858, round 18b: one machine over REST: a snapshot from before the expiry offers no Start anyway; the next answer with a new last_good_at does', async () => {
+  const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
+  // the poller's last good read of CAO: half a second before each answer, unless it is busy
+  let readAt = () => backendNow() - 500
+  let started = () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }
+  await mount({
+    'GET /shelf': () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, last_good_at: isoSeconds(readAt()) }),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => started()
+  })
+  const held = () => document.querySelector('[data-start-held]')
+  const startAnyway = () => [...document.querySelectorAll('[data-start-held] button')].find(b => b.textContent === 'Start anyway')
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 1)
+  assert.equal(held() && held().textContent, START_HELD)
+  // before the Start's time ran out: reads of CAO offer nothing
+  for (let i = 0; i < 2; i += 1) {
+    monoLater(5000)
+    await tick(5000)
+    assert.equal(held() && held().textContent, START_HELD)
+  }
+  // after it: the poller is busy, each answer carries the snapshot read before the expiry
+  const old = backendNow() - 500
+  readAt = () => old
+  monoLater(47000)
+  for (let i = 0; i < 3; i += 1) {
+    await tick(5000)
+    assert.equal(held() && held().textContent, START_HELD, 'Start anyway on a snapshot read before the expiry')
+    assert.equal(startAnyway(), undefined)
+    monoLater(5000)
+  }
+  // the next answer with a new last_good_at, begun after the first answer after the expiry
+  readAt = () => backendNow() - 500
+  await tick(5000)
+  assert.ok(held() && held().textContent.startsWith(START_CHECK), held() && held().textContent)
+  assert.equal(button('Start session').disabled, true, 'Start anyway is the user\'s, not the read\'s')
+  await click(startAnyway())
+  assert.equal(held() === null, true, 'Start anyway kept the hold')
+  assert.equal(button('Start session').disabled, false)
+  // the next Start goes over REST as on main: its body as the form made it, no expires_at
+  started = () => ({ session: 'cao-otter', conductor_id: 'c1' })
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/y')
+  await click(button('Start'))
+  const bodies = sent('/sessions').map(c => c.body)
+  assert.equal(bodies.length, 2)
+  for (const body of bodies) assert.deepEqual(Object.keys(body).sort(), ['agent_profile', 'idempotency_key', 'working_directory'])
+  assert.equal(bodies[1].working_directory, '/tmp/y')
+})
+const START_HELD = "Start is off on this machine: the last start's result is not known. It stays off until that start's time has run out and this machine has read CAO since then."
+const START_CHECK = "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time."
 
