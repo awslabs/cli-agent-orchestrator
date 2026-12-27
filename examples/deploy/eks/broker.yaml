@@ -109,6 +109,13 @@ spec:
               value: "180"
             - name: CAO_MCP_REQUEST_TIMEOUT
               value: "240"
+            # Read by Claude Code, not by CAO, and in milliseconds. It is how
+            # long Claude Code waits for an MCP server to start, 30s by default.
+            # cao-mcp-server took 22.6s to connect in one cold worker (#1538),
+            # and past the limit the worker has no CAO tools for its whole
+            # session, so it can never call complete_assignment.
+            - name: MCP_TIMEOUT
+              value: "120000"
           readinessProbe:
             httpGet:
               path: /health

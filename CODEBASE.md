@@ -15,6 +15,9 @@ CAO is a local client-server application with several entry points:
   `src/cli_agent_orchestrator/mcp_server/`.
 - `cao-ops-mcp-server` exposes external fleet-management tools from
   `src/cli_agent_orchestrator/ops_mcp_server/`.
+- `cao-stop-hook` is the Claude Code Stop hook that hands ready backlog work to
+  the conductor, in `src/cli_agent_orchestrator/hooks/`. It uses the standard
+  library only.
 - The bundled browser client is built from `web/`; MCP App views are built
   from `cao_mcp_apps/` and served through `ext_apps/` and the built-in plugin.
 
@@ -30,6 +33,7 @@ to use.
 | `src/cli_agent_orchestrator/cli/` | `cao` commands and command-line validation |
 | `src/cli_agent_orchestrator/mcp_server/` | In-session orchestration MCP tools |
 | `src/cli_agent_orchestrator/ops_mcp_server/` | External operations MCP tools |
+| `src/cli_agent_orchestrator/hooks/` | Claude Code Stop hook (`cao-stop-hook`), standard library only |
 | `src/cli_agent_orchestrator/services/` | Session, terminal, inbox, workflow, memory, event, configuration, and plugin services |
 | `src/cli_agent_orchestrator/decisions/` | Launch-decision platform: points, policy, settings, deciders, records, shadow runner, telemetry, and operator access ([docs](docs/decisions.md)) |
 | `src/cli_agent_orchestrator/backends/` | Terminal-backend abstraction and tmux/herdr implementations |
@@ -101,6 +105,14 @@ messages, and related state. Paths and defaults are centralized in
 `services/keep_service.py` manages `kept_terminals` marks and the once-a-minute
 reaper for finished children.
 
+[`test/data_stores.md`](test/data_stores.md) lists the database tables, and the files
+and folders in CAO's home, and says whose data each one holds. If you add one, add its
+line in the same pull request. "Not decided" is a good answer if you say what is open.
+`test/test_data_store_list.py` fails when it finds a table without a line. It is a
+reminder, not a proof: it finds the tables of a plain start, and optional tables that
+are written as a model or as one SQL string. Of the files and folders it checks only
+the path constants.
+
 Terminal output and status changes flow through services such as
 `fifo_reader.py`, `status_monitor.py`, `event_bus.py`, `sse_bus.py`, and
 `inbox_service.py`. Inbox delivery combines immediate delivery with
@@ -112,6 +124,10 @@ Workflow specifications and runs are handled by the workflow services and the
 separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
+
+`services/actions/` measures an outward action for `cao act check`: the shared values
+(`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
+and the measurement (`measure.py`). It changes nothing; see [Outward actions](docs/act.md).
 
 `services/remote/` supports the experimental `cao remote` command: a local registry
 of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated

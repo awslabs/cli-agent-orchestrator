@@ -180,10 +180,14 @@ def _has_invisible(content: str) -> bool:
     return not content.isascii() and _INVISIBLE.search(content) is not None
 
 
+_NON_ASCII = re.compile(r"[^\x00-\x7f]+")
+
+
 def _strip_invisible(content: str) -> str:
     if content.isascii():
         return content
-    return _INVISIBLE.sub("", content)
+    # The invisible class is slow to test and holds no ASCII, so only the other runs are searched.
+    return _NON_ASCII.sub(lambda run: _INVISIBLE.sub("", run[0]), content)
 
 
 def _strip_invisible_inside_matches(content: str) -> str:
@@ -285,6 +289,34 @@ def scan_for_secrets(content: str) -> Optional[str]:
         if pattern.search(content):
             return name
     return None
+
+
+def find_secret_matches(content: str) -> List[Tuple[str, int, str]]:
+    """Every match: its pattern, the number of its first line, and the whole lines it is on.
+
+    The lines are what decides whether a match is the same as one in another version of a text.
+    A private key is matched by its header alone, so its lines go on to the end of the key. They
+    hold the secret: compare them, and never show or keep them. Further matches of one pattern
+    inside the same lines are left out.
+    """
+    content = _strip_invisible(content)
+    matches: List[Tuple[str, int, str]] = []
+    for name, pattern in _SECRET_PATTERNS:
+        line, counted, covered = 1, 0, -1
+        for match in pattern.finditer(content):
+            if match.end() <= covered:
+                continue
+            end = match.end()
+            if name == "pem_private_key":
+                closing = content.find("-----END", end)
+                end = closing if closing >= 0 else len(content)
+            start = content.rfind("\n", 0, match.start()) + 1
+            stop = content.find("\n", end)
+            covered = stop if stop >= 0 else len(content)
+            line += content.count("\n", counted, start)
+            counted = start
+            matches.append((name, line, content[start:covered]))
+    return matches
 
 
 def scan_json_for_secrets(node: Any) -> Optional[str]:

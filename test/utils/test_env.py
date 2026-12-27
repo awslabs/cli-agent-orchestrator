@@ -2,6 +2,10 @@
 
 import os
 
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
 from cli_agent_orchestrator.utils import env as env_utils
 
 
@@ -67,6 +71,59 @@ def test_resolve_env_vars_supports_partial_resolution(tmp_path, monkeypatch):
 
     resolved = env_utils.resolve_env_vars("known=${KNOWN} unknown=${UNKNOWN}")
     assert resolved == "known=value unknown=${UNKNOWN}"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Never print $API_KEY.", "Never print $API_KEY."),
+        ('aws --region "$REGION"', 'aws --region "$REGION"'),
+        ("echo $$ > pid", "echo $$ > pid"),
+        ("$$API_KEY", "$$API_KEY"),
+        ("${API_KEY:-none} ${API KEY}", "${API_KEY:-none} ${API KEY}"),
+        ("pid $$, key ${API_KEY}", "pid $$, key secret"),
+        ("$$${API_KEY}", "$$secret"),
+        ("$${API_KEY}", "${API_KEY}"),
+        ("$${UNSET}", "${UNSET}"),
+    ],
+)
+def test_resolve_env_vars_replaces_only_the_braced_form(tmp_path, monkeypatch, text, expected):
+    """A profile body is a prompt, so shell variables and ``$$`` in it are plain text."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("API_KEY=secret\nREGION=eu-west-1\n")
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", env_file)
+
+    assert env_utils.resolve_env_vars(text) == expected
+
+
+def test_substitute_placeholders_does_not_expand_a_value_again():
+    """A value is data: dollar signs and placeholders in it are kept."""
+    values = {"A": "${B} $B $$", "B": "secret"}
+    assert env_utils.substitute_placeholders("${A}", values) == "${B} $B $$"
+
+
+# What a piece of a profile must become when only A is set.
+_PIECES = {
+    "${A}": "1",
+    "${UNSET}": "${UNSET}",
+    "$${A}": "${A}",
+    "$A": "$A",
+    "$$": "$$",
+    "$": "$",
+    "{A}": "{A}",
+    "${A:-x}": "${A:-x}",
+    "${}": "${}",
+    "text": "text",
+}
+
+
+@given(
+    st.lists(st.sampled_from(sorted(_PIECES)), max_size=12), st.sampled_from([" ", "\n", "/", '"'])
+)
+def test_each_piece_of_a_profile_is_resolved_on_its_own(pieces, separator):
+    """Invariant: only ``${A}`` becomes the value, whatever stands around it."""
+    resolved = env_utils.substitute_placeholders(separator.join(pieces), {"A": "1"})
+    assert resolved == separator.join(_PIECES[piece] for piece in pieces)
 
 
 def test_resolve_env_vars_does_not_read_process_environment(tmp_path, monkeypatch):

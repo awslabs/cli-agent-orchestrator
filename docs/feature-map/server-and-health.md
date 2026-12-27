@@ -35,7 +35,7 @@ first.
   a terminal row records `terminal.ended`. Disabling events also pauses
   retention until recording is re-enabled.
 - **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
-  (issue #1669, first step). Two kinds of item, metadata only: a `worker_question` is a
+  (issue #1669, first step). Three kinds of item, metadata only: a `worker_question` is a
   terminal whose cached status (the status monitor's last reading; on Herdr and Herdr app, the
   newest status row of its current launch) is `waiting_user_answer`, timed from
   `launch_status_events`; a
@@ -46,7 +46,8 @@ first.
   resume), through `ensure_plan_approved_recorded` in `services/approval_gate.py`. The two 503
   refusals (no readable plan identifier, approval store unreadable) record nothing. If the write
   fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
-  deleted.
+  deleted. An `unconfirmed_messages` is a terminal whose inbox messages
+  [may not have arrived](../inbox-delivery.md#messages-typed-together).
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;

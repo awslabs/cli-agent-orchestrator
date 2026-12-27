@@ -1,0 +1,92 @@
+{
+ "declined": [
+  1,
+  "\nAgent 'dev' launching on kiro_cli:\n  Allowed:  @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Blocked:  (set at install time from the installed agent's policy; not shown here, and --allowed-tools does not change it)\n  Delegates: @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Enforcement: native at install time (the installed agent's policy applies; launch overrides do not change it)\n  Directory: <cwd>\n\n  To skip this prompt next time, relaunch with --auto-approve\n  To remove all restrictions, relaunch with --yolo\n\nProceed? [Y/n]: n\nError: Launch cancelled by user\n",
+  []
+ ],
+ "headless": [
+  0,
+  "\nAgent 'dev' launching on kiro_cli:\n  Allowed:  @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Blocked:  (set at install time from the installed agent's policy; not shown here, and --allowed-tools does not change it)\n  Delegates: @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Enforcement: native at install time (the installed agent's policy applies; launch overrides do not change it)\n  Directory: <cwd>\n\n  To skip this prompt next time, relaunch with --auto-approve\n  To remove all restrictions, relaunch with --yolo\n\nSession created: cao-s1\nTerminal created: dev-1\n",
+  [
+   [
+    "POST",
+    "/sessions",
+    {
+     "json": {
+      "inject_memory_at_start": true
+     },
+     "params": {
+      "agent_profile": "dev",
+      "allowed_tools": "@builtin,fs_*,execute_bash,web_fetch,@cao-mcp-server",
+      "session_name": "s1",
+      "working_directory": "<cwd>"
+     },
+     "timeout": [
+      5.0,
+      430.0
+     ]
+    }
+   ]
+  ]
+ ],
+ "interactive": [
+  0,
+  "\nAgent 'dev' launching on claude_code:\n  Allowed:  @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Blocked:  CronCreate, CronDelete, CronList, EnterWorktree, ExitWorktree, FetchInboxMessage, ListAgents, RemoteTrigger, ScheduleWakeup, SendFile, SendMessage, TeamCreate, TeamDelete, Workflow\n  Delegates: @builtin, fs_*, execute_bash, web_fetch, @cao-mcp-server\n  Enforcement: native (the provider refuses blocked tools)\n  Directory: <cwd>\n\n  To skip this prompt next time, relaunch with --auto-approve\n  To remove all restrictions, relaunch with --yolo\n\nProceed? [Y/n]: y\nSession created: cao-s1\nTerminal created: dev-1\n",
+  [
+   [
+    "POST",
+    "/sessions",
+    {
+     "json": {
+      "inject_memory_at_start": true
+     },
+     "params": {
+      "agent_profile": "dev",
+      "allowed_tools": "@builtin,fs_*,execute_bash,web_fetch,@cao-mcp-server",
+      "provider": "claude_code",
+      "working_directory": "<cwd>"
+     },
+     "timeout": [
+      5.0,
+      430.0
+     ]
+    }
+   ],
+   [
+    "ATTACH",
+    "cao-s1",
+    {}
+   ]
+  ]
+ ],
+ "yolo": [
+  0,
+  "\n[WARNING] --yolo mode enabled\n  Agent 'dev' launching UNRESTRICTED on codex.\n  Agent can execute ANY command (aws, rm, curl, read credentials).\n  Directory: /w\n\nSession created: cao-s1\nTerminal created: dev-1\n",
+  [
+   [
+    "POST",
+    "/sessions",
+    {
+     "json": {
+      "inject_memory_at_start": true
+     },
+     "params": {
+      "agent_profile": "dev",
+      "allowed_tools": "*",
+      "provider": "codex",
+      "working_directory": "/w"
+     },
+     "timeout": [
+      5.0,
+      430.0
+     ]
+    }
+   ],
+   [
+    "ATTACH",
+    "cao-s1",
+    {}
+   ]
+  ]
+ ]
+}

@@ -3,6 +3,7 @@
 import asyncio
 import textwrap
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -260,6 +261,20 @@ def _make_message(id=1, receiver_id="term-1", message="hello", status=MessageSta
         status=status,
         created_at=datetime.now(),
     )
+
+
+@contextmanager
+def _typed_together(messages):
+    """The next delivery takes all of ``messages`` in one paste, and it is seen to start."""
+    service = "cli_agent_orchestrator.services.inbox_service"
+    with (
+        patch(f"{service}.INBOX_SUBMIT_CONFIRMATION", True),
+        patch(f"{service}.get_backend"),
+        patch(f"{service}.move_messages", return_value=[m.id for m in messages]),
+        patch.object(InboxService, "_next_batch", return_value=messages),
+        patch.object(InboxService, "_confirm_submitted", return_value=True),
+    ):
+        yield
 
 
 class TestInboxSubmitConfirmation:
@@ -913,16 +928,18 @@ class TestDeliverPending:
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
     @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
     @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
-    def test_delivered_count_survives_transient_refusal(
+    def test_transient_refusal_puts_back_only_its_own_message(
         self, mock_get, mock_monitor, mock_term_svc, mock_update
     ):
         first = _make_message(id=1)
         second = _make_message(id=2)
         second.sender_id = "sender-2"
-        mock_get.return_value = [first, second]
+        mock_get.side_effect = [[first], [second]]
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
         mock_term_svc.dispatch_input.side_effect = [None, TerminalNotFoundError("s:w")]
-        assert InboxService().deliver_pending("term-1", num_messages=0) == 1
+        svc = InboxService()
+        assert svc.deliver_pending("term-1") == 1
+        assert svc.deliver_pending("term-1") == DELIVERY_DEFERRED
         assert mock_term_svc.dispatch_input.call_count == 2
         assert mock_update.call_args_list == [
             call(1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING),
@@ -1073,40 +1090,43 @@ class TestDeliverPending:
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
     @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
     @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
-    def test_delivers_multiple_messages_concatenated(
+    def test_one_call_types_one_message_where_batching_is_off(
         self, mock_get, mock_monitor, mock_term_svc, mock_update
     ):
+        """Issue #1904: only some terminals take several (test_messages_together.py)."""
         msgs = [_make_message(id=1, message="hello"), _make_message(id=2, message="world")]
-        mock_get.return_value = msgs
+        mock_get.side_effect = lambda terminal_id, limit: msgs[:limit]
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
 
-        svc = InboxService()
-        svc.deliver_pending("term-1", num_messages=2)
+        assert InboxService().deliver_pending("term-1") == 1
 
-        mock_get.assert_called_once_with("term-1", limit=2)
+        mock_get.assert_called_once_with("term-1", limit=1)
         mock_term_svc.dispatch_input.assert_called_once_with(
-            "term-1", "hello\nworld", orchestration_type=OrchestrationType.SEND_MESSAGE
+            "term-1", "hello", orchestration_type=OrchestrationType.SEND_MESSAGE
         )
-        assert mock_update.call_count == 2
+        mock_update.assert_called_once_with(
+            1, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        )
 
     @patch("cli_agent_orchestrator.services.inbox_service.update_message_status")
     @patch("cli_agent_orchestrator.services.inbox_service.terminal_service")
     @patch("cli_agent_orchestrator.services.inbox_service.status_monitor")
     @patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages")
-    def test_delivers_all_when_num_messages_zero(
+    def test_each_further_call_types_the_next_message(
         self, mock_get, mock_monitor, mock_term_svc, mock_update
     ):
         msgs = [_make_message(id=i, message=f"msg{i}") for i in range(3)]
-        mock_get.return_value = msgs
+        mock_get.side_effect = [[m] for m in msgs]
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
 
         svc = InboxService()
-        svc.deliver_pending("term-1", num_messages=0)
+        assert [svc.deliver_pending("term-1") for _ in msgs] == [1, 1, 1]
 
-        mock_get.assert_called_once_with("term-1", limit=100)
-        mock_term_svc.dispatch_input.assert_called_once_with(
-            "term-1", "msg0\nmsg1\nmsg2", orchestration_type=OrchestrationType.SEND_MESSAGE
-        )
+        assert [c.args[1] for c in mock_term_svc.dispatch_input.call_args_list] == [
+            "msg0",
+            "msg1",
+            "msg2",
+        ]
         assert mock_update.call_count == 3
 
     @patch("cli_agent_orchestrator.services.inbox_service.record_delivery_failure", return_value=1)
@@ -1146,8 +1166,8 @@ class TestDeliverPending:
             # Not ready: queued but the readiness gate is closed (main's rule).
             ([("a", 1)], TerminalStatus.PROCESSING, [0], 1, DELIVERY_DEFERRED),
             ([("a", 1)], TerminalStatus.IDLE, [0], 1, 1),
-            ([("a", 1), ("a", 2)], TerminalStatus.IDLE, [0], 1, 2),
-            ([("a", 1), ("a", 2), ("b", 3)], TerminalStatus.IDLE, [0, 0], 1, 3),
+            # One paste per call: the second message waits for the next one.
+            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [0], 1, 1),
             # A failure before typing with attempts left goes back to PENDING for
             # another try: the same situation as a refused send, so it is deferred.
             (
@@ -1160,7 +1180,7 @@ class TestDeliverPending:
             (
                 [("a", 1), ("b", 2)],
                 TerminalStatus.IDLE,
-                [InputNotSentError("lost read")] * 2,
+                [InputNotSentError("lost read")],
                 1,
                 DELIVERY_DEFERRED,
             ),
@@ -1173,24 +1193,16 @@ class TestDeliverPending:
                 0,
             ),
             ([("a", 1)], TerminalStatus.IDLE, [RuntimeError("lost send")], 1, 0),
-            # Something delivered in the same call: the positive count wins.
-            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [InputNotSentError("lost read"), 0], 1, 1),
-            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [0, InputNotSentError("lost read")], 1, 1),
-            ([("a", 1), ("b", 2)], TerminalStatus.IDLE, [RuntimeError("lost send"), 0], 1, 1),
         ],
         ids=[
             "nothing-pending",
             "receiver-not-ready",
             "one-delivered",
-            "two-in-one-run",
-            "two-runs-delivered",
+            "one-of-two-delivered",
             "retryable-failure",
-            "retryable-failure-of-two-runs",
+            "retryable-failure-with-another-waiting",
             "final-failure-attempts-used-up",
             "final-failure-uncertain",
-            "retryable-run-then-delivered-run",
-            "delivered-run-then-retryable-run",
-            "uncertain-run-then-delivered-run",
         ],
     )
     @patch("cli_agent_orchestrator.services.inbox_service.record_delivery_failure")
@@ -1221,12 +1233,12 @@ class TestDeliverPending:
             message = _make_message(id=message_id, message=f"m{message_id}")
             message.sender_id = sender
             messages.append(message)
-        mock_get.return_value = messages
+        mock_get.side_effect = lambda terminal_id, limit: messages[:limit]
         mock_monitor.get_status.return_value = status
         mock_term_svc.dispatch_input.side_effect = send_effects
         mock_record.return_value = attempts_used
 
-        delivered = InboxService().deliver_pending("term-1", num_messages=0)
+        delivered = InboxService().deliver_pending("term-1")
 
         assert delivered == expected
 
@@ -3032,10 +3044,12 @@ class TestDelegationEdgeArming:
     def test_successful_delivery_arms_message_edges(
         self, mock_get, mock_monitor, mock_term_svc, mock_update, mock_arm
     ):
-        mock_get.return_value = [_make_message(id=5), _make_message(id=6)]
+        both = [_make_message(id=5), _make_message(id=6)]
+        mock_get.return_value = both[:1]
         mock_monitor.get_status.return_value = TerminalStatus.IDLE
 
-        InboxService().deliver_pending("term-1", num_messages=0)
+        with _typed_together(both):
+            InboxService().deliver_pending("term-1")
 
         mock_arm.assert_called_once_with([5, 6])
 
@@ -3259,8 +3273,9 @@ class TestDeliveryOutcome:
         self.settle.assert_called_once_with([7])
 
     def test_each_message_of_a_batch_is_reported_once(self):
-        self.pending.return_value = [_make_message(id=7), _make_message(id=8)]
-        outcomes = self._deliver(num_messages=0)
+        both = [_make_message(id=7), _make_message(id=8)]
+        with _typed_together(both):
+            outcomes = self._deliver()
         delivered = self._outcome().DELIVERED
         assert outcomes == [(7, delivered, None), (8, delivered, None)]
         self.settle.assert_called_once_with([7, 8])
@@ -3370,12 +3385,12 @@ class TestDeliveryOutcome:
         assert [o[1] for o in outcomes] == [self._outcome().FAILED]
         assert MessageStatus.PENDING not in self._statuses(7)
 
-    def test_each_sender_run_reports_its_own_outcome(self):
+    def test_a_failure_says_nothing_about_the_next_message(self):
         first = _make_message(id=7).model_copy(update={"sender_id": "w1"})
         second = _make_message(id=8).model_copy(update={"sender_id": "w2"})
-        self.pending.return_value = [first, second]
+        self.pending.side_effect = [[first], [second]]
         self.term.dispatch_input.side_effect = [self._not_sent("lost terminal.read"), 0]
-        outcomes = self._deliver(num_messages=0, report_to_sender=7)
+        outcomes = self._deliver(report_to_sender=7) + self._deliver(report_to_sender=7)
         assert [(o[0], o[1]) for o in outcomes] == [
             (7, self._outcome().FAILED),
             (8, self._outcome().DELIVERED),

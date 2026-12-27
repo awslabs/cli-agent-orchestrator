@@ -24,5 +24,5 @@ export const hours = (h: number): string => (Number.isInteger(h) ? String(h) : S
 
 /** Display name for a closed helper: CAO keeps no name, so use the first four id characters. */
 export function helperName(label: string | null, id: string): string {
-  return label ?? `helper ${id.slice(0, 4)}`
+  return label?.trim() || `helper ${id.slice(0, 4)}`
 }

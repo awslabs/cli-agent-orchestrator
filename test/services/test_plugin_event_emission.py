@@ -1,6 +1,7 @@
 """Tests for plugin event emission from service-layer operations."""
 
 import asyncio
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -774,6 +775,7 @@ class TestMessagePluginEvents:
         message.id = 17
         message.sender_id = "supervisor-1"
         message.message = "Please review this"
+        message.created_at = datetime.now(timezone.utc)
         mock_get_pending_messages.return_value = [message]
         # Status is sourced from the event-driven StatusMonitor, not the provider.
         mock_status_monitor.get_status.return_value = TerminalStatus.IDLE
