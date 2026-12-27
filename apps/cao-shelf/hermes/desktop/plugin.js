@@ -106,10 +106,15 @@ const MACHINE_TEXT = {
   noStart: "No machine can start a session now.",
   cannotStart: "This machine cannot start a session now.",
   notOnMachine: "This is not available for a machine in the list yet.",
-  askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
-  answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
-  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Check the shelf before you start it again.",
+  // A write the page got no answer to does nothing later than its expires_at, which is at most
+  // its deadline (about a minute for Ask and Answer) after the press (the host's RPC adapter).
+  askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. It is not sent later than about a minute after you pressed Ask. Check the conductor's chat before you ask again.",
+  answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. It is not typed later than about a minute after you answered. Read the question again before you answer.",
+  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start's time ran out. Check the shelf before you start it again.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
+  startHeld: "Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.",
+  noClock: "the page has not read this machine's clock yet",
+  focusedProfileMissing: "its list of profiles does not have the focused agent's profile yet, so the page does not call another profile in its place",
   otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own.",
   servedOther: "This machine's backend runs this page's calls as another profile than this one, so the page shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection the window's own.",
   routeMoved: "The desktop app now sends this page's calls to another machine or profile than the one this was opened on, so nothing is sent. Close it and open it again.",
@@ -375,10 +380,7 @@ function ownsRoute(owner, route) {
 }
 function pickRoute(routes, connectionId, owner) {
   const mine = routes.filter((r) => r.connectionId === connectionId).sort((a, b) => a.profile.localeCompare(b.profile));
-  if (owner && owner.connectionId === connectionId) {
-    const focused = mine.find((r) => r.profile === owner.profile);
-    if (focused) return focused;
-  }
+  if (owner?.profile && owner.connectionId === connectionId) return mine.find((r) => r.profile === owner.profile) ?? null;
   return mine.find((r) => r.targetProfile === "default" || r.profile === "default") ?? mine[0] ?? null;
 }
 function runsAsOtherProfile(source, route) {
@@ -391,7 +393,9 @@ function toMachines(sources, routes, owner) {
     const base = { id: source.connectionId, label: source.label || source.connectionId, route, ...own.length ? { routes: own } : {} };
     if (source.error === CONNECT_ON_DEMAND || source.needsSignIn) return { ...base, reach: "not_connected" };
     if (!source.reachable || !route) {
-      return { ...base, reach: "unreachable", ...source.error ? { error: source.error } : {} };
+      const missing = source.reachable && own.length > 0 && Boolean(owner?.profile) && owner?.connectionId === source.connectionId;
+      const error = source.error || (missing ? MACHINE_TEXT.focusedProfileMissing : void 0);
+      return { ...base, reach: "unreachable", ...error ? { error } : {} };
     }
     if (runsAsOtherProfile(source, route)) {
       if (ownsRoute(owner, route)) return { ...base, reach: "ready", door: "rest" };
@@ -575,12 +579,19 @@ const UNKNOWN_TEXT = {
   "stop.execute": MACHINE_TEXT.stopUnknown
 };
 class ResultUnknown extends Error {
-  error;
-  constructor(text) {
+  constructor(text, until) {
     super(text);
+    this.until = until;
     this.error = { code: "result_unknown", message: text, retryable: false };
   }
+  until;
+  error;
 }
+function unknownUntil(e) {
+  const until = e && typeof e === "object" ? e.until : void 0;
+  return typeof until === "number" && resultUnknown(e) ? until : null;
+}
+const CLOCK_MARGIN_MS = 1e3;
 function resultUnknown(e) {
   return e != null && resultUnknown$1(toShelfError(e));
 }
@@ -598,25 +609,39 @@ class ServedOther extends Error {
   }
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
-function makeRpcApi(request, profile) {
+function makeRpcApi(request, profile, clock = () => performance.now()) {
+  let backend = null;
   async function call2(name, given, foreground = true) {
     const params = { expect_profile: profile, ...given };
+    const timeoutMs = rpcTimeoutMs(name, params);
+    const sent = clock();
+    let until = 0;
+    if (WRITES.has(name)) {
+      if (backend === null) throw new Error(notSent(MACHINE_TEXT.noClock));
+      until = Math.floor(sent + backend.offset + timeoutMs - backend.rtt / 2 - CLOCK_MARGIN_MS);
+      params.expires_at = until;
+    }
     let result;
     try {
-      result = await request(RPC_PREFIX + name, params, foreground, rpcTimeoutMs(name, params));
+      result = await request(RPC_PREFIX + name, params, foreground, timeoutMs);
     } catch (e) {
       if (isMissingMethod(e)) throw new BackendMissing();
       const text = UNKNOWN_TEXT[name];
       if (!text) throw e;
       const why = notRunText(e);
-      throw why === null ? new ResultUnknown(text) : new Error(why);
+      throw why === null ? new ResultUnknown(text, until) : new Error(why);
     }
+    const received = clock();
     const r = result && typeof result === "object" ? result : {};
+    if (typeof r.served_at === "number" && Number.isFinite(r.served_at)) {
+      backend = { offset: r.served_at - (sent + received) / 2, rtt: received - sent };
+    }
     if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther();
-    if (r.error && typeof r.error.code === "string") throw result;
+    if (r.error && typeof r.error.code === "string") throw WRITES.has(name) ? { ...r, until } : result;
     if (result && typeof result === "object") {
       const answer = { ...result };
       delete answer.served_profile;
+      delete answer.served_at;
       return answer;
     }
     return result;
@@ -823,6 +848,14 @@ function PageOwner({ children }) {
   const ops = useRef(0);
   const [tiers, setTiers] = useState(loadTiers);
   const [panels, setPanels] = useState(() => /* @__PURE__ */ new Set());
+  const [startHeld, setStartHeld] = useState({});
+  const holdStart = useCallback((key, until) => setStartHeld((prev) => prev[key] !== void 0 && prev[key] >= until ? prev : { ...prev, [key]: until }), []);
+  const readAt = useCallback((key, at) => setStartHeld((prev) => {
+    if (prev[key] === void 0 || at < prev[key]) return prev;
+    const next = { ...prev };
+    delete next[key];
+    return next;
+  }), []);
   const toggleTier = useCallback((k) => setTiers((t) => {
     const next = { ...t, [k]: !t[k] };
     try {
@@ -889,8 +922,11 @@ function PageOwner({ children }) {
     tiers,
     toggleTier,
     panels,
-    setPanel
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel]);
+    setPanel,
+    startHeld,
+    holdStart,
+    readAt
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, startHeld, holdStart, readAt]);
   const stopApi = stop?.api ?? null;
   const stopCtx = useMemo(() => stopApi ? {
     api: stopApi,
@@ -1440,7 +1476,7 @@ function SectionHistory({ data }) {
   ] });
 }
 function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, onNotice, onSummary, onRefresh }) {
-  const { tiers, toggleTier } = useOwner();
+  const { tiers, toggleTier, startHeld, readAt } = useOwner();
   const enabled = machine.reach === "ready" && api !== null;
   const apiFn = useMemo(() => api ? () => api.shelf(null) : never, [api]);
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer });
@@ -1450,6 +1486,12 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
   const view = machineView(machine, shelf, enabled && error !== held.error ? error : null);
   const { id, label } = machine;
   useEffect(() => onReason(routeKey2, view.disabledReason), [routeKey2, view.disabledReason, onReason]);
+  const freshAt = shelf && !shelf.stale_snapshot && shelf.cao?.reachable ? Date.parse(shelf.generated_at) : NaN;
+  const holdUntil = startHeld[routeKey2];
+  useEffect(() => {
+    if (holdUntil !== void 0 && Number.isFinite(freshAt)) readAt(routeKey2, freshAt);
+  }, [routeKey2, freshAt, holdUntil, readAt]);
+  const startOff = holdUntil !== void 0;
   useEffect(() => {
     onRefresh?.(routeKey2, refresh);
     return () => onRefresh?.(routeKey2, void 0);
@@ -1490,6 +1532,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
         ] })
       ) : null
     ] }),
+    startOff ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", "data-start-held": id, children: MACHINE_TEXT.startHeld }) : null,
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
     ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
       /* @__PURE__ */ jsx(CaoScope, { base: cards.cao.base_url, children: groups ? tierItems(cards).filter(([tier]) => tiers[tier]).map(([tier, tierLabel]) => {
@@ -1577,6 +1620,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     const request = api ? {
       api,
       refresh: machines ? machine?.refresh : ctx?.refresh,
+      hold: machines ? machine?.hold : void 0,
       body: {
         idempotency_key: idem,
         agent_profile: profile,
@@ -1606,6 +1650,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     }).catch((err) => {
       setSent(null);
       if (resultUnknown(err)) {
+        const until = unknownUntil(err);
+        if (until !== null) request.hold?.(until);
         notify(messageOf(err));
         request.refresh?.();
         onClose();
@@ -1732,7 +1778,7 @@ function ReadingMachines() {
 }
 function MachinesPage({ machines, timer }) {
   const [start, setStart] = useState(null);
-  const { notice, announce, reasons, report } = useOwner();
+  const { notice, announce, reasons, report, startHeld, holdStart } = useOwner();
   const rest = useMemo(() => makeApi(getCtx().rest), []);
   const [kept] = useState(() => /* @__PURE__ */ new Map());
   const [summaries, setSummaries] = useState({});
@@ -1756,6 +1802,18 @@ function MachinesPage({ machines, timer }) {
   const shown = machines.map((m) => summaries[routeKey(m)]).filter((x) => Boolean(x));
   const needsYou = shown.reduce((n, x) => n + x.needs, 0);
   const said = shown.map((x) => x.said).filter(Boolean);
+  const roster = useRef(machines);
+  useLayoutEffect(() => {
+    roster.current = machines;
+  });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const onRoster = useCallback((key) => mounted.current && roster.current.some((m) => routeKey(m) === key && m.reach === "ready"), []);
   const apis = useMemo(() => {
     const host2 = getHost();
     const next = /* @__PURE__ */ new Map();
@@ -1766,19 +1824,21 @@ function MachinesPage({ machines, timer }) {
       const route = m.route;
       const door = `${key}
 ${m.door ?? "gateway"}`;
-      const reaches = () => restTargets(getHost(), route);
+      const reaches = () => onRoster(key) && restTargets(getHost(), route);
       next.set(door, kept.get(door) ?? (m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches)));
       byKey.set(key, next.get(door));
     }
     kept.clear();
     next.forEach((api, door) => kept.set(door, api));
     return byKey;
-  }, [machines, kept, rest]);
+  }, [machines, kept, rest, onRoster]);
   const choices = machines.flatMap((m) => {
     const key = routeKey(m);
     const api = apis.get(key);
     const refresh = () => refreshers.current.get(key)?.();
-    return api ? [{ id: m.id, key, label: m.label, api, ready: reasons[key] === null, refresh }] : [];
+    const ready = reasons[key] === null && startHeld[key] === void 0;
+    const hold = (until) => holdStart(key, until);
+    return api ? [{ id: m.id, key, label: m.label, api, ready, refresh, hold }] : [];
   });
   const startable = choices.filter((m) => m.ready).map((m) => m.id);
   const noStart = startable.length === 0;
@@ -2000,7 +2060,7 @@ const ONE_PAGE = "\none-machine page";
 const READ_AT = /* @__PURE__ */ new WeakMap();
 const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
 function ShelfPage({ door, machines, others = [] }) {
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner();
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, startHeld, readAt: readCao } = useOwner();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
   const [historyOpen, toggleHistory] = usePanel("all-history");
@@ -2053,6 +2113,12 @@ function ShelfPage({ door, machines, others = [] }) {
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = off ? MACHINE_TEXT.notConnected : loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
+  const freshAt = door && shelf && !shelf.stale_snapshot && cao.reachable ? Date.parse(shelf.generated_at) : NaN;
+  const holdUntil = door ? startHeld[stopKey] : void 0;
+  useEffect(() => {
+    if (holdUntil !== void 0 && Number.isFinite(freshAt)) readCao(stopKey, freshAt);
+  }, [stopKey, freshAt, holdUntil, readCao]);
+  const startOff = holdUntil !== void 0 ? MACHINE_TEXT.startHeld : null;
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
   useEffect(() => {
     if (door) report(stopKey, routeReason);
@@ -2081,8 +2147,8 @@ function ShelfPage({ door, machines, others = [] }) {
         Button,
         {
           size: "sm",
-          disabled: !shelf || Boolean(disabledReason),
-          title: disabledReason || void 0,
+          disabled: !shelf || Boolean(disabledReason) || startOff !== null,
+          title: disabledReason || startOff || void 0,
           onClick: () => setStartApi(pin()),
           children: "Start session"
         }
