@@ -189,7 +189,13 @@ speaks another runner protocol (close code 4400) and that runner exits 1. Runner
 protocol 2 (#2058): a runner that creates a tmux session puts the session's own
 `CAO_TERMINAL_ID` back before it answers, so a window opened later in that
 session does not start with the first terminal's id. A protocol-1 runner never
-did, which is why a protocol-2 server will not use one.
+did, which is why a protocol-2 server will not use one. A session that a
+protocol-1 runner created keeps the id after an in-place upgrade, when the new
+runner re-adopts it from a surviving tmux server. CAO's own windows set their
+own id, but a window opened there by hand starts as the first terminal. Clear it
+with `tmux set-environment -t <session> -u CAO_TERMINAL_ID`, or let the session
+end. On Kubernetes an upgrade replaces the pod and its tmux, so this does not
+arise.
 
 ## Providers
 
@@ -276,6 +282,14 @@ report the server's state as the runner's.
   `cao launch --workplace` passes no hook on this backend, and `POST /sessions`
   refuses `stop_hook_workplace` with `400`. Ask the conductor to check
   `backlog_list` (see [backlog.md](backlog.md#handing-work-to-the-conductor)).
+- **Delivery confirmation:** the inbox takes a message as picked up once output
+  newer than the delivery's boundary earns a started status. The boundary is
+  sampled just before the write. On this backend that is on the server, before
+  the call to the runner, so output the runner sent before its paste can arrive
+  after the sample. The end of the agent's previous turn can then pass for
+  pickup of a delivery whose Enter was lost, and the inbox does not press Enter
+  again. Closing this needs a boundary that the runner takes just before the
+  paste, ordered with its output.
 - **Restart window:** every runner id ever seen is a member until it expires,
   and an unrouted terminal or session can be proven absent only once every
   member has reported. Runners named after their pods get new ids on each
