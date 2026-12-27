@@ -2194,7 +2194,7 @@ class CodexProvider(BaseProvider):
                         command_parts.extend(
                             ["-c", f"{prefix}.command={_toml_scalar(cfg['command'])}"]
                         )
-                    if "args" in cfg:
+                    if cfg.get("args") is not None:
                         args_toml = "[" + ", ".join(_toml_scalar(a) for a in cfg["args"]) + "]"
                         command_parts.extend(["-c", f"{prefix}.args={args_toml}"])
                     # Codex documents `mcp_servers.<id>.cwd` ("Working directory for
@@ -2240,7 +2240,7 @@ class CodexProvider(BaseProvider):
                         # copilot_cli use. Only the token: the other worker
                         # variables stay tied to the bare command.
                         required_env_vars += (CAO_AUTH_LOCAL_TOKEN_ENV,)
-                    env_vars = list(cfg.get("env_vars", []))
+                    env_vars = list(cfg.get("env_vars") or [])
                     env_vars.extend(key for key in required_env_vars if key not in env_vars)
                     env_vars_toml = "[" + ", ".join(_toml_scalar(v) for v in env_vars) + "]"
                     command_parts.extend(["-c", f"{prefix}.env_vars={env_vars_toml}"])

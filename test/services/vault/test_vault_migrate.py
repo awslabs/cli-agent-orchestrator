@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel, VaultNoteModel
+from cli_agent_orchestrator.services.memory_kind import set_kind
 from cli_agent_orchestrator.services.memory_relationship_service import (
     MemoryRelationshipService,
     RelationshipDTO,
@@ -144,6 +145,44 @@ def test_confirmed_delete_source_removes_native_only_after_a_successful_write(
     assert report.deleted_source == 1
     assert not svc.get_wiki_path("global", None, "delete-me").exists()
     assert (fixture.root / "CAO" / "delete-me.md").exists()
+
+
+@pytest.mark.parametrize("kind", [None, "state"], ids=["ordinary", "state"])
+def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(
+    tmp_path, svc, kind, monkeypatch
+) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "my-key", "single hyphen")
+    single = svc.get_wiki_path("global", None, "my-key")
+    # Only a file made by hand can have this name: the store sanitises keys.
+    double = single.with_name("my--key.md")
+    double_text = single.read_text(encoding="utf-8").replace("single hyphen", "double hyphen")
+    double.write_text(set_kind(double_text, kind), encoding="utf-8")
+    with svc._get_db_session() as db:
+        row = db.query(MemoryMetadataModel).filter_by(key="my-key").one()
+        values = {
+            column.key: getattr(row, column.key)
+            for column in MemoryMetadataModel.__table__.columns
+            if column.key != "id"
+        }
+        values.update(key="my--key", file_path=str(double))
+        db.add(MemoryMetadataModel(id="hand-made", **values))
+        db.commit()
+
+    read_snapshot = migrate._read_native_snapshot
+
+    def read_only_valid_key(memory_service, row):
+        assert row.key == "my-key", "a key outside its stored form must never reach the reader"
+        return read_snapshot(memory_service, row)
+
+    monkeypatch.setattr(migrate, "_read_native_snapshot", read_only_valid_key)
+    report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
+
+    assert (report.planned, report.migrated, report.deleted_source, report.failed) == (2, 1, 1, 1)
+    assert report.errors == {"my--key": "native key is not in its stored form; rename the file"}
+    assert double.read_text(encoding="utf-8") == set_kind(double_text, kind)
+    migrated = fixture.root / "CAO" / "my-key.md"
+    assert "single hyphen" in migrated.read_text(encoding="utf-8")
 
 
 def test_delete_source_targets_native_memory_not_the_new_vault_note(

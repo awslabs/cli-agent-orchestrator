@@ -127,6 +127,11 @@ def migrate_scope(
         state_keys: list[str] = []
         for row in rows:
             row_key = cast(str, row.key)
+            # Reading or deleting by a sanitised key could target another note.
+            if memory_service._sanitize_key(row_key) != row_key:
+                report.failed += 1
+                report.errors[row_key] = "native key is not in its stored form; rename the file"
+                continue
             try:
                 native = _read_native_snapshot(memory_service, row)
             except Exception as exc:

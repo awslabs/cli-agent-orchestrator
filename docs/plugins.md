@@ -184,7 +184,8 @@ MCP servers: `cao-mcp-server`, which agents use inside a session, and `cao-ops-m
 an external coordinator uses to manage the fleet, so a plugin's tools reach whichever side needs
 them. Registration is best-effort and isolated per plugin: an exception in one plugin's hook is
 logged and never prevents the server, or other plugins, from starting. The built-in `mcp_apps`
-plugin uses this hook for the MCP Apps surface.
+plugin uses this hook for the MCP Apps surface. For a small example that you can install, see
+[`cao-account-quotas`](../examples/integrations/plugins/cao-account-quotas/README.md).
 
 ## Authoring a plugin
 

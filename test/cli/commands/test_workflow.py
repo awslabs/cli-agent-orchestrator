@@ -1,7 +1,7 @@
 """Tests for the Bolt-3 workflow run CLI verbs (issue #312, N5).
 
 Covers ``cao workflow run`` / ``status`` / ``cancel`` as thin HTTP clients:
-happy path, error-detail surfacing, ``--input k=v`` parsing + type coercion, and
+happy path, error-detail surfacing, ``--input k=v`` parsing (raw strings), and
 the non-zero exit on a non-COMPLETED run. ``requests`` is mocked — no server.
 """
 
@@ -15,7 +15,7 @@ import pytest
 import requests
 from click.testing import CliRunner
 
-from cli_agent_orchestrator.cli.commands.workflow import _coerce, _parse_inputs, workflow
+from cli_agent_orchestrator.cli.commands.workflow import _parse_inputs, workflow
 from cli_agent_orchestrator.constants import (
     MCP_REQUEST_TIMEOUT,
     WORKFLOW_POLL_INTERVAL_SECONDS,
@@ -40,16 +40,34 @@ def _resp(status_code=200, json_body=None):
 # ---------------------------------------------------------------------------
 # --input parsing / coercion
 # ---------------------------------------------------------------------------
-def test_coerce_types():
-    assert _coerce("true") is True
-    assert _coerce("False") is False
-    assert _coerce("42") == 42
-    assert _coerce("hello") == "hello"
-    assert _coerce("3.5") == "3.5"  # not an int -> stays string
+def test_parse_inputs_keeps_raw_strings():
+    assert _parse_inputs(["a=true", "b=42", "c=02139", "d=hello"]) == {
+        "a": "true",
+        "b": "42",
+        "c": "02139",
+        "d": "hello",
+    }
 
 
 def test_parse_inputs_ok():
-    assert _parse_inputs(["a=1", "b=hi", "c=true"]) == {"a": 1, "b": "hi", "c": True}
+    assert _parse_inputs(["a=1", "b=hi", "c=true"]) == {"a": "1", "b": "hi", "c": "true"}
+
+
+def test_string_input_digits_pass_validation():
+    from types import SimpleNamespace
+
+    from cli_agent_orchestrator.models.workflow import InputDecl
+    from cli_agent_orchestrator.services.workflow_service import _validate_inputs
+
+    spec = SimpleNamespace(
+        inputs={
+            "ticket": InputDecl(type="string", required=True),
+            "n": InputDecl(type="int", required=True),
+            "f": InputDecl(type="bool", required=True),
+        }
+    )
+    got = _validate_inputs(spec, _parse_inputs(["ticket=02139", "n=7", "f=true"]))
+    assert got == {"ticket": "02139", "n": 7, "f": True}
 
 
 def test_parse_inputs_missing_eq(runner):

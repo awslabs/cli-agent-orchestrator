@@ -49,6 +49,7 @@ from cli_agent_orchestrator.models.relationship import (
     VALID_TYPES,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +291,20 @@ class MemoryRelationshipService:
                 f"attributes exceed {MAX_ATTRIBUTES_BYTES} bytes ({encoded_bytes} bytes)"
             )
         return encoded
+
+    def _endpoint_key(self, key: str, *, vault: bool) -> str:
+        """Keep a valid vault key as stored; the sanitiser would change ``my--key``."""
+        if vault and is_cao_key(key):
+            return key
+        return self._sanitize_key(key)
+
+    def _stored_key(self, key: str) -> str:
+        """The stored form of a ``key`` read from a note or a row.
+
+        A native key is already sanitised, so only a vault key such as
+        ``my--key`` differs from its sanitised form.
+        """
+        return self._endpoint_key(key, vault=True)
 
     def _sanitize_endpoints(self, source_key: str, target_key: str) -> tuple:
         """Sanitise both endpoint keys; reject a self-link. Returns (src, tgt)."""
@@ -534,7 +549,7 @@ class MemoryRelationshipService:
         self._validate_origin(origin)
         if len(edges) > MAX_EDGES_PER_MUTATION:
             raise ValueError(f"replace_set exceeds {MAX_EDGES_PER_MUTATION} edges: {len(edges)}")
-        src = self._sanitize_key(source_key)
+        src = self._endpoint_key(source_key, vault=source_kind == "vault")
         sentinel = self._to_sentinel(scope_id)
         report = ReplaceReport()
         owns_session = db is None
@@ -545,7 +560,7 @@ class MemoryRelationshipService:
         with self._session_factory() if owns_session else nullcontext(db) as db:
             for edge in edges:
                 try:
-                    tgt = self._sanitize_key(edge.target_key)
+                    tgt = self._endpoint_key(edge.target_key, vault=source_kind == "vault")
                 except ValueError:
                     report.rejected.append({"target": edge.target_key, "reason": "unsanitised"})
                     continue
@@ -1000,11 +1015,12 @@ class MemoryRelationshipService:
         key: str,
         spare_origins: tuple[str, ...],
         origins: tuple[str, ...] | None,
+        source_kind: str = "native",
     ) -> list[Any]:
         """The rows ``purge_for_key`` removes: ``key`` at either end, origin selected."""
         from sqlalchemy import or_
 
-        k = self._sanitize_key(key)
+        k = self._endpoint_key(key, vault=source_kind == "vault")
         filters = [
             MemoryRelationshipModel.scope == scope,
             MemoryRelationshipModel.scope_id == self._to_sentinel(scope_id),
@@ -1040,6 +1056,7 @@ class MemoryRelationshipService:
         *,
         spare_origins: tuple[str, ...] = ("vault",),
         origins: tuple[str, ...] | None = None,
+        source_kind: str = "native",
         db: Any = None,
         audit_sink: Optional[List[Callable[[], None]]] = None,
     ) -> int:
@@ -1061,6 +1078,9 @@ class MemoryRelationshipService:
         It lets vault forget deindex vault edges without touching a native
         memory that shares the same key and scope.
 
+        ``source_kind`` says which note ``key`` names. Pass ``"vault"`` for a
+        vault note, whose key is matched as stored; any other key is sanitised.
+
         This is a HARD delete, not the ``soft_delete`` status transition: a
         soft-deleted row is a curation record ABOUT a live memory, whereas here
         the endpoint itself is gone and the row can never become meaningful
@@ -1072,12 +1092,12 @@ class MemoryRelationshipService:
         purge. Both directions are covered: an edge INTO the forgotten key is
         just as dangling as one out of it.
         """
-        k = self._sanitize_key(key)
+        k = self._endpoint_key(key, vault=source_kind == "vault")
         sentinel = self._to_sentinel(scope_id)
         owns_session = db is None
         session = self._session_factory() if owns_session else db
         try:
-            filters = self._key_filters(scope, scope_id, key, spare_origins, origins)
+            filters = self._key_filters(scope, scope_id, key, spare_origins, origins, source_kind)
             rows = session.query(MemoryRelationshipModel).filter(*filters).all()
             if not rows:
                 return 0
@@ -1152,25 +1172,35 @@ class MemoryRelationshipService:
                 MemoryRelationshipModel.scope_id == sentinel,
             )
             if source_key is not None:
-                q = q.filter(MemoryRelationshipModel.source_key == self._sanitize_key(source_key))
+                # A caller types this one, so without rows under the key as
+                # given it means the sanitised key.
+                as_given = q.filter(
+                    MemoryRelationshipModel.source_key == self._stored_key(source_key)
+                )
+                if as_given.first() is not None:
+                    q = as_given
+                else:
+                    q = q.filter(
+                        MemoryRelationshipModel.source_key == self._sanitize_key(source_key)
+                    )
             if source_keys is not None:
                 # An EMPTY set means "no nodes", which must yield no edges — not
                 # "unfiltered". in_([]) is the correct, empty-result filter.
                 #
                 # A key that cannot sanitize (e.g. a malformed index entry like
                 # "...") is DROPPED from the filter rather than allowed to raise.
-                # Every stored source_key was sanitized at write time, so an
-                # unsanitizable key can never match a row — but raising here
+                # Every stored source_key is a sanitized key or a valid vault key,
+                # so an unsanitizable key can never match a row — but raising here
                 # would abort the whole query, and the graph provider's except
                 # branch would then silently discard EVERY edge in the scope
                 # because of one bad index entry.
-                sanitized_sources = []
+                stored_sources = []
                 for k in source_keys:
                     try:
-                        sanitized_sources.append(self._sanitize_key(k))
+                        stored_sources.append(self._stored_key(k))
                     except ValueError:
                         continue
-                q = q.filter(MemoryRelationshipModel.source_key.in_(sanitized_sources))
+                q = q.filter(MemoryRelationshipModel.source_key.in_(stored_sources))
             if status is not None:
                 if isinstance(status, (list, tuple, set)):
                     q = q.filter(MemoryRelationshipModel.status.in_(list(status)))
@@ -1227,7 +1257,7 @@ class MemoryRelationshipService:
                 .filter(
                     MemoryRelationshipModel.scope == scope,
                     MemoryRelationshipModel.scope_id == sentinel,
-                    MemoryRelationshipModel.source_key == self._sanitize_key(source_key),
+                    MemoryRelationshipModel.source_key == self._stored_key(source_key),
                     MemoryRelationshipModel.type == type,
                     MemoryRelationshipModel.status == "active",
                 )
@@ -1260,9 +1290,9 @@ class MemoryRelationshipService:
         if not source_keys:
             return {}
         sentinel = self._to_sentinel(scope_id)
-        # Map sanitized -> caller's original, as superseded_targets does. A dict
+        # Map stored -> caller's original, as superseded_targets does. A dict
         # also collapses duplicate inputs, so the IN list carries no repeats.
-        sanitized = {self._sanitize_key(k): k for k in source_keys}
+        stored = {self._stored_key(k): k for k in source_keys}
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel)
@@ -1271,13 +1301,13 @@ class MemoryRelationshipService:
                     MemoryRelationshipModel.scope_id == sentinel,
                     MemoryRelationshipModel.type == type,
                     MemoryRelationshipModel.status == "active",
-                    MemoryRelationshipModel.source_key.in_(list(sanitized.keys())),
+                    MemoryRelationshipModel.source_key.in_(list(stored.keys())),
                 )
                 .all()
             )
         grouped: Dict[str, List[Any]] = {}
         for row in rows:
-            original = sanitized.get(cast(str, row.source_key))
+            original = stored.get(cast(str, row.source_key))
             if original is None:  # pragma: no cover - IN filter makes this unreachable
                 continue
             grouped.setdefault(original, []).append(row)
@@ -1298,7 +1328,7 @@ class MemoryRelationshipService:
                 .filter(
                     MemoryRelationshipModel.scope == scope,
                     MemoryRelationshipModel.scope_id == sentinel,
-                    MemoryRelationshipModel.target_key == self._sanitize_key(key),
+                    MemoryRelationshipModel.target_key == self._stored_key(key),
                     MemoryRelationshipModel.type == "supersedes",
                     MemoryRelationshipModel.status == "active",
                 )
@@ -1314,7 +1344,7 @@ class MemoryRelationshipService:
         if not keys:
             return set()
         sentinel = self._to_sentinel(scope_id)
-        sanitized = {self._sanitize_key(k): k for k in keys}
+        stored = {self._stored_key(k): k for k in keys}
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel.target_key)
@@ -1323,12 +1353,12 @@ class MemoryRelationshipService:
                     MemoryRelationshipModel.scope_id == sentinel,
                     MemoryRelationshipModel.type == "supersedes",
                     MemoryRelationshipModel.status == "active",
-                    MemoryRelationshipModel.target_key.in_(list(sanitized.keys())),
+                    MemoryRelationshipModel.target_key.in_(list(stored.keys())),
                 )
                 .all()
             )
-        # Map sanitized targets back to the caller's original key strings.
-        return {sanitized[r[0]] for r in rows if r[0] in sanitized}
+        # Map stored targets back to the caller's original key strings.
+        return {stored[r[0]] for r in rows if r[0] in stored}
 
     def neighbours(
         self,
@@ -1341,8 +1371,12 @@ class MemoryRelationshipService:
         statuses: Sequence[str] = ("active",),
         depth: int = 1,
         limit: int = 20,
+        source_kind: str = "native",
     ) -> List[NeighbourEdgeDTO]:
-        """Walk relationship edges in either direction, capped at two hops."""
+        """Walk relationship edges in either direction, capped at two hops.
+
+        With ``source_kind="vault"``, ``keys`` are matched as the vault stored them.
+        """
         if direction not in {"in", "out", "both"}:
             raise ValueError("direction must be one of: in, out, both")
         selected_types = list(types) if types is not None else list(VALID_TYPES)
@@ -1355,7 +1389,7 @@ class MemoryRelationshipService:
 
         max_depth = min(max(int(depth), 1), 2)
         sentinel = self._to_sentinel(scope_id)
-        roots = {self._sanitize_key(key) for key in keys}
+        roots = {self._endpoint_key(key, vault=source_kind == "vault") for key in keys}
         visited = set(roots)
         frontier = set(roots)
         walked: List[NeighbourEdgeDTO] = []
@@ -1473,7 +1507,7 @@ class MemoryRelationshipService:
         from sqlalchemy import or_
 
         sentinel = self._to_sentinel(scope_id)
-        sk = self._sanitize_key(key)
+        sk = self._stored_key(key)
         with self._session_factory() as db:
             rows = (
                 db.query(MemoryRelationshipModel)

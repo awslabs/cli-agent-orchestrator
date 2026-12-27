@@ -169,7 +169,7 @@ describe('WorkflowLauncher', () => {
     expect((screen.getByLabelText('Input 1 name') as HTMLInputElement).value).toBe('mine')
   })
 
-  it('coerces values by the declared type, like the CLI', () => {
+  it('coerces values by the declared type', () => {
     expect(coerceInput({ key: 'n', value: ' 3 ', type: 'int' })).toEqual({ value: 3 })
     expect(coerceInput({ key: 'n', value: '-2', type: 'int' })).toEqual({ value: -2 })
     expect(coerceInput({ key: 'n', value: '2.5', type: 'int' }).error).toBeTruthy()
@@ -179,7 +179,7 @@ describe('WorkflowLauncher', () => {
     expect(coerceInput({ key: 'b', value: '', type: 'bool' })).toEqual({ value: false })
     expect(coerceInput({ key: 's', value: '42', type: 'string' })).toEqual({ value: '42' })
     expect(coerceInput({ key: 'p', value: 'true', type: 'path' })).toEqual({ value: 'true' })
-    // Undeclared rows: the CLI's `_coerce` guess.
+    // Undeclared rows: guessed from the text.
     expect(coerceInput({ key: 'x', value: '7' })).toEqual({ value: 7 })
     expect(coerceInput({ key: 'x', value: 'false' })).toEqual({ value: false })
     expect(coerceInput({ key: 'x', value: 'hello' })).toEqual({ value: 'hello' })

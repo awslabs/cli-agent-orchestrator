@@ -44,9 +44,12 @@ def test_the_late_hours_reach_the_wake_settings_in_milliseconds():
         "wake_min_interval_seconds": 300,
         "wake_max_items": 3,
         "wake_late_ready_hours": 5,
+        "wake_needs_you_feed": True,
     }
     assert WakeSettings.from_numbers(numbers).late_ready_ms == 5 * 3_600_000
     assert WakeSettings("dry_run").late_ready_ms == 6 * 3_600_000
+    assert WakeSettings.from_numbers(numbers).needs_you_feed is True
+    assert WakeSettings("dry_run").needs_you_feed is False
 
 
 def test_an_action_never_reads_a_key_as_an_option():

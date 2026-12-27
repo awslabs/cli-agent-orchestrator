@@ -309,16 +309,6 @@ def test_a_hidden_needs_you_leaf_is_never_suggested(isolated):
     assert ("Did you mean 'needs-you'?" in typed("need-you")) is suggests
 
 
-def test_the_shared_needs_you_list_has_no_backlog_row(own_needs_you, tmp_path, clock):
-    """3d feeds `GET /needs-you`. Here it stays as it was, even with `needs_you_feed` set."""
-    _, settings, _ = own_needs_you
-    configure(settings, DRY | {"needs_you_feed": True})
-    with client() as api:
-        found = surfaces(api, tmp_path, clock)
-        assert {reason for reason, _ in reasons(api)} >= {"approval_required", "late", "user_hold"}
-    assert found["needs_you"] == json.loads((OFF_FIXTURES / "off.json").read_text())["needs_you"]
-
-
 # ------------------------------------------------------------------ G. the late overlay
 
 
