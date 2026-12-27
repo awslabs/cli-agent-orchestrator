@@ -223,31 +223,40 @@ describe('starts: why Start is off, and Start anyway', () => {
     expect(startHeld(null)).toBe(false)
   })
 
-  it('Start anyway shows only once every hold of the machine is past its time and read since', async () => {
+  it('5065981838: a Start on a held machine is refused with the held text: nothing sent, nothing recorded', async () => {
     await startOn('vm-1', async () => { throw unknown }).catch(() => null)
-    now += 20_000
-    await startOn('vm-1', async () => { throw unknown }).catch(() => null)
-    now = 1000 + T + 5000 // after the first one's time, before the second's
+    const seen = vi.fn()
+    const stop = subscribeStarts(seen)
+    const send = vi.fn(async () => ({ session: 'x' }))
+    await expect(startOn('vm-1', send)).rejects.toThrow(MACHINE_TEXT.startHeld)
+    expect(send).not.toHaveBeenCalled()
+    expect(seen).not.toHaveBeenCalled() // nothing recorded
+    now = 1000 + T + 5000
     readOn('vm-1', now, fresh())
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
-    startAnyway('vm-1') // ends the first; the second still holds
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
-    now += 20_000
-    readOn('vm-1', now, fresh())
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
-    readOn('vm-1', now, fresh()) // marked once: no change
+    await expect(startOn('vm-1', send)).rejects.toThrow(MACHINE_TEXT.startCheck)
+    expect(send).not.toHaveBeenCalled()
+    stop()
+    // the click ended the hold first: the next Start is sent
     startAnyway('vm-1')
-    expect(startHeld('vm-1')).toBe(false)
+    await expect(startOn('vm-1', send)).resolves.toEqual({ session: 'x' })
+    expect(send).toHaveBeenCalledTimes(1)
+    // a Start in flight holds its machine too; another machine is free
+    const s = pending()
+    void startOn('vm-1', () => s.p)
+    await expect(startOn('vm-1', send)).rejects.toThrow(MACHINE_TEXT.startHeld)
+    await expect(startOn('vm-2', send)).resolves.toEqual({ session: 'x' })
+    expect(send).toHaveBeenCalledTimes(2)
   })
 
   it('a known outcome ends its own record at once, and only that one', async () => {
     await startOn('vm-1', async () => { throw unknown }).catch(() => null)
     const s = pending()
-    const sent = startOn('vm-1', () => s.p)
+    const sent = startOn('vm-2', () => s.p)
     s.settle.ok({ session: 'x' })
     await sent
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // the not-known one still holds
-    await expect(startOn('vm-2', async () => { throw known })).rejects.toBe(known)
     expect(startHeld('vm-2')).toBe(false)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // the not-known one still holds
+    await expect(startOn('vm-3', async () => { throw known })).rejects.toBe(known)
+    expect(startHeld('vm-3')).toBe(false)
   })
 })

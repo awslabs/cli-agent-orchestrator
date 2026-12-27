@@ -1781,6 +1781,46 @@ test('5064422085: the hold outlives a switch to the one-machine page: its Start 
   assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
 })
 
+// Copilot 5065981838: the focus moves to a held machine after the last render: the Start button
+// was on (the page showed an unheld machine), so the dialog opens on the held one; its Start is
+// refused with the held text, sends nothing and records nothing
+test('5065981838: one machine, the focus moves to a held machine before a render: its Start is refused and sends nothing', async () => {
+  const machines = twoMachines({}, { start: () => { throw new Error('Request timed out') } })
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': body => ({ session: 'second', conductor_id: 'c2', body })
+    }
+  })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'no hold after the unknown Start')
+  // vm-1 stops answering its roster read: the one-machine page of the focused machine (local)
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(section('local') === null, true, 'still the machines page')
+  assert.equal(button('Start session').disabled, false, 'local is not held')
+  setFocus({ connectionId: 'vm-1', profile: 'default' }) // the page has not rendered since
+  await click(button('Start session')) // the button was on: the dialog is pinned to vm-1
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.equal(rest.filter(r => r.path === '/sessions').length, 0, 'a Start was sent to the held machine')
+  assert.equal(callsTo('vm-1', 0, 'start').length, 1, 'a second Start went to vm-1')
+  assert.ok(dialog() && dialog().textContent.includes(START_HELD), dialog() && dialog().textContent)
+  await click(button('Cancel'))
+  // the page shows vm-1's hold as it was, and local is still free
+  const held = document.querySelector('[data-start-held="vm-1"]')
+  assert.equal(held && held.textContent, START_HELD)
+  setFocus(LOCAL)
+  await polls()
+  assert.equal(button('Start session').disabled, false, 'the refusal recorded a hold on local')
+})
+
 // Copilot 5064659182: the one-machine page with no focused agent cannot name a route (its profile
 // is the window's ambient one), so the hold is matched by machine: the window's own connection
 test('5064659182: an unknown Start on the window\'s machine holds the one-machine page without a focused agent', async () => {

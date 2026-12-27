@@ -1014,6 +1014,8 @@ function changed() {
 }
 const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
 function startOn(connection, start) {
+  const held = heldReason(connection);
+  if (held !== null) return Promise.reject(new Error(held));
   const entry = { connection, sent: clock(), expiry: null, read: false };
   starts = [...starts, entry];
   changed();

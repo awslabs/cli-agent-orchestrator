@@ -41,8 +41,13 @@ function changed(): void {
  *  its answer came later (a REST Start answers once its backend is done). */
 const expiryOf = (sent: number) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start)
 
-/** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. */
+/** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. While
+ *  that machine is held (`heldReason`), it is refused with that text: nothing is sent or recorded
+ *  (Copilot 5065981838: the focus can move to a held machine after the page last rendered its
+ *  Start button). Start anyway ends the hold before the user starts again. */
 export function startOn<T>(connection: string, start: () => Promise<T>): Promise<T> {
+  const held = heldReason(connection)
+  if (held !== null) return Promise.reject(new Error(held))
   const entry: Start = { connection, sent: clock(), expiry: null, read: false }
   starts = [...starts, entry]
   changed()
