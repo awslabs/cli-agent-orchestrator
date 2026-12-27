@@ -53,10 +53,9 @@ With several machines, these limits apply (details in
   start's time ran out. The page cannot tell which CAO a profile's backend sends a Start to (its
   `cao_url` can change before a read says, and two addresses can be one CAO), so it does not try.
   No other read ends it, so a Start whose profile the page did not know (no focused agent, or a
-  Desktop without several machines) is ended by no read. The machine says why Start is off. When
-  the start's time ran out and the read since could not end the hold (the read of its route was
-  not complete, or a complete read of that machine came through another route), check the shelf,
-  then **Start anyway** ends the hold. A complete read is the page's best evidence, not proof: CAO can still make the session
+  Desktop without several machines) is ended by no read. The machine says why Start is off. Once
+  the start's time ran out, any read of that machine that does not end the hold (complete or not,
+  through any route) lets you check the shelf, then **Start anyway** ends the hold. A complete read is the page's best evidence, not proof: CAO can still make the session
   later, because it cannot tell a caller that a Start is over, and it answers a session listing
   that failed inside as an empty list
   (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).

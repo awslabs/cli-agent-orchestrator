@@ -2,8 +2,8 @@ import type { ShelfError as SharedError } from 'shelf-core-ui/api'
 import type { ApiError } from 'shelf-core-ui/types'
 
 /** The error codes only the Hermes host's backend answers (api-contract.md, "Hermes only"):
- *  shelf-core's host options and its Hermes-only modules (`served.py`, `runtimes.py`). The shared
- *  schemas, and so `shelf-core-ui/types`, are Kiro Crew's and do not have them. */
+ *  shelf-core's host options, its Hermes-only `served.py` and the host's `dashboard/runtimes.py`.
+ *  The shared schemas, and so `shelf-core-ui/types`, are Kiro Crew's and do not have them. */
 export type HermesApiCode = 'runtime_elsewhere' | 'result_unknown' | 'wrong_profile' | 'request_expired'
 
 /** The error envelope's `error` as the Hermes backend sends it: the shared codes and its own. */

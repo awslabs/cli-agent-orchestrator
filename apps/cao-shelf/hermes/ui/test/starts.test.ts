@@ -199,8 +199,6 @@ describe('starts: by the route a Start went to, held on its whole machine', () =
     await failed('default')
     expect(startHeld('vm-1')).toBe(true) // ops too: the whole machine
     after()
-    readOn('vm-1', now, at(B, { complete: false }), 'ops') // not complete, of another route: nothing
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     readOn('vm-1', now, at(B), 'ops') // complete, of another route: Start anyway, not an end
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
     readOn('vm-1', now, at(A), 'default')
@@ -210,9 +208,9 @@ describe('starts: by the route a Start went to, held on its whole machine', () =
   it('a Start on a known profile, then reads only through a route with no profile: Start anyway, never an end', async () => {
     await failed('default')
     after()
-    readOn('vm-1', now, at(A, { complete: false }), null)
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     readOn('vm-1', now, at(A), null) // no profile: of no Start's route
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    readOn('vm-1', now, at(A), null) // nor does a second one end it
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
     startAnyway('vm-1')
     expect(startHeld('vm-1')).toBe(false)
@@ -234,10 +232,9 @@ describe('starts: by the route a Start went to, held on its whole machine', () =
     startAnyway('vm-1')
     expect(startHeld('vm-1')).toBe(true)
     after()
-    readOn('vm-1', now, at(A, { complete: false }), 'default') // not complete: nothing
     readOn('vm-1', now, at(A), null) // a read of its own route does not end it on its own
-    expect(startHeld('vm-1')).toBe(true)
-    // focus moved to default: its complete read makes Start anyway available, and ends nothing
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    // focus moved to default: its complete read ends nothing either
     readOn('vm-1', now, at(A), 'default')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
     readOn('vm-1', now, at(A), 'default') // no change once marked
@@ -283,15 +280,65 @@ describe('starts: why Start is off, and Start anyway', () => {
     expect(startHeld('vm-1')).toBe(false)
   })
 
-  it('Start anyway shows only once every hold of the machine is one no read can end, and ends those', async () => {
+  it('Start anyway shows only once every hold of the machine is past its time, and ends those', async () => {
     await startOn('vm-1', async () => { throw unknown }, 'default').catch(() => null)
+    now += 20_000
     await startOn('vm-1', async () => { throw unknown }, 'ops').catch(() => null)
-    now = 1000 + T + 5000
+    now = 1000 + T + 5000 // after default's time, before ops's
     readOn('vm-1', now, { ...fresh(0), complete: false }, 'default')
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // ops's hold can still end by a read
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // ops's time has not run out
     startAnyway('vm-1') // ends default's; ops's still holds
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    now += 20_000
     readOn('vm-1', now, fresh(0), 'ops')
+    expect(startHeld('vm-1')).toBe(false)
+  })
+})
+
+// Copilot 5065564028: after a held Start's time ran out, any read of its machine makes Start anyway
+// available, complete or not; only a complete read of its own route ends a hold by itself.
+describe('starts: repeated reads that are not complete', () => {
+  const partial = { ...fresh(0), complete: false }
+  const failed = async (profile: string | null) =>
+    expect(startOn('vm-1', async () => { throw unknown }, profile)).rejects.toBe(unknown)
+  const after = () => { now = 1000 + T + 5000 }
+
+  it('a Start whose profile was not known: Start anyway after reads that are never complete', async () => {
+    await failed(null)
+    readOn('vm-1', now, partial, 'default') // before its time ran out: nothing
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    after()
+    for (const profile of ['default', null, 'default']) {
+      readOn('vm-1', now, partial, profile)
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+      now += 3000
+    }
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(false)
+  })
+
+  it('the route changed profile: Start anyway after reads of the new one that are never complete', async () => {
+    await failed('default')
+    after()
+    for (let i = 0; i < 3; i += 1) {
+      readOn('vm-1', now, partial, 'ops') // the machine's route is ops now
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+      now += 3000
+    }
+    readOn('vm-2', now, partial, 'default') // another machine's read ends nothing here
+    expect(startHeld('vm-1')).toBe(true)
+    startAnyway('vm-1')
+    expect(startHeld('vm-1')).toBe(false)
+  })
+
+  it('a read that shows no CAO counts too, and only a complete read of its route ends it alone', async () => {
+    await failed('default')
+    after()
+    readOn('vm-1', now, { ...fresh(0), cao: { reachable: false } }, 'ops')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startIncomplete)
+    readOn('vm-1', now, partial, 'default')
+    expect(startHeld('vm-1')).toBe(true) // not ended: the user ends it, or a complete read
+    readOn('vm-1', now, fresh(0), 'default')
     expect(startHeld('vm-1')).toBe(false)
   })
 })

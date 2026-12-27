@@ -16,9 +16,9 @@ import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
  *  it went to: its machine (connection) and its profile, null when the page did not know it. A
  *  known outcome (it started, or a known failure) resolves it. A complete read of that same route
  *  whose snapshot was taken after the Start's expiry resolves it; no other read does (a Start whose
- *  profile was not known has no such route). After its expiry, a read that cannot resolve it (one
- *  of its route that is not complete, or a complete one of its machine through another route) lets
- *  the user end it (`startAnyway`). Times are the page's monotonic clock. */
+ *  profile was not known has no such route). After its expiry, any other read of its machine
+ *  (complete or not, of any route; Copilot 5065564028) lets the user end it (`startAnyway`).
+ *  Times are the page's monotonic clock. */
 interface Start {
   connection: string
   /** The profile of the route it was sent on; null when the page did not know it. */
@@ -26,9 +26,8 @@ interface Start {
   sent: number
   /** Null while in flight; once its outcome is not known, the time after which it does nothing. */
   expiry: number | null
-  /** A read came after its expiry that could not end it (its route's read was not complete, or a
-   *  complete read of its machine came through another route): the user can end the hold after
-   *  checking the shelf (`startAnyway`; pr-review F2). */
+  /** A read of its machine came after its expiry and did not end it: the user can end the hold
+   *  after checking the shelf (`startAnyway`; pr-review F2, Copilot 5065564028). */
   unread: boolean
 }
 
@@ -76,10 +75,10 @@ export function startOn<T>(connection: string, start: () => Promise<T>, profile:
  *  (`snapshot_age_seconds`, whole seconds, so one more). A read that does not show CAO (stale,
  *  unreachable, no age) shows nothing; nor does one that may leave a session out (`complete` not
  *  true; Copilot 5064862690, 5065031433). A complete one resolves each not-known Start of that
- *  route whose expiry is before then, and marks unread each other such Start of that machine (another
- *  profile's, or one whose profile was not known; a read with no profile is of no Start's route).
- *  One that is not complete marks unread each not-known Start of that route whose expiry it was sent
- *  after. */
+ *  route whose expiry is before then (a read with no profile is of no Start's route). Every read
+ *  of the machine, complete or not, marks unread each other not-known Start of that machine whose
+ *  expiry it was sent after, so the user can end it (Copilot 5065564028: reads that are never
+ *  complete, or never of its route, would hold Start for the life of the plugin). */
 export function readOn(connection: string, sent: number, shelf: unknown, profile: string | null = null): void {
   const s = (shelf && typeof shelf === 'object' ? shelf : {}) as {
     stale_snapshot?: unknown
@@ -87,23 +86,18 @@ export function readOn(connection: string, sent: number, shelf: unknown, profile
     snapshot_age_seconds?: unknown
     complete?: unknown
   }
-  const settled = (x: Start) => x.connection === connection && x.expiry !== null
-  const mine = (x: Start) => settled(x) && profile !== null && x.profile === profile
   const age = s.snapshot_age_seconds
-  if (s.stale_snapshot !== false || s.cao?.reachable !== true || s.complete !== true
-    || typeof age !== 'number' || !Number.isFinite(age)) {
-    const late = starts.filter(x => mine(x) && !x.unread && sent >= x.expiry!)
-    if (late.length === 0) return
-    late.forEach(x => { x.unread = true })
-    changed()
-    return
-  }
-  const shows = sent - (Math.max(age, 0) + 1) * 1000
-  const left = starts.filter(x => !(mine(x) && x.expiry! <= shows))
-  const others = left.filter(x => settled(x) && !x.unread && x.expiry! <= shows)
-  if (left.length === starts.length && others.length === 0) return
+  const shows = s.stale_snapshot === false && s.cao?.reachable === true && s.complete === true
+    && typeof age === 'number' && Number.isFinite(age)
+    ? sent - (Math.max(age, 0) + 1) * 1000
+    : -Infinity
+  const late = (x: Start) => x.connection === connection && x.expiry !== null && sent >= x.expiry
+  const ended = (x: Start) => late(x) && profile !== null && x.profile === profile && x.expiry! <= shows
+  const left = starts.filter(x => !ended(x))
+  const marked = left.filter(x => late(x) && !x.unread)
+  if (left.length === starts.length && marked.length === 0) return
   starts = left
-  others.forEach(x => { x.unread = true })
+  marked.forEach(x => { x.unread = true })
   changed()
 }
 

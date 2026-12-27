@@ -311,7 +311,7 @@ sent: a newer draft typed while the call ran stays.
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
 | Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a complete read of the route that start went to (every session read, the list not cut) after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. When no read can end it (the read was not complete, or it was of another profile, or the page did not know the start's profile), the machine offers **Start anyway** once the time ran out; see "Limit: Start after a not-known Start" in [Limits](#limits). This holds on a Hermes Desktop without several machines too. If the session is not there, start it again: that is a new request. CAO can still make the first session later (see [the limit](#limits) on Starts), so if a second one shows up, stop the one you do not need. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a complete read of the route that start went to (every session read, the list not cut) after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. Once the time ran out, any read of that machine that does not end it (not complete, of another profile, or the page did not know the start's profile) makes the machine offer **Start anyway**; see "Limit: Start after a not-known Start" in [Limits](#limits). This holds on a Hermes Desktop without several machines too. If the session is not there, start it again: that is a new request. CAO can still make the first session later (see [the limit](#limits) on Starts), so if a second one shows up, stop the one you do not need. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -624,11 +624,11 @@ same route after the start's time ran out (about 50 seconds after you pressed St
 complete when it shows every session CAO listed: no session's read failed, CAO's list was not
 cut at 500 sessions, and no listed session is left off the shelf (a name the shelf cannot
 address, a session with no terminal it can show, or a row of CAO's list the shelf cannot read).
-That is the shelf's `complete`. While Start is off, the machine says why. No read ends the hold
-in two cases, and then, after the start's time ran out, the page offers **Start anyway**: the
-read of the start's route since was not complete (a session's read keeps failing, or CAO lists
-more than 500), or a complete read of that machine came through another route (another profile,
-or the page did not know the start's profile). Check the shelf first: if the session is not there, **Start anyway** ends the hold on that
+That is the shelf's `complete`. While Start is off, the machine says why. After the start's
+time ran out, any read of that machine that does not end the hold makes the page offer
+**Start anyway**: a read of the start's route that is not complete (a session's read keeps
+failing, or CAO lists more than 500) or does not reach CAO, or any read through another route
+(another profile, or the page did not know the start's profile), complete or not. Check the shelf first: if the session is not there, **Start anyway** ends the hold on that
 machine. The start's result is still not known, so it can make a second session. The page keeps
 this record while the plugin is loaded: leaving the page and coming back, or a switch between one
 machine and several, keeps it. The one-machine page reads over REST, where calls are not queued

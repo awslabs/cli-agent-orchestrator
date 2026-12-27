@@ -952,11 +952,11 @@ user's view of it.
   publishes a snapshot and the time of its read together, and the age is on its monotonic clock
   (`snapshot_clock`),
   so the age always belongs to that snapshot and a wall clock stepped back does not shorten it.
-- The machine says why Start is off: it waits for the start's time, or that time ran out and no
-  read can end the hold (the read of its route since was not complete, or a complete read of the
-  machine came through another route: another profile, or its profile was not known). Then **Start anyway**, after the user checks the
-  shelf, ends those holds on that machine (one click; the text says the start's result is not
-  known).
+- The machine says why Start is off: it waits for the start's time, or that time ran out and a
+  read of the machine since did not end the hold. Any read counts, complete or not, through any
+  route (Copilot 5065564028: reads that are never complete, or never of the start's route, would
+  hold Start for the life of the plugin). Then **Start anyway**, after the user checks the shelf,
+  ends those holds on that machine (one click; the text says the start's result is not known).
 - On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
   record, under one local key.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
