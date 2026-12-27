@@ -319,13 +319,16 @@ def test_a_pause_between_the_room_and_the_send_sends_nothing(rig: ActionsRig, me
 
 
 class _Listener:
-    """A loopback port that records every byte it is sent, and never answers."""
+    """A loopback port that records every byte it is sent, and never answers. ``received`` waits
+    until the client has closed its connection (pr-review F3: no fixed sleep before the check)."""
 
     def __init__(self) -> None:
         import socket as _socket
         import threading as _threading
 
         self.got = b""
+        self.eof = False
+        self._ended = _threading.Event()
         self.sock = _socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
@@ -343,8 +346,16 @@ class _Listener:
                 try:
                     while chunk := conn.recv(4096):
                         self.got += chunk
+                    self.eof = True
                 except OSError:
                     pass
+            self._ended.set()
+
+    def received(self) -> bytes:
+        """All the bytes of the first connection, once it ended at the client's close (EOF)."""
+        assert self._ended.wait(5), "no connection reached the listener"
+        assert self.eof, "the client did not close its connection"
+        return self.got
 
     def close(self) -> None:
         self.sock.close()
@@ -380,10 +391,8 @@ def test_a_write_whose_connect_ends_after_its_expiry_is_not_sent(
             idempotency_key="k" * 16,
         )
         assert expired(e) and e.not_sent
-        import time as _time
-
-        _time.sleep(0.2)
-        assert srv.got == b"", f"CAO was sent {srv.got[:40]!r} after the expiry"
+        got = srv.received()
+        assert got == b"", f"CAO was sent {got[:40]!r} after the expiry"
     finally:
         srv.close()
 
@@ -399,10 +408,7 @@ def test_a_write_in_time_is_sent_with_its_expiry_on_the_writer(
     try:
         e = refused(writer.delete_session, "cao-x", within=0.3)
         assert e.code == "cao_timeout"  # the listener never answers
-        import time as _time
-
-        _time.sleep(0.2)
-        assert srv.got.startswith(b"DELETE /sessions/cao-x ")
+        assert srv.received().startswith(b"DELETE /sessions/cao-x ")
     finally:
         srv.close()
 
@@ -439,10 +445,8 @@ def test_a_pause_after_the_connect_past_the_expiry_sends_nothing(
     try:
         e = _start_with_a_body(writer)
         assert expired(e) and e.not_sent
-        import time as _time
-
-        _time.sleep(0.2)
-        assert srv.got == b"", f"CAO was sent {srv.got[:40]!r} after the expiry"
+        got = srv.received()
+        assert got == b"", f"CAO was sent {got[:40]!r} after the expiry"
     finally:
         srv.close()
 
@@ -470,11 +474,9 @@ def test_a_pause_after_the_headers_past_the_expiry_is_not_known(
         e = _start_with_a_body(writer)
         assert e.code == "cao_timeout" and not e.not_sent
         assert actions._no_answer(e), "a partly sent write was called not sent"
-        import time as _time
-
-        _time.sleep(0.2)
-        assert srv.got.startswith(b"POST /sessions?"), srv.got[:40]
-        assert srv.got.endswith(b"\r\n\r\n") and b"hello" not in srv.got, "the body went out late"
+        got = srv.received()
+        assert got.startswith(b"POST /sessions?"), got[:40]
+        assert got.endswith(b"\r\n\r\n") and b"hello" not in got, "the body went out late"
     finally:
         srv.close()
 
