@@ -90,17 +90,19 @@ class Stack:
         self._logs = []
 
     def _write_tmux_shim(self) -> None:
-        """A ``tmux`` whose listings are garbage while the flag file exists (runner only)."""
+        """A ``tmux`` whose ``send-keys`` fails while the flag file exists (runner only).
+
+        A failing command, not a garbled listing: libtmux 0.70 reads an unparsable
+        ``list-sessions`` as no sessions, which is a "not found", not a failure.
+        """
         self._shim_dir.mkdir()
         real = shutil.which("tmux")
         shim = self._shim_dir / "tmux"
-        # An unparsable listing: TmuxClient reports it as TmuxLookupError
-        # ("cannot tell"), never as "not found" — a runner-side failure.
         shim.write_text(
             "#!/bin/sh\n"
             f'if [ -e "{self.tmux_fail_flag}" ]; then\n'
-            '  case "$*" in *list-sessions*|*list-windows*) '
-            'echo "injected-unparsable-listing"; exit 0;; esac\n'
+            '  case "$*" in *send-keys*) '
+            'echo "injected tmux failure" >&2; exit 1;; esac\n'
             "fi\n"
             f'exec "{real}" "$@"\n'
         )

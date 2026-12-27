@@ -889,6 +889,9 @@ KNOWN_VIOLATIONS: Dict[str, List[str]] = {
         "write: shutil.rmtree $CAO_HOME/grok/terminals/<terminal>",
     ],
     "kimi_cli": [
+        # shell_safe_temp_root: realpath, then isdir, of the temp root.
+        "host read: os.lstat /tmp",
+        "host read: os.stat /tmp",
         "host read: os.stat /tmp/cao_kimi_<uid>",
         "host read: os.stat /tmp/cao_kimi_<uid>/<digest>",
         "uid: getuid",

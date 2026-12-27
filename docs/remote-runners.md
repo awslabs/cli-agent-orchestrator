@@ -184,6 +184,13 @@ not swapped in. A genuine runner whose old connection is half-open is therefore
 refused until the hub's ping times that connection out, up to `PING_INTERVAL +
 PING_TIMEOUT` (40 s).
 
+**Upgrade the server and its runners together.** The hub refuses a runner that
+speaks another runner protocol (close code 4400) and that runner exits 1. Runner
+protocol 2 (#2058): a runner that creates a tmux session puts the session's own
+`CAO_TERMINAL_ID` back before it answers, so a window opened later in that
+session does not start with the first terminal's id. A protocol-1 runner never
+did, which is why a protocol-2 server will not use one.
+
 ## Providers
 
 Under the remote backend a provider's launch must do no execution-host work on

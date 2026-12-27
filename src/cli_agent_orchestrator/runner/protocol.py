@@ -54,7 +54,12 @@ from cli_agent_orchestrator.backends.base import (
     TerminalNotFoundError,
 )
 
-PROTOCOL_VERSION = 1
+# 2: a runner's create_session keeps the first terminal's CAO_TERMINAL_ID out of
+# the session's own environment before it answers (#2058).
+PROTOCOL_VERSION = 2
+
+# The session env key a runner puts back itself after create_session.
+RUNNER_RESTORED_SESSION_ENV_KEY = "CAO_TERMINAL_ID"
 
 
 def quiet_websockets_logging() -> None:

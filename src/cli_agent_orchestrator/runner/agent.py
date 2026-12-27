@@ -46,6 +46,7 @@ from cli_agent_orchestrator.runner.protocol import (
     PING_INTERVAL,
     PING_TIMEOUT,
     PROTOCOL_VERSION,
+    RUNNER_RESTORED_SESSION_ENV_KEY,
     RUNNER_ID_PATTERN,
     STAGED_FILE_PATTERN,
     TERMINAL_ID_PATTERN,
@@ -847,6 +848,17 @@ class Runner:
                 self._validate_working_directory(args.get("working_directory")),
                 extra_env=args.get("extra_env") or None,
             )
+            try:
+                # tmux makes the first window's env the session's own: later
+                # windows would inherit this terminal's id (#2058). Put the
+                # session's value back here, where the session lives, before
+                # the server hears the session exists.
+                backend.restore_session_env(
+                    session, RUNNER_RESTORED_SESSION_ENV_KEY, args["terminal_id"]
+                )
+            except Exception:
+                backend.kill_session(session)
+                raise
             self._record(session, name, args["terminal_id"])
             self._tag_owner(session, name, created_session=True)
             return name
@@ -1178,8 +1190,7 @@ async def _serve(runner: Runner) -> None:
     def on_stop(name: str) -> None:
         # On the loop, once it runs again: the asyncio side of the stop.
         logger.info(
-            f"runner {runner.runner_id}: {name} received, stopping "
-            f"(at most {SHUTDOWN_DEADLINE:g}s)"
+            f"runner {runner.runner_id}: {name} received, stopping (at most {SHUTDOWN_DEADLINE:g}s)"
         )
         runner.wake_for_stop()
         stop.set()
