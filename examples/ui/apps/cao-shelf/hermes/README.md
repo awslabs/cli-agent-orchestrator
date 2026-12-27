@@ -185,7 +185,7 @@ one machine uses only these routes, so it needs no restart. The page with severa
 calls the plugin's RPC methods (`__init__.py`). The gateway registers them only when it loads
 its plugins. Step 4 asks a running gateway to load them. If no gateway was running, or you
 update a plugin that was already enabled, run `hermes gateway restart` once. An open page asks
-that gateway again within about 30 seconds, so you do not need to reopen it.
+that gateway again within about a minute, so you do not need to reopen it.
 
 The plugin has two halves, and each has its own switch:
 
@@ -513,7 +513,7 @@ Do these steps on the second machine (for example, a VM that Hermes Desktop reac
 
 4. Run `hermes gateway restart` on that machine if the page still says **The CAO Shelf plugin
    is not enabled on this machine.** The gateway registers the plugin's methods when it loads
-   its plugins. The open page asks that machine again within about 30 seconds.
+   its plugins. The open page asks that machine again within about a minute.
 
 The second machine does not need the page file (`desktop-plugins/cao-shelf/plugin.js`): the
 page runs in Hermes Desktop on your computer. Each machine keeps its own settings and
@@ -553,7 +553,7 @@ profile's plugin host, but its plugin RPC in the gateway, so the RPC methods ref
 instead of starting a second copy. On the focused agent's machine the section reads that
 profile over REST, as the one-machine page does. To use the profile from every machine, set
 `plugins.isolation: host` for it and restart its gateway. The open page asks it again within
-about 30 seconds. Hermes issue: https://github.com/NousResearch/hermes-agent/issues/176343.
+about a minute. Hermes issue: https://github.com/NousResearch/hermes-agent/issues/176343.
 
 **Limit: a standalone `hermes dashboard` or `hermes serve`.** When a machine is reached through
 a standalone `hermes dashboard` or `hermes serve` (both deprecated by Hermes for this use), or
@@ -565,7 +565,7 @@ runs the CAO Shelf: the first one that serves a call takes an OS lock on
 answers every call with "Another process on this machine runs this CAO Shelf (pid …, hermes …,
 since …), and only one may, so this one does not. …". So the page on the other door shows that
 line, with no actions, until the first process exits. The page asks again by itself (a machine
-section within about 30 seconds, the one-machine page at its next read), and the OS drops the lock
+section within about a minute, the one-machine page at its next read), and the OS drops the lock
 when the owner exits, after a crash too, so there is no stale owner to remove. Reach that machine
 through its gateway instead (Hermes Desktop's own connection, `hermes webapp`, or a current
 Hermes on the SSH remote), or stop the other process. The lock is `flock` (on Windows,
@@ -575,6 +575,14 @@ file locks: `ENOLCK`, `EOPNOTSUPP`), the process does not run the CAO Shelf eith
 closed): every call answers "This CAO Shelf cannot lock owner.lock in its data folder (…), so it
 does not run: …", with the OS error. A gateway restart can show the line for a few seconds, while the old process finishes
 exiting.
+
+**Limit: updating from a plugin without the lock.** A Hermes process that loaded an older CAO
+Shelf plugin (one without `owner.lock`) keeps running that code until it exits: it takes no lock,
+so a process with the new plugin cannot see it, takes the lock beside it, and both then write the
+same `plugin-data/cao-shelf` (its history can be overwritten). So after you update the plugin,
+restart every Hermes process that loads it on that machine: `hermes gateway restart`, and stop
+and start again any standalone `hermes dashboard` or `hermes serve`. From then on, the lock
+keeps one process per data folder.
 
 **Limit: an Ask that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
 connection one after another. An Ask sent while a long call of the page runs on that machine (a

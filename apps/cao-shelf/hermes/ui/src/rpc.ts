@@ -285,7 +285,10 @@ export function restOnly(rest: ShelfApi, reaches: () => boolean, refusal: string
 
 /** How long a gateway's refusal (-32601, `runtime_elsewhere` or `wrong_profile`) holds before that gateway is asked
  *  again (ms): about one read of the machines. A gateway that is restarted, or whose profile is set
- *  to `plugins.isolation: host`, is then used without reopening the page. */
+ *  to `plugins.isolation: host`, is then used without reopening the page. The ask is the section's
+ *  next poll after that, and a poll that keeps failing backs off to at most 60 s (shelf-core's
+ *  `useShelfCore`, shared with Kiro Crew), so a refusing gateway is asked again within about a
+ *  minute. */
 export const RETRY_RPC_MS = 30000
 
 /** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a gateway
