@@ -125,9 +125,10 @@ sync (`http.py:314-319`).
 ### 2.5 Do not mount `cao_shelf.http` in FastAPI
 
 The two HTTP layers differ fundamentally: `http.py` is a synchronous `BaseHTTPRequestHandler`
-with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugin_api.py`,
-302 lines) already delegates every business call to shelf-core. The relay routes add about
-20 lines of route handlers.
+with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugin_api.py`: the
+FastAPI routes, its host options, the request body limit, and the one runtime per data
+directory that takes that directory's owner lock) already delegates every business call to
+shelf-core. The relay routes add about 20 lines of route handlers.
 
 ---
 
