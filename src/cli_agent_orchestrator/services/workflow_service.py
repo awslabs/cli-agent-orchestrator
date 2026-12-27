@@ -745,7 +745,7 @@ def _validate_inputs(spec: _HasInputs, inputs: Dict[str, Any]) -> Dict[str, Any]
             text = value.strip().lower()
             if decl.type == "bool" and text in ("true", "false"):
                 value = text == "true"
-            elif decl.type == "int" and re.fullmatch(r"[+-]?[0-9]+", text):
+            elif decl.type == "int" and re.fullmatch(r"[+-]?[0-9]{1,4300}", text):
                 value = int(text)
 
         if decl.type == "bool":
