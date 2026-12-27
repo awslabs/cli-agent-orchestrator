@@ -208,10 +208,13 @@ class Poller:
                 client = self.client()
                 self._ledger.set_enabled(bool(self._settings()["persist_history"]))
                 self._read(client, now)
+                # the snapshot and the time of the read it shows change together, under the lock
+                # ``shelf()`` serves them under, so its age is always that snapshot's (Copilot
+                # 5064862681)
                 with self._lock:
                     self._st.failure = None
                     self._st.good_at = now
-                self._publish(now)
+                    self._publish(now)
             except ShelfError as err:
                 self._fail(err, now)
             except Exception as exc:  # the thread must never die

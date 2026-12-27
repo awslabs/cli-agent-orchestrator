@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import threading
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -268,6 +269,32 @@ def test_the_shelf_tells_the_page_how_often_to_poll(rig: Rig) -> None:
     rig.tick()
     changed = rig.poller.shelf(since=first["revision"])  # a new interval is not "unchanged"
     assert changed.get("unchanged") is None and changed["interval_seconds"] == 30
+
+
+def test_a_shelf_read_during_a_tick_pairs_the_snapshot_with_its_own_time(rig: Rig) -> None:
+    """Copilot 5064862681: the tick's time of a good read (``good_at``) and the snapshot it
+    publishes change together, so a read in between never pairs the old snapshot with the new
+    time (an age of 0 for data 100 s old)."""
+    rig.ticks(2)
+    rig.cao.add_session("late", [("1a2b3c4d", "idle", "2026-11-15T11:59:00.000000Z", None)])
+    rig.now += 100
+    seen: List[Dict[str, Any]] = []
+    reader = threading.Thread(target=lambda: seen.append(rig.poller.shelf()))
+    publish = rig.poller._publish
+
+    def publish_with_a_read_between(now: float) -> None:
+        reader.start()
+        reader.join(0.5)  # a read that gets in before the snapshot is published
+        publish(now)
+
+    rig.poller._publish = publish_with_a_read_between  # type: ignore[method-assign]
+    rig.tick()
+    reader.join(5)
+    (shelf,) = seen
+    shows_late = "late" in [s["name"] for s in shelf["sessions"]]
+    assert shows_late or shelf["snapshot_age_seconds"] >= 100, (
+        "the old snapshot was served with the new read's time"
+    )
 
 
 # ---------------------------------------------------------------------------------- failures
