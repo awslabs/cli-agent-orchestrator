@@ -3837,6 +3837,8 @@ async def _create_terminal_unguarded(
                         # Point of use (#724): every check that can refuse this
                         # request has passed, so creating the operator's
                         # directory now cannot leave an orphan behind.
+                        # Resolved on this host above, so never None here.
+                        assert resolved_working_directory is not None
                         ensure_working_directory(resolved_working_directory)
 
                     # Create new tmux session with initial window
@@ -3874,6 +3876,7 @@ async def _create_terminal_unguarded(
                     _add_kiro_home_to_window_env(effective_env, kiro_launch)
                     if create_working_directory and _backend_resolves_paths_locally():
                         # Point of use, as in the new-session branch above.
+                        assert resolved_working_directory is not None
                         ensure_working_directory(resolved_working_directory)
                     created_window_name = get_backend().create_window(
                         session_name,

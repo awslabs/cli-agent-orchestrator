@@ -889,9 +889,6 @@ KNOWN_VIOLATIONS: Dict[str, List[str]] = {
         "write: shutil.rmtree $CAO_HOME/grok/terminals/<terminal>",
     ],
     "kimi_cli": [
-        # shell_safe_temp_root: realpath, then isdir, of the temp root.
-        "host read: os.lstat /tmp",
-        "host read: os.stat /tmp",
         "host read: os.stat /tmp/cao_kimi_<uid>",
         "host read: os.stat /tmp/cao_kimi_<uid>/<digest>",
         "uid: getuid",
@@ -944,6 +941,13 @@ KNOWN_OUTCOMES: Dict[str, str] = {
 }
 
 
+#: A probe of ``/tmp`` itself is recorded only where this test's own tmp dir is
+#: not under ``/tmp``: ``host_read`` skips probes of an allowed path's ancestors.
+#: So it says where pytest put its tmp dir (outside ``/tmp`` under a macOS
+#: ``TMPDIR``, inside it on CI), not what the provider needs (#2058).
+_TEMP_ROOT_PROBES = frozenset({"host read: os.lstat /tmp", "host read: os.stat /tmp"})
+
+
 def _normalized(violations: List[str]) -> List[str]:
     # A temp suffix (``.tmp.<pid>``, random names) is not part of the contract.
     def one(v: str) -> str:
@@ -952,7 +956,7 @@ def _normalized(violations: List[str]) -> List[str]:
         v = re.sub(rf"/{TERMINAL_ID}-[0-9a-f]+", "/<terminal>", v)
         return re.sub(r"/[0-9a-f]{64}", "/<digest>", v)
 
-    return sorted({one(v) for v in violations})
+    return sorted({one(v) for v in violations} - _TEMP_ROOT_PROBES)
 
 
 @pytest.mark.parametrize("provider_name", REFUSED)

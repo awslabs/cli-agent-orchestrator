@@ -42,8 +42,8 @@ from cli_agent_orchestrator.backends.base import (
 )
 from cli_agent_orchestrator.constants import CAO_HOME_DIR, TMUX_HISTORY_LIMIT
 from cli_agent_orchestrator.runner.protocol import (
-    RUNNER_RESTORED_SESSION_ENV_KEY,
     MAX_STAGED_FILE_BYTES,
+    RUNNER_RESTORED_SESSION_ENV_KEY,
     RunnerError,
     RunnerOutcomeUnknown,
     RunnerUnavailable,
