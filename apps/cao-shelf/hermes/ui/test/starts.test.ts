@@ -3,7 +3,7 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS, makeRpcApi } from '../src/rpc'
 import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
-import { clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { answerHeld, clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, kept
 // outside the page components. No read ends a held Start (round 17). Start anyway only after a
@@ -522,5 +522,74 @@ describe('starts: only a shelf the page shows counts', () => {
     shelfShown(null)
     shelfShown({ ...fresh(backend), served_at: backend })
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+  })
+})
+
+// Copilot 5066347133: an Answer whose call got no reply may still wait in the gateway's queue and
+// run until its expiry, so no other answer to that terminal goes out until the page's deadline
+describe('answers: an Answer whose call got no reply holds its terminal until its expiry', () => {
+  const A = RPC_TIMEOUT_MS.answer
+  const body = { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } as never
+  /** A machine over the RPC door whose answer call is `answer`; its clock read first. */
+  async function machine(id: string, answer: () => Promise<unknown>) {
+    const request = vi.fn(async (method: string): Promise<unknown> => (method.endsWith('.answer')
+      ? answer()
+      : { ...fresh(backend - 500), served_profile: 'default', served_at: backend }))
+    const m = onMachine(makeRpcApi(request, 'default', () => now), id)
+    await m.shelf(null)
+    return { m, request, answers: () => request.mock.calls.filter(([method]) => method.endsWith('.answer')).length }
+  }
+
+  it('a rejection at once holds that terminal of that machine to the deadline; a call then is refused with no call', async () => {
+    const { m, answers } = await machine('vm-1', async () => { throw new Error('the connection dropped') })
+    const free = await machine('local', async () => ({ delivered: true, served_profile: 'default', served_at: backend }))
+    await expect(m.answer('w1', body)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    expect(answerHeld(m, 'w1')).toBe(true)
+    expect(answerHeld(m, 'w2')).toBe(false)
+    expect(answerHeld(free.m, 'w1')).toBe(false)
+    await expect(m.answer('w1', body)).rejects.toThrow(MACHINE_TEXT.answerHeld)
+    expect(answers()).toBe(1)
+    await expect(free.m.answer('w1', body)).resolves.toMatchObject({ delivered: true })
+    // another adapter of that machine (a card mounted again, another page kind) is held too
+    const again = onMachine(makeApi(async () => ({ delivered: true })), 'vm-1')
+    expect(answerHeld(again, 'w1')).toBe(true)
+    now += A - 1
+    expect(answerHeld(m, 'w1')).toBe(true)
+    now += 1
+    expect(answerHeld(m, 'w1')).toBe(false)
+    await expect(m.answer('w1', body)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    expect(answers()).toBe(2)
+  })
+
+  it('a call that timed out at its deadline holds nothing more', async () => {
+    const { m } = await machine('vm-1', async () => { now += A; throw new Error('Request timed out') })
+    await m.answer('w1', body).catch(() => null)
+    expect(answerHeld(m, 'w1')).toBe(false)
+  })
+
+  it('a reply holds nothing: the backend\'s own result_unknown, a refusal, a call that never left, REST', async () => {
+    const replies: Array<() => Promise<unknown>> = [
+      async () => ({ ...unknown, status: 502, served_profile: 'default', served_at: backend }),
+      async () => ({ error: { code: 'prompt_changed', message: 'changed', retryable: false }, status: 409, served_profile: 'default', served_at: backend }),
+      async () => { throw Object.assign(new Error('not connected'), { kind: 'not_connected' }) },
+      async () => { throw Object.assign(new Error('refused'), { code: 4003, data: { reason: 'permission_denied' } }) },
+    ]
+    for (const reply of replies) {
+      const { m } = await machine('vm-1', reply)
+      await m.answer('w1', body).catch(() => null)
+      expect(answerHeld(m, 'w1')).toBe(false)
+    }
+    const rest = onMachine(makeApi(async () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }), 'local')
+    await expect(rest.answer('w1', body)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
+    expect(answerHeld(rest, 'w1')).toBe(false)
+  })
+
+  it('an adapter onMachine did not make holds nothing; a new load of the plugin starts with none', async () => {
+    const { m } = await machine('vm-1', async () => { throw new Error('the connection dropped') })
+    await m.answer('w1', body).catch(() => null)
+    expect(answerHeld(makeApi(async () => null), 'w1')).toBe(false)
+    expect(answerHeld(m, 'w1')).toBe(true)
+    clearStarts()
+    expect(answerHeld(m, 'w1')).toBe(false)
   })
 })

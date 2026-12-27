@@ -2369,6 +2369,8 @@ test('5063708347: an Answer whose result is unknown clears the box only if it st
   await click(buttonIn(section('vm-1'), 'Approve')) // sends "y"
   assert.ok(text().includes('not known whether the answer was typed'), text())
   assert.equal(box().value, 'my own draft', 'the draft was erased by the suggested answer')
+  // a timeout comes at the call's deadline, past the answer's expiry: no hold is left (5066347133)
+  monoLater(RPC_ANSWER_MS)
   await type(box(), 'n')
   await click(buttonIn(section('vm-1'), 'Answer'))
   assert.equal(box().value, '', 'the answer that was sent stays in the box')
@@ -3013,6 +3015,55 @@ test('5065031496: one machine: History and All history opened on a new profile\'
 })
 
 // ------------------------------------------------------------------ round 19 (Copilot, 2026-12)
+// the page's deadline of an RPC Answer (rpc.ts RPC_TIMEOUT_MS.answer): 24 s + (2 s + 10 s) + 15 s.
+// The Answer's expires_at is before it, and the backend refuses the call after that.
+const RPC_ANSWER_MS = 51000
+const ANSWER_HELD = "Answering is off for this terminal: the last answer's call got no reply, so that answer may still be typed. It comes back once that answer's time has run out, within a minute."
+
+test('5066347133: an Answer whose call got no reply: no other answer to that terminal until its expiry, across a reread and a reopen', async () => {
+  let answers = 0
+  // the same session and terminal id on the other machine
+  const machines = twoMachines({
+    shelf: () => shelf(up('2.a'), [session('pay', { helpers: [waiter] })]),
+    prompt: promptOf(['Deploy? [y/n]']),
+    answer: () => ({ delivered: true })
+  }, {
+    shelf: () => shelf(up('2.b'), [session('pay', { helpers: [waiter] })]),
+    prompt: promptOf(['Delete? [y/n]']),
+    // rejected at once: the original may still wait in the gateway's queue for this connection
+    answer: () => { answers += 1; throw new Error('the connection dropped') }
+  })
+  await mount({ machines })
+  const approve = () => buttonIn(section('vm-1'), 'Approve')
+  const answerBox = () => section('vm-1').querySelector('input[placeholder="Answer"]')
+  const held = () => section('vm-1').textContent.includes(ANSWER_HELD)
+  await click(approve())
+  assert.equal(answers, 1)
+  assert.ok(text().includes('Build VM: No answer from this machine in time, so it is not known whether the answer was typed.'), text())
+  assert.equal(approve().disabled, true, 'a suggested answer is offered again at once')
+  assert.ok(held(), section('vm-1').textContent)
+  await tick(10000) // the question is read again: still off
+  assert.equal(approve().disabled, true, 'a reread of the question offered the answer again')
+  await type(answerBox(), 'y')
+  assert.equal(buttonIn(section('vm-1'), 'Answer').disabled, true, 'a typed answer can be sent')
+  await reopen() // the cards mount again: the record is the page's, not the card's
+  assert.equal(approve().disabled, true, 'a reopened page offered the answer again')
+  assert.ok(held(), section('vm-1').textContent)
+  await click(approve())
+  monoLater(RPC_ANSWER_MS - 1000)
+  await tick(10000)
+  assert.equal(approve().disabled, true, 'offered again before the answer\'s time ran out')
+  assert.equal(answers, 1, 'a second answer was sent before the first one\'s expiry')
+  // the other machine's terminal of the same id is not held
+  assert.equal(buttonIn(section('local'), 'Approve').disabled, false, 'another machine\'s terminal is held')
+  monoLater(1000)
+  await tick(10000) // its time ran out: the buttons are back
+  assert.equal(approve().disabled, false, 'the answer stays off after its time ran out')
+  assert.ok(!held(), section('vm-1').textContent)
+  await click(approve())
+  assert.equal(answers, 2)
+})
+
 test('5066347222: a shelf poll the page drops (a new read took its place) does not offer Start anyway; the read it shows does', async () => {
   let snapshot = 'old'
   let old = null

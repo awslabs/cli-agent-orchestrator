@@ -112,6 +112,9 @@ const MACHINE_TEXT = {
   askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
   answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
   startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start's time has run out and this machine has read CAO since then. Then check the shelf before you choose Start anyway.",
+  // an Answer whose call got no reply may still wait in the gateway's queue, and run until its
+  // expiry (Copilot 5066347133): no other answer to that terminal until then (`starts.ts`)
+  answerHeld: "Answering is off for this terminal: the last answer's call got no reply, so that answer may still be typed. It comes back once that answer's time has run out, within a minute.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
   // a Start whose result is not known holds Start on its whole machine; no read ends it
   // (`starts.ts`). Until its time ran out and the machine read CAO after that, on its own clock:
@@ -386,6 +389,9 @@ class ResultUnknown extends Error {
     this.error = { code: "result_unknown", message: text, retryable: false };
   }
 }
+function noReply(e) {
+  return e instanceof ResultUnknown;
+}
 class NoClock extends Error {
   constructor() {
     super(notSent(MACHINE_TEXT.noClock));
@@ -527,7 +533,7 @@ function changed() {
   version += 1;
   listeners.forEach((fn) => fn());
 }
-const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
+const expiryOf = (sent, ms = RPC_TIMEOUT_MS.start) => Math.max(clock(), sent + ms);
 function startOn(connection, start) {
   const held = heldReason(connection);
   if (held !== null) return Promise.reject(new Error(held));
@@ -556,6 +562,33 @@ function startOn(connection, start) {
       throw err;
     }
   );
+}
+const answers = /* @__PURE__ */ new Map();
+const answerKey = (connection, terminal) => `${connection}
+${terminal}`;
+function answerHeldOn(connection, terminal) {
+  const key = answerKey(connection, terminal);
+  const until = answers.get(key);
+  if (until === void 0) return false;
+  if (clock() < until) return true;
+  answers.delete(key);
+  return false;
+}
+function answerOn(connection, terminal, answer) {
+  if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld));
+  const sent = clock();
+  return answer().catch((err) => {
+    if (noReply(err)) {
+      answers.set(answerKey(connection, terminal), expiryOf(sent, RPC_TIMEOUT_MS.answer));
+      changed();
+    }
+    throw err;
+  });
+}
+const MACHINE_OF = /* @__PURE__ */ new WeakMap();
+function answerHeld(api, terminal) {
+  const connection = MACHINE_OF.get(api);
+  return connection !== void 0 && answerHeldOn(connection, terminal);
 }
 const READS = /* @__PURE__ */ new WeakMap();
 function shelfShown(shelf) {
@@ -588,9 +621,10 @@ function readOn(connection, sent, shelf) {
 }
 function onMachine(api, connection) {
   if (connection === null) return api;
-  return {
+  const out = {
     ...api,
     start: (body) => startOn(connection, () => api.start(body)),
+    answer: (id, body) => answerOn(connection, id, () => api.answer(id, body)),
     shelf: (since) => {
       const sent = clock();
       return api.shelf(since).then((r) => {
@@ -599,6 +633,8 @@ function onMachine(api, connection) {
       });
     }
   };
+  MACHINE_OF.set(out, connection);
+  return out;
 }
 const holding = (connection) => connection === null ? starts : starts.filter((x) => x.connection === connection);
 function heldReason(connection) {
@@ -628,6 +664,7 @@ function useStarts() {
 }
 function clearStarts() {
   starts = [];
+  answers.clear();
   changed();
 }
 function useShelfCore(opts) {
@@ -1390,9 +1427,10 @@ function AnswerBox({ terminal, onNotice }) {
     };
   }, [api, terminal.id, terminal.last_active, reads, paused]);
   const token = prompt && typeof prompt.prompt_token === "string" && prompt.prompt_token || "";
+  const held = answerHeld(api, terminal.id);
   const send = (text) => {
     const value = (text || "").trim();
-    if (!value || busy || disabledReason || !token) return;
+    if (!value || busy || disabledReason || !token || held) return;
     setBusy(true);
     api.answer(terminal.id, { answer: value, expect_status: "waiting_user_answer", prompt_token: token }).then(() => {
       onNotice(`${terminal.label || terminal.id}: answered`);
@@ -1427,7 +1465,8 @@ function AnswerBox({ terminal, onNotice }) {
   const suggested = (prompt && prompt.suggested || []).filter(
     (s) => s != null && typeof s.label === "string" && typeof s.send === "string"
   );
-  const off = busy || Boolean(disabledReason) || !token;
+  const off = busy || Boolean(disabledReason) || !token || held;
+  const why = disabledReason || (held ? MACHINE_TEXT.answerHeld : null);
   return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1", children: [
     /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: question ? `${terminal.label || terminal.id} asks: ${question.length > 140 ? `${question.slice(0, 140)}…` : question}` : `${terminal.label || terminal.id} is waiting` }),
     tail.length ? /* @__PURE__ */ jsxs("details", { children: [
@@ -1443,6 +1482,7 @@ function AnswerBox({ terminal, onNotice }) {
       readError
     ] }) : null,
     prompt && !token && !readError ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "The question has no readable text yet, so it cannot be answered here. It is read again shortly." }) : null,
+    held && !disabledReason ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.answerHeld }) : null,
     changed2 ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
     suggested.length ? /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-1", children: [
       /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: "Sends at once:" }),
@@ -1452,7 +1492,7 @@ function AnswerBox({ terminal, onNotice }) {
           variant: "chip",
           size: "xs",
           disabled: off,
-          title: disabledReason || `Sends "${s.send}" now`,
+          title: why || `Sends "${s.send}" now`,
           onClick: () => send(s.send),
           children: s.label
         },
@@ -1476,7 +1516,7 @@ function AnswerBox({ terminal, onNotice }) {
         {
           size: "sm",
           disabled: off || !answer.trim(),
-          title: disabledReason || void 0,
+          title: why || void 0,
           onClick: () => send(answer),
           children: "Answer"
         }

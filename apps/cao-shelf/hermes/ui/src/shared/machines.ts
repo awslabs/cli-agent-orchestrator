@@ -48,6 +48,11 @@ export const MACHINE_TEXT = {
     'No answer from this machine in time, so it is not known whether the session started. Start ' +
     "stays off on this machine until the start's time has run out and this machine has read CAO " +
     'since then. Then check the shelf before you choose Start anyway.',
+  // an Answer whose call got no reply may still wait in the gateway's queue, and run until its
+  // expiry (Copilot 5066347133): no other answer to that terminal until then (`starts.ts`)
+  answerHeld:
+    "Answering is off for this terminal: the last answer's call got no reply, so that answer may " +
+    "still be typed. It comes back once that answer's time has run out, within a minute.",
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',

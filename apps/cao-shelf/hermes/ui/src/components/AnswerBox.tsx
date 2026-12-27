@@ -6,6 +6,8 @@ import { useShelfCtx } from '../context'
 import { ctxSetInterval } from '../ctx'
 import { SectionContext } from '../owner'
 import { resultUnknown } from '../rpc'
+import { MACHINE_TEXT } from '../shared/machines'
+import { answerHeld } from '../starts'
 
 const PROMPT_REFRESH_MS = 10000
 
@@ -68,10 +70,14 @@ export function AnswerBox({ terminal, onNotice }: {
   }, [api, terminal.id, terminal.last_active, reads, paused])
 
   const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
+  // an earlier Answer to this terminal whose call got no reply may still be typed: none is offered
+  // until its time has run out (Copilot 5066347133; the record is the page's, `starts.ts`). Asked at
+  // each render: the question's reread renders the box again.
+  const held = answerHeld(api, terminal.id)
 
   const send = (text: string) => {
     const value = (text || '').trim()
-    if (!value || busy || disabledReason || !token) return
+    if (!value || busy || disabledReason || !token || held) return
     setBusy(true)
     api.answer(terminal.id, { answer: value, expect_status: 'waiting_user_answer', prompt_token: token })
       .then(() => {
@@ -115,7 +121,8 @@ export function AnswerBox({ terminal, onNotice }: {
   const suggested = ((prompt && prompt.suggested) || []).filter(
     (s): s is { label: string; send: string } => s != null && typeof s.label === 'string' && typeof s.send === 'string'
   )
-  const off = busy || Boolean(disabledReason) || !token
+  const off = busy || Boolean(disabledReason) || !token || held
+  const why = disabledReason || (held ? MACHINE_TEXT.answerHeld : null)
   return (
     <div className="flex flex-col gap-1">
       <div className="text-(--ui-text-secondary)">
@@ -139,6 +146,7 @@ export function AnswerBox({ terminal, onNotice }: {
           The question has no readable text yet, so it cannot be answered here. It is read again shortly.
         </div>
       ) : null}
+      {held && !disabledReason ? <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.answerHeld}</div> : null}
       {changed ? (
         <div className="text-(--ui-text-secondary)">
           The question changed. Your typed answer was cleared. Read the new question first.
@@ -153,7 +161,7 @@ export function AnswerBox({ terminal, onNotice }: {
               variant="chip"
               size="xs"
               disabled={off}
-              title={disabledReason || `Sends "${s.send}" now`}
+              title={why || `Sends "${s.send}" now`}
               onClick={() => send(s.send)}
             >
               {s.label}
@@ -173,7 +181,7 @@ export function AnswerBox({ terminal, onNotice }: {
         <Button
           size="sm"
           disabled={off || !answer.trim()}
-          title={disabledReason || undefined}
+          title={why || undefined}
           onClick={() => send(answer)}
         >
           Answer

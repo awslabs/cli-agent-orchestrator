@@ -184,6 +184,13 @@ class ResultUnknown extends Error {
   }
 }
 
+/** True when a write's call got no reply (`ResultUnknown` above), so the call may still wait in
+ *  the gateway's queue and run before its `expires_at`; not the backend's own `result_unknown`,
+ *  which comes once its handler is done. */
+export function noReply(e: unknown): boolean {
+  return e instanceof ResultUnknown
+}
+
 /** Thrown, with no call, for a write before the adapter has read its backend's clock: nothing was
  *  sent. On REST's own route the write goes there instead (`withRestFallback`). */
 class NoClock extends Error {

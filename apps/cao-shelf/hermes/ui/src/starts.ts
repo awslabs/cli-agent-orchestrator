@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
 import { servedAt } from './api'
-import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
+import { RPC_TIMEOUT_MS, noReply, resultUnknown } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
  *  state of the page bundle, so it lives while the plugin is loaded: navigation, reopening the
@@ -48,10 +48,10 @@ function changed(): void {
   listeners.forEach(fn => fn())
 }
 
-/** The time a Start sent at `sent` and settled now does nothing after: the page's deadline of an
- *  RPC Start (its backend refuses it after its `expires_at`, which comes before that), or now when
- *  its answer came later (a REST Start answers once its backend is done). */
-const expiryOf = (sent: number) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start)
+/** The time a write sent at `sent` (an RPC deadline of `ms`) and settled now does nothing after:
+ *  the page's deadline of it (its backend refuses it after its `expires_at`, which comes before
+ *  that), or now when its answer came later (a REST Start answers once its backend is done). */
+const expiryOf = (sent: number, ms = RPC_TIMEOUT_MS.start) => Math.max(clock(), sent + ms)
 
 /** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. While
  *  that machine is held (`heldReason`), it is refused with that text: nothing is sent or recorded
@@ -79,6 +79,50 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
     res => { settle(false); return res },
     err => { settle(resultUnknown(err)); throw err },
   )
+}
+
+/** The page's record of its Answers whose call got no reply (Copilot 5066347133), by machine and
+ *  terminal: the time after which each does nothing. The gateway runs one connection's calls one
+ *  after another, so such an Answer may still wait there, and its backend runs it until its
+ *  `expires_at` (before the page's deadline), after its 30 s "already answered" guard of a second
+ *  answer has ended. So no other answer to that terminal goes out until then. Module state, as the
+ *  Starts: a card that mounts again, or another page kind, keeps it. */
+const answers = new Map<string, number>()
+const answerKey = (connection: string, terminal: string) => `${connection}\n${terminal}`
+
+/** True while an Answer to that terminal of machine `connection` may still run. */
+function answerHeldOn(connection: string, terminal: string): boolean {
+  const key = answerKey(connection, terminal)
+  const until = answers.get(key)
+  if (until === undefined) return false
+  if (clock() < until) return true
+  answers.delete(key)
+  return false
+}
+
+/** Sends `answer` as an Answer to `terminal` on machine `connection`. While an earlier one may still
+ *  run, it is refused with no call (the box draws its buttons from the last render). A call that
+ *  got no reply holds that terminal until the page's deadline of it. */
+function answerOn<T>(connection: string, terminal: string, answer: () => Promise<T>): Promise<T> {
+  if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld))
+  const sent = clock()
+  return answer().catch((err: unknown) => {
+    if (noReply(err)) {
+      answers.set(answerKey(connection, terminal), expiryOf(sent, RPC_TIMEOUT_MS.answer))
+      changed()
+    }
+    throw err
+  })
+}
+
+/** The machine of each adapter `onMachine` made. */
+const MACHINE_OF = new WeakMap<ShelfApi, string>()
+
+/** True while an Answer sent through `api` (an adapter `onMachine` made) to `terminal` may still
+ *  run: no other answer is offered there (`MACHINE_TEXT.answerHeld`). */
+export function answerHeld(api: ShelfApi, terminal: string): boolean {
+  const connection = MACHINE_OF.get(api)
+  return connection !== undefined && answerHeldOn(connection, terminal)
 }
 
 /** Each shelf answer of an adapter `onMachine` made: its machine, and when its read was sent. */
@@ -121,14 +165,16 @@ export function readOn(connection: string, sent: number, shelf: unknown): void {
 }
 
 /** `api`, whose Starts are recorded for machine `connection`, and whose reads count for them, each
- *  from when it was sent, once the page shows it (`shelfShown`). No connection (the page cannot
- *  tell it): `api`. A Desktop without the multi-machine door gives the one-machine page's own key
- *  (`App.tsx` `LOCAL`). */
+ *  from when it was sent, once the page shows it (`shelfShown`). Its Answers that got no reply
+ *  hold their terminal (`answerHeld`; a REST call's failure never does). No connection (the page
+ *  cannot tell it): `api`. A Desktop without the multi-machine door gives the one-machine page's
+ *  own key (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
-  return {
+  const out: ShelfApi = {
     ...api,
     start: body => startOn(connection, () => api.start(body)),
+    answer: (id, body) => answerOn(connection, id, () => api.answer(id, body)),
     shelf: since => {
       const sent = clock()
       return api.shelf(since).then(r => {
@@ -137,6 +183,8 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
       })
     },
   }
+  MACHINE_OF.set(out, connection)
+  return out
 }
 
 /** The Starts that hold machine `connection`: all of its own. A connection the page cannot tell is
@@ -183,8 +231,9 @@ export function useStarts(): number {
   return useSyncExternalStore(subscribeStarts, current)
 }
 
-/** A new load of the plugin starts with no Starts (`register`). */
+/** A new load of the plugin starts with no Starts and no held Answers (`register`). */
 export function clearStarts(): void {
   starts = []
+  answers.clear()
   changed()
 }
