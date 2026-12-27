@@ -57,6 +57,13 @@ export const MACHINE_TEXT = {
   routeMoved:
     "The desktop app now sends this page's calls to another machine or profile than the one this " +
     'was opened on, so nothing is sent. Close it and open it again.',
+  routeUnknown:
+    "The desktop app does not tell which machine this page's calls go to, so nothing is sent. " +
+    'Focus an agent of the machine you mean, and open this again.',
+  readMoved:
+    "The desktop app now sends this page's calls to another machine or profile than the one these " +
+    'sessions were read from. Stop is off until the page has read it.',
+  otherMachines: 'Other machines',
   stopBusy: 'Another Stop is open. Finish or cancel it first.',
   stopPlanning: 'Another Stop is being planned. Wait for it, or cancel it.',
   planning: 'Reading what Stop would end…',

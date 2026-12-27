@@ -95,6 +95,8 @@ export interface StopScope {
   label: string
   pin?: () => ShelfApi
   gone?: string
+  /** Why the cards' Stop is off now (the one-machine page: REST no longer goes where they were read). */
+  off?: string | null
 }
 
 export const StopScopeContext = createContext<StopScope | null>(null)

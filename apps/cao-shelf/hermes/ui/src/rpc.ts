@@ -268,12 +268,14 @@ export function makeRpcApi(request: RpcRequest, profile: string): ShelfApi {
 
 /** `rest` for a route read over `pluginCtx.rest()` only: each call goes there while `reaches()`
  *  (asked at each call: the focus can move at any time), else it is refused with no call and
- *  `refusal` (by default: the route is another profile than the gateway's own). */
-export function restOnly(rest: ShelfApi, reaches: () => boolean, refusal: string = MACHINE_TEXT.otherProfile): ShelfApi {
+ *  `refusal` (by default: the route is another profile than the gateway's own; a function is asked
+ *  when it refuses). */
+export function restOnly(rest: ShelfApi, reaches: () => boolean, refusal: string | (() => string) = MACHINE_TEXT.otherProfile): ShelfApi {
   const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
+  const says = typeof refusal === 'function' ? refusal : () => refusal
   for (const key of Object.keys(rest) as Array<keyof ShelfApi>) {
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
-    out[key] = (...args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new Error(refusal)))
+    out[key] = (...args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new Error(says())))
   }
   return out as unknown as ShelfApi
 }

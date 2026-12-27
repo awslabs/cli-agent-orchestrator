@@ -438,3 +438,25 @@ describe('round 5: no focused agent (5063708245) and the one machine REST does n
     expect(restGoesTo(host(null, () => 'vm-1'), { ...m('vm-1'), route: null })).toBe(true)
   })
 })
+
+describe('round 6: a pin whose connection is not known is never a match (5063902661)', () => {
+  it('two unknown targets are not the same machine: missing or throwing activeConnectionId', () => {
+    for (const active of [undefined, () => { throw new Error('gone') }]) {
+      const h = { state: { focusedSessionOwner: { get: () => null } }, ...(active ? { activeConnectionId: active } : {}) }
+      const at = restTarget(h)
+      expect(at).toEqual({ connectionId: null, profile: null })
+      expect(restStillAt(h, at)).toBe(false)
+    }
+  })
+
+  it('a known target is not matched by an unknown now, nor the other way round', () => {
+    let active: (() => string | null) | undefined = () => 'local'
+    const h = { state: { focusedSessionOwner: { get: () => null } }, get activeConnectionId() { return active } }
+    const at = restTarget(h)
+    active = undefined
+    expect(restStillAt(h, at)).toBe(false)
+    active = () => 'local'
+    expect(restStillAt(h, at)).toBe(true)
+    expect(restStillAt(h, { connectionId: null, profile: null })).toBe(false)
+  })
+})

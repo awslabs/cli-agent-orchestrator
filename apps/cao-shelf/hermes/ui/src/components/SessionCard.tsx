@@ -35,7 +35,7 @@ export function SessionCard({ session, onNotice }: {
   const owner = usePageOwner()
   const held = scope && owner ? { scope, owner } : null
   const busyStop = held?.owner.stopping
-  const stopOff = disabledReason || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
+  const stopOff = disabledReason || scope?.off || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)

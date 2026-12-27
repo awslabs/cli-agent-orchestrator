@@ -565,3 +565,15 @@ describe('round 5: the Stop deadlines count the request\'s sessions (5063708377)
     expect(rpcTimeoutMs('shelf', {})).toBeUndefined()
   })
 })
+
+describe('round 6: restOnly with a refusal asked when it refuses (5063902661)', () => {
+  it('says the text of the moment it refuses', async () => {
+    const rest = { shelf: vi.fn(async () => ({})) } as unknown as ShelfApi
+    let text = 'first'
+    const pinned = restOnly(rest, () => false, () => text)
+    await expect(pinned.shelf(null)).rejects.toThrow('first')
+    text = 'second'
+    await expect(pinned.shelf(null)).rejects.toThrow('second')
+    expect(rest.shelf).not.toHaveBeenCalled()
+  })
+})

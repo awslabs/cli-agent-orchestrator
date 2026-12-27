@@ -122,10 +122,12 @@ export function restTarget(host: HermesHost | undefined): RestTarget {
 
 /** True when `pluginCtx.rest()` still goes where it went when `target` was taken: the same focused
  *  agent's route, or still no focused agent and the same window connection. An agent focused since,
- *  or another connection made the window's own, is another target. */
+ *  or another connection made the window's own, is another target. A target whose connection is not
+ *  known (no focused agent, and the SDK does not tell the window's own connection) is never one:
+ *  two unknown targets are not the same machine. */
 export function restStillAt(host: HermesHost | undefined, target: RestTarget): boolean {
   const now = restTarget(host)
-  return now.connectionId === target.connectionId && now.profile === target.profile
+  return target.connectionId !== null && now.connectionId === target.connectionId && now.profile === target.profile
 }
 
 /** True when `pluginCtx.rest()` goes to this machine now: to its connection (the focused agent's,

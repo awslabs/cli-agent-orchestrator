@@ -40,7 +40,9 @@ interface SentStart {
  *  (`terminal_service.py`), so a retry could start the session, and its first message, twice. The
  *  dialog closes with the text that says to check the shelf, that route's shelf is read again, and
  *  the next Start is a new dialog with a new key. After a known failure the form stays, with its
- *  key; an edit after a known outcome gets a new key. */
+ *  key and what was typed, and the page notice says it too (if the route changed meanwhile, the form
+ *  starts again for the new route, so only the notice keeps it); an edit after a known outcome gets
+ *  a new key. */
 export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
   onNotice: (msg: string) => void
@@ -163,7 +165,9 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
           onClose()
           return
         }
+        // the page notice says it too: a change of the route meanwhile resets the form, and its error
         setError(messageOf(err))
+        notify(messageOf(err))
         setSpent(true)
       })
       .finally(() => setBusy(false))

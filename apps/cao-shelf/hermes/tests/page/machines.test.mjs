@@ -1750,6 +1750,7 @@ test('5060796603: an open Start, Settings or Stop on the one-machine page sends 
   await click(button('Close'))
 
   setFocus(LOCAL)
+  await polls() // a render with REST back on the route these cards were read from: Stop is on
   await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
   setFocus({ connectionId: 'local', profile: 'ops' })
   await click(button('Stop session'))
@@ -1977,4 +1978,198 @@ test('5063708347: an Answer whose result is unknown clears the box only if it st
   await type(box(), 'n')
   await click(buttonIn(section('vm-1'), 'Answer'))
   assert.equal(box().value, '', 'the answer that was sent stays in the box')
+})
+
+// ------------------------------------------------------------------- round 6 (Copilot, 2026-12)
+const UNKNOWN_ROUTE = 'does not tell which machine this page\'s calls go to'
+const OPS = { connectionId: 'local', profile: 'ops' }
+
+test('5063902641: one machine: Stop goes to the route of the read it shows; after the focus moves it is off until a fresh read', async () => {
+  // the same session name on both profiles: a Stop of the default profile's card must never stop ops's
+  const stops = []
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: [route('local'), opsRoute('local')] } },
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up(focus.profile === 'ops' ? '2.o' : '2.a'), [session('pay')]),
+      'GET /config': () => config0,
+      'POST /stop/plan': () => planOf('pay'),
+      'POST /stop/execute': () => { stops.push(focus.profile); return { results: [{ name: 'pay', outcome: 'stopped' }] } }
+    }
+  })
+  await click(button('Settings')) // holds the one-machine page
+  setFocus(OPS) // pluginCtx.rest() now goes to ops; the cards are still default's
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  if (dialog() && button('Stop session')) await click(button('Stop session'))
+  assert.deepEqual(stops, [], 'the default card\'s Stop stopped ops\'s session')
+  assert.equal(rest.filter(r => r.path === '/stop/plan').length, 0, 'a plan was read on ops for the default card')
+  assert.ok(text().includes(MOVED), text())
+  // a fresh read of ops: its cards, and Stop is on again for them
+  await polls()
+  assert.ok(text().includes('2.o'), 'the shelf was not read again')
+  if (button('Cancel')) await click(button('Cancel'))
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  await click(button('Stop session'))
+  assert.deepEqual(stops, ['ops'])
+})
+
+test('5063902641: one machine, no focused agent: a Stop pressed after the window\'s connection changed sends nothing', async () => {
+  let active = 'local'
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    focused: null,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'POST /stop/plan': () => assert.fail('a plan was read on another connection')
+    }
+  })
+  host.activeConnectionId = () => active
+  active = 'vm-9'
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  assert.equal(rest.filter(r => r.path === '/stop/plan').length, 0)
+  assert.ok(text().includes(MOVED), text())
+})
+
+test('5063902661: no focused agent and the window\'s connection unknown: Start, Settings and Stop send nothing', async () => {
+  for (const unknown of [() => { delete host.activeConnectionId }, () => { host.activeConnectionId = () => { throw new Error('gone') } }]) {
+    await mount({
+      machines: { local: { label: 'MacBook', backend: {} } },
+      focused: null,
+      restRoutes: {
+        'GET /shelf': ONE_SHELF,
+        'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+        'GET /config': () => config0,
+        'PUT /config': () => assert.fail('Settings were saved to a route the page cannot name'),
+        'POST /sessions': () => assert.fail('a Start went to a route the page cannot name'),
+        'POST /stop/plan': () => assert.fail('a plan was read on a route the page cannot name')
+      }
+    })
+    unknown()
+    assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+    await click(button('Start session'))
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    assert.equal(rest.filter(r => r.path === '/sessions').length, 0, 'the Start was sent')
+    assert.ok(dialog().textContent.includes(UNKNOWN_ROUTE), dialog().textContent)
+    await click(button('Cancel'))
+    await click(button('Settings'))
+    await act(async () => document.querySelector('form[aria-label=Settings]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+    await flush()
+    assert.equal(rest.filter(r => r.method === 'PUT').length, 0, 'Settings were saved')
+    await click(button('Close'))
+    await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+    assert.equal(rest.filter(r => r.path === '/stop/plan').length, 0, 'a Stop plan was read')
+    // said on the button (off: the page cannot tell where REST goes) or by the refused call
+    const stop = buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…')
+    assert.ok(`${text()} ${stop.title}`.includes(UNKNOWN_ROUTE), `${text()} ${stop.title}`)
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('5063902687: a known Start failure is in the page notice too, so a route change during the Start does not erase it', async () => {
+  const pending = deferred()
+  const machines = twoMachines({}, { start: () => pending.promise })
+  machines['vm-1'].routes = [route('vm-1'), opsRoute('vm-1')]
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' } })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  setFocus({ connectionId: 'vm-1', profile: 'ops' }) // vm-1's section is now its ops route
+  await tick(30000)
+  await act(async () => pending.resolve({ status: 400, error: { code: 'invalid_request', message: 'the working directory does not exist', retryable: false } }))
+  await flush()
+  const live = document.querySelector('[data-testid=live-region]').textContent
+  assert.ok(live.includes('Build VM: the working directory does not exist'), `the failure was lost: ${live}`)
+})
+
+test('5063902687: a known Start failure on the same route keeps the form, the directory typed and the notice', async () => {
+  const machines = twoMachines({}, { start: () => ({ status: 400, error: { code: 'invalid_request', message: 'the working directory does not exist', retryable: false } }) })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes('the working directory does not exist'))
+  assert.equal(dirInput().value, '/w', 'the directory typed was erased')
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Build VM: the working directory does not exist'))
+})
+
+test('5063902704: the focus moves from a machine that is down to the one that can be read, the roster the same: the one-machine page, with Settings', async () => {
+  const machines = twoMachines()
+  machines['vm-1'].reachable = false
+  machines['vm-1'].error = 'timed out'
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' }, active: 'local', restRoutes: { 'GET /shelf': ONE_SHELF, 'GET /config': () => config0 } })
+  assert.ok(section('local'), 'the machines page while the focused machine is down')
+  setFocus(LOCAL)
+  await tick(30000) // the next read of the machines: the same roster
+  assert.equal(section('local') === null, true, 'still the machines page after the focus moved to the machine that can be read')
+  assert.ok(button('Settings'), 'no Settings')
+  setFocus({ connectionId: 'vm-1', profile: 'default' })
+  await tick(30000)
+  assert.ok(section('local'), 'and back')
+})
+
+test('5063902716: the one-machine page shows the other machines\' status lines, with no cards and no actions; Settings stays', async () => {
+  await mount({
+    machines: {
+      local: { label: 'MacBook', backend: {} },
+      'ssh-1': { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' },
+      'vm-2': { label: 'Old VM', reachable: false, error: 'connection timed out' },
+      'vm-n': { label: 'Named URL', kind: 'remote', routes: [opsRoute('vm-n')] }
+    },
+    focused: LOCAL,
+    restRoutes: { 'GET /shelf': ONE_SHELF, 'GET /config': () => config0 }
+  })
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the page switched kind')
+  const other = id => document.querySelector(`[data-other-machine="${id}"]`)
+  assert.equal(other('local') === null, true, 'the machine the page reads is not listed again')
+  assert.ok(String(other('ssh-1')?.textContent).includes('Lab box'))
+  assert.ok(String(other('ssh-1')?.textContent).includes('Not connected. Connect to this machine'))
+  assert.ok(String(other('vm-2')?.textContent).includes('This machine is not reachable: connection timed out.'))
+  assert.ok(String(other('vm-n')?.textContent).includes('sends this page\'s calls on this connection to the profile its gateway runs as'))
+  for (const id of ['ssh-1', 'vm-2', 'vm-n']) {
+    assert.equal(other(id)?.querySelectorAll('button, input').length, 0, `${id} has actions`)
+  }
+  assert.equal(document.querySelectorAll('[data-session]').length, 2, 'only the readable machine\'s cards')
+  assert.ok(button('Settings'))
+  assert.ok(calls.every(c => c.machine === 'local' || c.method !== `${RPC}shelf`), 'a machine that cannot be read was called')
+})
+
+// the owner lock's refusal (cao_shelf.runtimes.own): another process on that machine runs its CAO Shelf
+const OWNED = 'Another process on this machine runs this CAO Shelf (pid 4242, hermes dashboard, since 2026-12-27 10:02 UTC), and only one may, so this one does not. Use that one (with Hermes: the gateway, as Hermes Desktop does), or stop it. This page tries again by itself.'
+const owned = () => ({ status: 409, error: { code: 'runtime_elsewhere', message: OWNED, retryable: false } })
+
+test('J2: a machine whose CAO Shelf another process owns says so, offers nothing, and reads it once that process has exited', async () => {
+  const machines = { local: twoMachines().local, 'vm-1': { label: 'Build VM', backend: { shelf: owned, profiles: owned, start: owned } } }
+  await mount({ machines })
+  assert.equal(status('vm-1'), OWNED)
+  assert.equal(section('vm-1').querySelectorAll('button').length, 0)
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['local'], 'Start offers the machine whose shelf runs elsewhere')
+  await click(button('Cancel'))
+  machines['vm-1'].backend = twoMachines()['vm-1'].backend // the other process exited
+  const restore = later(31000)
+  try {
+    await polls()
+    await polls()
+  } finally {
+    restore()
+  }
+  assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
+})
+
+test('J2: one machine over REST: the refusal is shown, and the next read serves once the other process has exited', async () => {
+  let owner = true
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    focused: LOCAL,
+    restRoutes: { 'GET /shelf': () => (owner ? Promise.reject(Object.assign(new Error(OWNED), { status: 409, code: 'runtime_elsewhere' })) : ONE_SHELF()) }
+  })
+  assert.ok(text().includes(OWNED), text())
+  owner = false
+  await polls()
+  assert.ok(!text().includes(OWNED) && document.querySelector('[data-session="pay"]'), text())
 })

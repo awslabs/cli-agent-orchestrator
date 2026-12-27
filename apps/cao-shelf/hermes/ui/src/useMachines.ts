@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pageKindOf } from 'shelf-core-ui/logic/machines'
 import { ctxSetInterval } from './ctx'
-import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines, restGoesTo } from './machines'
+import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines, restGoesTo, restTarget } from './machines'
 import { usePageOwner } from './owner'
 
 /** The machines are read again this often (ms), on the host's interval timer. */
@@ -39,7 +39,9 @@ export function usePageKind(machines: Machines): PageKind {
 
 /** The page's machines, read now and every `MACHINES_MS`. A failed read keeps the last list (the
  *  one-machine page if no read has answered). A read that answers after a newer one is dropped.
- *  The list keeps its identity while nothing in it changes. */
+ *  The list keeps its identity while nothing in it changes and `pluginCtx.rest()` still goes where it
+ *  went at the last read: a focus that moved with the same roster is a new list, so the page renders
+ *  again and its kind (`usePageKind`) and Settings follow it. */
 export function useMachines(host: HermesHost | undefined = getHost()): Machines {
   const [machines, setMachines] = useState<Machines>(host?.agents ? undefined : null)
   useEffect(() => {
@@ -49,10 +51,15 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     let shown = 0
     // each machine's last routes: a machine whose routes are slow to read keeps them meanwhile
     const known = newRouteCache()
+    // where pluginCtx.rest() went at the last read that answered
+    let restAt = ''
     const apply = (read: number, next: HostMachine[] | null) => {
       if (dead || read < shown) return
       shown = read
-      setMachines(prev => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+      const at = JSON.stringify(restTarget(host))
+      const moved = at !== restAt
+      restAt = at
+      setMachines(prev => (!moved && JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
     }
     const read = () => {
       const n = ++issued
