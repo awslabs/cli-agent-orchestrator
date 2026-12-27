@@ -3011,3 +3011,44 @@ test('5065031496: one machine: History and All history opened on a new profile\'
   assert.ok(regionIn(document.body, 'History of pay'), 'the drawer closed when the roster caught up')
   assert.ok(regionIn(document.body, 'All history'), 'All history closed when the roster caught up')
 })
+
+// ------------------------------------------------------------------ round 19 (Copilot, 2026-12)
+test('5066347222: a shelf poll the page drops (a new read took its place) does not offer Start anyway; the read it shows does', async () => {
+  let snapshot = 'old'
+  let old = null
+  let wait = null // the next poll of vm-1 answers when this does
+  const answer = kind => ({ ...shelf(up('2.b'), [session('pay')]), complete: true, ...(kind === 'old' ? { last_good_at: old } : {}) })
+  const machines = twoMachines({}, {
+    start: () => { throw new Error('Request timed out') },
+    shelf: () => {
+      if (wait) {
+        const w = wait
+        wait = null
+        return w.promise
+      }
+      return answer(snapshot)
+    }
+  })
+  await mount({ machines })
+  old = isoSeconds(machineNow(machines['vm-1']) - 1000)
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  const held = () => document.querySelector('[data-start-held="vm-1"]')
+  monoLater(RPC_START_MS + 2000)
+  await readAgain() // the first answer after the expiry: the mark; its snapshot is older
+  assert.equal(held() && held().textContent, START_HELD)
+  const dropped = deferred()
+  wait = dropped
+  await readAgain() // a poll of vm-1 is in flight
+  await act(async () => document.dispatchEvent(new dom.window.Event('visibilitychange'))) // a new read takes its place
+  await flush()
+  monoLater(2000)
+  await act(async () => dropped.resolve(answer('fresh'))) // the dropped poll: a read of CAO after the mark
+  await flush()
+  assert.equal(held() && held().textContent, START_HELD, 'a dropped poll offered Start anyway')
+  snapshot = 'fresh'
+  await readAgain() // the page shows a read of CAO begun after the mark
+  await startAnyway('[data-start-held="vm-1"]')
+})

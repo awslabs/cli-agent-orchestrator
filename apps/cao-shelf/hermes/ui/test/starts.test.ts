@@ -3,7 +3,7 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS, makeRpcApi } from '../src/rpc'
 import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
-import { clearStarts, heldReason, onMachine, readOn, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, kept
 // outside the page components. No read ends a held Start (round 17). Start anyway only after a
@@ -54,6 +54,8 @@ function pending() {
 }
 const after = () => { now = 1000 + T + 5000 }
 const failed = async (machine = 'vm-1') => expect(startOn(machine, async () => { throw unknown })).rejects.toBe(unknown)
+/** The page shows the shelf answer of this read (its poll took it: `shelfShown`). */
+const show = async (read: Promise<unknown>) => shelfShown(await read)
 
 describe('starts: one rule for Start on a machine', () => {
   it('a Start in flight holds its machine only, by connection', async () => {
@@ -277,7 +279,7 @@ describe('starts: Start anyway over REST', () => {
   it('a snapshot read before the expiry does not offer it; the next answer with a new last_good_at does', async () => {
     let readAt = backend - 500
     const { m } = overRest(() => readAt)
-    await m.shelf(null)
+    await show(m.shelf(null))
     await expect(m.start({} as never)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
     // before the expiry: reads of CAO end nothing and offer nothing
@@ -285,7 +287,7 @@ describe('starts: Start anyway over REST', () => {
       now += 5000
       backend += 5000
       readAt = backend - 500
-      await m.shelf(null)
+      await show(m.shelf(null))
       expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
     }
     startAnyway('local')
@@ -296,14 +298,14 @@ describe('starts: Start anyway over REST', () => {
     for (let i = 0; i < 3; i += 1) {
       backend += 5000
       readAt = before
-      await m.shelf(null)
+      await show(m.shelf(null))
       expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
       now += 5000
     }
     // the next answer with a new read of CAO, begun after the first answer after the expiry
     backend += 5000
     readAt = backend - 500
-    await m.shelf(null)
+    await show(m.shelf(null))
     expect(heldReason('local')).toBe(MACHINE_TEXT.startCheck)
     startAnyway('local')
     expect(startHeld('local')).toBe(false)
@@ -317,9 +319,9 @@ describe('starts: Start anyway over REST', () => {
     const m = onMachine(makeApi(down), 'local')
     await m.start({} as never).catch(() => null)
     after()
-    await m.shelf(null)
+    await show(m.shelf(null))
     backend += 5000
-    await m.shelf(null)
+    await show(m.shelf(null))
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
     clearStarts()
     const main = onMachine(makeApi(async (path: string) => {
@@ -328,7 +330,7 @@ describe('starts: Start anyway over REST', () => {
     }), 'local')
     await main.start({} as never).catch(() => null)
     now += T + 5000
-    await main.shelf(null)
+    await show(main.shelf(null))
     expect(heldReason('local')).toBe(MACHINE_TEXT.startNoClock)
   })
 })
@@ -347,19 +349,19 @@ describe('onMachine: the adapter of one machine', () => {
   it('records its Starts; its reads after the expiry offer Start anyway and end nothing', async () => {
     const { rpc } = api()
     const m = onMachine(rpc, 'vm-1')
-    await m.shelf(null) // the first answer gives the RPC door its clock
+    await show(m.shelf(null)) // the first answer gives the RPC door its clock
     await expect(m.start({} as never)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
     expect(startHeld('vm-1')).toBe(true)
     now = 1000 + T - 1
-    await m.shelf(null) // sent before the expiry
+    await show(m.shelf(null)) // sent before the expiry
     backend += 5000
-    await m.shelf(null)
+    await show(m.shelf(null))
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     now = 1000 + T
-    await m.shelf(null) // sent at the expiry: the mark
+    await show(m.shelf(null)) // sent at the expiry: the mark
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     backend += 5000
-    await m.shelf(null)
+    await show(m.shelf(null))
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
     expect(m.ask).toBe(rpc.ask)
   })
@@ -367,7 +369,7 @@ describe('onMachine: the adapter of one machine', () => {
   it('the time of a read is when it was sent, not when it finished', async () => {
     const { rpc, request } = api()
     const m = onMachine(rpc, 'vm-1')
-    await m.shelf(null)
+    await show(m.shelf(null))
     await m.start({} as never).catch(() => null)
     let answer!: (v: unknown) => void
     request.mockImplementationOnce(() => new Promise(ok => { answer = ok }))
@@ -375,12 +377,12 @@ describe('onMachine: the adapter of one machine', () => {
     now = 1000 + T + 60_000
     backend += T + 60_000
     answer({ ...fresh(backend - 500), served_profile: 'default', served_at: backend })
-    await slow
+    await show(slow)
     backend += 5000
-    await m.shelf(null) // the mark
+    await show(m.shelf(null)) // the mark
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     backend += 5000
-    await m.shelf(null)
+    await show(m.shelf(null))
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
   })
 
@@ -492,5 +494,33 @@ describe('starts: why Start is off, and Start anyway', () => {
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // the not-known one still holds
     await expect(startOn('vm-3', async () => { throw known })).rejects.toBe(known)
     expect(startHeld('vm-3')).toBe(false)
+  })
+})
+
+// Copilot 5066347222: the poll hook drops an answer that a newer poll replaced; only the answers
+// the page shows (`shelfShown`, from the Hermes poll hook) count for the Starts
+describe('starts: only a shelf the page shows counts', () => {
+  it('a dropped answer with a read of CAO after the mark offers nothing; the one shown does', async () => {
+    const rpc = makeRpcApi(async (method: string) => (method.endsWith('.start')
+      ? { ...unknown, status: 502, served_profile: 'default', served_at: backend }
+      : { ...fresh(backend - 500), served_profile: 'default', served_at: backend }), 'default', () => now)
+    const m = onMachine(rpc, 'vm-1')
+    await show(m.shelf(null))
+    await m.start({} as never).catch(() => null)
+    after()
+    await show(m.shelf(null)) // the mark
+    backend += 5000
+    const dropped = await m.shelf(null) // its poll was replaced: the page does not show it
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    shelfShown(dropped) // the same answer, once shown
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('an answer no machine adapter gave, or none, counts for nothing', async () => {
+    await failed()
+    after()
+    shelfShown(null)
+    shelfShown({ ...fresh(backend), served_at: backend })
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
   })
 })

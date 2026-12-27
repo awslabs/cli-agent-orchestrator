@@ -81,6 +81,17 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
   )
 }
 
+/** Each shelf answer of an adapter `onMachine` made: its machine, and when its read was sent. */
+const READS = new WeakMap<object, { connection: string; sent: number }>()
+
+/** The page shows `shelf`, a poll's answer it took (Copilot 5066347222): a poll that a newer one
+ *  replaced is dropped by the poll hook, and is not counted. Then it is a read of its machine for
+ *  the Starts (`readOn`). */
+export function shelfShown(shelf: unknown): void {
+  const read = shelf && typeof shelf === 'object' ? READS.get(shelf) : undefined
+  if (read) readOn(read.connection, read.sent, shelf)
+}
+
 /** An answer to a read of machine `connection` (any route) sent at `sent`: for each of its
  *  not-known Starts past their expiry, the first one sent after it gives the mark, and one that
  *  reached CAO with a read begun at or after the mark lets the user end it. It ends none. */
@@ -110,8 +121,9 @@ export function readOn(connection: string, sent: number, shelf: unknown): void {
 }
 
 /** `api`, whose Starts are recorded for machine `connection`, and whose reads count for them, each
- *  from when it was sent. No connection (the page cannot tell it): `api`. A Desktop without the
- *  multi-machine door gives the one-machine page's own key (`App.tsx` `LOCAL`). */
+ *  from when it was sent, once the page shows it (`shelfShown`). No connection (the page cannot
+ *  tell it): `api`. A Desktop without the multi-machine door gives the one-machine page's own key
+ *  (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   return {
@@ -120,7 +132,7 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
     shelf: since => {
       const sent = clock()
       return api.shelf(since).then(r => {
-        readOn(connection, sent, r)
+        if (r && typeof r === 'object') READS.set(r, { connection, sent })
         return r
       })
     },
