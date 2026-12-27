@@ -268,11 +268,13 @@ port 9889 at the socket boundary;
 - **The plan items vanished but the requests are still there.** Plan items are listed only while
   workflow approval is required. With `workflow.require_approval` off, no plan item is listed;
   the stored requests show again when it is turned back on (`services/needs_you.py`).
-- **`needs_you.closed` appears long after the approval.** Approving a plan writes no record row,
-  so the row is closed, and its event written, at the next refusal of any plan or the next server
-  start. Read the payload's `closed_at` for the approval time, not the event's `ts`. Likewise a
-  `needs_you.opened` with `source` `backfill` carries the first refusal in `raised_at`
-  (`services/needs_you_record.py`, `services/plan_requests.py`,
+- **`needs_you.closed` appears long after the approval.** Approving a plan writes no record row, so
+  the row is closed, and its event written, at the next refusal of any plan or the next database
+  start-up step. That runs at server start and in commands such as `cao init`, `cao task` and `cao
+  schedule`, and each process uses its own `events.enabled`, so a command run with events off can
+  close a row with no event. Read the payload's `closed_at` for the approval time, not the event's
+  `ts`. Likewise a `needs_you.opened` with `source` `backfill` carries the first refusal in
+  `raised_at` (`services/needs_you_record.py`, `services/plan_requests.py`,
   [event-store.md](../event-store.md#needs-you-events)).
 - **No `needs_you.*` event for an item doesn't mean nothing waited.** Rows written while events were
   disabled get no `needs_you.opened`, and pruned events are gone; read `needs_you_record`

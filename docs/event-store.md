@@ -67,12 +67,15 @@ or other free text:
 
 - `needs_you.opened`: `kind` (today always `plan_approval`), `item_id` (the plan id), `raised_at`
   (the row's stored raise time), and `source`: `refusal` when a refused start opened it, or
-  `backfill` when server start opened it for an older plan request. A backfilled `raised_at` is
-  the first refusal, which can be much earlier than the event's `ts`.
+  `backfill` when a database start-up step opened it for an older plan request. A backfilled
+  `raised_at` is the first refusal, which can be much earlier than the event's `ts`.
 - `needs_you.closed`: `kind`, `item_id`, `closed_at` (the approval time), `outcome` (`approved`)
   and `closed_via` (`approve`). Approving a plan does not write the record, so the row, and this
-  event, are written at the next refusal or server start; `closed_at` is the real approval time
-  and the event's `ts` is when the row was closed.
+  event, are written at the next refusal or the next database start-up step. That step runs at
+  server start and in commands such as `cao init`, `cao task` and `cao schedule`. `closed_at` is
+  the real approval time and the event's `ts` is when the row was closed. The process that closes
+  the row uses its own `events.enabled` to decide whether to write an event, so a command run
+  with events off can close a row with no `needs_you.closed` event.
 
 Rows that existed before recording was on get no `needs_you.opened`; their later close is still
 recorded. The events do not name who answered.

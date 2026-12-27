@@ -5,8 +5,9 @@ appends a ``needs_you.opened`` or ``needs_you.closed`` event to ``cao_events``. 
 state and the journal stays a copy: a failed event write rolls the record write back with it,
 pruning the journal never touches the table, and with the journal off nothing changes at all.
 
-Every test here except the journal-off ones fails on ``main`` at ``98870e976``, which writes no
-``needs_you.*`` event.
+The journal-off tests and ``test_failed_record_write_adds_no_event`` pin existing behaviour and
+pass on ``main`` at ``98870e976``. The others fail there, because ``main`` writes no ``needs_you.*``
+event. That includes the two race tests: they assert one ``needs_you.*`` event.
 """
 
 import json
@@ -288,6 +289,67 @@ def test_startup_backfill_adds_opened_events_once(store: _Store) -> None:
         _opened(rec_b[0], PLAN_B, T1, "backfill"),
         _closed(rec_b[0], PLAN_B, T2),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Races: another writer commits between the read and the write
+# ---------------------------------------------------------------------------
+
+
+def _hooked_factory(prefix: str, before: Any, ran: List[bool]) -> Any:
+    """A ``sqlite3.Connection`` factory that runs ``before()`` once, just before the first
+    statement starting with ``prefix``, then runs that statement as usual."""
+
+    class _Hooked(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+            if not ran and sql.lstrip().startswith(prefix):
+                ran.append(True)
+                before()
+            return super().execute(sql, *args, **kwargs)
+
+    return _Hooked
+
+
+def test_close_race_leaves_one_closed_event(store: _Store) -> None:
+    database_client.init_db()
+    plan_requests.record_refusal(PLAN_A, "deploy")
+    store.now = T2
+    approval_store.grant(PLAN_A, "os-account")
+    ran: List[bool] = []
+
+    def other_writer() -> None:
+        with closing_transaction(sqlite3.connect(str(store.path))) as other:
+            assert needs_you_record.reconcile_plan_approvals(other, journal=True) == 1
+
+    factory = _hooked_factory("UPDATE needs_you_record", other_writer, ran)
+    with closing_transaction(sqlite3.connect(str(store.path), factory=factory)) as conn:
+        assert needs_you_record.reconcile_plan_approvals(conn, journal=True) == 0
+
+    assert ran == [True]
+    assert [e["kind"] for e in _events(store.path)].count("needs_you.closed") == 1
+
+
+def test_backfill_race_leaves_one_row_and_one_opened_event(store: _Store) -> None:
+    database_client.init_db()
+    with closing_transaction(sqlite3.connect(str(store.path))) as seed:
+        seed.execute(
+            "INSERT INTO workflow_plan_request VALUES (?, ?, ?, ?)", (PLAN_B, "backup", T1, T2)
+        )
+        seed.execute("INSERT INTO workflow_plan_approval VALUES (?, ?, ?)", (PLAN_B, T3, "os"))
+    ran: List[bool] = []
+
+    def other_writer() -> None:
+        with closing_transaction(sqlite3.connect(str(store.path))) as other:
+            assert needs_you_record.backfill_plan_records(other, journal=True) == 1
+            assert needs_you_record.reconcile_plan_approvals(other, journal=True) == 1
+
+    factory = _hooked_factory("INSERT INTO needs_you_record", other_writer, ran)
+    with closing_transaction(sqlite3.connect(str(store.path), factory=factory)) as conn:
+        assert needs_you_record.backfill_plan_records(conn, journal=True) == 0
+
+    assert ran == [True]
+    assert len(_records(store.path)) == 1
+    assert [e["kind"] for e in _events(store.path)].count("needs_you.opened") == 1
 
 
 # ---------------------------------------------------------------------------
