@@ -93,6 +93,15 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
 
   // the profiles of the route the form belongs to: while a start is held, the route it was sent on
   const formApi = sent ? sent.api : api
+  // Start waits for a profile list read on this adapter since it last changed (Copilot 5066536935):
+  // a machine that went away and came back on the same route keeps the form, but not its list's
+  // say, while the new read is pending or after it failed
+  const [listed, setListed] = useState(false)
+  const [listFor, setListFor] = useState(formApi)
+  if (formApi !== listFor) {
+    setListFor(formApi)
+    setListed(false)
+  }
   useEffect(() => {
     if (!formApi) return
     let current = true
@@ -101,6 +110,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         if (!current) return
         const rows = data.profiles || []
         setProfiles(rows)
+        setListed(true)
         // a profile the list no longer has is not kept
         setProfile(prev => (rows.some(r => r.name === prev) ? prev : rows[0]?.name ?? ''))
       })
@@ -140,7 +150,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         ...(chosenModel !== undefined ? { model: chosenModel } : {}),
       },
     } : null
-    if (!request || sent) return
+    if (!request || sent || !listed) return
     setBusy(true)
     setError('')
     setSent(request)
@@ -177,7 +187,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       })
       .finally(() => setBusy(false))
   }
-  const canStart = !sent && Boolean(api && profile && directory.trim() && !modelBad)
+  const canStart = !sent && listed && Boolean(api && profile && directory.trim() && !modelBad)
 
   if (notApplied) {
     return (

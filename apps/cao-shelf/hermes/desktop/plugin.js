@@ -1825,6 +1825,12 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     setDirectory("");
   }
   const formApi = sent ? sent.api : api;
+  const [listed, setListed] = useState(false);
+  const [listFor, setListFor] = useState(formApi);
+  if (formApi !== listFor) {
+    setListFor(formApi);
+    setListed(false);
+  }
   useEffect(() => {
     if (!formApi) return;
     let current2 = true;
@@ -1832,6 +1838,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       if (!current2) return;
       const rows = data.profiles || [];
       setProfiles(rows);
+      setListed(true);
       setProfile((prev) => rows.some((r) => r.name === prev) ? prev : rows[0]?.name ?? "");
     }).catch((err) => {
       if (current2) setError(messageOf(err));
@@ -1868,7 +1875,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
         ...chosenModel !== void 0 ? { model: chosenModel } : {}
       }
     } : null;
-    if (!request || sent) return;
+    if (!request || sent || !listed) return;
     setBusy(true);
     setError("");
     setSent(request);
@@ -1898,7 +1905,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       setSpent(true);
     }).finally(() => setBusy(false));
   };
-  const canStart = !sent && Boolean(api && profile && directory.trim() && !modelBad);
+  const canStart = !sent && listed && Boolean(api && profile && directory.trim() && !modelBad);
   if (notApplied) {
     return /* @__PURE__ */ jsx(
       Dialog,

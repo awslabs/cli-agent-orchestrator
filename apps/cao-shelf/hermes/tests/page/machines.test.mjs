@@ -3202,3 +3202,46 @@ test('5066536891: a pending RPC Answer, then the one-machine page of that machin
   await click(approve())
   assert.equal(restAnswers.length, 1)
 })
+
+// Copilot 5066536935: the chosen machine goes away and comes back on the same route: the form
+// keeps what was typed, but Start waits for that cycle's profile list, and stays off if it fails
+test('5066536935: the chosen machine comes back on the same route: Start is off while its profiles are read again, and after that read fails', async () => {
+  let bDown = false
+  let profiles = () => ({ profiles: [{ name: 'dev-b' }, { name: 'ops-b' }] })
+  let starts = 0
+  const machines = twoMachines({}, {
+    shelf: () => shelf(bDown ? DOWN : up('2.b'), [session('pay')]),
+    profiles: () => profiles(),
+    start: body => { starts += 1; return { session: 'second', conductor_id: 'c2', body } }
+  })
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' } })
+  await click(button('Start session'))
+  assert.equal(machineSelect().value, 'vm-1')
+  await type(dirInput(), '/srv/b')
+  assert.equal(button('Start').disabled, false, 'the first list did not turn Start on')
+  const cycle = async () => {
+    bDown = true
+    await tick(5000)
+    assert.equal(button('Start').disabled, true, 'Start is on while the machine is down')
+    bDown = false
+    await tick(5000)
+    assert.equal(machineSelect().value, 'vm-1')
+    assert.equal(dirInput().value, '/srv/b', 'the form did not keep what was typed')
+  }
+  const read = deferred()
+  profiles = () => read.promise
+  await cycle() // back, its profiles read again: pending
+  assert.equal(button('Start').disabled, true, 'Start is on with the last cycle\'s profiles while the new read is pending')
+  await click(button('Start'))
+  await act(async () => read.reject(new Error('the connection dropped')))
+  await flush()
+  assert.equal(button('Start').disabled, true, 'Start is on with the last cycle\'s profiles after the new read failed')
+  await click(button('Start'))
+  assert.equal(starts, 0, 'a Start was sent with the last cycle\'s profiles')
+  profiles = () => ({ profiles: [{ name: 'ops-b' }] })
+  await cycle() // back again, and this time its profiles are read
+  assert.equal(button('Start').disabled, false, 'Start stays off after a good read')
+  await click(button('Start'))
+  assert.equal(starts, 1)
+  assert.equal(rpc.find(c => c.machine === 'vm-1' && c.method === `${RPC}start`).params.body.agent_profile, 'ops-b')
+})
