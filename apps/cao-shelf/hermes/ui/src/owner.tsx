@@ -1,20 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, machineNotice } from 'shelf-core-ui/logic/machines'
 import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
 import type { Session } from 'shelf-core-ui/types'
+import { messageOf } from './api'
 import { ShelfContext } from './context'
 import { StopDialog } from './components/StopDialog'
 
-/** A Stop dialog opened in a machine section, as an operation of the page: the route it opened on
- *  (`key`, `label`), that route's adapter and the session as they were when Stop was pressed, and the
- *  plan. Nothing in it follows the section, the cards or the roster afterwards. */
-export interface StopOperation {
+/** A Stop pressed on a card: the route it was pressed on (`key`; `label` names its machine, '' on
+ *  the one-machine page), that route's adapter and the session as they were then. */
+export interface StopRequest {
   key: string
   label: string
   api: ShelfApi
   session: Session
-  plan: Record<string, unknown>
+  /** Why its Stop is off once its route is not on the page (default: not reachable). */
+  gone?: string
+}
+
+/** The page's one Stop operation, from the moment Stop is pressed: its plan is null while it is
+ *  read, then the dialog shows. Nothing in it follows the card, the section, the page kind or the
+ *  roster afterwards, and no other Stop replaces it before it ends. */
+export interface StopOperation extends StopRequest {
+  id: number
+  plan: Record<string, unknown> | null
 }
 
 /** What the page owner holds. It is mounted around the page and never unmounts while the page is
@@ -32,8 +41,11 @@ export interface PageOwnerValue {
   holding: boolean
   /** Taken by a dialog while it is open; gives back the release. */
   hold: () => () => void
-  /** Opens a machine section's Stop dialog, owned here. */
-  openStop: (op: StopOperation) => void
+  /** Starts the page's Stop operation: reads its plan, then shows its dialog, owned here. False
+   *  (and nothing is read) while another is planned or open: one Stop at a time. */
+  beginStop: (req: StopRequest) => boolean
+  /** True while a Stop operation is planned or open: the other Stop buttons are off. */
+  stopping: boolean
   /** The tiers the page shows (#2036's tier toggles): one choice, stored as before, for the
    *  one-machine page and every machine section. */
   tiers: TierVisibility
@@ -72,6 +84,19 @@ export interface SectionValue {
 
 export const SectionContext = createContext<SectionValue | null>(null)
 
+/** Where a card's Stop is held by the page owner: the route key and label of its Stop operation,
+ *  and how it gets its adapter when Stop is pressed (`pin`, else the card's own). A machine section
+ *  gives its route; the one-machine page pins `pluginCtx.rest()` to where it goes at that moment.
+ *  None (a Desktop without the multi-machine door): the card keeps its own Stop dialog, as on main. */
+export interface StopScope {
+  key: string
+  label: string
+  pin?: () => ShelfApi
+  gone?: string
+}
+
+export const StopScopeContext = createContext<StopScope | null>(null)
+
 /** The route the drawers and panels below it read from: a machine section's route key, or, on the
  *  one-machine page, the key of the route `pluginCtx.rest()` goes to when the page knows it ('' when
  *  it does not). */
@@ -105,9 +130,10 @@ export function usePanel(id: string): [boolean, () => void] {
   return [open, toggle]
 }
 
-/** Why a route's actions are off now, from the owner's reasons; a route not on the page is off. */
-export function reasonOf(reasons: Readonly<Record<string, string | null>>, key: string): string | null {
-  return key in reasons ? reasons[key] : `${MACHINE_TEXT.unreachable}.`
+/** Why a route's actions are off now, from the owner's reasons; a route not on the page is off
+ *  (`gone`, by default: not reachable). */
+export function reasonOf(reasons: Readonly<Record<string, string | null>>, key: string, gone?: string): string | null {
+  return key in reasons ? reasons[key] : (gone ?? `${MACHINE_TEXT.unreachable}.`)
 }
 
 export function PageOwner({ children }: { children: ReactNode }) {
@@ -115,6 +141,9 @@ export function PageOwner({ children }: { children: ReactNode }) {
   const [reasons, setReasons] = useState<Record<string, string | null>>({})
   const [holds, setHolds] = useState(0)
   const [stop, setStop] = useState<StopOperation | null>(null)
+  // the operation now, read by `beginStop` and the plan's answer (a state update is not seen yet)
+  const current = useRef<StopOperation | null>(null)
+  const ops = useRef(0)
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
   const [panels, setPanels] = useState<ReadonlySet<string>>(() => new Set())
 
@@ -160,8 +189,28 @@ export function PageOwner({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const openStop = useCallback((op: StopOperation) => setStop(op), [])
-  const closeStop = useCallback(() => setStop(null), [])
+  const setOp = useCallback((op: StopOperation | null) => {
+    current.current = op
+    setStop(op)
+  }, [])
+
+  const beginStop = useCallback((req: StopRequest) => {
+    if (current.current) return false
+    const op: StopOperation = { ...req, id: ++ops.current, plan: null }
+    setOp(op)
+    req.api.stopPlan({ scope: 'named', sessions: [req.session.name] })
+      .then(res => {
+        if (current.current?.id === op.id) setOp({ ...op, plan: res as unknown as Record<string, unknown> })
+      })
+      .catch(err => {
+        if (current.current?.id !== op.id) return
+        setOp(null)
+        const msg = messageOf(err)
+        setNotice(req.label ? machineNotice(req.label, msg) : msg)
+      })
+    return true
+  }, [setOp])
+  const closeStop = useCallback(() => setOp(null), [setOp])
 
   const value = useMemo<PageOwnerValue>(() => ({
     notice,
@@ -170,36 +219,38 @@ export function PageOwner({ children }: { children: ReactNode }) {
     report,
     holding: holds > 0,
     hold,
-    openStop,
+    beginStop,
+    stopping: stop !== null,
     tiers,
     toggleTier,
     panels,
     setPanel,
-  }), [notice, reasons, report, holds, hold, openStop, tiers, toggleTier, panels, setPanel])
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
-  const stopCtx = useMemo(() => (stop ? {
-    api: stop.api,
+  const stopApi = stop?.api ?? null
+  const stopCtx = useMemo(() => (stopApi ? {
+    api: stopApi,
     disabledReason: null,
     reasonId: undefined,
     announce: setNotice,
     refresh: () => {},
     now: new Date().toISOString(),
-  } : null), [stop])
+  } : null), [stopApi])
   const stopLabel = stop?.label ?? ''
-  const stopNotice = useCallback((msg: string) => setNotice(machineNotice(stopLabel, msg)), [stopLabel])
+  const stopNotice = useCallback((msg: string) => setNotice(stopLabel ? machineNotice(stopLabel, msg) : msg), [stopLabel])
 
   return (
     <PageOwnerContext.Provider value={value}>
       {children}
-      {stop && stopCtx ? (
+      {stop && stop.plan && stopCtx ? (
         <ShelfContext.Provider value={stopCtx}>
           <StopDialog
-            key={String(stop.plan.plan_id)}
+            key={stop.id}
             session={stop.session}
             plan={stop.plan}
-            off={reasonOf(reasons, stop.key)}
+            off={reasonOf(reasons, stop.key, stop.gone)}
             onClose={closeStop}
             onNotice={stopNotice}
           />

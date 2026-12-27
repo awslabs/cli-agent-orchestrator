@@ -27,7 +27,8 @@ export const MACHINE_TEXT = {
   noSessions: 'No sessions on this machine.',
   tiersHidden: 'The tiers that hold sessions are hidden.',
   settingsOneMachine:
-    'Settings are on this page only when one machine is connected. Each machine keeps its own settings.',
+    'Settings are on this page only when it can read one machine (a machine that is not connected, ' +
+    'not reachable or run as another profile does not count). Each machine keeps its own settings.',
   lastRead: 'Showing the last read. CAO is not answering, so actions are off.',
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
@@ -49,7 +50,31 @@ export const MACHINE_TEXT = {
     "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
     'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +
     "or make this connection the window's own.",
+  routeMoved:
+    "The desktop app now sends this page's calls to another machine or profile than the one this " +
+    'was opened on, so nothing is sent. Close it and open it again.',
+  stopBusy: 'Another Stop is open. Finish or cancel it first.',
 } as const
+
+/** A write the machine's host refused before its handler ran (`reason`: the host's own word for
+ *  it): nothing was sent, so the form keeps what was typed. */
+export function refusedBeforeRun(reason: string): string {
+  return `This machine refused the call before it ran (${reason}), so nothing was sent.`
+}
+
+/** A write whose call never left for the machine (`detail`: the host's text): nothing was sent. */
+export function notSent(detail: string): string {
+  return `The call did not reach this machine, so nothing was sent${detail ? ` (${detail})` : ''}.`
+}
+
+/** The page kind for these machines: several only when two or more can be read (`ready`; also a
+ *  route read over the host's REST door). A machine that is not connected, not reachable, or would
+ *  be run as another profile does not count, so it cannot take the one-machine page (and its
+ *  Settings) away. A ready machine whose backend then fails still counts: that is known only from
+ *  its poll, and a poll error must not switch the page under the user. */
+export function pageKindOf(machines: ReadonlyArray<Pick<MachineSource, 'reach'>>): 'one' | 'several' {
+  return machines.filter(m => m.reach === 'ready').length >= 2 ? 'several' : 'one'
+}
 
 /** What one machine's part of the page shows. */
 export interface MachineView {

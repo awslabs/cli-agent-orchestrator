@@ -1,14 +1,16 @@
 import { Badge, Button, EmptyState, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
+import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { CaoScope, PageOwner, PanelScopeContext, useOwner, usePanel } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
-import { getHost, restTargets, routeKey } from './machines'
+import { getHost, restMachine, restStillAt, restTarget, routeKey } from './machines'
+import { restOnly } from './rpc'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
@@ -37,15 +39,39 @@ const hostTimer: PollTimer = {
   },
 }
 
-function ShelfPage() {
+/** The key of the one-machine page's Stop operation when the route `pluginCtx.rest()` goes to is not
+ *  known (no focused agent): no machine section has it, so after a switch to several its Stop is off. */
+const ONE_PAGE = '\none-machine page'
+
+/** The one-machine page. `door`: the Desktop has the multi-machine door, so the page kind and the
+ *  route `pluginCtx.rest()` goes to can change under it. `routeId`: the key of the machine route REST
+ *  goes to, '' when not known. */
+function ShelfPage({ door, routeId }: { door: boolean; routeId: string }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle } = useOwner()
-  const [startOpen, setStartOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner()
+  // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
+  const [startApi, setStartApi] = useState<ShelfApi | null>(null)
+  const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
   const [historyOpen, toggleHistory] = usePanel('all-history')
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
+  // The adapter of a form or a Stop opened now: `pluginCtx.rest()` only while it still goes where it
+  // went at that moment, the focused agent's connection and profile (asked at each call: the focus
+  // can move at any time), else refused with no call. The poll follows the focus, as on main; a form
+  // never sends to another route than the one it opened on. With no target known (no focused agent)
+  // or on a Desktop without the door: `api` itself, as on main.
+  const pin = useCallback((): ShelfApi => {
+    const host = getHost()
+    const at = door ? restTarget(host) : null
+    return at ? restOnly(api, () => restStillAt(host, at), MACHINE_TEXT.routeMoved) : api
+  }, [api, door])
+  const stopKey = routeId || ONE_PAGE
+  // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
+  const stopScope = useMemo(
+    () => (door ? { key: stopKey, label: '', pin, gone: MACHINE_TEXT.routeMoved } : null),
+    [door, stopKey, pin],
+  )
   // a full read every time, as the page did before it used the shared poll
   const apiFn = useMemo(() => () => api.shelf(null), [api])
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer })
@@ -68,6 +94,12 @@ function ShelfPage() {
       : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
+  // the owner's Stop of this page is on only while this page's actions are (a section of the same
+  // route reports for it after a switch to several machines)
+  useEffect(() => {
+    if (door) report(stopKey, disabledReason)
+  }, [door, stopKey, disabledReason, report])
+  useEffect(() => () => { if (door) report(stopKey, undefined) }, [door, stopKey, report])
   const ctx = useMemo(() => ({
     api,
     disabledReason,
@@ -100,7 +132,7 @@ function ShelfPage() {
               size="sm"
               disabled={!shelf || Boolean(disabledReason)}
               title={disabledReason || undefined}
-              onClick={() => setStartOpen(true)}
+              onClick={() => setStartApi(pin())}
             >
               Start session
             </Button>
@@ -148,7 +180,9 @@ function ShelfPage() {
                   // so an open history drawer does not keep the old server's rows
                   // (and its drawer, held by the page owner, is that CAO's)
                   <CaoScope key={`${cao.base_url}/${session.name}`} base={cao.base_url}>
-                    <SessionCard session={session} onNotice={setNotice} />
+                    <StopScopeContext.Provider value={stopScope}>
+                      <SessionCard session={session} onNotice={setNotice} />
+                    </StopScopeContext.Provider>
                   </CaoScope>
                 ))}
               </section>
@@ -161,7 +195,7 @@ function ShelfPage() {
             <Button variant="outline" size="sm" aria-expanded={historyOpen} onClick={toggleHistory}>
               {`All history${shelf.history_total == null ? '' : ` (${shelf.history_total} closed helpers)`}`}
             </Button>
-            <Button variant="outline" size="sm" aria-expanded={settingsOpen} onClick={() => setSettingsOpen(v => !v)}>
+            <Button variant="outline" size="sm" aria-expanded={settingsApi !== null} onClick={() => setSettingsApi(v => (v ? null : pin()))}>
               Settings
             </Button>
           </div>
@@ -169,8 +203,16 @@ function ShelfPage() {
         {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history */}
         {historyOpen && shelf ? <AllHistory key={cao.base_url} /> : null}
         {/* below its button, as All history is */}
-        {settingsOpen ? <Settings onClose={() => setSettingsOpen(false)} /> : null}
-        {startOpen ? <StartDialog onClose={() => setStartOpen(false)} onNotice={setNotice} /> : null}
+        {settingsApi ? (
+          <ShelfContext.Provider value={{ ...ctx, api: settingsApi }}>
+            <Settings onClose={() => setSettingsApi(null)} />
+          </ShelfContext.Provider>
+        ) : null}
+        {startApi ? (
+          <ShelfContext.Provider value={{ ...ctx, api: startApi }}>
+            <StartDialog onClose={() => setStartApi(null)} onNotice={setNotice} />
+          </ShelfContext.Provider>
+        ) : null}
       </div>
     </ShelfContext.Provider>
   )
@@ -186,12 +228,13 @@ function Page() {
   if (kind === undefined) return <ReadingMachines />
   if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
   // the drawers of the one-machine page are held under the route pluginCtx.rest() goes to, when
-  // the page knows it: the same route's section shows them open after a switch to several machines
-  const one = machines && machines.length === 1 ? machines[0] : null
-  const scope = one && restTargets(getHost(), one.route) ? routeKey(one) : ''
+  // the page knows it (the machines are read before the page shows, so from the first visit): the
+  // same route's section shows them open after a switch to several machines
+  const one = restMachine(getHost(), machines)
+  const scope = one ? routeKey(one) : ''
   return (
     <PanelScopeContext.Provider value={scope}>
-      <ShelfPage />
+      <ShelfPage door={machines !== null} routeId={scope} />
     </PanelScopeContext.Provider>
   )
 }

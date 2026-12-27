@@ -1,5 +1,5 @@
 import { type ShelfApi, type ShelfError, resultUnknown as isResultUnknown } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, ownedElsewhere } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, notSent, ownedElsewhere, refusedBeforeRun } from 'shelf-core-ui/logic/machines'
 import type {
   AllHistory,
   AnswerRequest,
@@ -85,6 +85,50 @@ export function isMissingMethod(e: unknown): boolean {
   return /method not found|-32601|unknown method|no such method/i.test(String(message ?? ''))
 }
 
+/** Hermes's refusals of a plugin call before its handler runs, by `error.data.reason` (the same
+ *  lines at Hermes 5abc6e4a31 and 1d72dad): `gateway/session_controls.py` `_dispatch_checked`
+ *  (`invalid_params` 481, `runtime_draining` 492, `runtime_retired` 512 and 561, and in
+ *  `_sibling_for` `profile_mismatch` 337 and 357, `runtime_draining` 356), and
+ *  `gateway/session_plugin_rpc.py` `call_plugin_rpc` (`invalid_params` 39, `runtime_retired` from
+ *  `require_serving` 45, `permission_denied` 47). Each is answered before line 50 calls the handler.
+ *  A handler that ran and raised is `plugin_rpc_failed` (line 55): it may have written, so it is not
+ *  here. An unknown method is -32601 (session_controls.py 570-572): `isMissingMethod`. */
+export const REFUSED_BEFORE_RUN: ReadonlySet<string> = new Set([
+  'invalid_params', 'runtime_draining', 'runtime_retired', 'profile_mismatch', 'permission_denied',
+])
+
+/** Desktop's transport failures where the request never left: `kind` `not_connected` ("no open
+ *  connection to send on") and `unreachable` ("the connection never opened") of
+ *  `GatewayTransportError` (apps/shared/src/gateway-failure.ts). An error that crossed Electron IPC
+ *  keeps only its text, so the text rows of those two kinds are matched too (`TEXT_KINDS` there),
+ *  but for the browser socket's own "connection failed" row: the bundle guard refuses that API's
+ *  name in the bundle, so that text stays "result unknown" (the safe side).
+ *  A reply deadline, a dropped socket or a changed connection may come after the send: not here. */
+const NOT_SENT_KINDS: ReadonlySet<string> = new Set(['not_connected', 'unreachable'])
+const NOT_SENT_TEXT = [
+  /\bTimed out connecting to Hermes backend\b/, /\bCould not connect to Hermes gateway\b/,
+  /\bconnection closed before protocol readiness\b/, /\bprotocol readiness timed out\b/,
+  /^gateway websocket (?:unavailable|connection failed|startup failed)\b/,
+  /^gateway websocket closed \(\d+\) during connect\b/,
+  /^gateway not (?:connected|running)\b/, /\bHermes gateway is not connected\b/, /^socket is not open$/,
+]
+
+/** The page's text for a write that proves its handler did not run (a refusal Hermes answers before
+ *  it, or a call that never left), else null: then it may have run. */
+export function notRunText(e: unknown): string | null {
+  const err = (e && typeof e === 'object' ? e : {}) as { code?: unknown; data?: { reason?: unknown }; kind?: unknown; message?: unknown }
+  const reason = err.data && typeof err.data === 'object' ? err.data.reason : undefined
+  if (typeof err.code === 'number' && typeof reason === 'string' && REFUSED_BEFORE_RUN.has(reason)) {
+    return refusedBeforeRun(reason)
+  }
+  const message = String(err.message ?? '')
+  const bare = message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '').replace(/^\w*Error: /, '').trim()
+  if ((typeof err.kind === 'string' && NOT_SENT_KINDS.has(err.kind)) || NOT_SENT_TEXT.some(re => re.test(bare))) {
+    return notSent(bare)
+  }
+  return null
+}
+
 /** Thrown when the machine has no CAO Shelf backend: its message is the page's own text. */
 class BackendMissing extends Error {
   readonly code = METHOD_NOT_FOUND
@@ -93,8 +137,8 @@ class BackendMissing extends Error {
   }
 }
 
-/** What the page says when a write's call got no answer (a deadline, a dropped socket): the
- *  backend may have done it. */
+/** What the page says when a write's call got no answer (a deadline, a dropped socket, or any
+ *  failure that does not prove its handler did not run): the backend may have done it. */
 const UNKNOWN_TEXT: Readonly<Record<string, string>> = {
   ask: MACHINE_TEXT.askUnknown,
   answer: MACHINE_TEXT.answerUnknown,
@@ -138,7 +182,10 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
     } catch (e) {
       if (isMissingMethod(e)) throw new BackendMissing() // the gateway has no such method: nothing ran
       const text = UNKNOWN_TEXT[name]
-      throw text ? new ResultUnknown(text) : e
+      if (!text) throw e // a read: the poll reads again
+      // proven not run: its own reason, and the form keeps what was typed
+      const why = notRunText(e)
+      throw why === null ? new ResultUnknown(text) : new Error(why)
     }
     const r = result as { error?: ApiError }
     if (r?.error && typeof r.error.code === 'string') throw r
@@ -169,12 +216,13 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
 }
 
 /** `rest` for a route read over `pluginCtx.rest()` only: each call goes there while `reaches()`
- *  (asked at each call: the focus can move at any time), else it is refused with no call. */
-export function restOnly(rest: ShelfApi, reaches: () => boolean): ShelfApi {
+ *  (asked at each call: the focus can move at any time), else it is refused with no call and
+ *  `refusal` (by default: the route is another profile than the gateway's own). */
+export function restOnly(rest: ShelfApi, reaches: () => boolean, refusal: string = MACHINE_TEXT.otherProfile): ShelfApi {
   const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
   for (const key of Object.keys(rest) as Array<keyof ShelfApi>) {
     const viaRest = rest[key] as (...args: unknown[]) => Promise<unknown>
-    out[key] = (...args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new Error(MACHINE_TEXT.otherProfile)))
+    out[key] = (...args: unknown[]) => (reaches() ? viaRest(...args) : Promise.reject(new Error(refusal)))
   }
   return out as unknown as ShelfApi
 }

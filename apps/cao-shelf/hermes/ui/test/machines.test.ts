@@ -1,7 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  newRouteCache, preferredMachines, readMachines, restTargets, retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
+  newRouteCache, preferredMachines, readMachines, restMachine, restStillAt, restTarget, restTargets, retainRoute, runsAsOtherProfile,
+  routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -125,10 +126,13 @@ describe('readMachines', () => {
   })
 
   it('is the current roster, one machine or none too; null only when the host cannot route a call', async () => {
-    // with one machine the page is the one-machine page: no route is read, as before
+    // 5060796648: one machine's route is read too, on its own connection, so the one-machine page
+    // knows where pluginCtx.rest() goes before it shows its panels
     const one = fakeHost({ agents: vi.fn(async () => ({ sources: [src('local')] })) })
-    expect((await readMachines(one))?.map(m => m.id)).toEqual(['local'])
-    expect(one.profileRoutes).not.toHaveBeenCalled()
+    const [only] = (await readMachines(one)) ?? []
+    expect(only?.id).toBe('local')
+    expect(only?.route?.connectionId).toBe('local')
+    expect(vi.mocked(one.profileRoutes!).mock.calls).toEqual([['local']])
     expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({ sources: [] })) }))).toEqual([])
     expect(await readMachines(fakeHost({ agents: vi.fn(async () => ({})) }))).toEqual([])
     expect(await readMachines(fakeHost({ requestProfile: undefined }))).toBeNull()
@@ -136,14 +140,14 @@ describe('readMachines', () => {
     expect(await readMachines(undefined)).toBeNull()
   })
 
-  it('one machine left keeps its last routes (a page that keeps its kind while a dialog is open)', async () => {
+  it('one machine left is read again on its own connection', async () => {
     const cache = newRouteCache()
     const host = fakeHost()
     await readMachines(host, cache)
     host.agents = vi.fn(async () => ({ sources: [src('local')] }))
     const calls = vi.mocked(host.profileRoutes!).mock.calls.length
     expect((await readMachines(host, cache))?.map(m => [m.id, m.reach])).toEqual([['local', 'ready']])
-    expect(vi.mocked(host.profileRoutes!).mock.calls.length).toBe(calls)
+    expect(vi.mocked(host.profileRoutes!).mock.calls.slice(calls)).toEqual([['local']])
   })
 
   it('shows every machine as not reachable when the routes cannot be read', async () => {
@@ -359,5 +363,41 @@ describe('readMachines, round 2 of the review', () => {
     expect(onLate).toHaveBeenCalledTimes(1)
     expect(onLate.mock.calls[0][0].map((m: { id: string; route: HermesRoute | null }) => [m.id, m.route?.connectionId ?? null]))
       .toEqual([['local', 'local'], ['vm-b', 'vm-b'], ['vm-c', null]])
+  })
+})
+
+describe('round 4: where pluginCtx.rest() goes (5060796603, 5060796648)', () => {
+  const focusedOn = (get: () => { connectionId: string; profile: string } | null) =>
+    ({ state: { focusedSessionOwner: { get } } })
+
+  it('restTarget is the focused agent\'s connection and profile, or null when not known', () => {
+    expect(restTarget(focusedOn(() => ({ connectionId: 'vm-1', profile: 'ops' })))).toEqual({ connectionId: 'vm-1', profile: 'ops' })
+    expect(restTarget(focusedOn(() => null))).toBeNull()
+    expect(restTarget(focusedOn(() => ({ connectionId: '', profile: 'ops' })))).toBeNull()
+    expect(restTarget(focusedOn(() => ({ connectionId: 'vm-1', profile: '' })))).toBeNull()
+    expect(restTarget(undefined)).toBeNull()
+  })
+
+  it('restStillAt follows the focus at each call', () => {
+    let owner: { connectionId: string; profile: string } | null = { connectionId: 'local', profile: 'default' }
+    const host = focusedOn(() => owner)
+    const at = restTarget(host)!
+    expect(restStillAt(host, at)).toBe(true)
+    owner = { connectionId: 'local', profile: 'ops' }
+    expect(restStillAt(host, at)).toBe(false)
+    owner = { connectionId: 'vm-1', profile: 'default' }
+    expect(restStillAt(host, at)).toBe(false)
+    owner = null
+    expect(restStillAt(host, at)).toBe(false)
+  })
+
+  it('restMachine is the machine that can be read whose route REST goes to', () => {
+    const host = focusedOn(() => ({ connectionId: 'vm-1', profile: 'default' }))
+    const m = (id: string, reach: 'ready' | 'unreachable' = 'ready') => ({ id, label: id, reach, route: r(id) })
+    expect(restMachine(host, [m('local'), m('vm-1')])?.id).toBe('vm-1')
+    expect(restMachine(host, [m('local'), m('vm-1', 'unreachable')])).toBeNull()
+    expect(restMachine(host, null)).toBeNull()
+    expect(restMachine(host, undefined)).toBeNull()
+    expect(restMachine(focusedOn(() => null), [m('vm-1')])).toBeNull()
   })
 })

@@ -94,6 +94,19 @@ export function restTargets(host: HermesHost | undefined, route: HermesRoute | n
   return ownsRoute(focusedOwner(host), route)
 }
 
+/** Where `pluginCtx.rest()` goes now: the focused agent's connection and profile, or null when
+ *  that is not known (no focused agent: the window's ambient profile, which the SDK does not tell). */
+export function restTarget(host: HermesHost | undefined): HermesOwner | null {
+  const owner = focusedOwner(host)
+  return owner?.connectionId && owner.profile ? { connectionId: owner.connectionId, profile: owner.profile } : null
+}
+
+/** True when `pluginCtx.rest()` still goes to `target` (a `restTarget` taken earlier). */
+export function restStillAt(host: HermesHost | undefined, target: HermesOwner): boolean {
+  const now = restTarget(host)
+  return Boolean(now && now.connectionId === target.connectionId && now.profile === target.profile)
+}
+
 /** True when `owner` is exactly this route (its connection and its profile). */
 function ownsRoute(owner: HermesOwner | null, route: HermesRoute | null): boolean {
   return Boolean(route && owner?.connectionId && owner.profile
@@ -194,9 +207,10 @@ function readRoutes(host: HermesHost, source: HermesRosterSource, cache: RouteCa
 
 /** The machines of the roster when Hermes can route a call to each (an empty roster too), else
  *  null (a Desktop without the multi-machine door). The page decides its kind from them
- *  (`usePageKind`). With fewer than two machines the page is the one-machine page, so no route is
- *  read; a page that keeps the machines kind meanwhile (a dialog is open) uses each machine's last
- *  routes. `cache` holds each machine's last routes, read again here. A machine whose routes take
+ *  (`usePageKind`). Each connected machine's routes are read, also when it is the only one: the
+ *  one-machine page then knows the route `pluginCtx.rest()` goes to before it shows its panels, so
+ *  the page owner holds its drawers from the first visit, and its forms keep the route they were
+ *  opened on. `cache` holds each machine's last routes, read again here. A machine whose routes take
  *  longer than `ROUTES_WAIT_MS` keeps its last ones (none on the first read), and `onLate` gets the
  *  machines again each time one of those answers: a machine that hangs does not hold up another. */
 export async function readMachines(
@@ -209,7 +223,7 @@ export async function readMachines(
   const roster = await host.agents()
   const sources = Array.isArray(roster?.sources) ? roster.sources : []
   // a machine that is not connected is not asked: it has no backend to call yet
-  const reads = sources.filter(s => sources.length >= 2 && s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
+  const reads = sources.filter(s => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn)
     .map(s => ({ id: s.connectionId, done: readRoutes(host, s, cache, read) }))
   const pending = new Set(reads.map(r => r.id))
   for (const r of reads) void r.done.then(() => pending.delete(r.id))
@@ -226,6 +240,12 @@ export async function readMachines(
     for (const r of reads) if (pending.has(r.id)) void r.done.then(() => onLate(machines()))
   }
   return machines()
+}
+
+/** The machine of the page whose route `pluginCtx.rest()` goes to now (it can be read, and the
+ *  focused agent is on its route), or null: none, or the focus is not known. */
+export function restMachine(host: HermesHost | undefined, machines: HostMachine[] | null | undefined): HostMachine | null {
+  return (machines ?? []).find(m => m.reach === 'ready' && restTargets(host, m.route)) ?? null
 }
 
 /** One key per machine and route: a section, its poll, its adapter and its Start state belong to

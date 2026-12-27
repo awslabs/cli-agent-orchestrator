@@ -526,16 +526,17 @@ test('start: the new route offers no profile: no profile stays chosen, and Start
 })
 
 test('discovery reads that overlap: an older read that answers last does not undo a newer one', async () => {
-  await mount({ machines: twoMachines() })
+  // a third machine that can be read keeps the machines page while vm-1 cannot be (F1)
+  await mount({ machines: { ...twoMachines(), 'vm-2': { label: 'Spare', backend: { shelf: () => shelf(up('2.c'), []) } } } })
   const answers = []
   host.agents = () => new Promise(resolve => answers.push(resolve))
   await tick(30000) // read 2: slow
   await tick(30000) // read 3
   const source = (id, label, extra = {}) => ({ connectionId: id, label, kind: 'remote', reachable: true, ...extra })
-  await act(async () => answers[1]({ agents: [], sources: [source('local', 'MacBook'), source('vm-1', 'Build VM', { reachable: false, error: 'gone' })] }))
+  await act(async () => answers[1]({ agents: [], sources: [source('local', 'MacBook'), source('vm-2', 'Spare'), source('vm-1', 'Build VM', { reachable: false, error: 'gone' })] }))
   await flush()
   assert.equal(status('vm-1'), 'This machine is not reachable: gone.')
-  await act(async () => answers[0]({ agents: [], sources: [source('local', 'MacBook'), source('vm-1', 'Build VM')] }))
+  await act(async () => answers[0]({ agents: [], sources: [source('local', 'MacBook'), source('vm-2', 'Spare'), source('vm-1', 'Build VM')] }))
   await flush()
   assert.equal(status('vm-1'), 'This machine is not reachable: gone.', 'the older read was dropped')
 })
@@ -838,7 +839,8 @@ test('a named profile on a secondary URL connection gets no gateway call; its de
 })
 
 test('a machine that comes back: no old snapshot and no actions until a fresh read answers', async () => {
-  const machines = twoMachines()
+  // a third machine that can be read keeps the machines page while vm-1 cannot be (F1)
+  const machines = { ...twoMachines(), 'vm-2': { label: 'Spare', backend: { shelf: () => shelf(up('2.c'), []) } } }
   await mount({ machines })
   assert.equal(status('vm-1'), 'http://127.0.0.1:9889 · 2.b')
   machines['vm-1'].reachable = false
@@ -854,7 +856,7 @@ test('a machine that comes back: no old snapshot and no actions until a fresh re
   assert.equal(status('vm-1'), 'Reading CAO…', 'not the old read')
   assert.equal(section('vm-1').querySelectorAll('button').length, 0, 'no card, no action')
   await click(button('Start session'))
-  assert.deepEqual(startOptions(), ['local'], 'Start does not offer it yet')
+  assert.deepEqual(startOptions(), ['local', 'vm-2'], 'Start does not offer it yet')
   await click(button('Cancel'))
   await act(async () => fresh.resolve(shelf(DOWN, [])))
   await flush()
@@ -1427,7 +1429,7 @@ test('2036 Settings: open on the one-machine page, it holds the page kind until 
   await tick(30000)
   assert.ok(section('local') && section('vm-1'), 'the machines page after Settings closed')
   assert.equal(button('Settings') === undefined, true, 'no Settings there')
-  assert.ok(document.querySelector('[data-testid=settings-note]').textContent.includes('only when one machine is connected'))
+  assert.ok(document.querySelector('[data-testid=settings-note]').textContent.includes('only when it can read one machine'))
   assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Settings saved.'), 'the notice is the owner\'s')
 })
 
@@ -1467,4 +1469,306 @@ test('2036 each section has its machine\'s terminal status line', async () => {
   await mount({ machines })
   assert.ok(section('local').querySelector('[data-testid=honest-line]').textContent.startsWith('1 terminal: 1 processing'))
   assert.ok(section('vm-1').querySelector('[data-testid=honest-line]').textContent.includes('1 idle. Idle is not running.'))
+})
+
+// ---------------------------------------------------------------- round 4 review of PR #2040
+// A Hermes refusal before the handler ran (gateway/session_controls.py `_dispatch_checked`,
+// gateway/session_plugin_rpc.py `call_plugin_rpc`): a JsonRpcGatewayError with `data.reason`.
+const refusal = reason => Object.assign(new Error(reason), { name: 'JsonRpcGatewayError', code: 4001, data: { reason } })
+// A Desktop transport failure (apps/shared/src/gateway-failure.ts): `kind` says whether it left.
+const transport = (kind, message) => Object.assign(new Error(message), { kind })
+const askBox = id => section(id).querySelector('input[placeholder="Ask the conductor"]')
+const ONE_SHELF = () => shelf(up('2.a'), [session('pay'), session('docs')])
+const config0 = { cao_url: 'http://127.0.0.1:9889', poll_seconds: 5, warm_hours: 1, stale_hours: 24, persist_history: false }
+
+test('F1: this computer and an idle SSH host: the one-machine page, with Settings', async () => {
+  for (const second of [
+    { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }, // an idle SSH host
+    { label: 'Old VM', reachable: false, error: 'connection timed out' }, // not reachable
+    { label: 'Named URL', kind: 'remote', routes: [opsRoute('vm-n')] } // run as another profile
+  ]) {
+    await mount({
+      machines: { local: { label: 'MacBook', backend: {} }, 'vm-n': second },
+      focused: LOCAL,
+      restRoutes: { 'GET /shelf': () => shelf(up('2.a'), [session('pay')]), 'GET /config': () => config0 }
+    })
+    assert.equal(document.querySelector('[data-machine]') === null, true, `a second machine that cannot be read (${second.label}) switched the page`)
+    await click(button('Settings'))
+    assert.ok(document.querySelector('form[aria-label=Settings]'), 'Settings is on the page')
+    assert.ok(rest.some(r => r.path === '/config'))
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('F1: two machines that can be read and an idle one: the machines page, and its note says the rule', async () => {
+  const machines = twoMachines()
+  machines['ssh-1'] = { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  await mount({ machines })
+  assert.ok(section('local') && section('vm-1') && section('ssh-1'))
+  assert.ok(document.querySelector('[data-testid=settings-note]').textContent.includes('only when it can read one machine'))
+})
+
+test('5060796688: a write Hermes refused before its handler ran keeps the text and says why', async () => {
+  for (const reason of ['permission_denied', 'runtime_retired', 'invalid_params', 'runtime_draining', 'profile_mismatch']) {
+    const machines = twoMachines({}, { ask: () => { throw refusal(reason) } })
+    await mount({ machines })
+    await type(askBox('vm-1'), 'status?')
+    await click(buttonIn(section('vm-1'), 'Ask'))
+    assert.equal(askBox('vm-1').value, 'status?', `${reason}: the typed text was dropped`)
+    assert.ok(text().includes(`Build VM: This machine refused the call before it ran (${reason}), so nothing was sent.`), text())
+    assert.ok(!text().includes('No answer from this machine in time'))
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('5060796688: a call that never left keeps the text; one that may have run is still not known', async () => {
+  const cases = [
+    [transport('unreachable', 'Could not connect to Hermes gateway'), true],
+    [transport('not_connected', 'gateway not connected'), true],
+    [new Error("Error invoking remote method 'x': Error: Timed out connecting to Hermes backend"), true], // kind lost over IPC
+    [transport('no_reply', 'request timed out after 63s: plugin.cao-shelf.ask'), false],
+    [transport('disconnected', 'Hermes gateway connection closed'), false],
+    [refusal('plugin_rpc_failed'), false], // the handler ran and raised
+    [new Error('something else'), false]
+  ]
+  for (const [error, kept] of cases) {
+    const machines = twoMachines({}, { ask: () => { throw error } })
+    await mount({ machines })
+    await type(askBox('vm-1'), 'status?')
+    await click(buttonIn(section('vm-1'), 'Ask'))
+    assert.equal(askBox('vm-1').value, kept ? 'status?' : '', `${error.message}`)
+    assert.equal(text().includes('No answer from this machine in time'), !kept, `${error.message}: ${text()}`)
+    if (kept) assert.ok(text().includes('The call did not reach this machine, so nothing was sent'), text())
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('5060796688: a refused stop keeps its dialog; a refused start is a known outcome', async () => {
+  let refuse = true
+  const machines = twoMachines({}, {
+    'stop.plan': () => planOf('pay'),
+    'stop.execute': () => { if (refuse) throw refusal('runtime_retired'); return { results: [{ name: 'pay', outcome: 'stopped' }] } },
+    start: () => { throw refusal('permission_denied') }
+  })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  assert.ok(dialog(), 'the Stop dialog stays: nothing was stopped')
+  assert.ok(text().includes('refused the call before it ran (runtime_retired)'), text())
+  refuse = false
+  await click(button('Stop session'))
+  assert.ok(text().includes('Build VM: pay: stopped'))
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes('refused the call before it ran (permission_denied)'))
+  assert.equal(dirInput().disabled, false, 'the form can be changed: nothing was started')
+})
+
+/** A CAO that keeps one session per (fingerprint, key), as terminal_service.py scopes the key. */
+function caoStarts() {
+  const made = new Map()
+  return {
+    made,
+    start(body) {
+      const { idempotency_key: key, ...fields } = body
+      const scoped = `${JSON.stringify(fields)}:${key}`
+      if (!made.has(scoped)) made.set(scoped, `cao-s${made.size + 1}`)
+      return { session: made.get(scoped), conductor_id: 'c1' }
+    }
+  }
+}
+const field = placeholder => dialog().querySelector(`[placeholder="${placeholder}"]`)
+const profileSelect = () => [...document.querySelectorAll('[role=dialog] label')].find(l => l.textContent.startsWith('Profile'))?.querySelector('select')
+
+test('5060796563: after an unknown Start, the fields, machine and route stay; the retry is the same request: one session', async () => {
+  const cao = caoStarts()
+  let lose = true
+  const machines = twoMachines({}, {
+    start: params => {
+      const answer = cao.start(params.body) // CAO starts it...
+      if (lose) { lose = false; throw transport('no_reply', 'request timed out after 62s: plugin.cao-shelf.start') } // ...the answer is lost
+      return answer
+    }
+  })
+  machines['vm-1'].byProfile = { ops: { shelf: () => shelf(up('2.o'), []), profiles: () => ({ profiles: [{ name: 'ops-only' }] }), start: () => assert.fail('the retry went to another route') } }
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await type(field('Name (optional)'), 'otter')
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes('not known whether the session started'), dialog().textContent)
+  for (const [what, el] of [['machine', machineSelect()], ['profile', profileSelect()], ['directory', dirInput()], ['name', field('Name (optional)')], ['message', field('First message (optional)')], ['model', field('Model (optional)')]]) {
+    assert.equal(el.disabled, true, `the ${what} field can be changed after an unknown Start`)
+  }
+  // discovery moves the machine to another route meanwhile: the form keeps its route
+  machines['vm-1'].routes = [opsRoute('vm-1')]
+  await tick(30000)
+  assert.equal(dirInput().value, '/srv/b', 'the form was reset for the new route')
+  assert.equal(profileSelect().value, 'dev-b')
+  assert.equal(callsTo('vm-1', 0, 'profiles').filter(c => c.profile === 'ops').length, 0, 'the new route was read for the open Start')
+  machines['vm-1'].routes = [route('vm-1')]
+  await tick(30000)
+  await click(button('Start'))
+  const starts = callsTo('vm-1', 0, 'start')
+  assert.equal(starts.length, 2)
+  assert.ok(starts.every(c => c.profile === 'default'), 'both on the route the form was sent on')
+  const bodies = rpc.filter(c => c.method === `${RPC}start`).map(c => c.params.body)
+  assert.deepEqual(bodies[1], bodies[0], 'the retry is the exact same request')
+  assert.equal(cao.made.size, 1, 'CAO started a second session')
+  assert.ok(text().includes('Build VM: Started cao-s1'))
+})
+
+test('5060796563: one machine: an unknown Start over REST is sent again as it was; a new key only after an edit that follows a known outcome', async () => {
+  const bodies = []
+  let answer = () => ({ error: { code: 'result_unknown', message: 'CAO did not answer, so it is not known whether the session started.', retryable: false } })
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), []),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': body => { bodies.push(body); return answer() }
+    }
+  })
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.equal(dirInput().disabled, true, 'the directory can be changed after an unknown Start')
+  answer = () => ({ error: { code: 'cao_error', message: 'CAO refused to start the session.', retryable: false } })
+  await click(button('Start'))
+  assert.deepEqual(bodies[1], bodies[0], 'the retry is the same request')
+  // a known outcome: the form can be changed again; the same form keeps its key...
+  assert.equal(dirInput().disabled, false)
+  await click(button('Start'))
+  assert.equal(bodies[2].idempotency_key, bodies[0].idempotency_key)
+  // ...and an edit after it gets a new key
+  await type(dirInput(), '/w2')
+  answer = () => ({ session: 'cao-otter', conductor_id: 'c1' })
+  await click(button('Start'))
+  assert.notEqual(bodies[3].idempotency_key, bodies[0].idempotency_key, 'an edited form reused the key')
+  assert.equal(bodies[3].working_directory, '/w2')
+})
+
+test('5060796634: a Stop pressed on the one-machine page whose plan comes after a second machine connects: its dialog opens', async () => {
+  const plan = deferred()
+  const machines = { local: { label: 'MacBook', backend: { shelf: ONE_SHELF } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'POST /stop/plan': () => plan.promise,
+      'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+    }
+  })
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  machines['vm-1'] = { label: 'Build VM', backend: { shelf: () => shelf(up('2.b'), []) } }
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'the machines page')
+  await act(async () => plan.resolve(planOf('pay')))
+  await flush()
+  assert.ok(dialog(), 'the plan that came after the switch was lost')
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, 'the stop went to the route Stop was pressed on')
+  assert.ok(text().includes('pay: stopped'), text())
+  assert.equal(dialog() === null, true)
+})
+
+test('5060796673: one Stop at a time: while one is planned or running, the other Stop buttons are off, and it is never replaced', async () => {
+  const plan = deferred()
+  const run = deferred()
+  const machines = twoMachines(
+    { 'stop.plan': () => planOf('docs') },
+    { 'stop.plan': () => plan.promise, 'stop.execute': () => run.promise }
+  )
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  const others = () => [...document.querySelectorAll('[data-session] button')].filter(b => b.textContent === 'Stop…')
+  assert.ok(others().every(b => b.disabled), 'another Stop can be pressed while one is planned')
+  assert.equal(others()[0].title, 'Another Stop is open. Finish or cancel it first.')
+  await act(async () => plan.resolve(planOf('pay')))
+  await flush()
+  await click(button('Stop session'))
+  assert.ok(others().every(b => b.disabled), 'another Stop can be pressed while one runs')
+  assert.equal(callsTo('local', 0, 'stop.plan').length, 0, 'a second plan was asked for')
+  await act(async () => run.resolve({ results: [{ name: 'pay', outcome: 'stopped' }] }))
+  await flush()
+  assert.ok(text().includes('Build VM: pay: stopped'))
+  assert.equal(dialog() === null, true)
+  assert.ok(others().every(b => !b.disabled), 'the Stop buttons are on again')
+  // a plan that fails ends the operation too
+  machines.local.backend['stop.plan'] = () => { throw refusal('permission_denied') }
+  await click(buttonIn(cardIn(section('local'), 'docs'), 'Stop…'))
+  assert.ok(text().includes('MacBook: permission_denied'), text()) // a plan is a read: its own reason
+  assert.ok(others().every(b => !b.disabled))
+})
+
+test('5060796603: an open Start, Settings or Stop on the one-machine page sends nothing after REST moves to another route', async () => {
+  let config = config0
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: [route('local'), opsRoute('local')] } },
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'GET /config': () => config,
+      'PUT /config': body => { config = body; return body },
+      'POST /sessions': () => assert.fail('the start went to the other profile'),
+      'POST /stop/plan': () => planOf('pay'),
+      'POST /stop/execute': () => assert.fail('the stop went to the other profile')
+    }
+  })
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  setFocus({ connectionId: 'local', profile: 'ops' }) // pluginCtx.rest() now goes to `ops`
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes(MOVED), dialog().textContent)
+  await click(button('Cancel'))
+
+  setFocus(LOCAL)
+  await click(button('Settings'))
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await act(async () => document.querySelector('form[aria-label=Settings]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.equal(rest.filter(r => r.path === '/config' && r.method === 'PUT').length, 0, 'Settings were saved to the other profile')
+  assert.ok(document.querySelector('form[aria-label=Settings]').textContent.includes(MOVED))
+  await click(button('Close'))
+
+  setFocus(LOCAL)
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await click(button('Stop session'))
+  assert.ok(dialog(), 'the dialog stays: nothing was stopped')
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 0)
+  // said on the button (the route is no longer on the page) or by the refused call
+  const said = `${text()} ${button('Stop session').title}`
+  assert.ok(said.includes(MOVED), said)
+})
+const MOVED = 'now sends this page\'s calls to another machine or profile'
+
+test('5060796648: a first visit with one machine learns its route first: History and All history stay open when a second machine connects', async () => {
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => ({ ...shelf(up('2.a'), [session('pay', { history_count: 1 })]), history_total: 1 }), history: () => HIST('0a0a0a0a'), 'history.all': () => ({ closed: [], complete: true }) } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => ({ ...shelf(up('2.a'), [session('pay', { history_count: 1 })]), history_total: 1 }),
+      'GET /sessions/pay/history': () => HIST('0a0a0a0a'),
+      'GET /history': () => ({ closed: [], complete: true })
+    }
+  })
+  assert.deepEqual(routeReads, ['local'], 'the one machine\'s route is read')
+  await click(button('History (1)'))
+  await click(button('All history (1 closed helpers)'))
+  machines['vm-1'] = { label: 'Build VM', backend: { shelf: () => shelf(up('2.b'), []) } }
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'the machines page')
+  assert.ok(regionIn(section('local'), 'History of pay'), 'the drawer closed when a second machine connected')
+  assert.ok(regionIn(section('local'), 'All history'), 'All history closed')
 })

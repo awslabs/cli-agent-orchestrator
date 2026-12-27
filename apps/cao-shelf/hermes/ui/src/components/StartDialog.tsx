@@ -7,6 +7,7 @@ import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { ShelfContext } from '../context'
 import { useHoldPage } from '../owner'
+import { resultUnknown } from '../rpc'
 
 /** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
  *  is false while the route cannot start a session (its CAO is not read yet, or not answering). */
@@ -18,11 +19,24 @@ export interface StartMachine {
   ready: boolean
 }
 
+/** A start that was sent: its exact request, the adapter and the route key it went to. */
+interface SentStart {
+  body: StartRequest
+  api: ShelfApi
+  key: string
+}
+
 /** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
  *  the working directory and the start are those of the chosen machine's route. When that route
  *  changes (another machine, or another Hermes profile on it), the form starts again: the profile
  *  list is read from the new route, and Start is off until it is. Without `machines`, it starts on
- *  the page's own backend, as on the one-machine page. */
+ *  the page's own backend, as on the one-machine page.
+ *
+ *  A start in flight, or one whose outcome is not known (`result_unknown`), keeps its request: the
+ *  fields and the machine are off, a change of the machine's route does not reset the form, and
+ *  Start sends the same body with the same key to the same route (CAO scopes the key by the whole
+ *  request, so another body under that key would start a second session). It ends with a known
+ *  outcome; an edit after a known outcome gets a new key. */
 export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
   onNotice: (msg: string) => void
@@ -47,7 +61,10 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   const [name, setName] = useState('')
   const [message, setMessage] = useState('')
   const [model, setModel] = useState('')
-  const [idem] = useState(newStartKey)
+  const [idem, setIdem] = useState(newStartKey)
+  // the request in flight or with an unknown outcome; `spent`: the key had a known outcome
+  const [sent, setSent] = useState<SentStart | null>(null)
+  const [spent, setSpent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notApplied, setNotApplied] = useState<string | null>(null)
@@ -57,7 +74,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   // profiles and paths are its own, so the last route's do not carry over. Done while rendering, so
   // no render shows the old form with the new route. A machine that is gone for a while keeps the
   // form: no route replaced it.
-  if (chosen && routeKey !== formFor) {
+  if (chosen && routeKey !== formFor && !sent) {
     setFormFor(routeKey)
     setProfiles([])
     setProfile('')
@@ -65,10 +82,12 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
     setDirectory('')
   }
 
+  // the profiles of the route the form belongs to: while a start is held, the route it was sent on
+  const formApi = sent ? sent.api : api
   useEffect(() => {
-    if (!api) return
+    if (!formApi) return
     let current = true
-    api.profiles()
+    formApi.profiles()
       .then(data => {
         if (!current) return
         const rows = data.profiles || []
@@ -78,33 +97,51 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       })
       .catch(err => { if (current) setError(messageOf(err)) })
     return () => { current = false }
-  }, [api])
+  }, [formApi])
 
-  const chooseMachine = (id: string) => {
-    if (id !== machineId) setMachineId(id)
+  const locked = busy || sent !== null
+  // a change after a known outcome is another request: it gets a new key
+  const edit = <T,>(set: (v: T) => void) => (v: T) => {
+    if (locked) return
+    if (spent) {
+      setIdem(newStartKey())
+      setSpent(false)
+    }
+    set(v)
   }
+  const chooseMachine = edit((id: string) => {
+    if (id !== machineId) setMachineId(id)
+  })
   const notify = (text: string) => onNotice(machine ? machineNotice(machine.label, text) : text)
 
   const modelBad = modelProblem(model)
 
   const start = () => {
-    if (!api) return
-    setBusy(true)
-    setError('')
     const chosenModel = startModel(model)
     // keys that are not set are left out: an empty model lets CAO use the profile's or provider's
-    const body: StartRequest = {
-      idempotency_key: idem,
-      agent_profile: profile,
-      working_directory: directory.trim(),
-      ...(name.trim() ? { name: name.trim() } : {}),
-      ...(message.trim() ? { message: message.trim() } : {}),
-      ...(chosenModel !== undefined ? { model: chosenModel } : {}),
-    }
-    api.start(body)
+    const request: SentStart | null = sent ?? (api ? {
+      api,
+      key: routeKey,
+      body: {
+        idempotency_key: idem,
+        agent_profile: profile,
+        working_directory: directory.trim(),
+        ...(name.trim() ? { name: name.trim() } : {}),
+        ...(message.trim() ? { message: message.trim() } : {}),
+        ...(chosenModel !== undefined ? { model: chosenModel } : {}),
+      },
+    } : null)
+    if (!request) return
+    setBusy(true)
+    setError('')
+    setSent(request)
+    const asked = request.body.model
+    request.api.start(request.body)
       .then(res => {
-        if (chosenModel && res.model_honored === false) {
-          const text = modelNotApplied(res.session || 'session', chosenModel)
+        setSent(null)
+        setSpent(true)
+        if (asked && res.model_honored === false) {
+          const text = modelNotApplied(res.session || 'session', asked)
           setNotApplied(text)
           notify(text)
           setBusy(false)
@@ -113,9 +150,19 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         notify(`Started ${res.session || 'session'}`)
         onClose()
       })
-      .catch(err => setError(messageOf(err)))
+      .catch(err => {
+        setError(messageOf(err))
+        // not known whether it started: the same request stays, for the same key and route
+        if (!resultUnknown(err)) {
+          setSent(null)
+          setSpent(true)
+        }
+      })
       .finally(() => setBusy(false))
   }
+  // a held request is sent again only to its route, and only while that route can start
+  const sentReady = sent ? (!machines || machines.some(m => m.key === sent.key && m.ready)) : false
+  const canStart = sent ? sentReady : Boolean(api && profile && directory.trim() && !modelBad)
 
   if (notApplied) {
     return (
@@ -154,7 +201,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
             <select
               className="bg-transparent p-1 text-(--ui-text-primary)"
               value={machineId}
-              disabled={busy}
+              disabled={locked}
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => chooseMachine(e.target.value)}
             >
               {machine ? null : <option value={machineId} disabled>{MACHINE_TEXT.cannotStart}</option>}
@@ -167,7 +214,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
           <select
             className="bg-transparent p-1 text-(--ui-text-primary)"
             value={profile}
-            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setProfile(e.target.value)}
+            disabled={locked}
+            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => edit(setProfile)(e.target.value)}
           >
             {profiles.map(p => <option key={p.name} value={p.name}>{p.name}</option>)}
           </select>
@@ -175,24 +223,28 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         <Input
           value={directory}
           placeholder={machine ? directoryOn(machine.label) : 'Working directory'}
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDirectory(e.target.value)}
+          disabled={locked}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => edit(setDirectory)(e.target.value)}
         />
         <Input
           value={name}
           placeholder="Name (optional)"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setName(e.target.value)}
+          disabled={locked}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => edit(setName)(e.target.value)}
         />
         <Textarea
           value={message}
           placeholder="First message (optional)"
-          onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setMessage(e.target.value)}
+          disabled={locked}
+          onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => edit(setMessage)(e.target.value)}
         />
         <label htmlFor={`${id}-model`}>Model (optional)</label>
         <Input
           id={`${id}-model`}
           value={model}
           placeholder="Model (optional)"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setModel(e.target.value)}
+          disabled={locked}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => edit(setModel)(e.target.value)}
           aria-invalid={!!modelBad}
           aria-describedby={modelBad ? `${id}-model-err` : undefined}
         />
@@ -203,7 +255,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
-            disabled={busy || !api || !profile || !directory.trim() || Boolean(modelBad)}
+            disabled={busy || !canStart}
+            title={sent && !sentReady ? MACHINE_TEXT.cannotStart : undefined}
             onClick={start}
           >
             Start

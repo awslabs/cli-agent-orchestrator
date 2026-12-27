@@ -2,8 +2,9 @@ import { describe, it, expect, vi } from 'vitest'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
-  CAO_ASK_CHECK_S, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, RETRY_RPC_MS, RPC_PREFIX,
-  RPC_TIMEOUT_MS, isMissingMethod, resultUnknown, makeRpcApi, restOnly, toRpcShelfError, withRestFallback,
+  CAO_ASK_CHECK_S, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
+  RPC_PREFIX, RPC_TIMEOUT_MS, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly, toRpcShelfError,
+  withRestFallback,
 } from '../src/rpc'
 
 function recorder(result: unknown = { ok: true }) {
@@ -386,5 +387,81 @@ describe('round 3: every write whose answer did not come is "result unknown" (50
     expect(resultUnknown(e)).toBe(true)
     // the same envelope from the REST door
     expect(resultUnknown(env)).toBe(true)
+  })
+})
+
+describe('round 4: only a write that may have run is "result unknown" (5060796688, F2)', () => {
+  const refusal = (reason: string, code = 4001) => Object.assign(new Error(reason), { code, data: { reason } })
+  const transport = (kind: string, message: string) => Object.assign(new Error(message), { kind })
+  const failure = (p: Promise<unknown>) => p.then(() => null, (x: unknown) => x)
+
+  it('a refusal Hermes answers before the handler runs is passed through with its reason', async () => {
+    expect([...REFUSED_BEFORE_RUN].sort()).toEqual(['invalid_params', 'permission_denied', 'profile_mismatch', 'runtime_draining', 'runtime_retired'])
+    for (const reason of REFUSED_BEFORE_RUN) {
+      const api = makeRpcApi(async () => { throw refusal(reason) })
+      for (const call of [api.ask('pay', {} as never), api.answer('abcd1234', {} as never), api.start({} as never), api.stopExecute({} as never)]) {
+        const e = await failure(call)
+        expect(resultUnknown(e)).toBe(false)
+        expect((e as Error).message).toBe(`This machine refused the call before it ran (${reason}), so nothing was sent.`)
+      }
+    }
+  })
+
+  it('a call that never left (no connection, or it never opened) is passed through, by kind or by its text', async () => {
+    const cases = [
+      transport('not_connected', 'gateway not connected'),
+      transport('unreachable', 'whatever the text'),
+      new Error('Could not connect to Hermes gateway'),
+      new Error("Error invoking remote method 'hermes:request': Error: Timed out connecting to Hermes backend"),
+      new Error('Error: socket is not open'),
+    ]
+    for (const err of cases) {
+      const e = await failure(makeRpcApi(async () => { throw err }).ask('pay', {} as never))
+      expect(resultUnknown(e)).toBe(false)
+      expect((e as Error).message.startsWith('The call did not reach this machine, so nothing was sent')).toBe(true)
+    }
+    expect(notRunText(transport('unreachable', ''))).toBe('The call did not reach this machine, so nothing was sent.')
+  })
+
+  it('anything that may have run stays "result unknown"', async () => {
+    const cases: unknown[] = [
+      refusal('plugin_rpc_failed'), // the handler ran and raised
+      refusal('storage_unavailable', 5001),
+      Object.assign(new Error('permission_denied'), { data: { reason: 'permission_denied' } }), // no JSON-RPC code
+      { code: 4001, data: 'permission_denied' },
+      transport('no_reply', 'request timed out after 63s: plugin.cao-shelf.ask'),
+      transport('disconnected', 'Hermes gateway connection closed'),
+      transport('connection_changed', 'Hermes gateway connection changed; reopen the session'),
+      new Error('Request timed out'),
+      'a bare string',
+      null,
+    ]
+    for (const err of cases) {
+      expect(notRunText(err)).toBeNull()
+      const e = await failure(makeRpcApi(async () => { throw err }).ask('pay', {} as never))
+      expect(resultUnknown(e)).toBe(true)
+    }
+  })
+
+  it('a read keeps its own failure, refused or not', async () => {
+    const err = refusal('permission_denied')
+    expect(await failure(makeRpcApi(async () => { throw err }).stopPlan({} as never))).toBe(err)
+  })
+})
+
+describe('round 4: the stop deadline counts the wait for another stop (5060796581)', () => {
+  it('is the lock wait plus a read and a stop per session, plus the margin', () => {
+    expect(STOP_LOCK_WAIT_S).toBe(30)
+    const call = (CAO_CONNECT_S + CAO_READ_S) * 1000
+    expect(RPC_TIMEOUT_MS['stop.execute']).toBe(STOP_LOCK_WAIT_S * 1000 + MAX_STOP_TARGETS * 2 * call + 15000)
+  })
+})
+
+describe('round 4: restOnly with its own refusal (5060796603)', () => {
+  it('refuses with the text it is given', async () => {
+    const rest = { getConfig: vi.fn(async () => ({})) } as unknown as ShelfApi
+    const pinned = restOnly(rest, () => false, MACHINE_TEXT.routeMoved)
+    await expect(pinned.getConfig()).rejects.toThrow(MACHINE_TEXT.routeMoved)
+    expect(rest.getConfig).not.toHaveBeenCalled()
   })
 })

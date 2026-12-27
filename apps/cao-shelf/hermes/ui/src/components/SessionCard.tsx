@@ -2,11 +2,12 @@ import { Badge, Button, Input, StatusDot } from '@hermes/plugin-sdk'
 import { useContext, useState } from 'react'
 import { helperName } from 'shelf-core-ui/format'
 import { deliveryText } from 'shelf-core-ui/logic/answers'
+import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
 import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
-import { SectionContext, usePageOwner, usePanel } from '../owner'
+import { StopScopeContext, usePageOwner, usePanel } from '../owner'
 import { resultUnknown } from '../rpc'
 import { AnswerBox } from './AnswerBox'
 import { HistoryDrawer } from './HistoryDrawer'
@@ -27,10 +28,13 @@ export function SessionCard({ session, onNotice }: {
   onNotice: (msg: string) => void
 }) {
   const { api, disabledReason } = useShelfCtx()
-  // in a machine section the page owner holds the Stop dialog, so a poll or a roster change that
-  // takes this card away does not take the dialog or its answer with it
-  const section = useContext(SectionContext)
+  // where the page has the multi-machine door, the page owner holds the Stop from the moment it is
+  // pressed (its plan read too), so a poll, a roster change or a change of page kind that takes this
+  // card away does not take the operation or its answer with it; one Stop at a time
+  const scope = useContext(StopScopeContext)
   const owner = usePageOwner()
+  const held = scope && owner ? { scope, owner } : null
+  const stopOff = disabledReason || (held?.owner.stopping ? MACHINE_TEXT.stopBusy : null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
@@ -58,13 +62,14 @@ export function SessionCard({ session, onNotice }: {
   }
 
   const stop = () => {
+    if (held) {
+      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api: held.scope.pin ? held.scope.pin() : api, session, gone: held.scope.gone })
+      return
+    }
+    // a Desktop without the multi-machine door: the card's own dialog, as on main
     setBusy(true)
     api.stopPlan({ scope: 'named', sessions: [session.name] })
-      .then(res => {
-        const planned = res as unknown as Record<string, unknown>
-        if (section && owner) owner.openStop({ key: section.key, label: section.label, api, session, plan: planned })
-        else setPlan(planned)
-      })
+      .then(res => setPlan(res as unknown as Record<string, unknown>))
       .catch(err => onNotice(messageOf(err)))
       .finally(() => setBusy(false))
   }
@@ -95,8 +100,8 @@ export function SessionCard({ session, onNotice }: {
           <Button
             variant="destructiveOutline"
             size="xs"
-            disabled={busy || Boolean(disabledReason)}
-            title={disabledReason || undefined}
+            disabled={busy || Boolean(stopOff)}
+            title={stopOff || undefined}
             onClick={stop}
           >
             Stop…

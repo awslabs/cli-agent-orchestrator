@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { pageKindOf } from 'shelf-core-ui/logic/machines'
 import { ctxSetInterval } from './ctx'
 import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines } from './machines'
 import { usePageOwner } from './owner'
@@ -18,13 +19,14 @@ export type Machines = HostMachine[] | null | undefined
  *  `several` (a section per machine). */
 export type PageKind = 'one' | 'several' | undefined
 
-/** The page kind, decided at each render from the current roster: several for two or more
- *  machines, else one. While the page owner holds (a dialog is open) the page keeps the kind it has,
+/** The page kind, decided at each render from the current roster: several when two or more
+ *  machines can be read (`pageKindOf`: reach `ready`), else one. A machine that is not connected,
+ *  not reachable or run as another profile does not count. While the page owner holds (a dialog is open) the page keeps the kind it has,
  *  since the other kind is another component tree and would unmount the dialog; the roster itself is
  *  never held, so a machine that left has no section, no poll and no Start choice meanwhile. */
 export function usePageKind(machines: Machines): PageKind {
   const holding = usePageOwner()?.holding ?? false
-  const want: PageKind = machines === undefined ? undefined : machines !== null && machines.length >= 2 ? 'several' : 'one'
+  const want: PageKind = machines === undefined ? undefined : machines === null ? 'one' : pageKindOf(machines)
   const [kind, setKind] = useState<PageKind>(want)
   const next = kind === undefined || !holding ? want : kind
   if (next !== kind) setKind(next)

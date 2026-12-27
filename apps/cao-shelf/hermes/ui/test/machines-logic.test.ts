@@ -1,7 +1,10 @@
 // shelf-core/ui/logic/machines.ts: the host-neutral rules and text for several machines.
 import { describe, it, expect } from 'vitest'
 import type { ShelfError } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, ownedElsewhere } from 'shelf-core-ui/logic/machines'
+import {
+  MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, notSent, ownedElsewhere, pageKindOf,
+  refusedBeforeRun,
+} from 'shelf-core-ui/logic/machines'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 
 const ready: MachineSource = { id: 'vm-1', label: 'Build VM', reach: 'ready' }
@@ -99,5 +102,36 @@ describe('texts', () => {
   it('names the machine', () => {
     expect(machineNotice('Build VM', 'Started pay')).toBe('Build VM: Started pay')
     expect(directoryOn('Build VM')).toBe('Working directory on Build VM')
+  })
+})
+
+describe('pageKindOf (F1)', () => {
+  const m = (reach: MachineSource['reach']) => ({ reach })
+
+  it('is several only when two or more machines can be read', () => {
+    expect(pageKindOf([m('ready'), m('ready')])).toBe('several')
+    expect(pageKindOf([m('ready'), m('ready'), m('not_connected')])).toBe('several')
+    expect(pageKindOf([])).toBe('one')
+    expect(pageKindOf([m('ready')])).toBe('one')
+  })
+
+  it('a machine that is not connected, not reachable or run as another profile does not count', () => {
+    for (const other of ['not_connected', 'unreachable', 'other_profile'] as const) {
+      expect(pageKindOf([m('ready'), m(other)])).toBe('one')
+      expect(pageKindOf([m(other), m(other)])).toBe('one')
+    }
+  })
+
+  it('the machines page note says the same rule', () => {
+    expect(MACHINE_TEXT.settingsOneMachine).toContain('only when it can read one machine')
+    expect(MACHINE_TEXT.settingsOneMachine).toContain('not connected, not reachable or run as another profile')
+  })
+})
+
+describe('a write that did not run (5060796688)', () => {
+  it('says why, and that nothing was sent', () => {
+    expect(refusedBeforeRun('permission_denied')).toBe("This machine refused the call before it ran (permission_denied), so nothing was sent.")
+    expect(notSent('Could not connect')).toBe('The call did not reach this machine, so nothing was sent (Could not connect).')
+    expect(notSent('')).toBe('The call did not reach this machine, so nothing was sent.')
   })
 })

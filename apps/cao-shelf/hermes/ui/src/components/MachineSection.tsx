@@ -9,7 +9,7 @@ import { ShelfContext } from '../context'
 import { type HostMachine, getHost, retainRoute } from '../machines'
 import { useShelfNow } from '../clock'
 import { useNeedsNotice } from '../needs'
-import { CaoScope, PanelScopeContext, SectionContext, useOwner, usePanel } from '../owner'
+import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useOwner, usePanel } from '../owner'
 import { toRpcShelfError } from '../rpc'
 import { AllHistory } from './AllHistory'
 import { SessionCard } from './SessionCard'
@@ -125,6 +125,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
       ) : null}
       {ctx && cards ? (
         <SectionContext.Provider value={sectionValue}>
+        <StopScopeContext.Provider value={sectionValue}>
         <PanelScopeContext.Provider value={routeKey}>
         <ShelfContext.Provider value={ctx}>
           <CaoScope base={cards.cao.base_url}>
@@ -154,6 +155,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
           <SectionHistory data={cards} />
         </ShelfContext.Provider>
         </PanelScopeContext.Provider>
+        </StopScopeContext.Provider>
         </SectionContext.Provider>
       ) : null}
     </section>
