@@ -88,11 +88,9 @@ def _not_owner(api: ModuleType) -> Optional[str]:
 
         return None if secondary_profile_home() is None else RUNTIME_ELSEWHERE_MESSAGE
     except Exception as exc:  # unknown: fail closed
-        from cao_shelf.runtimes import RUNTIMES_LOCK, WARNED
-
-        with RUNTIMES_LOCK:
-            first = "owner_unknown" not in WARNED
-            WARNED.add("owner_unknown")
+        with api._runtimes.RUNTIMES_LOCK:
+            first = "owner_unknown" not in api._runtimes.WARNED
+            api._runtimes.WARNED.add("owner_unknown")
         if first:
             api.log.warning(
                 "CAO Shelf: refusing plugin.cao-shelf.* calls in this process: cannot tell whether it "
@@ -114,11 +112,9 @@ def _served_profile(api: ModuleType) -> Optional[str]:
 
         return profile_layout_name(Path(get_hermes_home())) or "default"
     except Exception as exc:  # unknown: no write runs
-        from cao_shelf.runtimes import RUNTIMES_LOCK, WARNED
-
-        with RUNTIMES_LOCK:
-            first = "profile_unknown" not in WARNED
-            WARNED.add("profile_unknown")
+        with api._runtimes.RUNTIMES_LOCK:
+            first = "profile_unknown" not in api._runtimes.WARNED
+            api._runtimes.WARNED.add("profile_unknown")
         if first:
             api.log.warning(
                 "CAO Shelf: refusing plugin.cao-shelf.* writes in this process: cannot tell which "
@@ -134,7 +130,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
 
     ``api`` is passed in, not imported: Hermes loads this folder as part of the plugin package,
     and the tests load ``plugin_api`` as a top-level module. Either copy reads the one runtime
-    table in ``cao_shelf.runtimes``.
+    table in ``runtimes.py`` (``plugin_api.RUNTIMES_MODULE``).
     """
     # plugin_api put shelf-core on sys.path when it loaded
     from cao_shelf import served as served_rule

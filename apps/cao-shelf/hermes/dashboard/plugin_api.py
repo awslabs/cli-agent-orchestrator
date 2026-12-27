@@ -19,6 +19,7 @@ so a slow CAO holds one worker thread, not the Hermes event loop.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import inspect
 import json
 import logging
@@ -26,6 +27,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Request
@@ -72,13 +74,32 @@ OPTIONS = HostOptions(
 # profile's own plugin host (hermes_cli/web_server_plugin_profiles.py), but its plugin RPC in the
 # gateway when its plugins.isolation is in_process; plugin_rpc.py refuses those calls, so only the
 # process that runs a profile's REST routes builds its runtime. Keying by the directory keeps a
-# profile's config, history and CAO address its own. The table is cao_shelf's, so the plugin
-# package's RPC methods, which load this file under another module name, share it: one poller per
-# directory, whichever door a call came through. Under that, one process per directory: the
-# table takes the directory's owner lock before it builds (cao_shelf.runtimes.own), so a standalone
-# hermes dashboard or hermes serve beside the gateway refuses (runtime_elsewhere) while the gateway
-# owns the directory, and the other way round.
-from cao_shelf import runtimes as _runtimes  # noqa: E402
+# profile's config, history and CAO address its own. The table is in runtimes.py, beside this file,
+# loaded once per process under RUNTIMES_MODULE (_shared_runtimes), so the plugin package's RPC
+# methods, which load this file under another module name, share it: one poller per directory,
+# whichever door a call came through. Under that, one process per directory: the table takes the
+# directory's owner lock before it builds (runtimes.own), so a standalone hermes dashboard or
+# hermes serve beside the gateway refuses (runtime_elsewhere) while the gateway owns the directory,
+# and the other way round.
+RUNTIMES_MODULE = "cao_shelf_hermes_runtimes"
+
+
+def _shared_runtimes() -> ModuleType:
+    """``runtimes.py``, loaded once per process: the module every copy of this file reads. Two
+    copies that load it at once each run it; the first one published is kept (``setdefault``), so
+    both read that one."""
+    loaded = sys.modules.get(RUNTIMES_MODULE)
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(RUNTIMES_MODULE, _HERE.parent / "runtimes.py")
+    if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a spec
+        raise ImportError(f"CAO Shelf: cannot load {_HERE.parent / 'runtimes.py'}")
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    return sys.modules.setdefault(RUNTIMES_MODULE, fresh)
+
+
+_runtimes = _shared_runtimes()
 
 
 def _data_dir() -> Path:

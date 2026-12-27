@@ -95,11 +95,9 @@ class _Hermes:
 
 @pytest.fixture
 def hermes(monkeypatch):
-    from cao_shelf import runtimes
-
-    runtimes.WARNED.clear()
+    plugin_api._runtimes.WARNED.clear()
     yield _Hermes(monkeypatch)
-    runtimes.WARNED.clear()
+    plugin_api._runtimes.WARNED.clear()
 
 
 WRITES = {"ask", "answer", "start", "stop.plan", "stop.execute"}
@@ -230,6 +228,27 @@ def test_the_plugin_serves_each_method_and_shares_the_runtime_table(rpc):
     finally:
         for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
             del sys.modules[key]
+
+
+def test_the_runtime_table_is_one_module_a_remount_keeps(rpc):
+    """F1 (round 15): the table and the owner lock are in ``dashboard/runtimes.py``, loaded once per
+    process under a name Hermes does not drop when it remounts the API (``api_module_names``: the
+    ``hermes_dashboard_plugin_cao-shelf*`` modules from the dashboard folder)."""
+    shared = sys.modules[plugin_api.RUNTIMES_MODULE]
+    assert shared is plugin_api._runtimes
+    assert Path(shared.__file__) == DASHBOARD / "runtimes.py"
+    assert not plugin_api.RUNTIMES_MODULE.startswith("hermes_dashboard_plugin_cao-shelf")
+    rpc["shelf"]({})
+    # a remount: Hermes loads plugin_api.py again under its own module name
+    name = "hermes_dashboard_plugin_cao-shelf"
+    spec = importlib.util.spec_from_file_location(name, DASHBOARD / "plugin_api.py")
+    again = importlib.util.module_from_spec(spec)
+    sys.modules[name] = again
+    try:
+        spec.loader.exec_module(again)
+        assert again._runtimes is shared and len(shared.RUNTIMES) == 1
+    finally:
+        del sys.modules[name]
 
 
 def test_a_hermes_without_plugin_rpc_gets_no_methods():

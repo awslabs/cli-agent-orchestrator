@@ -811,23 +811,24 @@ user's view of it.
 - `__init__.py` registers `plugin.cao-shelf.<name>` RPC methods (`dashboard/plugin_rpc.py`) that
   make the same `cao_shelf` calls as the REST routes. The Hermes gateway runs a plugin method only
   for a connection with the `session:control` capability. Config has no RPC method.
-- The runtime table moves to `cao_shelf/runtimes.py`, so the plugin package and the dashboard API
-  file share one poller per data directory.
+- The runtime table moves to `dashboard/runtimes.py`, which `plugin_api.py` loads once per process
+  under one fixed module name, so the plugin package and the dashboard API file share one poller
+  per data directory. It is not in shelf-core: only the Hermes host uses it.
 - Each backend still talks only to its own loopback CAO. Hermes only: Kiro Crew has no
   multi-machine API.
 
 #### Kiro Crew does not change
 
 - What this phase changes in shelf-core's backend is a host option (`cao_shelf/options.py`,
-  `HostOptions`), off by default, or a Hermes-only module (`served.py`, `runtimes.py`). The Hermes
+  `HostOptions`), off by default, or a Hermes-only module (`served.py`). The Hermes
   host turns every option on in one place (`dashboard/plugin_api.py`, `OPTIONS`), for its REST
   routes and its RPC door. Kiro Crew's server (`http.App`) turns none on, so each of its answers,
   codes, texts, timeouts and connects is as on `main`.
 - Kiro Crew's page, bundle, inputs stamp, README and tests are as on `main`, and so are the shared
   page sources (`shelf-core/ui`) and the schemas its page types are generated from. The Hermes
   additions to the contract are in api-contract.md, "Hermes only".
-- The check: `main`'s own shelf-core tests pass against this package, except the filesystem guard,
-  which finds the Hermes-only owner lock module (`runtimes.py`).
+- The check: `main`'s own shelf-core tests pass against this package, the filesystem guard too (the
+  owner lock is in the Hermes host, `dashboard/runtimes.py`).
 
 #### The page
 
@@ -859,7 +860,7 @@ user's view of it.
   with the runtime-unknown text when the Hermes version cannot tell.
 - Under that, one process per data directory: the shared runtime table takes an exclusive OS lock
   on `plugin-data/cao-shelf/owner.lock` before it builds a runtime, and keeps it for the life of
-  the process (`cao_shelf/runtimes.py` `own`, `runtime_for`). A standalone `hermes dashboard` or
+  the process (`dashboard/runtimes.py` `own`, `runtime_for`). A standalone `hermes dashboard` or
   `hermes serve` beside the gateway (two processes, one directory) has one owner: whichever serves
   a call first. The other refuses every call with `runtime_elsewhere` and the owner's pid, and
   serves once the owner has exited (the OS drops the lock; `flock` may not hold on a network file

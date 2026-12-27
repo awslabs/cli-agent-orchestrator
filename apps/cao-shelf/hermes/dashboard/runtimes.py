@@ -1,10 +1,15 @@
-"""The table of a host's shelf runtimes, one per data directory, and the one owner of each one.
+"""The table of the Hermes host's shelf runtimes, one per data directory, and the one owner of each.
 
-A host can load its own modules more than once in one process: Hermes imports the dashboard API
+Hermes can load the host's modules more than once in one process: it imports the dashboard API
 file under one module name and the plugin package (which serves the same calls as RPC methods)
 under another. Each copy would keep its own table and start its own poller on the same data
-directory. The ``cao_shelf`` package is imported once, so a table kept here is the one table every
-copy reads: one poller and one ledger per data directory.
+directory. So this file is not imported as part of either copy: ``plugin_api`` loads it once per
+process under one fixed name (``plugin_api.RUNTIMES_MODULE``), and every copy reads that one module:
+one table, one poller and one ledger per data directory. The name is not one of the
+``hermes_dashboard_plugin_cao-shelf*`` names Hermes drops and loads again when it remounts the
+plugin's API (``hermes_cli/web_server_plugin_remount.py`` ``api_module_names``), so a remount keeps
+the table and the locks this process holds. Hermes only: Kiro Crew's server (``http.App``) builds
+its own runtime and takes no lock.
 
 One process owns a data directory at a time (``own``): before ``runtime_for`` builds a runtime, the
 process takes an exclusive, non-blocking OS lock on ``<data dir>/owner.lock`` and keeps the file
@@ -18,10 +23,8 @@ file names its owner (pid, kind, since when) for the refusal's text. Network fil
 honour the lock.
 
 The host builds the runtime and decides the key; ``runtime_for`` holds the table, its lock and the
-directory's lock. Hermes is the one host that uses this table and the lock: Kiro Crew's server
-(``http.App``) builds its own runtime and takes no lock. ``WARNED`` holds the keys of the warnings
-a host logs once per process (under ``RUNTIMES_LOCK``), for the same reason: every copy of the
-host's modules sees one set.
+directory's lock. ``WARNED`` holds the keys of the warnings the host logs once per process (under
+``RUNTIMES_LOCK``), for the same reason: every copy of the host's modules sees one set.
 
 Fork: a child made by ``fork`` closes every lock file it inherited (its copy would keep the lock
 after the owner exits) and starts with an empty table and new locks. Taking a directory's lock
@@ -45,7 +48,8 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable, Dict, Set, TypeVar
 
-from .errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
+# plugin_api put shelf-core on sys.path before it loaded this file
+from cao_shelf.errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
 
 RUNTIMES_LOCK = threading.Lock()
 RUNTIMES: Dict[Path, Any] = {}

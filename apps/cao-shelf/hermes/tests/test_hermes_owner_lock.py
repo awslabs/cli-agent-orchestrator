@@ -1,4 +1,5 @@
-"""One process owns a CAO Shelf data directory (``cao_shelf.runtimes.own``, J2 of PR #2040).
+"""One process owns a Hermes CAO Shelf data directory (``dashboard/runtimes.py`` ``own``, J2 of PR
+#2040).
 
 The other process is a real one (``subprocess``): an flock is per open file, so a second lock in
 this process would not show what another process sees.
@@ -19,17 +20,30 @@ from pathlib import Path
 from typing import Iterator, List
 
 import pytest
-from cao_shelf import runtimes
-from cao_shelf.errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
 
-BACKEND = Path(__file__).resolve().parents[1]
+DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
+sys.path.insert(0, str(DASHBOARD))
+
+import plugin_api  # noqa: E402  (puts shelf-core on sys.path, loads runtimes.py once)
+from cao_shelf.errors import (  # noqa: E402
+    OWNER_ELSEWHERE_MESSAGE,
+    OWNER_LOCK_FAILED_MESSAGE,
+    ShelfError,
+)
+
+runtimes = plugin_api._runtimes
+BACKEND = DASHBOARD.parents[1] / "shelf-core"
+RUNTIMES_FILE = DASHBOARD / "runtimes.py"
 
 # the other process: owns the directory argv[1] (as argv[2]), says so, and keeps it until stdin
-# closes; with argv[3] "fork", it first forks a child that sleeps on, holding a copy of every fd
+# closes; with argv[3] "fork", it first forks a child that sleeps on, holding a copy of every fd.
+# It loads runtimes.py by its path, as plugin_api does, with shelf-core (argv[4]) on sys.path.
 HOLDER = """
-import os, sys, time
+import importlib.util, os, sys, time
 sys.path.insert(0, sys.argv[4])
-from cao_shelf import runtimes
+spec = importlib.util.spec_from_file_location("cao_shelf_hermes_runtimes", sys.argv[5])
+runtimes = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runtimes)
 from pathlib import Path
 runtimes.own(Path(sys.argv[1]), sys.argv[2])
 if sys.argv[3] == "fork" and os.fork() == 0:
@@ -59,6 +73,7 @@ class Holder:
                 kind,
                 "fork" if fork else "",
                 str(BACKEND),
+                str(RUNTIMES_FILE),
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -106,7 +121,7 @@ def test_a_second_process_refuses_and_builds_once_the_first_has_exited(tmp_path:
     assert built == [data.resolve()]
     # and now the lock is this process's: a new process refuses, naming this one
     probe = subprocess.run(
-        [sys.executable, "-I", "-c", HOLDER, str(data), "x", "", str(BACKEND)],
+        [sys.executable, "-I", "-c", HOLDER, str(data), "x", "", str(BACKEND), str(RUNTIMES_FILE)],
         capture_output=True,
         text=True,
         timeout=20,

@@ -14,7 +14,7 @@ page. Each host imports them through a build alias (see `ui/README.md`).
 | Host | How it imports `cao_shelf` |
 |------|---------------------------|
 | [Kiro Crew](../kiro-crew/README.md) | `install.sh` copies `cao_shelf/` into the installed App's `backend/`. When you run from the repository, `backend/server.py` imports it from this folder. |
-| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` (the REST routes) and `dashboard/plugin_rpc.py` (the `plugin.cao-shelf.*` RPC methods the gateway calls, registered by `__init__.py`) import it from this folder. Both make the same `cao_shelf` calls, on one runtime per data directory (`runtimes.py`). |
+| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` (the REST routes) and `dashboard/plugin_rpc.py` (the `plugin.cao-shelf.*` RPC methods the gateway calls, registered by `__init__.py`) import it from this folder. Both make the same `cao_shelf` calls, on one runtime per data directory (the Hermes host's own `dashboard/runtimes.py`). |
 
 ## Version
 
@@ -69,7 +69,6 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
 | `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
-| `cao_shelf/runtimes.py` | One owner per data directory: the runtime table a host's module copies share (Hermes), and the exclusive OS lock on `<data dir>/owner.lock` (Hermes: `plugin-data/cao-shelf/owner.lock`) a process takes before it builds a runtime and keeps until it exits (`own`, `runtime_for`; Hermes only, Kiro Crew's server takes no lock). Another process refuses with `runtime_elsewhere` and the owner's pid; a lock that fails for another reason (`ENOLCK`) is refused too, naming the OS error. Fork-safe: a child closes the lock files it inherited. `flock` may not hold on a network file system. |
 | `cao_shelf/served.py` | Hermes only (its RPC door): the profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every answer (`served_at`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
 | `cao_shelf/options.py` | `HostOptions`: what a host turns on beyond the behaviour every host shares, all off by default. Kiro Crew's server (`http.App`) turns none on, so it behaves as it always has. The Hermes host turns them all on (`hermes/dashboard/plugin_api.py`, `OPTIONS`): `result_unknown` for a write CAO got but did not answer, the ask's check budget and the stop lock wait (`write_bounds`), the shelf answer's `complete` (`complete_reads`), the snapshot age on the monotonic clock (`snapshot_clock`), and connecting to `localhost`'s loopback numbers resolved once (`loopback_numbers`). See api-contract.md, "Hermes only". |
 

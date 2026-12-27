@@ -2397,7 +2397,7 @@ test('5063902716: the one-machine page shows the other machines\' status lines, 
   assert.ok(calls.every(c => c.machine === 'local' || c.method !== `${RPC}shelf`), 'a machine that cannot be read was called')
 })
 
-// the owner lock's refusal (cao_shelf.runtimes.own): another process on that machine runs its CAO Shelf
+// the owner lock's refusal (hermes/dashboard/runtimes.py own): another process on that machine runs its CAO Shelf
 const OWNED = 'Another process on this machine runs this CAO Shelf (pid 4242, hermes dashboard, since 2026-12-27 10:02 UTC), and only one may, so this one does not. Use that one (with Hermes: the gateway, as Hermes Desktop does), or stop it. This page tries again by itself.'
 const owned = () => ({ status: 409, error: { code: 'runtime_elsewhere', message: OWNED, retryable: false } })
 
