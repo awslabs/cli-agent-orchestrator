@@ -4,7 +4,8 @@ A refused script start writes no run row, on purpose, and an approval gets a row
 granted (``approval_store``). So a plan that waits for a person leaves no durable trace, and a list
 of "what needs me" has nothing to show for it. This module is that trace. ``record_refusal``
 also writes a second table, ``needs_you_record``: in the same transaction it opens a
-``plan_approval`` row for an unapproved plan and closes open rows whose plan is now approved.
+``plan_approval`` row for an unapproved plan and closes open rows whose plan is now approved, and,
+with the event journal on, appends a ``needs_you.*`` event to ``cao_events`` for each.
 
 One row per refused ``plan_id``: the workflow name, and the first and last time it was refused. A
 request is OPEN while ``workflow_plan_approval`` has no row for the same ``plan_id``. Nothing here
@@ -31,7 +32,8 @@ from cli_agent_orchestrator.clients.database import (
     _migrate_workflow_plan_request,
 )
 from cli_agent_orchestrator.constants import DATABASE_FILE
-from cli_agent_orchestrator.services import needs_you_record
+from cli_agent_orchestrator.services import event_store, needs_you_record
+from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 logger = logging.getLogger(__name__)
@@ -77,7 +79,13 @@ def record_refusal(plan_id: str, workflow_name: str) -> None:
     transaction (such as disk full, I/O error, out of memory, or a transaction-aborting busy
     error) rolls back the request upsert too and is re-raised so the gate's wrapper logs the real
     loss and carries on.
+
+    With the event journal on (``events.enabled``, read once here), the savepoint also appends a
+    ``needs_you.opened`` or ``needs_you.closed`` event for each record row it opens or closes, so a
+    failed event write undoes the record write with it and leaves the request upsert in place.
+    With the journal off, ``cao_events`` is not touched.
     """
+    journal = get_event_settings()["enabled"] is True
     now = _now()
     with closing_transaction(_connect()) as conn:
         conn.execute(
@@ -95,10 +103,21 @@ def record_refusal(plan_id: str, workflow_name: str) -> None:
         conn.execute("SAVEPOINT needs_you_record_write")
         try:
             _ensure_needs_you_record_schema(conn)
-            needs_you_record.record_plan_refusal(
-                conn, plan_id, first_requested_at=first_requested_at, refused_at=now
-            )
-            needs_you_record.reconcile_plan_approvals(conn)
+            if journal:
+                event_store.migrate(conn)
+                needs_you_record.record_plan_refusal(
+                    conn,
+                    plan_id,
+                    first_requested_at=first_requested_at,
+                    refused_at=now,
+                    journal=True,
+                )
+                needs_you_record.reconcile_plan_approvals(conn, journal=True)
+            else:
+                needs_you_record.record_plan_refusal(
+                    conn, plan_id, first_requested_at=first_requested_at, refused_at=now
+                )
+                needs_you_record.reconcile_plan_approvals(conn)
         except Exception as exc:  # noqa: BLE001 — record failure must not undo the request upsert
             try:
                 conn.execute("ROLLBACK TO SAVEPOINT needs_you_record_write")
