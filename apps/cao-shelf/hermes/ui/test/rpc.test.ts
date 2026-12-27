@@ -509,10 +509,18 @@ describe('round 5: the profile a call ran in (5063708307)', () => {
     expect(await makeRpcApi(served('Work'), 'work').profiles()).toEqual({ profiles: [] })
   })
 
-  it('a read served in another profile, or one that does not say, is "another profile": no sessions, no actions', async () => {
-    for (const profile of ['work', null, undefined]) {
+  it('a read served in another profile is "another profile": no sessions, no actions', async () => {
+    const e = await makeRpcApi(served('work'), 'default').shelf(null).then(() => null, (x: unknown) => x)
+    expect(toRpcShelfError(e)).toMatchObject({ code: 'wrong_profile', message: MACHINE_TEXT.servedOther, retryable: false })
+    expect(resultUnknown(e)).toBe(false)
+  })
+
+  // pr-review F1: a backend that cannot tell its profile (`served_profile` null, or none) is not
+  // one that runs another profile: its own text, and still no sessions and no actions
+  it('a read whose backend does not say its profile says that it cannot tell', async () => {
+    for (const profile of [null, undefined, '', 7]) {
       const e = await makeRpcApi(served(profile), 'default').shelf(null).then(() => null, (x: unknown) => x)
-      expect(toRpcShelfError(e)).toMatchObject({ code: 'wrong_profile', message: MACHINE_TEXT.servedOther, retryable: false })
+      expect(toRpcShelfError(e)).toMatchObject({ code: 'wrong_profile', message: MACHINE_TEXT.servedUnknown, retryable: false })
       expect(resultUnknown(e)).toBe(false)
     }
   })

@@ -35,6 +35,12 @@ describe('machineView', () => {
     }
   })
 
+  it('a backend that cannot tell its profile has its own text, not another profile\'s (pr-review F1)', () => {
+    for (const [message, text] of [[MACHINE_TEXT.servedUnknown, MACHINE_TEXT.servedUnknown], [MACHINE_TEXT.servedOther, MACHINE_TEXT.servedOther], ['x', MACHINE_TEXT.servedOther]]) {
+      expect(machineView(ready, null, err('wrong_profile', message))).toEqual({ line: text, disabledReason: text, showSessions: false })
+    }
+  })
+
   it('no plugin on the machine', () => {
     expect(machineView(ready, null, err('backend_missing'))).toEqual({
       line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false,

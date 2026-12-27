@@ -66,6 +66,11 @@ export const MACHINE_TEXT = {
     "This machine's backend runs this page's calls as another profile than this one, so the page " +
     'shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection ' +
     "the window's own.",
+  // pr-review F1: the backend's Hermes did not say which profile it serves (`served_profile`
+  // null): focusing another agent does not help, the backend's log says why
+  servedUnknown:
+    "This machine's backend cannot tell which profile it serves, so the page shows nothing of it " +
+    "and sends nothing. The gateway log on that machine says why.",
   routeMoved:
     "The desktop app now sends this page's calls to another machine or profile than the one this " +
     'was opened on, so nothing is sent. Close it and open it again.',
@@ -156,8 +161,10 @@ export function machineView(
     return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false }
   }
   if (error && error.code === 'wrong_profile') {
-    // its sessions are another profile's: none is shown, and nothing is sent
-    return { line: MACHINE_TEXT.servedOther, disabledReason: MACHINE_TEXT.servedOther, showSessions: false }
+    // its sessions are another profile's, or its backend cannot tell whose: none is shown, and
+    // nothing is sent
+    const text = error.message === MACHINE_TEXT.servedUnknown ? MACHINE_TEXT.servedUnknown : MACHINE_TEXT.servedOther
+    return { line: text, disabledReason: text, showSessions: false }
   }
   if (error && ownedElsewhere(error)) {
     return { line: error.message, disabledReason: error.message, showSessions: false }

@@ -210,12 +210,15 @@ export function toRpcShelfError(e: unknown): ShelfError {
   return toShelfError(e)
 }
 
-/** Thrown when a read was served in another profile than the route's (or the backend did not say
- *  which): its answer is another profile's, so none of it is shown, and no action is offered. */
+/** Thrown when a read was served in another profile than the route's, or its backend cannot tell
+ *  which (`served_profile` not a name: pr-review F1, its own text): its answer may be another
+ *  profile's, so none of it is shown, and no action is offered. */
 class ServedOther extends Error {
-  readonly error = { code: 'wrong_profile' as const, message: MACHINE_TEXT.servedOther, retryable: false }
-  constructor() {
-    super(MACHINE_TEXT.servedOther)
+  readonly error: { code: 'wrong_profile'; message: string; retryable: false }
+  constructor(served: unknown) {
+    const text = typeof served === 'string' && served.trim() !== '' ? MACHINE_TEXT.servedOther : MACHINE_TEXT.servedUnknown
+    super(text)
+    this.error = { code: 'wrong_profile', message: text, retryable: false }
   }
 }
 
@@ -273,7 +276,7 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     }
     // a write was refused by the backend if it was for another profile (nothing ran); a read
     // answered by another profile is not this route's
-    if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther()
+    if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther(r.served_profile)
     if (r.error && typeof r.error.code === 'string') throw result
     if (result && typeof result === 'object') {
       const answer = { ...(result as Record<string, unknown>) }
