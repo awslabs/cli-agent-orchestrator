@@ -12,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cao_shelf_support as sup
 import pytest
+from cao_shelf import tiering
 from cao_shelf.cao import MAX_SESSIONS, CaoClient
 from cao_shelf.config import DEFAULTS
 from cao_shelf.errors import ShelfError
@@ -429,6 +430,13 @@ def test_a_read_with_one_failed_session_is_not_complete(rig: Rig) -> None:
     rig.cao._route = real  # type: ignore[method-assign]
     rig.tick()
     assert rig.poller.shelf()["complete"] is True
+    # a session read before whose read fails now: the shelf still shows its old rows
+    rig.cao._route = broken  # type: ignore[method-assign]
+    rig.poller.invalidate("infra-audit")
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert "infra-audit" in [s["name"] for s in shelf["sessions"]]
+    assert shelf["cao"]["error"] is not None and shelf["complete"] is False
 
 
 def test_a_read_with_a_listed_session_not_read_is_not_complete(rig: Rig) -> None:
@@ -457,6 +465,8 @@ def test_a_read_of_a_list_cut_at_the_cap_is_not_complete(rig: Rig) -> None:
     rig.tick()
     shelf = rig.poller.shelf()
     assert shelf["cao"]["error"] is None and shelf["complete"] is False
+    # its flip alone keeps the revision: it is not in the change signature
+    assert tiering.change_signature(shelf) == tiering.change_signature(dict(shelf, complete=True))
 
 
 def test_the_last_good_read_while_cao_is_down_is_not_complete(rig: Rig) -> None:
