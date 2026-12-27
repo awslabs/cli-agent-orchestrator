@@ -16,6 +16,7 @@ CAO working with an outside service, an MCP server or a plugin.
 | [`health-vietnam/`](health-vietnam/README.md) | A clinical reference assistant using zero-auth medical search and 41 validated calculators | Nothing extra |
 | [`magic-hour-media/`](magic-hour-media/README.md) | A worker that makes images, short clips and voiceovers and reports what they cost | Magic Hour API key |
 | [`flatkey-media/`](flatkey-media/README.md) | A worker that makes images and short clips with a key that has its own spending limit | Flatkey API key |
+| [`martllm-media/`](martllm-media/README.md) | A worker that prices each picture, video, track or voiceover first and sends a per-request dollar cap the server enforces | MartLLM API key |
 | [`obsidian-vault-demo/`](obsidian-vault-demo/README.md) | An Obsidian vault as a memory source, in a scratch home | Nothing extra |
 | [`plugins/`](plugins/README.md) | Server-side event plugins, such as forwarding messages to Discord | Discord webhook |
 | [`agent-plugins/`](agent-plugins/README.md) | Install agent plugins, with a benchmark and a dog-food run | `claude`, `kiro-cli` |
