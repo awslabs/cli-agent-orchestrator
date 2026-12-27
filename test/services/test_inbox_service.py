@@ -4,7 +4,7 @@ import asyncio
 import textwrap
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -259,7 +259,7 @@ def _make_message(id=1, receiver_id="term-1", message="hello", status=MessageSta
         receiver_id=receiver_id,
         message=message,
         status=status,
-        created_at=datetime.now(),
+        created_at=datetime.now(timezone.utc),
     )
 
 
