@@ -3,7 +3,8 @@
 A merge brought callers that pass ``extra_labels`` and ``pre_write_hook``; the
 remote backend, written before them, raised TypeError on every launch. This
 compares each concrete backend's methods with ``TerminalBackend``'s, so a
-parameter added to the base fails here, not in a launch.
+parameter added to the base fails here, not in a launch. So does a default
+dropped, or a parameter added that callers would have to pass.
 """
 
 import inspect
@@ -27,6 +28,7 @@ def _base_methods():
 
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+_VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
 
 
 def _position(signature: inspect.Signature, name: str):
@@ -41,6 +43,12 @@ def _accepts(
     params = signature.parameters
     kinds = {p.kind for p in params.values()}
     theirs = params.get(parameter.name)
+    if (
+        theirs is not None
+        and parameter.default is not inspect.Parameter.empty
+        and theirs.default is inspect.Parameter.empty
+    ):
+        return False  # callers may leave it out
     if parameter.kind is inspect.Parameter.KEYWORD_ONLY:
         if theirs is not None:
             return theirs.kind in (
@@ -57,17 +65,31 @@ def _accepts(
     return {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD} <= kinds
 
 
+def _required_extras(base: inspect.Signature, signature: inspect.Signature):
+    """This method's parameters that the base lacks and that a caller must pass."""
+    return [
+        p.name
+        for p in signature.parameters.values()
+        if p.name not in base.parameters
+        and p.kind not in _VARIADIC
+        and p.default is inspect.Parameter.empty
+    ]
+
+
 @pytest.mark.parametrize("backend", BACKENDS, ids=lambda b: b.__name__)
 def test_every_backend_accepts_every_base_parameter(backend):
     missing = []
     for name, base_signature in _base_methods():
         signature = inspect.signature(getattr(backend, name))
         for parameter in list(base_signature.parameters.values())[1:]:  # past self
-            if parameter.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+            if parameter.kind in _VARIADIC:
                 continue
             if not _accepts(base_signature, signature, parameter):
                 missing.append(f"{name}({parameter.name})")
-    assert not missing, f"{backend.__name__} does not accept: {', '.join(missing)}"
+        missing += [
+            f"{name}(+{extra}, required)" for extra in _required_extras(base_signature, signature)
+        ]
+    assert not missing, f"{backend.__name__} breaks callers of the base: {', '.join(missing)}"
 
 
 def test_the_guard_holds_a_positional_parameter_to_its_kind_and_place():
@@ -91,3 +113,23 @@ def test_the_guard_holds_a_positional_parameter_to_its_kind_and_place():
     assert _accepts(sig(base), sig(catch_all), b) and _accepts(sig(base), sig(catch_all), c)
     assert not _accepts(sig(base), sig(keywords_only), b)
     assert _accepts(sig(base), sig(keywords_only), c)
+
+
+def test_the_guard_holds_a_default_and_refuses_a_new_required_parameter():
+    def base(self, a, b=None, *, c=None): ...
+
+    def b_without_default(self, a, b, *, c=None): ...
+
+    def c_without_default(self, a, b=None, *, c): ...
+
+    def new_required(self, a, b=None, *, c=None, d): ...
+
+    def new_optional(self, a, b=None, *, c=None, d=None, **kwargs): ...
+
+    sig = inspect.signature
+    a, b, c = (sig(base).parameters[n] for n in "abc")
+    assert _accepts(sig(base), sig(b_without_default), a)  # a had no default to keep
+    assert not _accepts(sig(base), sig(b_without_default), b)
+    assert not _accepts(sig(base), sig(c_without_default), c)
+    assert _required_extras(sig(base), sig(new_required)) == ["d"]
+    assert _required_extras(sig(base), sig(new_optional)) == []
