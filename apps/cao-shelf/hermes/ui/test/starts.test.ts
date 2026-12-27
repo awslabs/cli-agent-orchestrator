@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { RPC_TIMEOUT_MS } from '../src/rpc'
-import { clearStarts, onMachine, readOn, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
+import { clearStarts, heldReason, onMachine, readOn, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, on the
 // page's monotonic clock, kept outside the page components.
@@ -144,5 +145,112 @@ describe('onMachine: the adapter of one machine', () => {
   it('no connection: the adapter itself, nothing recorded', () => {
     const a = api()
     expect(onMachine(a, null)).toBe(a)
+  })
+})
+
+// Copilot 5065031533: profiles on one machine can each have their own CAO (`cao_url`). A Start is
+// recorded with the CAO its route's backend last said it reads (`cao.base_url`), and only a read of
+// that CAO ends it. When the page does not know it, the Start holds every route of its machine, and
+// only a read through its own route ends it.
+describe('starts: by the CAO a Start went to', () => {
+  const at = (port: number, extra: Record<string, unknown> = {}) =>
+    ({ ...fresh(0), cao: { reachable: true, base_url: `http://127.0.0.1:${port}` }, ...extra })
+  const failed = async (profile: string | null) =>
+    expect(startOn('vm-1', async () => { throw unknown }, profile)).rejects.toBe(unknown)
+
+  it('a complete read of another profile\'s CAO on the same machine does not end it', async () => {
+    readOn('vm-1', now, at(9889), 'default')
+    readOn('vm-1', now, at(9999), 'ops')
+    await failed('default')
+    expect(startHeld('vm-1', 'default')).toBe(true)
+    expect(startHeld('vm-1', 'ops')).toBe(false) // another CAO: its Start is on
+    now = 1000 + T + 5000
+    readOn('vm-1', now, at(9999), 'ops')
+    expect(startHeld('vm-1', 'default')).toBe(true)
+    // another profile that reads the same CAO: a read of that CAO
+    readOn('vm-1', now, at(9889), 'review')
+    expect(startHeld('vm-1', 'default')).toBe(false)
+  })
+
+  it('a read of the same CAO on another machine does not end it', async () => {
+    readOn('vm-1', now, at(9889), 'default')
+    await failed('default')
+    now = 1000 + T + 5000
+    readOn('vm-2', now, at(9889), 'default')
+    expect(startHeld('vm-1', 'default')).toBe(true)
+  })
+
+  it('a Start whose CAO the page did not know holds the whole machine, and only its route ends it', async () => {
+    await failed('default')
+    readOn('vm-1', now, at(9999), 'ops')
+    expect(startHeld('vm-1', 'ops')).toBe(true)
+    now = 1000 + T + 5000
+    readOn('vm-1', now, at(9999), 'ops')
+    expect(startHeld('vm-1', 'default')).toBe(true)
+    expect(startHeld('vm-1', 'ops')).toBe(true)
+    readOn('vm-1', now, at(9889), 'default')
+    expect(startHeld('vm-1', 'ops')).toBe(false)
+    expect(startHeld('vm-1', 'default')).toBe(false)
+  })
+
+  it('a route whose CAO is not known yet is held by any Start on its machine', async () => {
+    readOn('vm-1', now, at(9889), 'default')
+    await failed('default')
+    expect(startHeld('vm-1', 'fresh-profile')).toBe(true)
+    expect(startHeld('vm-1', null)).toBe(true)
+  })
+
+  it('onMachine passes its profile on', async () => {
+    const a = { shelf: vi.fn(async () => at(9889)), start: vi.fn(async () => { throw unknown }) } as unknown as ShelfApi
+    const m = onMachine(a, 'vm-1', 'default')
+    await m.shelf(null)
+    await expect(m.start({} as never)).rejects.toBe(unknown)
+    readOn('vm-1', 1000 + T + 5000, at(9999), 'ops')
+    now = 1000 + T + 5000
+    expect(startHeld('vm-1', 'ops')).toBe(false)
+    await m.shelf(null)
+    expect(startHeld('vm-1', 'default')).toBe(false)
+  })
+})
+
+// pr-review F2: a held Start says why, and once its time ran out and a read of its CAO was not
+// complete, the user can end the hold after checking the shelf (Start anyway).
+describe('starts: why Start is off, and Start anyway', () => {
+  const at = (extra: Record<string, unknown> = {}) =>
+    ({ ...fresh(0), cao: { reachable: true, base_url: 'http://127.0.0.1:9889' }, ...extra })
+
+  it('says it waits for the time to run out, then that the read was not complete', async () => {
+    readOn('vm-1', now, at(), 'default')
+    expect(heldReason('vm-1', 'default')).toBeNull()
+    const s = pending()
+    const sent = startOn('vm-1', () => s.p, 'default').catch(() => null)
+    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld) // in flight
+    startAnyway('vm-1', 'default') // a Start in flight is not released
+    expect(startHeld('vm-1', 'default')).toBe(true)
+    s.settle.fail(unknown)
+    await sent
+    readOn('vm-1', now, at({ complete: false }), 'default') // before the time ran out
+    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld)
+    startAnyway('vm-1', 'default') // its time has not run out: not released
+    expect(startHeld('vm-1', 'default')).toBe(true)
+    now = 1000 + T + 5000
+    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startHeld) // no read since
+    readOn('vm-1', now, at({ complete: false }), 'default')
+    expect(heldReason('vm-1', 'default')).toBe(MACHINE_TEXT.startIncomplete)
+    expect(heldReason(null)).toBe(MACHINE_TEXT.startIncomplete)
+    startAnyway('vm-1', 'default')
+    expect(startHeld('vm-1', 'default')).toBe(false)
+  })
+
+  it('Start anyway ends only the holds of that CAO', async () => {
+    readOn('vm-1', now, at(), 'default')
+    readOn('vm-1', now, { ...at(), cao: { reachable: true, base_url: 'http://127.0.0.1:9999' } }, 'ops')
+    await startOn('vm-1', async () => { throw unknown }, 'default').catch(() => null)
+    await startOn('vm-1', async () => { throw unknown }, 'ops').catch(() => null)
+    now = 1000 + T + 5000
+    readOn('vm-1', now, at({ complete: false }), 'default')
+    startAnyway('vm-1', 'default')
+    expect(startHeld('vm-1', 'default')).toBe(false)
+    expect(startHeld('vm-1', 'ops')).toBe(true)
   })
 })

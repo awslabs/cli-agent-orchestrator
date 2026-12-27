@@ -78,7 +78,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       const reaches = () => onRoster(key) && restTargets(getHost(), route)
       next.set(door, kept.get(door) ?? onMachine(m.door === 'rest'
         ? restOnly(rest, reaches)
-        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId))
+        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId, route.profile))
       byKey.set(key, next.get(door)!)
     }
     kept.clear()
@@ -90,8 +90,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     const key = routeKey(m)
     const api = apis.get(key)
     const refresh = () => refreshers.current.get(key)?.()
-    // a Start on that machine not resolved yet holds its Start (`startHeld`)
-    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id)
+    // a Start that may have gone to that route's CAO, not resolved yet, holds its Start (`startHeld`)
+    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id, m.route?.profile ?? null)
     return api ? [{ id: m.id, key, label: m.label, api, ready, refresh }] : []
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)

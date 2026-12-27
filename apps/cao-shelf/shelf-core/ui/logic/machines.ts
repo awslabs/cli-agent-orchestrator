@@ -53,6 +53,13 @@ export const MACHINE_TEXT = {
   startHeld:
     'Start is off on this machine until a read shows its shelf after the last start, whose ' +
     'result is not known, ran out of time.',
+  // pr-review F2: the last start's time ran out, and the read of its CAO since was not complete
+  // (a session's read failed, or CAO listed more than the shelf reads), so it may not show it
+  startIncomplete:
+    'Start stays off: the last read of this machine was not complete, so it may not show the ' +
+    'session of the last start, whose result is not known. Check the shelf first: Start anyway ' +
+    'can start that session a second time.',
+  startAnyway: 'Start anyway',
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",
   focusedProfileMissing:

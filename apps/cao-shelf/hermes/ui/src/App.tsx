@@ -11,7 +11,8 @@ import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, use
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restMachine, restStillAt, restTarget, routeKey } from './machines'
 import { restOnly } from './rpc'
-import { clearStarts, onMachine, startHeld, useStarts } from './starts'
+import { clearStarts, heldReason, onMachine, useStarts } from './starts'
+import { StartHold } from './components/StartHold'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
@@ -92,7 +93,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
       api,
       () => !offNow() && restStillAt(getHost(), at),
       () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()),
-    ), at.connectionId),
+    ), at.connectionId, at.profile),
     [api, offNow],
   )
   const local = useMemo(() => onMachine(api, LOCAL), [api])
@@ -102,7 +103,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
-    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then(r => {
+    return onMachine(api, door ? at.connectionId : LOCAL, door ? at.profile : null).shelf(null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
@@ -149,9 +150,10 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
-  // A Start on the machine a Start here goes to that is not resolved yet, from either page kind
-  // (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
-  const startOff = startHeld(door ? restTarget(getHost()).connectionId : LOCAL) ? MACHINE_TEXT.startHeld : null
+  // A Start that may have gone to the CAO a Start here goes to and is not resolved yet, from either
+  // page kind (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
+  const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null }
+  const startOff = heldReason(startAt.connectionId, startAt.profile)
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
@@ -199,6 +201,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             </Button>
           </div>
         </div>
+        <StartHold connection={startAt.connectionId} profile={startAt.profile} id={door ? startAt.connectionId ?? '' : ''} />
         {shelf && shelf.stale_snapshot && everRead ? (
           <div className="text-(--ui-text-secondary)">
             Showing the last read. CAO is not answering, so actions are off.

@@ -11,7 +11,7 @@ import { useShelfNow } from '../clock'
 import { useNeedsNotice } from '../needs'
 import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useOwner, usePanel } from '../owner'
 import { toRpcShelfError } from '../rpc'
-import { startHeld, useStarts } from '../starts'
+import { StartHold } from './StartHold'
 import { AllHistory } from './AllHistory'
 import { SessionCard } from './SessionCard'
 import { HonestLine, TierToggles } from './TierToggles'
@@ -62,7 +62,6 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
 }) {
   // one tier choice for the page: the one-machine page's, kept by the page owner
   const { tiers, toggleTier } = useOwner()
-  useStarts()
   const enabled = machine.reach === 'ready' && api !== null
   const apiFn = useMemo(() => (api ? () => api.shelf(null) : never), [api])
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer })
@@ -76,9 +75,6 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   const { id, label } = machine
 
   useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
-  // a Start on this machine not resolved yet holds its Start (`starts.ts`; this section's reads,
-  // through its adapter, resolve it)
-  const startOff = startHeld(machine.route?.connectionId ?? id)
   useEffect(() => {
     onRefresh?.(routeKey, refresh)
     return () => onRefresh?.(routeKey, undefined)
@@ -131,7 +127,9 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
           </>
         ) : null}
       </div>
-      {startOff ? <div className="text-(--ui-text-secondary)" data-start-held={id}>{MACHINE_TEXT.startHeld}</div> : null}
+      {/* a Start that may have gone to this route's CAO and is not resolved yet holds its Start
+          (`starts.ts`; this section's reads, through its adapter, resolve it), and says why */}
+      <StartHold connection={machine.route?.connectionId ?? id} profile={machine.route?.profile ?? null} id={id} />
       {shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? (
         <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.lastRead}</div>
       ) : null}
