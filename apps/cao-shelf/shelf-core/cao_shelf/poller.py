@@ -600,10 +600,16 @@ class Poller:
                 current = st.views.get(s["cao_name"])
                 if current is not None:
                     current.poll_class = s["poll_class"]
-            # every session CAO has is on it: none failed, none listed is unread, the list was not
-            # cut (Copilot 5064862690)
+            # every session CAO listed is on it: none failed, the list was not cut (Copilot
+            # 5064862690), none is hidden, and each listed name is a card (none unread, none left
+            # out for having no terminal it can show; Copilot 5065031433). CAO answers a listing it
+            # could not make as an empty list, which this cannot tell from no sessions (#2075).
+            shown = {s["cao_name"] for s in shelf["sessions"]}
             shelf["complete"] = (
-                st.partial is None and not st.cut and all(name in st.views for name in st.listed)
+                st.partial is None
+                and not st.cut
+                and shelf["counts"]["hidden_sessions"] == 0
+                and shown == set(st.listed)
             )
             self._decorate(shelf)
             self._store(shelf)

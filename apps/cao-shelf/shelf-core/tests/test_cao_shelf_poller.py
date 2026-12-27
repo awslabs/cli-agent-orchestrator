@@ -477,6 +477,42 @@ def test_the_last_good_read_while_cao_is_down_is_not_complete(rig: Rig) -> None:
     assert shelf["stale_snapshot"] is True and shelf["complete"] is False
 
 
+# Copilot 5065031433: a read that leaves a listed session off the shelf is not complete either: a
+# session with no terminal the shelf can show, and a session whose name cannot be addressed (it is
+# only counted in ``hidden_sessions``).
+def _listed_raw(rig: Rig, name: str, terminals: List[Dict[str, Any]]) -> None:
+    rig.cao.sessions[name] = {
+        "row": {"id": name, "name": name, "status": "detached"},
+        "terminals": terminals,
+    }
+    rig.cao.order.append(name)
+
+
+def test_a_read_with_a_session_of_no_terminals_is_not_complete(rig: Rig) -> None:
+    _listed_raw(rig, "cao-empty", [])
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert "empty" not in [s["name"] for s in shelf["sessions"]]
+    assert shelf["cao"]["error"] is None and shelf["complete"] is False
+
+
+def test_a_read_with_a_session_of_no_addressable_terminal_is_not_complete(rig: Rig) -> None:
+    bad = {"id": "not-hex", "status": "idle", "last_active": "2026-11-15T11:59:00.000000Z"}
+    _listed_raw(rig, "cao-odd-ids", [bad])
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert "odd-ids" not in [s["name"] for s in shelf["sessions"]]
+    assert shelf["complete"] is False
+
+
+def test_a_read_with_a_hidden_session_is_not_complete(rig: Rig) -> None:
+    _listed_raw(rig, "cao-bad.name", [])
+    rig.tick()
+    shelf = rig.poller.shelf()
+    assert shelf["counts"]["hidden_sessions"] == 1
+    assert shelf["cao"]["error"] is None and shelf["complete"] is False
+
+
 def test_transport_failure_stops_the_tick_early(rig: Rig) -> None:
     rig.cao.mode = "down"
     rig.tick()
