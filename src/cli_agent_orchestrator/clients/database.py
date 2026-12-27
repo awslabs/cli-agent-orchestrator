@@ -2646,18 +2646,27 @@ def _migrate_needs_you_record() -> None:
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
     never duplicate or reopen closed rows.
+
+    With the event journal on, every row the backfill opens or the reconcile closes also gets a
+    ``needs_you.*`` event in the same transaction, so a failed event write rolls back the whole
+    migration step and the next start tries again. With it off, ``cao_events`` is not touched.
     """
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services import event_store
     from cli_agent_orchestrator.services.needs_you_record import (
         backfill_plan_records,
         reconcile_plan_approvals,
     )
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
     try:
+        journal = get_event_settings()["enabled"] is True
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
             _ensure_needs_you_record_schema(conn)
+            if journal:
+                event_store.migrate(conn)
             existing = {
                 row[0]
                 for row in conn.execute(
@@ -2666,9 +2675,11 @@ def _migrate_needs_you_record() -> None:
                 )
             }
             if "workflow_plan_request" in existing:
-                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+                backfill_plan_records(
+                    conn, approvals_table="workflow_plan_approval" in existing, journal=journal
+                )
             if "workflow_plan_approval" in existing:
-                reconcile_plan_approvals(conn)
+                reconcile_plan_approvals(conn, journal=journal)
     except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
         logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
