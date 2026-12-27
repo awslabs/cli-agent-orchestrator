@@ -77,7 +77,10 @@ def expiry_of(expires_at: Any) -> float:
         or not math.isfinite(expires_at)
     ):
         raise ShelfError("invalid_request", "expires_at must be a time in milliseconds")
+    # the monotonic clock first: a pause before the wall clock is read shortens the time left,
+    # never lengthens it (Copilot 5064659230)
+    mono = monotonic()
     left = expires_at / 1000.0 - wall()
     if left <= 0:
         raise ShelfError("request_expired", REQUEST_EXPIRED_MESSAGE)
-    return monotonic() + left
+    return mono + left

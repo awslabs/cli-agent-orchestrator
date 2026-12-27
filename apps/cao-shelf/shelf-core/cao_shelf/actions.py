@@ -27,6 +27,7 @@ from .cao import (
     CONNECT_TIMEOUT,
     READ_TIMEOUT,
     CaoClient,
+    RequestExpired,
     cao_session_name,
     check_cao_name,
     check_terminal_id,
@@ -34,7 +35,6 @@ from .cao import (
 from .errors import (
     ANSWER_UNKNOWN_MESSAGE,
     ASK_UNKNOWN_MESSAGE,
-    REQUEST_EXPIRED_MESSAGE,
     START_UNKNOWN_MESSAGE,
     TRANSPORT_CODES,
     ShelfError,
@@ -118,14 +118,6 @@ def _late(text: str) -> ShelfError:
     late = ShelfError("cao_timeout", text)
     late.not_sent = True
     return late
-
-
-class _Expired(ShelfError):
-    """The refusal of a CAO call that could not end by its write's expiry: it is not made."""
-
-    def __init__(self) -> None:
-        super().__init__("request_expired", REQUEST_EXPIRED_MESSAGE)
-        self.not_sent = True
 
 
 def _least(*times: Optional[float]) -> Optional[float]:
@@ -366,6 +358,15 @@ class Actions:
     def _writer(self) -> CaoWriter:
         return self._factory(self._settings()["cao_url"], self._poller.observe)
 
+    def _writer_until(self, expiry: Optional[float]) -> CaoWriter:
+        """A writer for one write. With an ``expiry`` (see ``_room``) every CAO call of it carries
+        that absolute deadline, on this clock, to its send (Copilot 5064659207): a call that
+        could not start by it, or whose connect ended after it, sends nothing."""
+        writer = self._writer()
+        if expiry is not None:
+            writer.monotonic, writer.end = self._monotonic, expiry
+        return writer
+
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), tz=timezone.utc)
 
@@ -380,7 +381,7 @@ class Actions:
         def within() -> Optional[float]:
             return _least(self._time_left(deadline), self._room(expiry))
 
-        writer = self._writer()
+        writer = self._writer_until(expiry)
         try:
             data = writer.get_session(cao_session_name(name), within=within())
             rows = [r for r in data["terminals"] if _valid_id(r)]
@@ -460,7 +461,7 @@ class Actions:
             return None
         left = expiry - self._monotonic()
         if left < seconds:
-            raise _Expired()
+            raise RequestExpired()
         return left
 
     def _time_left(self, deadline: float, late_text: str = ASK_LATE_MESSAGE) -> float:
@@ -646,7 +647,7 @@ class Actions:
             budget = None if deadline is None else self._time_left(deadline, ANSWER_LATE_MESSAGE)
             return _least(budget, self._room(expiry))
 
-        writer = self._writer()
+        writer = self._writer_until(expiry)
         with self._answer_lock(tid, left):
             term = writer.get_terminal(tid, within=left())
             status = tiering._status(term.get("status"))
@@ -738,9 +739,11 @@ class Actions:
             first = self._started.get(memo)
         if first is not None:
             return dict(first[1])  # the browser retried: this is the first launch's answer
+        # the writer first: building it resolves ``localhost``, and the room is what is left after
+        writer = self._writer_until(expiry)
         creating = self._room(expiry, START_CALL_SECONDS)
         try:
-            data = self._writer().create_session(
+            data = writer.create_session(
                 agent_profile=req["agent_profile"],
                 provider=provider,
                 session_name=req.get("name"),
@@ -795,7 +798,7 @@ class Actions:
                 raise ShelfError("invalid_request", "sessions is required for scope 'named'")
             if len(set(names)) != len(names):
                 raise ShelfError("invalid_request", "a session is listed twice")
-        writer = self._writer()
+        writer = self._writer_until(expiry)
         truncated = False
         if scope == "stale":
             snap = self._poller.peek()
@@ -883,7 +886,7 @@ class Actions:
             raise ShelfError(
                 "invalid_request", "a clean-up plan cannot stop sessions that are working"
             )
-        writer = self._writer()
+        writer = self._writer_until(expiry)
         thresholds = self._thresholds()
         results: List[Dict[str, Any]] = []
         halted = False
@@ -914,7 +917,7 @@ class Actions:
                     outcome, message, halted = self._stop_one(
                         writer, plan, item, thresholds, expiry
                     )
-                except _Expired:
+                except RequestExpired:
                     late = True  # this session and the ones after it: nothing is sent for them
                     outcome, message = "failed", STOP_EXPIRED_MESSAGE
                 log.info(
@@ -948,6 +951,10 @@ class Actions:
             plan.consumed.add(name)
         try:
             data = writer.get_session(cao_session_name(name), within=reading)
+        except RequestExpired:
+            with self._lock:
+                plan.consumed.discard(name)  # nothing was read for it: the plan is not used
+            raise
         except ShelfError as err:
             if err.code == "not_found":
                 return "not_found", "the session is already gone", False
@@ -964,6 +971,8 @@ class Actions:
         stopping = self._room(expiry)  # raised: the session is not stopped, nothing is sent
         try:
             writer.delete_session(cao_session_name(name), within=stopping)
+        except RequestExpired:
+            raise  # its connect ended after the expiry: not sent, as above
         except ShelfError as err:
             if err.code == "not_found":
                 return "not_found", "the session is already gone", False

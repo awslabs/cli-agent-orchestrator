@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional
 
-from .errors import ShelfError
+from .errors import REQUEST_EXPIRED_MESSAGE, ShelfError
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 CONNECT_TIMEOUT = 2.0
@@ -91,15 +91,28 @@ class _ConnectTimeout(TimeoutError):
     """Connecting to CAO timed out: the request was not sent."""
 
 
+class _SendExpired(OSError):
+    """The connect ended after the write's expiry: the request was not sent."""
+
+
+class RequestExpired(ShelfError):
+    """A CAO call of a write that could not end, or start, by the write's expiry: not made."""
+
+    def __init__(self) -> None:
+        super().__init__("request_expired", REQUEST_EXPIRED_MESSAGE)
+        self.not_sent = True
+
+
 class _EndingSocket(socket.socket):
-    """A connected socket whose each receive waits at most until ``end`` (``time.monotonic``), so
+    """A connected socket whose each receive waits at most until ``end`` (on ``clock``), so
     the whole answer, headers and body, ends by then however CAO trickles it."""
 
     end = 0.0
     wait = READ_TIMEOUT
+    clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
-        left = self.end - time.monotonic()
+        left = self.end - self.clock()
         if left <= 0:
             raise TimeoutError("the read's time ran out")
         self.settimeout(min(self.wait, left))
@@ -108,19 +121,27 @@ class _EndingSocket(socket.socket):
 
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
-    peer that is not on loopback even if a name resolved elsewhere. With ``end`` (monotonic), the
-    connect and every receive end by then too."""
+    peer that is not on loopback even if a name resolved elsewhere. With ``end`` (on ``clock``),
+    the connect and every receive end by then too. With ``expiry`` (a write's, on ``clock``), a
+    connect that ends after it sends nothing: it is checked once more just before the send."""
 
-    def __init__(self, *args: Any, end: Optional[float] = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        end: Optional[float] = None,
+        expiry: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
-        self._end = end
+        self._end, self._expiry, self._clock = end, expiry, clock
 
     def connect(self) -> None:
         read_timeout = self.timeout
         wait = read_timeout if isinstance(read_timeout, (int, float)) else READ_TIMEOUT
         connect_wait = CONNECT_TIMEOUT
         if self._end is not None:
-            connect_wait = min(connect_wait, max(self._end - time.monotonic(), 0.001))
+            connect_wait = min(connect_wait, max(self._end - self._clock(), 0.001))
         try:
             sock = socket.create_connection((self.host, self.port), timeout=connect_wait)
         except socket.timeout:
@@ -128,9 +149,12 @@ class _LoopbackConnection(http.client.HTTPConnection):
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
+        if self._expiry is not None and self._clock() >= self._expiry:
+            sock.close()  # the name's resolution or the connect took it past the expiry
+            raise _SendExpired("the write's time ran out before it was sent")
         if self._end is not None:
             ending = _EndingSocket(sock.family, sock.type, sock.proto, fileno=sock.detach())
-            ending.end, ending.wait = self._end, wait
+            ending.end, ending.wait, ending.clock = self._end, wait, self._clock
             sock = ending
         sock.settimeout(wait)
         self.sock = sock
@@ -138,8 +162,8 @@ class _LoopbackConnection(http.client.HTTPConnection):
 
 class _LoopbackHandler(urllib.request.HTTPHandler):
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
-        end = getattr(req, "cao_end", None)
-        return self.do_open(functools.partial(_LoopbackConnection, end=end), req)
+        bounds = getattr(req, "cao_bounds", {})  # set by ``CaoClient._request``
+        return self.do_open(functools.partial(_LoopbackConnection, **bounds), req)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -180,6 +204,11 @@ class CaoClient:
     """Reads from CAO. ``opener`` is anything with ``open(request, timeout=...)``."""
 
     ALLOWED_METHODS: FrozenSet[str] = frozenset({"GET"})
+    #: A write's expiry (on ``monotonic``): every call of this client ends by it, and one that
+    #: cannot start by it is not made (``RequestExpired``). Set by ``Actions`` for a host door's
+    #: write; None otherwise.
+    end: Optional[float] = None
+    monotonic: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -207,12 +236,17 @@ class CaoClient:
         body together (not only each socket wait); none left: no call, ``cao_timeout``."""
         if method not in self.ALLOWED_METHODS:
             raise ShelfError("internal", "this client may not send that kind of request")
-        end: Optional[float] = None
+        now = self.monotonic()
+        expiry = self.end
+        if expiry is not None and now >= expiry:
+            raise RequestExpired()
+        end = expiry
         if within is not None:
             if within <= 0:
                 raise self._transport_error(TimeoutError("no time left for the read"))
-            end = time.monotonic() + within
-            read_timeout = min(read_timeout, within)
+            end = now + within if end is None else min(end, now + within)
+        if end is not None:
+            read_timeout = min(read_timeout, end - now)
         url = self.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(
@@ -226,7 +260,8 @@ class CaoClient:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
         if end is not None:
-            setattr(req, "cao_end", end)  # read by the loopback handler's connection
+            # read by the loopback handler's connection
+            setattr(req, "cao_bounds", {"end": end, "expiry": expiry, "clock": self.monotonic})
         if self._observer is not None:
             self._observer(method, path)
         try:
@@ -242,7 +277,7 @@ class CaoClient:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
             raise self._transport_error(exc) from None
-        if end is not None and time.monotonic() > end:
+        if end is not None and self.monotonic() > end:
             # an opener that is not the loopback one (a test's), or the last bytes came too late
             raise self._transport_error(TimeoutError("the read's time ran out"))
         if len(raw) > MAX_RESPONSE_BYTES:
@@ -256,6 +291,8 @@ class CaoClient:
 
     @staticmethod
     def _transport_error(reason: Any) -> ShelfError:
+        if isinstance(reason, _SendExpired):
+            return RequestExpired()
         if isinstance(reason, (TimeoutError, socket.timeout)):
             late = ShelfError("cao_timeout", "CAO did not answer in time")
             # a connect that timed out is before the request; a read that timed out is not proof

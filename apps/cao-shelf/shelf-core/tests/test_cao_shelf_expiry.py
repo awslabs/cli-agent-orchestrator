@@ -142,6 +142,35 @@ def test_a_write_that_waited_past_its_time_is_refused_before_anything(
     assert expired(refused(served.expiry_of, expires_at))
 
 
+def test_a_pause_between_the_two_clock_readings_does_not_lengthen_the_write(
+    clocks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Copilot 5064659230: the handler pauses for 60 s between its two clock readings. The
+    deadline is the expiry or earlier, never 60 s later: the monotonic clock is read first."""
+    paused = {"yet": False}
+
+    def pausing(read: Any) -> Any:
+        def now() -> float:
+            value = float(read())
+            if not paused["yet"]:  # the pause comes after the first reading, whichever it is
+                paused["yet"] = True
+                clocks.wall += 60
+                clocks.mono += 60
+            return value
+
+        return now
+
+    monkeypatch.setattr(served, "wall", pausing(served.wall))
+    monkeypatch.setattr(served, "monotonic", pausing(served.monotonic))
+    clocks.wall, clocks.mono = 1_800_000_000.0, 500.0
+    # 40 s left before the pause: 20 s past its time after it
+    assert expired(refused(served.expiry_of, 1_800_000_040_000))
+    paused["yet"] = False
+    clocks.wall, clocks.mono = 1_800_000_000.0, 500.0
+    deadline = served.expiry_of(1_800_000_140_000)  # 140 s left before the pause
+    assert deadline <= 500.0 + 140.0, f"the pause lengthened the write to {deadline - 500:.0f} s"
+
+
 @pytest.mark.parametrize("value", [None, "1800000000000", True, float("nan"), float("inf"), [1]])
 def test_a_write_without_a_time_is_refused(clocks: Any, value: Any) -> None:
     e = refused(served.expiry_of, value)
@@ -234,6 +263,139 @@ def test_a_start_in_time_is_made_and_ends_by_its_expiry(rig: ActionsRig) -> None
     got = rig.actions.start(START, expiry=rig.mono + actions.START_CALL_SECONDS + 3)
     assert got["conductor_id"]
     assert spy.calls == [("create_session", pytest.approx(actions.START_CALL_SECONDS + 3))]
+
+
+def test_a_start_whose_cao_address_resolves_past_its_room_creates_nothing(rig: ActionsRig) -> None:
+    """Copilot 5064659207: resolving ``localhost`` (building the writer) takes 10 s. The room is
+    checked after it: the create call no longer fits, so it is not made."""
+    real = rig.actions._writer
+
+    def resolving() -> Any:
+        rig.mono += 10
+        return real()
+
+    rig.actions._writer = resolving  # type: ignore[method-assign]
+    before = len(rig.cao.writes())
+    expiry = rig.mono + actions.START_CALL_SECONDS + 5
+    assert expired(refused(rig.actions.start, START, expiry=expiry))
+    assert len(rig.cao.writes()) == before, "the create call was made after its room ran out"
+
+
+@pytest.mark.parametrize("method", ["start", "ask"])
+def test_a_pause_between_the_room_and_the_send_sends_nothing(rig: ActionsRig, method: str) -> None:
+    """Copilot 5064659207: the write's absolute deadline goes with each of its CAO calls. A pause
+    after its room was given (60 s) ends at the call itself: nothing is sent after the expiry."""
+    real = rig.actions._writer
+    name = "create_session" if method == "start" else "post_inbox_message"
+
+    def writer() -> Any:
+        w = real()
+        send = getattr(w, name)
+
+        def paused(*a: Any, **kw: Any) -> Any:
+            rig.mono += 60
+            return send(*a, **kw)
+
+        setattr(w, name, paused)
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    before = len(rig.cao.writes())
+    if method == "start":
+        e = refused(rig.actions.start, START, expiry=rig.mono + actions.START_CALL_SECONDS + 5)
+    else:
+        e = refused(rig.actions.ask, "payments-fix", ASK, expiry=rig.mono + 3 * actions.CALL_SECONDS)
+    assert expired(e) and e.not_sent
+    assert len(rig.cao.writes()) == before, f"{name} was sent after the write's expiry"
+
+
+class _Listener:
+    """A loopback port that records every byte it is sent, and never answers."""
+
+    def __init__(self) -> None:
+        import socket as _socket
+        import threading as _threading
+
+        self.got = b""
+        self.sock = _socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        _threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                conn.settimeout(2)
+                try:
+                    while chunk := conn.recv(4096):
+                        self.got += chunk
+                except OSError:
+                    pass
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def test_a_write_whose_connect_ends_after_its_expiry_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copilot 5064659207: the connect (it resolves the name again) takes 10 s and the write's
+    expiry passes meanwhile. The deadline is checked again after the connect, before the request
+    is sent: nothing reaches CAO, and the refusal says nothing was sent."""
+    import socket as _socket
+
+    srv = _Listener()
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url)
+    writer.monotonic, writer.end = (lambda: now[0]), 105.0
+    real = _socket.create_connection
+
+    def slow(*a: Any, **kw: Any) -> Any:
+        now[0] += 10
+        return real(*a, **kw)
+
+    monkeypatch.setattr(cao.socket, "create_connection", slow)
+    try:
+        e = refused(
+            writer.create_session,
+            agent_profile="developer",
+            provider=None,
+            session_name=None,
+            working_directory="/w",
+            initial_message=None,
+            idempotency_key="k" * 16,
+        )
+        assert expired(e) and e.not_sent
+        import time as _time
+
+        _time.sleep(0.2)
+        assert srv.got == b"", f"CAO was sent {srv.got[:40]!r} after the expiry"
+    finally:
+        srv.close()
+
+
+def test_a_write_in_time_is_sent_with_its_expiry_on_the_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same connect within the expiry: the request goes out (the check is not a refusal)."""
+    srv = _Listener()
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url)
+    writer.monotonic, writer.end = (lambda: now[0]), 105.0
+    try:
+        e = refused(writer.delete_session, "cao-x", within=0.3)
+        assert e.code == "cao_timeout"  # the listener never answers
+        import time as _time
+
+        _time.sleep(0.2)
+        assert srv.got.startswith(b"DELETE /sessions/cao-x ")
+    finally:
+        srv.close()
 
 
 def answer_body(rig: ActionsRig) -> Any:
@@ -371,6 +533,38 @@ def test_a_stop_that_reaches_its_expiry_between_sessions_stops_no_more(tmp_path:
         ("failed", actions.STOP_EXPIRED_MESSAGE),
     ]
     assert len(rig.cao.deletes()) == 1
+
+
+@pytest.mark.parametrize("call", ["get_session", "delete_session"])
+def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
+    tmp_path: Path, call: str
+) -> None:
+    """Copilot 5064659207: a pause of 60 s after the room of a stop's read, or of its DELETE, was
+    given. The expiry carried by the call refuses it: no DELETE, and that session and the ones
+    after it are "not stopped". A session whose read was refused is still in the plan."""
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    names = rig.add_stale(2)
+    body = planned(rig, names)
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        send = getattr(w, call)
+
+        def paused(name: str, **kw: Any) -> Any:
+            rig.mono += 60
+            return send(name, **kw)
+
+        setattr(w, call, paused)
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    got = rig.actions.stop_execute(body, expiry=rig.mono + 40)
+    outcomes = [(r["outcome"], r.get("message")) for r in got["results"]]
+    assert outcomes == [("failed", actions.STOP_EXPIRED_MESSAGE)] * 2
+    assert rig.cao.deletes() == []
+    plan = rig.actions._plans[body["plan_id"]]
+    assert (names[0] in plan.consumed) is (call == "delete_session")
 
 
 def test_the_wait_for_another_stop_ends_by_the_expiry(tmp_path: Path) -> None:
