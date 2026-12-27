@@ -5,19 +5,16 @@ from __future__ import annotations
 import copy
 import json
 import os
-import threading
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cao_shelf_support as sup
 import pytest
-from cao_shelf import tiering
-from cao_shelf.cao import MAX_SESSIONS, CaoClient
+from cao_shelf.cao import CaoClient
 from cao_shelf.config import DEFAULTS
 from cao_shelf.errors import ShelfError
 from cao_shelf.ledger import Ledger
-from cao_shelf.options import HostOptions
 from cao_shelf.poller import HISTORY_OPEN_MAX_AGE, Poller
 
 START = sup.clock_of("busy").timestamp()
@@ -27,11 +24,7 @@ class Rig:
     """A poller on a fake clock, a fake CAO and a throwaway ledger."""
 
     def __init__(
-        self,
-        tmp: Path,
-        day: str = "busy",
-        settings: Optional[Dict[str, Any]] = None,
-        options: HostOptions = sup.NO_OPTIONS,
+        self, tmp: Path, day: str = "busy", settings: Optional[Dict[str, Any]] = None
     ) -> None:
         self.cao = sup.FakeCao(day)
         self.now = sup.clock_of(day).timestamp()
@@ -39,11 +32,7 @@ class Rig:
         self.ledger = Ledger(tmp / "ledger.json", enabled=bool(self.settings["persist_history"]))
         self.opener = sup.FakeOpener(self.cao)
         self.poller = Poller(
-            self._factory,
-            lambda: self.settings,
-            self.ledger,
-            clock=lambda: self.now,
-            options=options,
+            self._factory, lambda: self.settings, self.ledger, clock=lambda: self.now
         )
 
     def _factory(self, url: str, observer: Callable[[str, str], None]) -> CaoClient:
@@ -67,12 +56,6 @@ class Rig:
 @pytest.fixture
 def rig(tmp_path: Path) -> Rig:
     return Rig(tmp_path)
-
-
-@pytest.fixture
-def hermes(tmp_path: Path) -> Rig:
-    """A poller with the Hermes host's options on (``complete_reads``, ``snapshot_clock``)."""
-    return Rig(tmp_path, options=sup.HERMES_OPTIONS)
 
 
 def strip(shelf: Dict[str, Any]) -> Dict[str, Any]:
@@ -287,32 +270,6 @@ def test_the_shelf_tells_the_page_how_often_to_poll(rig: Rig) -> None:
     assert changed.get("unchanged") is None and changed["interval_seconds"] == 30
 
 
-def test_a_shelf_read_during_a_tick_pairs_the_snapshot_with_its_own_time(hermes: Rig) -> None:
-    """Copilot 5064862681: the tick's time of a good read (``good_at``) and the snapshot it
-    publishes change together, so a read in between never pairs the old snapshot with the new
-    time (an age of 0 for data 100 s old)."""
-    hermes.ticks(2)
-    hermes.cao.add_session("late", [("1a2b3c4d", "idle", "2026-11-15T11:59:00.000000Z", None)])
-    hermes.now += 100
-    seen: List[Dict[str, Any]] = []
-    reader = threading.Thread(target=lambda: seen.append(hermes.poller.shelf()))
-    publish = hermes.poller._publish
-
-    def publish_with_a_read_between(now: float) -> None:
-        reader.start()
-        reader.join(0.5)  # a read that gets in before the snapshot is published
-        publish(now)
-
-    hermes.poller._publish = publish_with_a_read_between  # type: ignore[method-assign]
-    hermes.tick()
-    reader.join(5)
-    (shelf,) = seen
-    shows_late = "late" in [s["name"] for s in shelf["sessions"]]
-    assert (
-        shows_late or shelf["snapshot_age_seconds"] >= 100
-    ), "the old snapshot was served with the new read's time"
-
-
 # ---------------------------------------------------------------------------------- failures
 def test_last_good_snapshot_survives_cao_going_down(rig: Rig) -> None:
     rig.ticks(3)
@@ -419,204 +376,6 @@ def test_one_bad_session_does_not_stop_the_others_and_is_reported(rig: Rig) -> N
     assert shelf["counts"]["sessions"] == 11
     assert shelf["cao"]["reachable"] is True and shelf["cao"]["error"]["code"] == "cao_incompatible"
     assert shelf["stale_snapshot"] is False
-
-
-# Copilot 5064862690: a read says it is complete only when it shows every session CAO has: no
-# session's read failed, none listed is unread, and CAO's list was not cut at MAX_SESSIONS. A page
-# that uses a session's absence (the Hermes page's held Start) reads it from a complete read only.
-def test_a_read_of_every_session_is_complete(hermes: Rig) -> None:
-    hermes.tick()
-    assert hermes.poller.shelf()["complete"] is True
-
-
-def test_a_read_with_one_failed_session_is_not_complete(hermes: Rig) -> None:
-    real = hermes.cao._route
-
-    def broken(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
-        if path == "/sessions/cao-infra-audit":
-            return 500, {"detail": "x"}
-        return real(method, path, query, body)
-
-    hermes.cao._route = broken  # type: ignore[method-assign]
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["cao"]["reachable"] is True and shelf["complete"] is False
-    hermes.cao._route = real  # type: ignore[method-assign]
-    hermes.tick()
-    assert hermes.poller.shelf()["complete"] is True
-    # a session read before whose read fails now: the shelf still shows its old rows
-    hermes.cao._route = broken  # type: ignore[method-assign]
-    hermes.poller.invalidate("infra-audit")
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert "infra-audit" in [s["name"] for s in shelf["sessions"]]
-    assert shelf["cao"]["error"] is not None and shelf["complete"] is False
-
-
-def test_a_read_with_a_listed_session_not_read_is_not_complete(hermes: Rig) -> None:
-    real = hermes.cao._route
-
-    def gone(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
-        if path == "/sessions/cao-infra-audit":
-            return 404, {"detail": "no such session"}  # listed, then not found
-        return real(method, path, query, body)
-
-    hermes.cao._route = gone  # type: ignore[method-assign]
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["cao"]["error"] is None and shelf["complete"] is False
-
-
-def test_a_read_of_a_list_cut_at_the_cap_is_not_complete(hermes: Rig) -> None:
-    listed = len(hermes.cao.order)
-    for i in range(MAX_SESSIONS - listed):
-        hermes.cao.add_session(
-            f"load-{i}", [(f"{0x10000000 + i:08x}", "idle", "2026-11-15T11:59:00.000000Z", None)]
-        )
-    hermes.tick()
-    assert hermes.poller.shelf()["complete"] is True  # exactly the cap: every session is read
-    hermes.cao.add_session("one-more", [("1fffffff", "idle", "2026-11-15T11:59:00.000000Z", None)])
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["cao"]["error"] is None and shelf["complete"] is False
-    # its flip alone keeps the revision: it is not in the change signature
-    assert tiering.change_signature(shelf) == tiering.change_signature(dict(shelf, complete=True))
-
-
-def _with_bad_rows(rig: Rig) -> None:
-    """CAO's list carries rows the shelf cannot read (no name, a name that is not a string, not
-    an object) besides its good ones."""
-    real = rig.cao._route
-
-    def listing(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
-        status, data = real(method, path, query, body)
-        if method == "GET" and path == "/sessions" and status == 200:
-            return status, data + [{"name": None}, {"name": 7}, "cao-x"]
-        return status, data
-
-    rig.cao._route = listing  # type: ignore[method-assign]
-
-
-def test_a_read_whose_list_has_rows_it_cannot_read_is_not_complete(hermes: Rig) -> None:
-    """Copilot 5065350487: a row of CAO's list that the shelf drops for its shape (``{"name":
-    null}``) is a session it did not read, so the read is not complete. The good rows are read."""
-    hermes.tick()
-    good = [s["name"] for s in hermes.poller.shelf()["sessions"]]
-    _with_bad_rows(hermes)
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["cao"]["error"] is None and shelf["complete"] is False
-    assert [s["name"] for s in shelf["sessions"]] == good
-
-
-def test_without_the_option_list_sessions_drops_the_bad_rows_as_on_main(rig: Rig) -> None:
-    """Kiro Crew's server: ``list_sessions`` gives the readable rows, as on main, and the shelf
-    has no ``complete``."""
-    rig.tick()
-    before = rig.poller.shelf()
-    _with_bad_rows(rig)
-    rig.tick()
-    after = rig.poller.shelf()
-    assert "complete" not in after
-    assert [s["name"] for s in after["sessions"]] == [s["name"] for s in before["sessions"]]
-    rows = CaoClient("http://127.0.0.1:9889", rig.opener).list_sessions()
-    assert [r["name"] for r in rows] == list(rig.cao.order)
-
-
-def test_the_last_good_read_while_cao_is_down_is_not_complete(hermes: Rig) -> None:
-    hermes.tick()
-    hermes.cao.mode = "down"
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["stale_snapshot"] is True and shelf["complete"] is False
-
-
-# Copilot 5065031433: a read that leaves a listed session off the shelf is not complete either: a
-# session with no terminal the shelf can show, and a session whose name cannot be addressed (it is
-# only counted in ``hidden_sessions``).
-def _listed_raw(rig: Rig, name: str, terminals: List[Dict[str, Any]]) -> None:
-    rig.cao.sessions[name] = {
-        "row": {"id": name, "name": name, "status": "detached"},
-        "terminals": terminals,
-    }
-    rig.cao.order.append(name)
-
-
-def test_a_read_with_a_session_of_no_terminals_is_not_complete(hermes: Rig) -> None:
-    _listed_raw(hermes, "cao-empty", [])
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert "empty" not in [s["name"] for s in shelf["sessions"]]
-    assert shelf["cao"]["error"] is None and shelf["complete"] is False
-
-
-def test_a_read_with_a_session_of_no_addressable_terminal_is_not_complete(hermes: Rig) -> None:
-    bad = {"id": "not-hex", "status": "idle", "last_active": "2026-11-15T11:59:00.000000Z"}
-    _listed_raw(hermes, "cao-odd-ids", [bad])
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert "odd-ids" not in [s["name"] for s in shelf["sessions"]]
-    assert shelf["complete"] is False
-
-
-def test_a_read_with_a_hidden_session_is_not_complete(hermes: Rig) -> None:
-    _listed_raw(hermes, "cao-bad.name", [])
-    hermes.tick()
-    shelf = hermes.poller.shelf()
-    assert shelf["counts"]["hidden_sessions"] == 1
-    assert shelf["cao"]["error"] is None and shelf["complete"] is False
-
-
-# Copilot 5065031386: the age of the snapshot is on the monotonic clock, kept beside the wall-clock
-# dates: a wall clock stepped back does not make an old snapshot look new.
-def test_a_wall_clock_stepped_back_does_not_make_the_snapshot_look_new(tmp_path: Path) -> None:
-    opener = sup.FakeOpener(sup.FakeCao("busy"))
-    wall, mono = [START], [500.0]
-    poller = Poller(
-        lambda url, obs: CaoClient(url, opener, observer=obs),
-        lambda: dict(DEFAULTS),
-        Ledger(tmp_path / "ledger.json", enabled=False),
-        clock=lambda: wall[0],
-        monotonic=lambda: mono[0],
-        options=sup.HERMES_OPTIONS,
-    )
-    poller.tick()
-    assert poller.shelf()["snapshot_age_seconds"] == 0
-    wall[0] -= 3600  # the wall clock steps back an hour; 90 s pass
-    mono[0] += 90
-    assert poller.shelf()["snapshot_age_seconds"] == 90, "the old snapshot looks new"
-    wall[0] += 7200  # and forward: the age is still the time that passed
-    assert poller.shelf()["snapshot_age_seconds"] == 90
-
-
-def test_without_the_option_the_age_is_on_the_wall_clock_as_on_main(tmp_path: Path) -> None:
-    """Kiro Crew's server turns no option on: the age is the wall clock's, and no shelf answer,
-    a failed read's neither, has ``complete``."""
-    cao_ = sup.FakeCao("busy")
-    opener = sup.FakeOpener(cao_)
-    wall, mono = [START], [500.0]
-    poller = Poller(
-        lambda url, obs: CaoClient(url, opener, observer=obs),
-        lambda: dict(DEFAULTS),
-        Ledger(tmp_path / "ledger.json", enabled=False),
-        clock=lambda: wall[0],
-        monotonic=lambda: mono[0],
-    )
-    poller.tick()
-    assert "complete" not in poller.shelf()
-    wall[0] += 40
-    mono[0] += 90
-    assert poller.shelf()["snapshot_age_seconds"] == 40
-    cao_.mode = "down"
-    poller.tick()
-    assert "complete" not in poller.shelf()
-
-
-def test_one_injected_clock_drives_the_age_too(rig: Rig) -> None:
-    """A test (or host) that injects only ``clock`` keeps one clock for both."""
-    rig.tick(0)
-    rig.now += 30
-    assert rig.poller.shelf()["snapshot_age_seconds"] == 30
 
 
 def test_transport_failure_stops_the_tick_early(rig: Rig) -> None:

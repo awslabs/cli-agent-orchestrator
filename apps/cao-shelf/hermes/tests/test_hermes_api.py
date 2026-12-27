@@ -416,9 +416,9 @@ def test_the_hermes_host_turns_every_host_option_on(client):
     assert "_NumberedHandler" in handlers
     writer = actions._writer()
     assert "_NumberedHandler" in [type(h).__name__ for h in writer._opener.handlers]
-    # the shelf answer says whether its read is complete (CAO is down here: it is not)
+    # the shelf answer is main's: no read says it is complete (the page ends no Start on a read)
     poller.tick()
-    assert client.get("/api/plugins/cao-shelf/shelf").json()["complete"] is False
+    assert "complete" not in client.get("/api/plugins/cao-shelf/shelf").json()
 
 
 def test_kiro_crews_server_turns_no_host_option_on(tmp_path):

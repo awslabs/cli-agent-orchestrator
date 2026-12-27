@@ -65,8 +65,6 @@ MAX_BODY_BYTES = 64 * 1024
 OPTIONS = HostOptions(
     result_unknown=True,
     write_bounds=True,
-    complete_reads=True,
-    snapshot_clock=True,
     loopback_numbers=True,
 )
 

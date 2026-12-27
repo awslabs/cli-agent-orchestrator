@@ -278,7 +278,7 @@ answers then add the fields, codes and limits below, and its RPC door adds `serv
 (`hermes/ui/src/shared/`), and the backend tests check Hermes answers against the schemas widened
 by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 `tests/test_cao_shelf_result_unknown.py`, `test_cao_shelf_budgets.py`, `test_cao_shelf_expiry.py`,
-`test_cao_shelf_poller.py`, `test_cao_shelf_cao_client.py`, `hermes/tests/test_hermes_api.py`
+`test_cao_shelf_cao_client.py`, `hermes/tests/test_hermes_api.py`
 (the options are on there, and off in `http.App`).
 
 * **`result_unknown`** (option `result_unknown`). An ask, an answer or a Start that went out to
@@ -286,7 +286,9 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   `502 result_unknown`, not retryable: it may have happened. The ask's message may be in the
   inbox; the answer's keys may have been typed (it counts as answered either way); for a Start,
   the page checks the shelf before it starts again, since CAO does not keep the idempotency key
-  once that session is deleted, so a repeat can start a second session. A failure that proves
+  once that session is deleted, so a repeat can start a second session. No shelf answer says such a
+  Start is over: the Hermes page keeps Start off on that machine until the user chooses Start
+  anyway, which it offers once the start's time ran out and a read of the machine reached CAO. A failure that proves
   nothing was sent keeps its code: a refused connection (`cao_unreachable`), a connect that timed
   out (`cao_timeout`; with `loopback_numbers` it does not count an answer as typed), or CAO's own
   HTTP answer. A stop whose `DELETE` went out with no answer gets the outcome **`unknown`** for that
@@ -312,20 +314,6 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   plan is used, so it can be sent again). Once the stop holds the lock, it checks the plan's expiry
   again before any `DELETE`. Without the option a stop waits as long as the other one takes.
   (With an `expires_at`, the stop also checks its room again then: see above.)
-* **`complete`** in the shelf answer (option `complete_reads`): true when the read shows every
-  session CAO listed: no session's read failed, CAO's list was not cut at 500 (`MAX_SESSIONS`) and
-  had no row the backend drops for its shape (`{"name": null}`, a row that is not an object), no
-  session is hidden (`hidden_sessions` is 0), and every listed name is a session of the shelf (none
-  unread, none left out for having no terminal the shelf can show). It is false for the last good
-  read while CAO is not answering, and absent before the first read. It is left out of the change
-  signature, so read it from a full answer (no `since`). The Hermes page's held Start takes a
-  session's absence as a fact from a complete read only. It is evidence, not proof: CAO answers a
-  listing it could not make as `200 []` (`session_service.list_sessions` catches every error),
-  which the backend cannot tell from no sessions (#2075).
-* **`snapshot_age_seconds`** (option `snapshot_clock`) is measured on the backend's monotonic clock,
-  from the read of the snapshot to the answer, so a wall clock stepped back does not make an old
-  snapshot look new; the snapshot and its read time are published together, under the lock the
-  shelf is served under.
 * **Loopback numbers** (option `loopback_numbers`). `localhost` is resolved once per process, when
   the address is first checked (it must resolve, and only to loopback), and each call connects to
   the loopback numbers it resolved to, in order, so no call with a deadline waits on a resolver; the

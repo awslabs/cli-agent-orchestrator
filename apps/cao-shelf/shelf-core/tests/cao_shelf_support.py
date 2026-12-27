@@ -459,7 +459,6 @@ def hermes_schemas() -> Dict[str, Any]:
     stop["properties"]["results"]["items"]["properties"]["outcome"]["enum"] += list(
         HERMES_STOP_OUTCOMES
     )
-    docs["shelf.schema.json"]["properties"]["complete"] = {"type": "boolean"}
     return docs
 
 
@@ -574,8 +573,6 @@ from cao_shelf.poller import Poller  # noqa: E402
 HERMES_OPTIONS = HostOptions(
     result_unknown=True,
     write_bounds=True,
-    complete_reads=True,
-    snapshot_clock=True,
     loopback_numbers=True,
 )
 

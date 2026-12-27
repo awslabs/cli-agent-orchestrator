@@ -25,12 +25,6 @@ class HostOptions:
     #: at most ``actions.STOP_LOCK_WAIT_SECONDS`` for another stop (then checks its plan's expiry
     #: again). Off: neither has a limit.
     write_bounds: bool = False
-    #: The shelf answer says whether its read shows every session CAO listed (``complete``).
-    #: Off: no ``complete`` field.
-    complete_reads: bool = False
-    #: The snapshot's age is measured on the monotonic clock, and the snapshot is published with
-    #: its read time under one lock. Off: the age on the wall clock, published after.
-    snapshot_clock: bool = False
     #: The CAO client resolves ``localhost`` once per process and connects to the loopback numbers
     #: it resolved to, so no call with a deadline waits on a resolver. Off: each check resolves
     #: it, and the connect resolves the name. Read by the host's client factories and its
