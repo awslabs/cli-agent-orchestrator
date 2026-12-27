@@ -7068,11 +7068,10 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
         "The HTTP status mirrors `kind` (502 = crashed, provider refusal or missing "
         "files, 504 = completion or waiting timeout) for "
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
-        "status code. `terminal_id` names the step's terminal (read it as a field; "
-        "never regex-scrape `message`). It is null when the step failed before it had one, "
-        "and after `provider_error` and `produces_failed` a terminal that the step created is "
-        "already deleted unless the request set `teardown` to false. A reused terminal is "
-        "never deleted."
+        "status code. `terminal_id` names the step's terminal and can be null (read it as a "
+        "field; never regex-scrape `message`). After `provider_error` and `produces_failed` "
+        "the server has already tried to delete a terminal that the step created, unless the "
+        "request set `teardown` to false. A reused terminal is never deleted."
     ),
 )
 async def run_step(
@@ -7112,9 +7111,9 @@ async def run_step(
       status code.
     - ``terminal_id`` names the terminal the step ran on (when known) so a
       caller can report/clean it up without regex-scraping ``message``. After
-      ``provider_error`` and ``produces_failed`` a terminal that the step created is
-      already deleted, unless the request set ``teardown=False``. A reused terminal
-      is never deleted.
+      ``provider_error`` and ``produces_failed`` the server has already tried to delete
+      a terminal that the step created, unless the request set ``teardown=False``. A
+      reused terminal is never deleted.
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
