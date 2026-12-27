@@ -110,6 +110,11 @@ next successful append records `store.gap`. A process that
 stops before that append cannot persist its pending count; an outbox would be
 needed for stronger guarantees.
 
+Events written in the caller's own transaction (`append_transactional`) are the
+exception: a failed event write rolls back the state change it belongs to. The
+backlog history mirror rolls back its history row and the surrounding write. The
+needs-you journal rolls back its record rows; the plan request upsert stays.
+
 ## Extensions
 
 Payloads are schema-checked and capped at 4096 bytes; extensions require an

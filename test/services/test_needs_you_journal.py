@@ -291,6 +291,44 @@ def test_startup_backfill_adds_opened_events_once(store: _Store) -> None:
     ]
 
 
+def _drop_events_table(path: Path) -> None:
+    with closing_transaction(sqlite3.connect(str(path))) as conn:
+        conn.execute("DROP TABLE cao_events")
+        assert (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cao_events'"
+            ).fetchone()
+            is None
+        )
+
+
+def test_refusal_creates_a_missing_events_table(store: _Store) -> None:
+    database_client.init_db()
+    _drop_events_table(store.path)
+
+    plan_requests.record_refusal(PLAN_A, "deploy")
+
+    [record] = _records(store.path)
+    assert _summary(store.path) == [_opened(record[0], PLAN_A, T1, "refusal")]
+
+
+def test_startup_step_creates_a_missing_events_table(store: _Store) -> None:
+    _seed_plan_tables(store.path)
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        conn.execute("DELETE FROM workflow_plan_approval")
+        conn.execute("DELETE FROM workflow_plan_request WHERE plan_id = ?", (PLAN_B,))
+    database_client.init_db()
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        conn.execute("DELETE FROM needs_you_record")
+    _drop_events_table(store.path)
+
+    database_client._migrate_needs_you_record()
+
+    [record] = _records(store.path)
+    assert record[1:3] == ("plan_approval", PLAN_A)
+    assert _summary(store.path) == [_opened(record[0], PLAN_A, T1, "backfill")]
+
+
 # ---------------------------------------------------------------------------
 # Races: another writer commits between the read and the write
 # ---------------------------------------------------------------------------
