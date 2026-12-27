@@ -10,6 +10,7 @@ tables in two ways:
   ``ALTER TABLE ... RENAME TO``, then looks at the tables. Models (``__tablename__``) and
   ``Table("name", metadata)`` are added by name. A name can come from a constant. If SQLite refuses
   a ``CREATE`` or a rename, the test fails and says where; ``REFUSED`` is for the ones that are fine.
+  A name that the test can't read has to be written out or kept in a constant.
 
 Limits, for tables that a plain start doesn't make:
 
@@ -28,6 +29,7 @@ import sqlite3
 from functools import lru_cache
 from pathlib import Path
 from test._support import src_ast
+from types import SimpleNamespace
 from typing import Iterator, NamedTuple
 
 import pytest
@@ -122,9 +124,14 @@ def _sql_in(where: str, tree: ast.Module, names: dict[str, str | None]) -> list[
 
 
 def _tables_in(connection: sqlite3.Connection) -> set[str]:
+    rows = connection.execute("PRAGMA table_list").fetchall()  # never empty: it lists sqlite_schema
+    assert rows, (
+        "This test needs SQLite 3.37 or newer, for PRAGMA table_list. "
+        f"This Python has SQLite {sqlite3.sqlite_version}."
+    )
     return {
         name
-        for schema, name, kind, *_ in connection.execute("PRAGMA table_list").fetchall()
+        for schema, name, kind, *_ in rows
         if schema == "main" and kind in {"table", "virtual"} and not name.startswith("sqlite_")
     }
 
@@ -259,6 +266,12 @@ def test_reading_tables_from_source(sources, tables):
     with closing_transaction(sqlite3.connect(":memory:")) as connection:
         made, refused = _made_by(modules, connection)
     assert (REFUSES if refused and not made else set(made)) == tables
+
+
+def test_an_old_sqlite_is_named():
+    old = SimpleNamespace(execute=lambda sql: SimpleNamespace(fetchall=list))
+    with pytest.raises(AssertionError, match="needs SQLite 3.37 or newer"):
+        _tables_in(old)
 
 
 @pytest.fixture(scope="module")

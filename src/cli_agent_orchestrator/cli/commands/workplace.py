@@ -327,12 +327,41 @@ def refuse_live_conductor(name: str, told: str | None = None) -> str:
     return ""
 
 
+def _attempts_inactive(name: str) -> str:
+    """Why the server has no conductor route, or "" if its status doesn't clearly say so."""
+    try:
+        status = _backlog("GET", "/status")
+    except (click.ClickException, ValueError):
+        return ""
+    if not isinstance(status, dict) or status.get("mode") != "effective":
+        return ""
+    if status.get("attempts", "off") == "off":
+        return (
+            f"backlog attempts are off on this CAO server, so workplace {name} can't have a "
+            f"conductor. To turn them on, run this in the workplace's folder: {COMMAND} {name}"
+        )
+    if status["attempts"] == "invalid_settings":
+        return (
+            f"backlog attempts are not active on this CAO server, so workplace {name} can't have "
+            "a conductor. One of these settings has an invalid value: "
+            "backlog.attempts.external_ttl_seconds, backlog.attempts.reservation_seconds or "
+            "backlog.max_heavy. Correct it in settings.json and restart cao-server"
+        )
+    return ""
+
+
 def _live_conductor(name: str, own: str | None = None) -> tuple[str, str, bool]:
     """The live conductor in words, its session, and whether only the session can't be found."""
     from cli_agent_orchestrator.constants import API_BASE_URL
     from cli_agent_orchestrator.utils import api_http
 
-    value = _backlog("GET", f"/workplaces/{name}/conductor")
+    try:
+        value = _backlog("GET", f"/workplaces/{name}/conductor")
+    except click.ClickException as exc:
+        inactive = getattr(exc, "status_code", None) == 404 and _attempts_inactive(name)
+        if not inactive:
+            raise
+        raise click.ClickException(inactive) from None
     binding = value.get("binding") or {}
     terminal, session = binding.get("terminal_id"), binding.get("session_name") or ""
     if value.get("conductor") != "live" or terminal == own:
@@ -372,7 +401,8 @@ def no_answer(name: str) -> str:
     )
 
 
-def bind_conductor(name: str, terminal: dict, hook: bool, told: str) -> None:
+def bind_conductor(name: str, terminal: dict, hook: bool, told: str) -> str:
+    """Bind the new agent. Returns what a later error must add while the bind isn't applied."""
     from cli_agent_orchestrator.utils import api_http
 
     own, how = terminal["id"], "To bind it in place of any other, run:"
@@ -397,11 +427,13 @@ def bind_conductor(name: str, terminal: dict, hook: bool, told: str) -> None:
             f"may not be the conductor of {name}: {reason}.\n{how}\n"
             f"  cao conductor backlog set {own} --workplace {name}"
         ) from None
-    click.echo(
-        f"Terminal {own} becomes the conductor of {name} (now: {plain(value.get('status'))}). "
-        f"To check: cao conductor backlog --workplace {name}"
-    )
+    state = plain(value.get("status"))
+    check = f"To check: cao conductor backlog --workplace {name}"
+    click.echo(f"Terminal {own} becomes the conductor of {name} (now: {state}). {check}")
     if hook:
         click.echo(
             f"To see whether the hook runs: cao backlog status --workplace {name} (wake.hook)"
         )
+    if state == "applied":
+        return ""
+    return f"\nThe agent was started in terminal {own}. Its binding was {state}. {check}"

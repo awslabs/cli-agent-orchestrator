@@ -118,10 +118,12 @@ unaffected.
     planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
   - `unconfirmed_messages`: a terminal whose inbox messages may not have arrived. Several were
     typed together and it has shown no work since, or typing them failed half way, or messages
-    that were not typed could not be queued again. Its keys are `kind`, `id` (the terminal id)
-    and `waiting_since` (the time of the attempt). The list is kept in memory, so it is empty
-    after a restart. [Messages Typed Together](inbox-delivery.md#messages-typed-together) says
-    when a terminal leaves the list.
+    that were not typed could not be queued again, or a message whose delivery failed could not
+    be marked as failed. The last two can happen on every backend. Its keys are `kind`, `id`
+    (the terminal id) and `waiting_since` (the time of the attempt). The list is kept in memory,
+    so it is empty after a restart.
+    [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
+    leaves the list.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.

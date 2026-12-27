@@ -15,7 +15,8 @@ Three kinds of item, all metadata only:
   requests stay and show again if approval is turned back on.
 * ``unconfirmed_messages``: a terminal whose inbox messages may not have arrived: several typed
   together without a sign of work or with an error, or some that could be neither typed nor queued
-  again (``inbox_service.unconfirmed_since``, kept in memory). ``waiting_since`` is the attempt.
+  again, or one whose delivery failed and that could not be marked as failed
+  (``inbox_service.unconfirmed_since``, kept in memory). ``waiting_since`` is the attempt.
 
 NOTHING HERE CARRIES CONTENT. No prompt, answer, input or plan: a kind, an id, a time, and for a plan
 the workflow's name and the last refusal. The key sets are pinned by tests, so a field cannot be added
