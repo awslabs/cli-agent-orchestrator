@@ -114,11 +114,18 @@ const MACHINE_TEXT = {
   startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start's time ran out. Check the shelf before you start it again.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
   startHeld: "Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.",
+  // pr-review F2: the last start's time ran out, and the read of its CAO since was not complete
+  // (a session's read failed, or CAO listed more than the shelf reads), so it may not show it
+  startIncomplete: "Start stays off: the last read of this machine was not complete, so it may not show the session of the last start, whose result is not known. Check the shelf first: Start anyway can start that session a second time.",
+  startAnyway: "Start anyway",
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",
   focusedProfileMissing: "its list of profiles does not have the focused agent's profile yet, so the page does not call another profile in its place",
   otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own.",
   servedOther: "This machine's backend runs this page's calls as another profile than this one, so the page shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection the window's own.",
+  // pr-review F1: the backend's Hermes did not say which profile it serves (`served_profile`
+  // null): focusing another agent does not help, the backend's log says why
+  servedUnknown: "This machine's backend cannot tell which profile it serves, so the page shows nothing of it and sends nothing. The gateway log on that machine says why.",
   routeMoved: "The desktop app now sends this page's calls to another machine or profile than the one this was opened on, so nothing is sent. Close it and open it again.",
   routeUnknown: "The desktop app does not tell which machine this page's calls go to, so nothing is sent. Focus an agent of the machine you mean, and open this again.",
   readMoved: "The desktop app now sends this page's calls to another machine or profile than the one these sessions were read from, so nothing is sent from them until the page has read it.",
@@ -160,7 +167,8 @@ function machineView(source, shelf, error) {
     return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false };
   }
   if (error && error.code === "wrong_profile") {
-    return { line: MACHINE_TEXT.servedOther, disabledReason: MACHINE_TEXT.servedOther, showSessions: false };
+    const text = error.message === MACHINE_TEXT.servedUnknown ? MACHINE_TEXT.servedUnknown : MACHINE_TEXT.servedOther;
+    return { line: text, disabledReason: text, showSessions: false };
   }
   if (error && ownedElsewhere(error)) {
     return { line: error.message, disabledReason: error.message, showSessions: false };
@@ -468,9 +476,6 @@ async function readMachines(host2, cache = newRouteCache(), onLate) {
   }
   return machines();
 }
-function restMachine(host2, machines) {
-  return (machines ?? []).find((m) => m.reach === "ready" && restTargets(host2, m.route)) ?? null;
-}
 function routeKey(machine) {
   const r = machine.route;
   return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null]);
@@ -626,9 +631,11 @@ function toRpcShelfError(e) {
   return toShelfError(e);
 }
 class ServedOther extends Error {
-  error = { code: "wrong_profile", message: MACHINE_TEXT.servedOther, retryable: false };
-  constructor() {
-    super(MACHINE_TEXT.servedOther);
+  error;
+  constructor(served) {
+    const text = typeof served === "string" && served.trim() !== "" ? MACHINE_TEXT.servedOther : MACHINE_TEXT.servedUnknown;
+    super(text);
+    this.error = { code: "wrong_profile", message: text, retryable: false };
   }
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
@@ -657,7 +664,7 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
     if (typeof r.served_at === "number" && Number.isFinite(r.served_at)) {
       backend = { offset: r.served_at - (sent + received) / 2, rtt: received - sent };
     }
-    if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther();
+    if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther(r.served_profile);
     if (r.error && typeof r.error.code === "string") throw result;
     if (result && typeof result === "object") {
       const answer = { ...result };
@@ -852,9 +859,10 @@ function CaoScope({ base, children }) {
   return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: outer ? `${outer}
 ${base}` : "", children });
 }
-function usePanel(id) {
+function usePanel(id, at) {
   const owner = useContext(PageOwnerContext);
-  const scope = useContext(PanelScopeContext);
+  const around = useContext(PanelScopeContext);
+  const scope = at ?? around;
   const held = owner !== null && scope !== "";
   const key = `${scope}
 ${id}`;
@@ -992,16 +1000,26 @@ function PageOwner({ children }) {
   ] });
 }
 let starts = [];
+let endpoints = /* @__PURE__ */ new Map();
 let version = 0;
 const listeners = /* @__PURE__ */ new Set();
 const clock = () => performance.now();
+const routeOf = (connection, profile) => JSON.stringify([connection, profile]);
+const endpointOf = (connection, profile) => profile === null ? void 0 : endpoints.get(routeOf(connection, profile));
 function changed() {
   version += 1;
   listeners.forEach((fn) => fn());
 }
 const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
-function startOn(connection, start) {
-  const entry = { connection, sent: clock(), expiry: null };
+function startOn(connection, start, profile = null) {
+  const entry = {
+    connection,
+    route: routeOf(connection, profile),
+    endpoint: endpointOf(connection, profile) ?? null,
+    sent: clock(),
+    expiry: null,
+    unread: false
+  };
   starts = [...starts, entry];
   changed();
   const settle = (unknown) => {
@@ -1027,32 +1045,60 @@ function startOn(connection, start) {
     }
   );
 }
-function readOn(connection, sent, shelf) {
+function readOn(connection, sent, shelf, profile = null) {
   const s = shelf && typeof shelf === "object" ? shelf : {};
+  const base = typeof s.cao?.base_url === "string" ? s.cao.base_url : null;
+  const route = routeOf(connection, profile);
+  if (base !== null && profile !== null) endpoints.set(route, base);
+  const of = (x) => x.connection === connection && x.expiry !== null && (x.endpoint !== null ? x.endpoint === base : x.route === route);
   const age = s.snapshot_age_seconds;
-  if (s.stale_snapshot !== false || s.cao?.reachable !== true || s.complete !== true || typeof age !== "number" || !Number.isFinite(age)) return;
+  if (s.stale_snapshot !== false || s.cao?.reachable !== true || s.complete !== true || typeof age !== "number" || !Number.isFinite(age)) {
+    const late = starts.filter((x) => of(x) && !x.unread && sent >= x.expiry);
+    if (late.length === 0) return;
+    late.forEach((x) => {
+      x.unread = true;
+    });
+    changed();
+    return;
+  }
   const shows = sent - (Math.max(age, 0) + 1) * 1e3;
-  const left = starts.filter((x) => !(x.connection === connection && x.expiry !== null && x.expiry <= shows));
+  const left = starts.filter((x) => !(of(x) && x.expiry <= shows));
   if (left.length === starts.length) return;
   starts = left;
   changed();
 }
-function onMachine(api, connection) {
+function onMachine(api, connection, profile = null) {
   if (connection === null) return api;
   return {
     ...api,
-    start: (body) => startOn(connection, () => api.start(body)),
+    start: (body) => startOn(connection, () => api.start(body), profile),
     shelf: (since) => {
       const sent = clock();
       return api.shelf(since).then((r) => {
-        readOn(connection, sent, r);
+        readOn(connection, sent, r, profile);
         return r;
       });
     }
   };
 }
-function startHeld(connection) {
-  return starts.some((s) => connection === null || s.connection === connection);
+function holding(connection, profile) {
+  if (connection === null) return starts;
+  const mine = endpointOf(connection, profile);
+  return starts.filter((x) => x.connection === connection && (mine === void 0 || x.endpoint === null || x.endpoint === mine));
+}
+function heldReason(connection, profile = null) {
+  const held = holding(connection, profile);
+  if (held.length === 0) return null;
+  return held.every((x) => x.unread) ? MACHINE_TEXT.startIncomplete : MACHINE_TEXT.startHeld;
+}
+function startHeld(connection, profile = null) {
+  return heldReason(connection, profile) !== null;
+}
+function startAnyway(connection, profile = null) {
+  const ended = new Set(holding(connection, profile).filter((x) => x.unread));
+  if (ended.size === 0) return;
+  starts = starts.filter((x) => !ended.has(x));
+  changed();
 }
 function subscribeStarts(fn) {
   listeners.add(fn);
@@ -1066,6 +1112,7 @@ function useStarts() {
 }
 function clearStarts() {
   starts = [];
+  endpoints = /* @__PURE__ */ new Map();
   changed();
 }
 const CLOCK_MS = 15e3;
@@ -1094,6 +1141,18 @@ function useNeedsNotice(shelf) {
     prev.current = now;
   }, [shelf]);
   return said;
+}
+function StartHold({ connection, profile, id }) {
+  useStarts();
+  const why = heldReason(connection, profile);
+  if (why === null) return null;
+  return /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", "data-start-held": id, children: [
+    why,
+    why === MACHINE_TEXT.startIncomplete && connection !== null ? /* @__PURE__ */ jsxs(Fragment, { children: [
+      " ",
+      /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", onClick: () => startAnyway(connection, profile), children: MACHINE_TEXT.startAnyway })
+    ] }) : null
+  ] });
 }
 const MAX_ROWS = 3;
 const ROW_TEXT_CAP = 2e3;
@@ -1590,7 +1649,6 @@ function SectionHistory({ data }) {
 }
 function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, onNotice, onSummary, onRefresh }) {
   const { tiers, toggleTier } = useOwner();
-  useStarts();
   const enabled = machine.reach === "ready" && api !== null;
   const apiFn = useMemo(() => api ? () => api.shelf(null) : never, [api]);
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer });
@@ -1600,7 +1658,6 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
   const view = machineView(machine, shelf, enabled && error !== held.error ? error : null);
   const { id, label } = machine;
   useEffect(() => onReason(routeKey2, view.disabledReason), [routeKey2, view.disabledReason, onReason]);
-  const startOff = startHeld(machine.route?.connectionId ?? id);
   useEffect(() => {
     onRefresh?.(routeKey2, refresh);
     return () => onRefresh?.(routeKey2, void 0);
@@ -1641,7 +1698,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
         ] })
       ) : null
     ] }),
-    startOff ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", "data-start-held": id, children: MACHINE_TEXT.startHeld }) : null,
+    /* @__PURE__ */ jsx(StartHold, { connection: machine.route?.connectionId ?? id, profile: machine.route?.profile ?? null, id }),
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
     ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
       /* @__PURE__ */ jsx(CaoScope, { base: cards.cao.base_url, children: groups ? tierItems(cards).filter(([tier]) => tiers[tier]).map(([tier, tierLabel]) => {
@@ -1920,7 +1977,7 @@ function MachinesPage({ machines, timer }) {
       const door = `${key}
 ${m.door ?? "gateway"}`;
       const reaches = () => onRoster(key) && restTargets(getHost(), route);
-      next.set(door, kept.get(door) ?? onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId));
+      next.set(door, kept.get(door) ?? onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId, route.profile));
       byKey.set(key, next.get(door));
     }
     kept.clear();
@@ -1931,7 +1988,7 @@ ${m.door ?? "gateway"}`;
     const key = routeKey(m);
     const api = apis.get(key);
     const refresh = () => refreshers.current.get(key)?.();
-    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id);
+    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id, m.route?.profile ?? null);
     return api ? [{ id: m.id, key, label: m.label, api, ready, refresh }] : [];
   });
   const startable = choices.filter((m) => m.ready).map((m) => m.id);
@@ -1992,10 +2049,10 @@ ${m.door ?? "gateway"}`;
 const MACHINES_MS = 3e4;
 const FIRST_READ_MS = 4e3;
 function usePageKind(machines) {
-  const holding = usePageOwner()?.holding ?? false;
+  const holding2 = usePageOwner()?.holding ?? false;
   const want = machines === void 0 ? void 0 : machines === null ? "one" : pageKindOf(machines, (m) => restGoesTo(getHost(), m));
   const [kind, setKind] = useState(want);
-  const next = kind === void 0 || !holding ? want : kind;
+  const next = kind === void 0 || !holding2 ? want : kind;
   if (next !== kind) setKind(next);
   return next;
 }
@@ -2159,7 +2216,6 @@ function ShelfPage({ door, machines, others = [] }) {
   useStarts();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
-  const [historyOpen, toggleHistory] = usePanel("all-history");
   const api = useMemo(() => makeApi(getCtx().rest), []);
   const offNow = useCallback(() => door && restDisconnected(getHost(), roster()), [door, roster]);
   const off = door && restDisconnected(getHost(), machines);
@@ -2168,7 +2224,7 @@ function ShelfPage({ door, machines, others = [] }) {
       api,
       () => !offNow() && restStillAt(getHost(), at),
       () => offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()
-    ), at.connectionId),
+    ), at.connectionId, at.profile),
     [api, offNow]
   );
   const local = useMemo(() => onMachine(api, LOCAL), [api]);
@@ -2176,7 +2232,7 @@ function ShelfPage({ door, machines, others = [] }) {
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected));
     const at = restTarget(getHost());
-    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then((r) => {
+    return onMachine(api, door ? at.connectionId : LOCAL, door ? at.profile : null).shelf(null).then((r) => {
       if (r && typeof r === "object") READ_AT.set(r, at);
       return r;
     });
@@ -2193,7 +2249,10 @@ function ShelfPage({ door, machines, others = [] }) {
   );
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt);
   const cardsOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
-  const stopKey = door && readKey(machines, readAt ?? restTarget(getHost())) || ONE_PAGE;
+  const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null;
+  const stopKey = readRoute ?? ONE_PAGE;
+  const panelScope = readRoute ?? "";
+  const [historyOpen, toggleHistory] = usePanel("all-history", panelScope);
   const stopScope = useMemo(() => door ? { key: stopKey, label: "", gone: MACHINE_TEXT.routeMoved } : null, [door, stopKey]);
   const loadError = error ? error.message : "";
   const sessions = useMemo(() => shelf && shelf.sessions || [], [shelf]);
@@ -2206,7 +2265,8 @@ function ShelfPage({ door, machines, others = [] }) {
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = off ? MACHINE_TEXT.notConnected : loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
-  const startOff = startHeld(door ? restTarget(getHost()).connectionId : LOCAL) ? MACHINE_TEXT.startHeld : null;
+  const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null };
+  const startOff = heldReason(startAt.connectionId, startAt.profile);
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
   useEffect(() => {
     if (door) report(stopKey, routeReason);
@@ -2222,7 +2282,7 @@ function ShelfPage({ door, machines, others = [] }) {
     refresh,
     now
   }), [cardApi, disabledReason, cardsOff, refresh, now, setNotice]);
-  return /* @__PURE__ */ jsx(ShelfContext.Provider, { value: ctx, children: /* @__PURE__ */ jsxs("div", { className: "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)", children: [
+  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: panelScope, children: /* @__PURE__ */ jsx(ShelfContext.Provider, { value: ctx, children: /* @__PURE__ */ jsxs("div", { className: "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)", children: [
     /* @__PURE__ */ jsxs("div", { className: "flex items-center justify-between gap-2", children: [
       /* @__PURE__ */ jsxs("div", { children: [
         /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2 text-base font-medium", children: [
@@ -2242,6 +2302,7 @@ function ShelfPage({ door, machines, others = [] }) {
         }
       ) })
     ] }),
+    /* @__PURE__ */ jsx(StartHold, { connection: startAt.connectionId, profile: startAt.profile, id: door ? startAt.connectionId ?? "" : "" }),
     shelf && shelf.stale_snapshot && everRead ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "Showing the last read. CAO is not answering, so actions are off." }) : null,
     off ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", "data-testid": "not-connected", children: MACHINE_TEXT.notConnected }) : loadError ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: loadError }) : null,
     /* @__PURE__ */ jsxs("div", { className: "text-(--ui-text-secondary)", role: "status", "aria-live": "polite", "data-testid": "live-region", children: [
@@ -2294,7 +2355,7 @@ function ShelfPage({ door, machines, others = [] }) {
     historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, cao.base_url) : null,
     settingsApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: settingsApi, disabledReason }, children: /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsApi(null) }) }) : null,
     startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi, disabledReason }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null
-  ] }) });
+  ] }) }) });
 }
 function StatusLines({ machines }) {
   return /* @__PURE__ */ jsx(Fragment, { children: machines.map((m) => /* @__PURE__ */ jsxs("div", { "data-other-machine": m.id, children: [
@@ -2314,16 +2375,14 @@ function Page() {
   const machines = useMachines();
   const kind = usePageKind(machines);
   const owner = usePageOwner();
-  const holding = owner?.holding ?? false;
+  const holding2 = owner?.holding ?? false;
   const setRoster = owner?.setRoster;
   useLayoutEffect(() => setRoster?.(machines));
   if (kind === void 0) return /* @__PURE__ */ jsx(ReadingMachines, {});
   if (kind === "several") return /* @__PURE__ */ jsx(MachinesPage, { machines: machines || [], timer: hostTimer });
-  if (!holding && restDisconnected(getHost(), machines)) return /* @__PURE__ */ jsx(MachineLines, { machines: machines || [] });
-  const one = restMachine(getHost(), machines);
-  const scope = one ? routeKey(one) : "";
+  if (!holding2 && restDisconnected(getHost(), machines)) return /* @__PURE__ */ jsx(MachineLines, { machines: machines || [] });
   const others = (machines || []).filter((m) => m.reach !== "ready");
-  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: scope, children: /* @__PURE__ */ jsx(ShelfPage, { door: typeof getHost()?.agents === "function", machines: machines ?? null, others }) });
+  return /* @__PURE__ */ jsx(ShelfPage, { door: typeof getHost()?.agents === "function", machines: machines ?? null, others });
 }
 const App = {
   id: "cao-shelf",
