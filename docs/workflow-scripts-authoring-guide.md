@@ -276,10 +276,15 @@ same bytes written again do not count.
   `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in the
   error and in `cao workflow status <run-id> --json`.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
-  changed it: give parallel steps different files. A replayed step returns its stored
-  result and does not read the files again. The reads are not part of `timeout`; they
-  use the 30 seconds that the client waits longer than that. A server from before this
-  option ignores it without an error, so restart `cao-server` after an upgrade.
+  changed it: give parallel steps different files. The reads are not part of `timeout`;
+  they use the 30 seconds that the client waits longer than that.
+- **A replay needs the same list.** A replayed step returns its stored result and does not
+  read the files again. The order of the list does not matter. With another list the step
+  diverges, as it does with another prompt, because nobody checked those files.
+- **After an upgrade, restart `cao-server`.** A server from before this option ignores it
+  without an error and stores the step without a check. When you resume such a run, the
+  stored step diverges although the script is the same. Prepare the files as for any
+  rerun, then run `cao workflow resume <run-id> --decide <step_id>=rerun`.
 - **YAML steps** have no `produces`: the spec is refused as invalid.
 
 ## Resume re-executes the script, and the server decides each step
@@ -302,11 +307,11 @@ step's key, that step **diverges** and the run fails with
 `ReplayDivergenceError`.
 
 Replay is decided from the step's *execution-affecting* inputs — the provider,
-the agent profile name, the prompt, and the other fields that determine what
-actually runs. Change one of them at the same step key and the step diverges
-rather than replaying. Only the agent profile's **name** counts, not its
-contents: edit the profile and the step still replays under its old
-definition.
+the agent profile name, the prompt, the files in `produces`, and the other
+fields that determine what actually runs. Change one of them at the same step
+key and the step diverges rather than replaying. Only the agent profile's
+**name** counts, not its contents: edit the profile and the step still replays
+under its old definition.
 
 So a resume no longer repeats completed work by default, and the old advice to
 "design for repeated steps" is now a fallback rather than the rule. What you
@@ -344,9 +349,11 @@ standing authorisation for a later one, and must never be presented to a user
 as though it were.
 
 A divergence arrives the same way, as a `409` with `kind: "diverged"`, and
-`str(exc)` shows `(diverged)` too, but it has a different remedy: there is no
-decision to make, because the fix is to look at what changed in the script at
-that step key.
+`str(exc)` shows `(diverged)` too, but it has a different remedy: look at what
+changed in the script at that step key. There is no decision to make, with one
+exception: a step with `produces` that an older server stored needs
+`--decide <step_id>=rerun` (see
+[Declaring the files a step writes](#declaring-the-files-a-step-writes)).
 
 **Do not let a blanket `except ShimError` swallow either one.**
 `ShimHTTPError` is a `ShimError`, so a catch-all written for per-unit timeout

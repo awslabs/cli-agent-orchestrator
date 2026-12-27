@@ -4,6 +4,7 @@ Asserts the handler delegates to run_agent_step and maps domain failures to
 HTTPException at the API boundary (SD-2.2 / project boundary-map rule).
 """
 
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -725,6 +726,7 @@ def test_file_that_is_no_new_work_fails_the_step(client, tmp_path, monkeypatch, 
         ("large.md", "cannot be read"),
         ("n" * 300, "cannot be read"),
         ("nul\x00byte", ""),  # the reason is Python's own and differs between versions
+        pytest.param("\ud800.md", "", id="lone-surrogate"),
     ],
 )
 def test_path_that_can_never_pass_costs_no_agent(client, tmp_path, monkeypatch, path, reason):
@@ -738,7 +740,8 @@ def test_path_that_can_never_pass_costs_no_agent(client, tmp_path, monkeypatch, 
     with _faked_terminal() as terminal:
         response = client.post(
             TERMINALS_RUN_STEP_ROUTE,
-            json=_body(working_directory=str(root), produces=[path]),
+            content=json.dumps(_body(working_directory=str(root), produces=[path])),
+            headers={"Content-Type": "application/json"},
         )
 
     assert response.status_code == 502, response.text

@@ -1903,3 +1903,52 @@ class TestProducesInAScript:
             replayed = call()
         assert (replayed.replayed, replayed.output) == (True, "fresh output")
         created.assert_not_awaited()
+
+    def test_a_result_never_replays_for_another_list_of_files(self, tmp_path, run):
+        """The list decides what was checked, so a changed one is another call. The same
+        files in another order are the same call and replay without a read."""
+
+        def call(*files):
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "write the files", step_id="s1", produces=list(files)
+            )
+
+        with self._agent(writes=lambda: [(tmp_path / name).write_text("new") for name in "ab"]):
+            assert call("a", "b").replayed is False
+        (tmp_path / "a").unlink()
+        with self._agent() as created:
+            assert call("b", "a").replayed is True
+            for files in (("a",), ("a", "c"), ("a", "b", "c")):
+                with pytest.raises(cao_workflow.ShimHTTPError, match="diverged") as halted:
+                    call(*files)
+                assert halted.value.status == 409
+        created.assert_not_awaited()
+
+    def test_a_result_from_a_server_without_the_check_needs_a_rerun(self, tmp_path, run):
+        """A server from before ``produces`` ignored the field and stored an unchecked
+        success. Such a row has the fingerprint of a call without the field."""
+
+        def call(**declared):
+            return cao_workflow.step(
+                "kiro_cli",
+                "developer",
+                "plan it",
+                step_id="s1",
+                recovery="idempotent",
+                **declared,
+            )
+
+        with self._agent():
+            assert call().status == "completed"
+        with self._agent() as created:
+            with pytest.raises(cao_workflow.ShimHTTPError, match="diverged"):
+                call(produces=["plan.md"])
+        created.assert_not_awaited()
+
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+        with self._agent(writes=lambda: (tmp_path / "plan.md").write_text("new")):
+            rerun = call(produces=["plan.md"])
+        assert (rerun.status, rerun.replayed) == ("completed", False)
+        with self._agent() as created:
+            assert call(produces=["plan.md"]).replayed is True
+        created.assert_not_awaited()

@@ -70,11 +70,12 @@ depth, not the argument.
 # that would let one side stop recognising the other's output.
 _V2_PREFIX = "v2:"
 
-# Joins the components — ten under the default policy, twelve once the opt-in waiting
-# policy (``timeout_excludes_waiting``) appends its two. Inherited from the three-field
-# scheme it replaces, so the v1 -> v2 transition is a change of INPUTS only (TD-1) —
-# exactly what the scheme prefix is designed to express. See ``compute``'s docstring
-# for the one framing limit this separator carries.
+# Joins the components — ten under the default policy, plus two for each opt-in that is
+# used: the waiting policy (``timeout_excludes_waiting``) and the declared files
+# (``produces``). Inherited from the three-field scheme it replaces, so the v1 -> v2
+# transition is a change of INPUTS only (TD-1) — exactly what the scheme prefix is
+# designed to express. See ``compute``'s docstring for the one framing limit this
+# separator carries.
 _COMPONENT_SEP = "\x00"
 
 # Joins the members of ``allowed_tools`` INSIDE component 6. Distinct from
@@ -96,7 +97,10 @@ _TIMEOUT_PRECISION = 6
 
 @dataclass(frozen=True)
 class StepCallFields:
-    """The execution-affecting inputs to one agent step — ten base components plus the opt-in waiting policy (BR-1).
+    """The execution-affecting inputs to one agent step — ten base components plus two opt-ins (BR-1).
+
+    THE OPT-INS ARE THE WAITING POLICY AND THE DECLARED FILES. Each is hashed only when it is
+    used, so a call without it keeps the fingerprint that older rows carry.
 
     NEVER PERSISTED. It exists only to be hashed; the *hash* is persisted, the fields are not.
     This is the type's most load-bearing property and it is a security property, not an
@@ -152,6 +156,11 @@ class StepCallFields:
             limit: two runs that reuse *different* terminals hash identically.
         timeout: the per-call bound. Hashed so that a raised timeout after a timeout-failure
             reads as divergence rather than replaying the failure.
+        produces: the files the step has to write (issue #639). They decide what was checked
+            before the step counted as completed, so a success for one list says nothing about
+            another. Sorted before hashing, because every file is checked whatever the order.
+            Empty means not declared. A row stored by a server that ignored the field was hashed
+            without it, so it reads as divergence rather than replaying an unchecked success.
     """
 
     provider: str
@@ -166,6 +175,7 @@ class StepCallFields:
     timeout: float = 600.0
     timeout_excludes_waiting: bool = False
     max_waiting: Optional[float] = None
+    produces: tuple[str, ...] = ()
 
 
 def _text(value: Optional[str]) -> str:
@@ -190,6 +200,8 @@ def _timeout(value: float) -> str:
 
 def _tools(value: Optional[tuple[str, ...]]) -> str:
     """Normalise ``allowed_tools``: sorted (BR-4), length-prefixed, joined with ``_TOOL_SEP``.
+
+    The declared files use the same encoding.
 
     The length prefix is what makes the encoding injective. Without it ``()`` and ``("",)``
     would both render as the empty string — two different capability sets hashing alike — and
@@ -268,6 +280,10 @@ def compute(fields: StepCallFields) -> str:
         cap = None if fields.max_waiting is None else _timeout(fields.max_waiting)
         # Preserve the preimage of existing journal entries for the default policy.
         components += (_text(cap), "timeout_excludes_waiting")
+    if fields.produces:
+        # Only when declared, for the same reason. ``ascii`` because a file name that is not
+        # UTF-8 reaches Python with lone surrogates, which the encoding below refuses.
+        components += (_tools(tuple(map(ascii, fields.produces))), "produces")
     joined = _COMPONENT_SEP.join(components)
     return _V2_PREFIX + hashlib.sha256(joined.encode("utf-8")).hexdigest()
 

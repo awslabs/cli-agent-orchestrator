@@ -805,6 +805,7 @@ async def run_agent_step(
             timeout=timeout,
             timeout_excludes_waiting=timeout_excludes_waiting,
             max_waiting=max_waiting,
+            produces=tuple(produces or ()),
         )
     )
 

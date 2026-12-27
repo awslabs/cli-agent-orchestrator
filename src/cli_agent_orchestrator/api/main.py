@@ -7357,6 +7357,7 @@ async def run_step(
                     timeout=body.timeout,
                     timeout_excludes_waiting=body.timeout_excludes_waiting,
                     max_waiting=body.max_waiting,
+                    produces=tuple(body.produces or ()),
                 )
             ),
         )
