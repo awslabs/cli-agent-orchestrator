@@ -15,10 +15,11 @@ from datetime import datetime, timezone
 from typing import Any
 
 import anyio
-from pydantic import AliasPath, AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AliasPath, AwareDatetime, BaseModel, Field, StrictBool, ValidationError
 
 TIMEOUT = 30  # seconds for one program: some MCP clients give up after 60
 STOP_TIME = 2  # seconds that a program has to end after SIGTERM
+MESSAGE_LIMIT = 2**22  # the default is 64 KiB for a line, and Claude Code sends long ones
 # What the programs call the two usual windows.
 WINDOWS = {"session": "5h", "300 min": "5h", "weekly": "week", "10080 min": "week"}
 
@@ -64,7 +65,7 @@ async def _program(*command: str) -> AsyncIterator[Process]:
                 for name, value in os.environ.items()
                 if name != "CLAUDECODE" and not name.startswith("CAO_")
             },
-            limit=2**22,  # the default is 64 KiB for a line, and Claude Code sends long ones
+            limit=MESSAGE_LIMIT,
             start_new_session=True,
         )
     try:
@@ -233,7 +234,132 @@ async def _antigravity_cli() -> Account:
     return Account(provider="antigravity_cli", quotas=quotas)
 
 
-READERS = {"claude_code": _claude_code, "codex": _codex, "antigravity_cli": _antigravity_cli}
+PREMIUM = "premium_interactions"
+COPILOT_WINDOWS = {
+    "P1W": "week",
+    "P7D": "week",
+    "Weekly": "week",
+    "P1M": "monthly",
+    "Monthly": "monthly",
+}
+
+
+class CopilotMeter(BaseModel):
+    """Fields of a Copilot premium allowance, including the older monthly projection."""
+
+    unlimited: StrictBool
+    percent: float | None = Field(None, strict=True, ge=0, le=100, alias="percentRemaining")
+    reset: str | None = Field(None, alias="resetsAt")
+    duration: str | None = Field(None, alias="windowDuration")
+    label: str | None = Field(None, alias="windowDisplayName")
+
+    def quota(self) -> Quota:
+        """Return a finite allowance without copying arbitrary window labels.
+
+        :raises ReadError: If the balance or reset time cannot be interpreted.
+        """
+        if self.unlimited:
+            raise ReadError("Copilot CLI reported an unlimited premium allowance")
+        if self.percent is None:
+            raise ReadError("Copilot CLI reported an unknown premium percentage")
+        try:
+            reset = datetime.fromisoformat(self.reset) if self.reset is not None else None
+        except ValueError as problem:
+            raise ReadError("Copilot CLI returned an invalid reset time") from problem
+        window = COPILOT_WINDOWS.get(self.duration or self.label or "", "unknown")
+        return _quota(window, PREMIUM, self.percent, reset)
+
+
+def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
+    """Use monthly snapshots only on CLIs that omit the meters field.
+
+    :param result: The result of the experimental ``account.getQuota`` request.
+    :raises ReadError: If Copilot did not report a usable premium allowance.
+    """
+    if "meters" in result:
+        meters = result["meters"]
+        if not isinstance(meters, list):
+            raise ReadError("Copilot CLI returned invalid meters")
+        premium = [m for m in meters if isinstance(m, dict) and m.get("id") == PREMIUM]
+    else:
+        snapshots = result.get("quotaSnapshots")
+        snapshot = snapshots.get(PREMIUM) if isinstance(snapshots, dict) else None
+        premium = []
+        if isinstance(snapshot, dict):
+            premium.append(
+                {
+                    "unlimited": snapshot.get("isUnlimitedEntitlement"),
+                    "percentRemaining": snapshot.get("remainingPercentage"),
+                    "resetsAt": snapshot.get("resetDate"),
+                    "windowDuration": "P1M",
+                }
+            )
+    if not premium:
+        raise ReadError("Copilot CLI reported no premium allowance")
+    return [CopilotMeter.model_validate(meter).quota() for meter in premium]
+
+
+async def _copilot_result(program: Process) -> dict[str, Any]:
+    """Ask for the default account over Copilot's length-prefixed JSON-RPC stream.
+
+    :param program: The headless CLI connected over standard input and output.
+    :raises ReadError: If the response is malformed or Copilot refuses the request.
+    """
+    request = b'{"jsonrpc":"2.0","id":"quota","method":"account.getQuota","params":{}}'
+    invalid = "invalid response from Copilot CLI"
+    assert program.stdin is not None and program.stdout is not None
+    try:
+        program.stdin.write(f"Content-Length: {len(request)}\r\n\r\n".encode() + request)
+        await program.stdin.drain()
+        while True:
+            headers = await program.stdout.readuntil(b"\r\n\r\n")
+            lengths = [
+                line.split(b":", 1)[1].strip()
+                for line in headers.split(b"\r\n")
+                if line.lower().startswith(b"content-length:")
+            ]
+            if len(lengths) != 1 or not lengths[0].isdigit():
+                raise ReadError(invalid)
+            size = int(lengths[0])
+            # readexactly does not enforce the stream's line limit.
+            if not 0 < size <= MESSAGE_LIMIT:
+                raise ReadError(invalid)
+            body = await program.stdout.readexactly(size)
+            answer = json.loads(body.decode())
+            if not isinstance(answer, dict) or answer.get("jsonrpc") != "2.0":
+                raise ReadError(invalid)
+            if answer.get("id") != "quota" or "method" in answer:
+                continue
+            if "error" in answer:
+                raise ReadError(
+                    "Copilot CLI refused account.getQuota. Check your login and CLI version"
+                )
+            result = answer.get("result")
+            if not isinstance(result, dict):
+                raise ReadError(invalid)
+            return result
+    except (
+        ConnectionError,
+        asyncio.IncompleteReadError,
+        asyncio.LimitOverrunError,
+        ValueError,
+    ) as problem:
+        raise ReadError(invalid) from problem
+
+
+async def _copilot_cli() -> Account:
+    """Read the Copilot premium allowance without starting a chat session."""
+    async with _program("copilot", "--headless", "--no-auto-update", "--stdio") as copilot:
+        result = await _copilot_result(copilot)
+    return Account(provider="copilot_cli", quotas=_copilot_quotas(result))
+
+
+READERS = {
+    "claude_code": _claude_code,
+    "codex": _codex,
+    "antigravity_cli": _antigravity_cli,
+    "copilot_cli": _copilot_cli,
+}
 
 
 async def _read(provider: str) -> Account:

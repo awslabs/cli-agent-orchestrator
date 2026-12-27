@@ -17,7 +17,7 @@ The tool asks the installed CLIs for these numbers. It sends no prompt, opens no
 }
 ```
 
-`models` is `all` or the models that the quota covers. `held_resets` is the number of resets that you can still redeem, only for Codex. If an account cannot be read, `error` says why and `quotas` is empty.
+`models` names the scope of the quota, such as `all`, a group of models or a specific allowance. `held_resets` is the number of resets that you can still redeem, only for Codex. If an account cannot be read, `error` says why and `quotas` is empty.
 
 ## Requirements
 
@@ -28,6 +28,15 @@ At least one of these programs, on the `PATH` of the MCP server and logged in to
 | `claude_code` | `claude` | 2.1.358 |
 | `codex` | `codex` | 0.180.0 |
 | `antigravity_cli` | `agy` | 1.6.4 |
+| `copilot_cli` | `copilot` | 1.0.129 (protocol and error response only) |
+
+### GitHub Copilot CLI
+
+The tool calls the experimental [`account.getQuota`](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L62042-L62050) method for the CLI's default account. It reports only the included `premium_interactions` allowance. The `models` field names that allowance. A value of 0 means none of it remains. Billing rules and other limits can still affect whether Copilot accepts work. The tool does not estimate a request count or cost.
+
+The tool uses the [quota meters](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/session-events.ts#L8952-L8977) for each premium window. It reports `week` or `monthly` for known windows and `unknown` otherwise. If the CLI omits a reset time, `resets_at` is `null`.
+
+Only older responses without `meters` use the [monthly snapshot](https://github.com/github/copilot-sdk/blob/82226c0df8d1eef20b38c42a00b46869c9f3e6cc/nodejs/src/generated/rpc.ts#L11184-L11240). If the premium allowance is missing, unlimited or unreadable, the Copilot entry has an `error`. The other entries remain available.
 
 ## Install
 

@@ -25,10 +25,11 @@ class AccountQuotasPlugin(CaoPlugin):
             """Report how much quota is left on the accounts of the agent CLIs on this machine.
 
             Call this before you assign or hand off a task, to see which provider has room for it.
-            `provider` is the provider key of an agent profile. Each quota has its time window, the
-            models that it covers, the percentage that is left and the time of the next reset. An
-            account with an `error` could not be read. `held_resets` is the number of resets that
-            the user can still redeem, only for Codex.
+            `provider` is the provider key of an agent profile. Each quota gives the percentage
+            left, its scope (`models`), its window and the next reset time if known. Copilot CLI
+            reports only the included `premium_interactions` allowance of the default account.
+            An account with an `error` could not be read. `held_resets` is the number of resets
+            that the user can still redeem, only for Codex.
 
             A value can be 5 minutes old. Percentages of two accounts are not comparable as
             amounts, because plans differ in size. This tool changes nothing in the accounts.
