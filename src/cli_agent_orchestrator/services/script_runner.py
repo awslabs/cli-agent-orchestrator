@@ -1319,6 +1319,13 @@ def _begin_settling(record: ScriptRunRecord) -> None:
         record.finished_at = _now()
 
 
+def script_run_is_settling(record: ScriptRunRecord) -> bool:
+    """Include exits observed by asyncio before the drive's next poll."""
+    return record.finished_at is not None or (
+        record.process is not None and record.process.returncode is not None
+    )
+
+
 def _close_pipes(process: asyncio.subprocess.Process) -> bool:
     """Close the parent's end of both pipes once their readers are cancelled.
 
@@ -1672,6 +1679,9 @@ async def run_script_workflow(
             logger.warning(
                 "journal: script insert_run failed; refusing script spawn (%s)", type(e).__name__
             )
+            _begin_settling(record)
+            if record.cancelled:
+                return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
             return await _finalize(
                 record,
                 state=RunState.FAILED,
@@ -2137,7 +2147,7 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
     # #1659). Without this the cancel overwrote the terminal
     # row that was being written, and a cancelled script run is resumable (BR-18), so a
     # resume ran the script a second time.
-    if record.finished_at is not None or record.state in (
+    if script_run_is_settling(record) or record.state in (
         RunState.COMPLETED,
         RunState.FAILED,
         RunState.CANCELLED,

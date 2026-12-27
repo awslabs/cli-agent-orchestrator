@@ -10967,7 +10967,7 @@ async def cancel_workflow_run_endpoint(
         # the cancel would overwrite the terminal row being written and leave the run
         # resumable, which re-runs the script (issues #1514 P1-1 and #1659).
         settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
-        if getattr(record, "finished_at", None) is not None or settled:
+        if script_runner.script_run_is_settling(record) or settled:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
