@@ -8,6 +8,7 @@ import { getCtx } from '../ctx'
 import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
 import { useOwner } from '../owner'
 import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
+import { onMachine, startHeld, useStarts } from '../starts'
 import { MachineSection, type SectionSummary } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
 
@@ -29,7 +30,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const [start, setStart] = useState<{ default: string } | null>(null)
   // the page owner holds the notice and why each route's actions are off (null: on; a route that
   // has not reported yet is not startable): both outlive this page and its sections
-  const { notice, announce, reasons, report, startHeld, holdStart } = useOwner()
+  const { notice, announce, reasons, report } = useOwner()
+  useStarts()
   const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine, route and door
   const [kept] = useState(() => new Map<string, ShelfApi>())
@@ -75,6 +77,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   // (its label, its reach, its route) does not give another machine a new adapter, so that
   // machine's poll is not restarted. A new route gets a new adapter. Only the machines of the
   // current roster have one: a machine that left has no section, no poll and no Start choice.
+  // Its Starts and reads are the machine's (`onMachine`).
   const apis = useMemo(() => {
     const host = getHost()
     const next = new Map<string, ShelfApi>()
@@ -85,9 +88,9 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       const route = m.route
       const door = `${key}\n${m.door ?? 'gateway'}`
       const reaches = () => onRoster(key) && restTargets(getHost(), route)
-      next.set(door, kept.get(door) ?? (m.door === 'rest'
+      next.set(door, kept.get(door) ?? onMachine(m.door === 'rest'
         ? restOnly(rest, reaches)
-        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches)))
+        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches), route.connectionId))
       byKey.set(key, next.get(door)!)
     }
     kept.clear()
@@ -99,10 +102,9 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     const key = routeKey(m)
     const api = apis.get(key)
     const refresh = () => refreshers.current.get(key)?.()
-    // a Start there whose outcome is not known holds Start on that route (`startHeld`)
-    const ready = reasons[key] === null && startHeld[key] === undefined
-    const hold = (until: number) => holdStart(key, until)
-    return api ? [{ id: m.id, key, label: m.label, api, ready, refresh, hold }] : []
+    // a Start on that machine not resolved yet holds its Start (`startHeld`)
+    const ready = reasons[key] === null && !startHeld(m.route?.connectionId ?? m.id)
+    return api ? [{ id: m.id, key, label: m.label, api, ready, refresh }] : []
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)
   const noStart = startable.length === 0

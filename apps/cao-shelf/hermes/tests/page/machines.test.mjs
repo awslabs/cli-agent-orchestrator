@@ -34,6 +34,13 @@ let routeReads = []
 let retains = []
 let focus = null
 const setFocus = owner => { focus = owner }
+// the page's monotonic clock (performance.now), which the test moves on (`monoLater`); never back
+const realPerf = performance.now.bind(performance)
+let monoSkew = 0
+performance.now = () => realPerf() + monoSkew
+const monoLater = ms => { monoSkew += ms }
+// the page's render of the last mount: `reopen` renders it again without loading the plugin again
+let lastPage = null
 
 const RPC = 'plugin.cao-shelf.'
 const route = id => ({ connectionId: id, mode: id === 'local' ? 'local' : 'remote', profile: 'default', targetProfile: 'default' })
@@ -119,9 +126,19 @@ async function mount({ machines, focused = null, active = null, restRoutes = {},
       if (contribution.render) page = contribution.render
     }
   })
+  lastPage = page
   document.body.innerHTML = '<div id="root"></div>'
   root = createRoot(document.getElementById('root'))
   await act(async () => root.render(page()))
+  await flush()
+}
+
+/** The user leaves the page (it unmounts) and opens it again: the plugin stays loaded. */
+async function reopen() {
+  await act(async () => root.unmount())
+  document.body.innerHTML = '<div id="root"></div>'
+  root = createRoot(document.getElementById('root'))
+  await act(async () => root.render(lastPage()))
   await flush()
 }
 
@@ -180,6 +197,7 @@ function shelf(cao, sessions) {
     cao,
     sessions,
     stale_snapshot: false,
+    snapshot_age_seconds: 0,
     last_good_at: cao.reachable ? READ_AT : null,
     counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
     thresholds: { stale_hours: 24 }
@@ -1666,10 +1684,7 @@ const profileSelect = () => [...document.querySelectorAll('[role=dialog] label')
 test('5063708263/5063708291: after an unknown Start the dialog closes, says to check the shelf, and reads the machine again; the next Start is a new request', async () => {
   const cao = caoStarts()
   let lose = true
-  // when the backend read its CAO for the shelf (generated_at, its clock): before the start, first
-  let readAt = new Date(Date.now() - 1000).toISOString()
   const machines = twoMachines({}, {
-    shelf: () => ({ ...shelf(up('2.b'), [session('pay')]), generated_at: readAt }),
     start: params => {
       const answer = cao.start(params.body) // CAO starts it...
       if (lose) { lose = false; throw transport('no_reply', 'request timed out after 62s: plugin.cao-shelf.start') } // ...the answer is lost
@@ -1686,20 +1701,18 @@ test('5063708263/5063708291: after an unknown Start the dialog closes, says to c
   assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
   assert.ok(text().includes(`Build VM: ${START_UNKNOWN_PAGE}`), text())
   assert.ok(callsTo('vm-1', 0, 'shelf').length > reads, 'the machine was not read again')
-  // nothing is sent again by itself; 5064422085: Start on that machine is off until a read made
-  // after the start's expires_at (the shelf may not show it yet), and says so
+  // nothing is sent again by itself; Start on that machine is off until a read shows its CAO after
+  // the start's time ran out (the shelf may not show it yet), and says so
   assert.equal(callsTo('vm-1', 0, 'start').length, 1)
-  const until = rpc.filter(c => c.method === `${RPC}start`)[0].params.expires_at
   assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'no text says Start is off there')
   await click(button('Start session'))
   assert.deepEqual([...machineSelect().options].filter(o => !o.disabled).map(o => o.textContent), ['MacBook'])
   await click(button('Cancel'))
-  readAt = new Date(until - 1000).toISOString() // a read from before it: still off
-  await polls()
-  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'a read before expires_at ended the hold')
-  readAt = new Date(until + 1000).toISOString() // a read after it: the shelf is the whole story
-  await polls()
-  assert.equal(document.querySelector('[data-start-held="vm-1"]') === null, true, 'a read after expires_at did not end the hold')
+  await polls() // a read before the start's time ran out: still off
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'a read before the expiry ended the hold')
+  monoLater(RPC_START_MS + 2000)
+  await polls() // a read after it: the shelf is the whole story
+  assert.equal(document.querySelector('[data-start-held="vm-1"]') === null, true, 'a read after the expiry did not end the hold')
   await click(button('Start session'))
   assert.equal(dirInput().value, '', 'the old form came back')
   await choose(machineSelect(), 'vm-1')
@@ -1710,14 +1723,13 @@ test('5063708263/5063708291: after an unknown Start the dialog closes, says to c
   assert.notEqual(keys[1], keys[0], 'the new Start reused the unknown one\'s key')
 })
 
-test('5064422085: the hold outlives a switch to the one-machine page: its Start is off until a read after expires_at', async () => {
-  let readAt = new Date(Date.now() - 1000).toISOString()
+test('5064422085: the hold outlives a switch to the one-machine page: its Start is off until a read after the expiry', async () => {
   const machines = twoMachines({ start: () => { throw new Error('Request timed out') } }, {})
   await mount({
     machines,
     focused: LOCAL,
     restRoutes: {
-      'GET /shelf': () => ({ ...shelf(up('2.r'), [session('pay')]), generated_at: readAt }),
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
       'GET /profiles': () => ({ profiles: [{ name: 'dev' }] })
     }
   })
@@ -1725,7 +1737,6 @@ test('5064422085: the hold outlives a switch to the one-machine page: its Start 
   await choose(machineSelect(), 'local')
   await type(dirInput(), '/w')
   await click(button('Start'))
-  const until = rpc.find(c => c.method === `${RPC}start`).params.expires_at
   assert.ok(document.querySelector('[data-start-held="local"]'), 'no hold after the unknown Start')
   // the other machine goes away: the page is the one-machine page of the same route
   machines['vm-1'].reachable = false
@@ -1733,10 +1744,84 @@ test('5064422085: the hold outlives a switch to the one-machine page: its Start 
   assert.equal(section('local') === null, true, 'still the machines page')
   assert.equal(button('Start session').disabled, true, 'the one-machine page offered Start during the hold')
   assert.ok(button('Start session').title.includes('Start is off on this machine'), button('Start session').title)
-  readAt = new Date(until + 1000).toISOString()
+  await tick(5000)
+  assert.equal(button('Start session').disabled, true, 'a read before the expiry ended the hold')
+  monoLater(RPC_START_MS + 2000)
   await tick(5000)
   await polls()
-  assert.equal(button('Start session').disabled, false, 'a read after expires_at did not end the hold')
+  assert.equal(button('Start session').disabled, false, 'a read after the expiry did not end the hold')
+})
+
+// Copilot 5064659182: the one-machine page with no focused agent cannot name a route (its profile
+// is the window's ambient one), so the hold is matched by machine: the window's own connection
+test('5064659182: an unknown Start on the window\'s machine holds the one-machine page without a focused agent', async () => {
+  const machines = twoMachines({ start: () => { throw new Error('Request timed out') } }, {})
+  await mount({
+    machines,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.r'), [session('pay')]),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': body => ({ session: 'second', conductor_id: 'c2', body })
+    }
+  })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'local')
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.ok(document.querySelector('[data-start-held="local"]'), 'no hold after the unknown Start')
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(section('local') === null, true, 'still the machines page')
+  await tick(5000)
+  assert.equal(button('Start session').disabled, true, 'the one-machine page without a focused agent offered Start during the hold')
+  assert.equal(rest.filter(r => r.path === '/sessions').length, 0)
+  monoLater(RPC_START_MS + 2000)
+  await tick(5000)
+  await polls()
+  assert.equal(button('Start session').disabled, false, 'a read of the window\'s machine after the expiry did not end the hold')
+})
+
+// Copilot 5064659197: the record is the page bundle's, not a page component's
+test('5064659197: a Start still in flight when the user leaves holds Start on that machine after the page is opened again', async () => {
+  const pending = deferred()
+  const machines = twoMachines({}, { start: () => pending.promise })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  await reopen()
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'the reopened page forgot the Start in flight')
+  assert.equal(document.querySelector('[data-start-held="local"]') === null, true, 'another machine is held')
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['local'], 'the reopened page offered a second Start on that machine')
+  await click(button('Cancel'))
+  // a read does not end a Start in flight, however late
+  monoLater(10 * RPC_START_MS)
+  await polls()
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'a read ended a Start still in flight')
+  // its answer comes (to no page component): it started, so Start is on again
+  await act(async () => pending.resolve({ session: 'otter', conductor_id: 'c1' }))
+  await flush()
+  assert.equal(document.querySelector('[data-start-held="vm-1"]') === null, true, 'a known outcome did not end the hold')
+  assert.equal(callsTo('vm-1', 0, 'start').length, 1)
+})
+
+test('5064659197: after an unknown Start the page is opened again: Start stays off until a read after the expiry', async () => {
+  const machines = twoMachines({}, { start: () => { throw transport('no_reply', 'request timed out') } })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  await reopen()
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'the reopened page forgot the unknown Start')
+  await polls()
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'a read before the expiry ended the hold')
+  monoLater(RPC_START_MS + 2000)
+  await polls()
+  assert.equal(document.querySelector('[data-start-held="vm-1"]') === null, true, 'a read after the expiry did not end the hold')
 })
 
 test('5063708263: one machine: an unknown Start over REST closes with the backend\'s text; a known failure keeps the form and its key; an edit gets a new key', async () => {
@@ -1758,6 +1843,12 @@ test('5063708263: one machine: an unknown Start over REST closes with the backen
   assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
   assert.ok(text().includes(START_UNKNOWN_BACKEND), text())
   assert.ok(rest.filter(r => r.path === '/shelf').length > reads, 'the shelf was not read again')
+  // Start on that machine is off until a read after the start's time ran out (the same record)
+  assert.equal(button('Start session').disabled, true, 'Start was on again right after an unknown Start')
+  monoLater(RPC_START_MS + 2000)
+  await tick(5000)
+  await polls()
+  assert.equal(button('Start session').disabled, false, 'a read after the expiry did not end the hold')
   // a new Start: a new key; a known failure keeps the form and its key...
   await click(button('Start session'))
   await type(dirInput(), '/w')
@@ -1775,6 +1866,8 @@ test('5063708263: one machine: an unknown Start over REST closes with the backen
   assert.notEqual(bodies[3].idempotency_key, bodies[1].idempotency_key, 'an edited form reused the key')
   assert.equal(bodies[3].working_directory, '/w2')
 })
+// the page's deadline of an RPC Start (rpc.ts RPC_TIMEOUT_MS.start): (2 s + 30 s) + 15 s
+const RPC_START_MS = 47000
 const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start\'s time ran out. Check the shelf before you start it again.'
 const START_UNKNOWN_BACKEND = 'CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again.'
 

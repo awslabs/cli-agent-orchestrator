@@ -11,6 +11,7 @@ import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, use
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restMachine, restStillAt, restTarget, routeKey } from './machines'
 import { restOnly } from './rpc'
+import { clearStarts, onMachine, startHeld, useStarts } from './starts'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
@@ -60,7 +61,8 @@ const pinRefusal = (at: RestTarget) => () =>
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, startHeld, readAt: readCao } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner()
+  useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
@@ -81,26 +83,26 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // connection (an agent focused since, or another connection made the window's own, is another
   // route); a connection the SDK does not tell is no route at all. The poll follows the focus, as
   // on main. A form (Start, Settings) is pinned to where REST goes when it opens (`pin`). On a
-  // Desktop without the door: `api` itself, as on main.
+  // Desktop without the door: `api` itself, as on main. Its Starts are that machine's (`onMachine`).
   const pinTo = useCallback(
-    (at: RestTarget): ShelfApi => restOnly(
+    (at: RestTarget): ShelfApi => onMachine(restOnly(
       api,
       () => !offNow() && restStillAt(getHost(), at),
       () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()),
-    ),
+    ), at.connectionId),
     [api, offNow],
   )
   const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : api), [api, door, pinTo])
   // a full read every time, as the page did before it used the shared poll; each answer keeps the
-  // route it was sent to
+  // route it was sent to, and is a read of that machine for its Starts (`onMachine`)
   const apiFn = useMemo(() => () => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
-    return api.shelf(null).then(r => {
+    return onMachine(api, door ? at.connectionId : null).shelf(null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
-  }, [api, offNow])
+  }, [api, door, offNow])
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: !off, timer: hostTimer })
   const shelf = data as ShelfResponse | null
   // One rule for the cards: every call of a card (Ask, Answer and its question, History, Stop) and
@@ -143,14 +145,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
-  // A Start on this route over RPC (the machines page) whose outcome is not known holds Start here
-  // too, until a read of this route's CAO made after its expires_at (as in a machine section)
-  const freshAt = door && shelf && !shelf.stale_snapshot && cao.reachable ? Date.parse(shelf.generated_at) : NaN
-  const holdUntil = door ? startHeld[stopKey] : undefined
-  useEffect(() => {
-    if (holdUntil !== undefined && Number.isFinite(freshAt)) readCao(stopKey, freshAt)
-  }, [stopKey, freshAt, holdUntil, readCao])
-  const startOff = holdUntil !== undefined ? MACHINE_TEXT.startHeld : null
+  // A Start on the machine a Start here goes to that is not resolved yet, from either page kind
+  // (`starts.ts`), holds Start here too; with the door only, as on main without it
+  const startOff = door && startHeld(restTarget(getHost()).connectionId) ? MACHINE_TEXT.startHeld : null
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
@@ -354,6 +351,7 @@ export default {
   name: 'CAO Shelf',
   register(ctx: HermesPluginCtx) {
     setCtx(ctx)
+    clearStarts()
     ctx.register({
       id: 'page',
       area: ROUTES_AREA,

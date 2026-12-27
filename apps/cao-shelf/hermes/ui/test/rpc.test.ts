@@ -4,7 +4,7 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
   RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
-  rpcTimeoutMs, toRpcShelfError, unknownUntil, withRestFallback,
+  rpcTimeoutMs, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 
 /** The adapter of a route for the profile its gateway serves (`default`): each answer names that
@@ -77,8 +77,8 @@ describe('makeRpcApi', () => {
   it('returns the result, and throws an error envelope the backend returned', async () => {
     expect(await recorder({ profiles: [] }).api.profiles()).toEqual({ profiles: [] })
     const env = { status: 409, error: { code: 'not_waiting', message: 'idle', retryable: false } }
-    // a write's refusal is the envelope, with the write's expires_at (`until`)
-    await expect(recorder(env).api.answer('abcd1234', {} as never)).rejects.toEqual({ ...env, served_profile: 'default', served_at: 0, until: RPC_TIMEOUT_MS.answer - CLOCK_MARGIN_MS })
+    // a write's refusal is the envelope as it came
+    await expect(recorder(env).api.answer('abcd1234', {} as never)).rejects.toEqual({ ...env, served_profile: 'default', served_at: 0 })
   })
 
   it('turns "method not found" into the page\'s own text, and passes other failures through', async () => {
@@ -412,8 +412,6 @@ describe('round 3: every write whose answer did not come is "result unknown" (50
     const e = await failure(rpcOf(async () => env).ask('pay', {} as never))
     expect(e).toMatchObject(env)
     expect(resultUnknown(e)).toBe(true)
-    // it ends by the write's expires_at too: a read after it shows what it did
-    expect(unknownUntil(e)).toBe(RPC_TIMEOUT_MS.ask - CLOCK_MARGIN_MS)
     // the same envelope from the REST door
     expect(resultUnknown(env)).toBe(true)
   })
@@ -704,20 +702,6 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
     expect(await api.profiles()).toEqual({ profiles: [] })
   })
 
-  it('a write that got no answer is "not known" until its expires_at, and says so', async () => {
-    const { request, api } = backend(120_000)
-    await api.shelf(null)
-    request.mockImplementationOnce(async () => { throw new Error('Request timed out') })
-    const e = await api.start({} as never).then(() => null, (x: unknown) => x)
-    expect(resultUnknown(e)).toBe(true)
-    expect(unknownUntil(e)).toBe(sentAt(request, 1))
-    // a known failure, a read's failure and a REST error have no such time
-    expect(unknownUntil(new Error('x'))).toBeNull()
-    expect(unknownUntil(null)).toBeNull()
-    expect(unknownUntil('Request timed out')).toBeNull()
-    expect(unknownUntil({ error: { code: 'result_unknown', message: 'm', retryable: false } })).toBeNull()
-    expect(unknownUntil({ error: { code: 'not_found', message: 'm', retryable: false }, until: 5 })).toBeNull()
-  })
 })
 
 describe('round 11: writes stay on REST until a shelf read of the gateway gives its clock (pr-review F1, 5064659309)', () => {

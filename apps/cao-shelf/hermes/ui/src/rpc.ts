@@ -175,22 +175,13 @@ const UNKNOWN_TEXT: Readonly<Record<string, string>> = {
 /** Thrown when a write got no answer: it carries the shared `result_unknown` code, as the backend's
  *  own envelope does when CAO's answer did not come, so both read the same way on the page. Ask has
  *  no idempotency key, so the page must not offer to send it again blindly; an answer's token is
- *  kept as answered by the backend; a stop's plan is used; a start keeps its key. `until`: the
- *  write's `expires_at` (see `makeRpcApi`). */
+ *  kept as answered by the backend; a stop's plan is used; a start keeps its key. */
 class ResultUnknown extends Error {
   readonly error: { code: 'result_unknown'; message: string; retryable: false }
-  constructor(text: string, readonly until: number) {
+  constructor(text: string) {
     super(text)
     this.error = { code: 'result_unknown', message: text, retryable: false }
   }
-}
-
-/** The time, in the machine's backend clock (ms), after which a write whose outcome is not known
- *  does nothing more (its `expires_at`): a read of that machine made after it shows all the write
- *  did. Null when the error is not such a write's (a REST write has no expiry). */
-export function unknownUntil(e: unknown): number | null {
-  const until = e && typeof e === 'object' ? (e as { until?: unknown }).until : undefined
-  return typeof until === 'number' && resultUnknown(e) ? until : null
 }
 
 /** Thrown, with no call, for a write before the adapter has read its backend's clock: nothing was
@@ -250,9 +241,9 @@ const WRITES: ReadonlySet<string> = new Set(['ask', 'answer', 'start', 'stop.pla
  *  deadline, less half that round trip (the estimate is off by at most that much) and
  *  `CLOCK_MARGIN_MS`. So it expires before the page gives up. The backend refuses a write that
  *  comes later, and ends each CAO call of it by then (`served.expiry_of`, `Actions._room`): nothing
- *  of it is sent after its `expires_at`, and a read made after it is the whole story (`unknownUntil`).
- *  Only a jump of the backend's clock can move that. Before the first answer the adapter has no
- *  clock, so a write is refused with no call (not sent); the page writes only after a read. */
+ *  of it is sent after its `expires_at` (CAO may still finish a request it got in time). Only a
+ *  jump of the backend's clock can move that. Before the first answer the adapter has no clock, so
+ *  a write is refused with no call (`NoClock`: not sent); the page writes only after a read. */
 export function makeRpcApi(request: RpcRequest, profile: string, clock: () => number = () => performance.now()): ShelfApi {
   // the backend's clock less the page's (ms), and the round trip it was read in
   let backend: { offset: number; rtt: number } | null = null
@@ -260,12 +251,10 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     const params: Record<string, unknown> = { expect_profile: profile, ...given }
     const timeoutMs = rpcTimeoutMs(name, params)
     const sent = clock()
-    let until = 0
     if (WRITES.has(name)) {
       if (backend === null) throw new NoClock()
       // every write has its own deadline (RPC_TIMEOUT_MS)
-      until = Math.floor(sent + backend.offset + (timeoutMs as number) - backend.rtt / 2 - CLOCK_MARGIN_MS)
-      params.expires_at = until
+      params.expires_at = Math.floor(sent + backend.offset + (timeoutMs as number) - backend.rtt / 2 - CLOCK_MARGIN_MS)
     }
     let result: unknown
     try {
@@ -276,7 +265,7 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
       if (!text) throw e // a read: the poll reads again
       // proven not run: its own reason, and the form keeps what was typed
       const why = notRunText(e)
-      throw why === null ? new ResultUnknown(text, until) : new Error(why)
+      throw why === null ? new ResultUnknown(text) : new Error(why)
     }
     const received = clock()
     const r = (result && typeof result === 'object' ? result : {}) as { error?: ApiError; served_profile?: unknown; served_at?: unknown }
@@ -286,8 +275,7 @@ export function makeRpcApi(request: RpcRequest, profile: string, clock: () => nu
     // a write was refused by the backend if it was for another profile (nothing ran); a read
     // answered by another profile is not this route's
     if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther()
-    // a write's refusal keeps its time: the backend's result_unknown ends by it too
-    if (r.error && typeof r.error.code === 'string') throw WRITES.has(name) ? { ...r, until } : result
+    if (r.error && typeof r.error.code === 'string') throw result
     if (result && typeof result === 'object') {
       const answer = { ...(result as Record<string, unknown>) }
       // the backend's words for the checks above, not the route's data
