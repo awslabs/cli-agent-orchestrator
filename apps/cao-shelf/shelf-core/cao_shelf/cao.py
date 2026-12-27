@@ -255,9 +255,12 @@ class CaoClient:
         data["terminals"] = [t for t in terminals[:MAX_TERMINALS] if isinstance(t, dict)]
         return data  # type: ignore[no-any-return]
 
-    def get_terminal(self, terminal_id: str) -> Dict[str, Any]:
+    def get_terminal(
+        self, terminal_id: str, *, read_timeout: float = READ_TIMEOUT
+    ) -> Dict[str, Any]:
+        """One terminal. ``read_timeout`` can be shorter than the usual wait (an ask's checks)."""
         tid = check_terminal_id(terminal_id)
-        data = self._request("GET", f"/terminals/{tid}")
+        data = self._request("GET", f"/terminals/{tid}", read_timeout=read_timeout)
         if not isinstance(data, dict):
             raise ShelfError("cao_incompatible", "CAO terminal is not an object")
         return data

@@ -122,7 +122,7 @@ def test_an_ask_whose_checks_take_too_long_sends_nothing(rig: ActionsRig) -> Non
         get_session = w.get_session
 
         def slow(name: str) -> Any:
-            rig.now += actions.ASK_CHECK_SECONDS + 0.5  # the checks ran past their time
+            rig.mono += actions.ASK_CHECK_SECONDS + 0.5  # the checks ran past their time
             return get_session(name)
 
         w.get_session = slow  # type: ignore[method-assign]
@@ -143,7 +143,7 @@ def test_an_ask_whose_checks_end_in_time_is_posted(rig: ActionsRig) -> None:
         get_session = w.get_session
 
         def slow(name: str) -> Any:
-            rig.now += actions.ASK_CHECK_SECONDS - 0.5
+            rig.mono += actions.ASK_CHECK_SECONDS - 0.5
             return get_session(name)
 
         w.get_session = slow  # type: ignore[method-assign]

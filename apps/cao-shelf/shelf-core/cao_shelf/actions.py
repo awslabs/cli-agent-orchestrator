@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Mapping, Optional, Set, Tuple
 
 from . import prompts, tiering
-from .cao import CaoClient, cao_session_name, check_cao_name, check_terminal_id
+from .cao import READ_TIMEOUT, CaoClient, cao_session_name, check_cao_name, check_terminal_id
 from .errors import (
     ANSWER_UNKNOWN_MESSAGE,
     ASK_UNKNOWN_MESSAGE,
@@ -119,8 +119,14 @@ ASK_DELIVERY_ROWS = 20
 START_READ_TIMEOUT = 30.0
 # The reads an ask makes before its inbox post (the session, and each helper the poller has not read
 # yet, up to 200) end within this time, or nothing is sent. So a host's deadline for an ask is an
-# upper bound for the post: the post starts within this time plus one CAO call.
+# upper bound for the post: the post starts within this time plus one CAO call. Measured on the
+# monotonic clock (``Actions(monotonic=...)``), never on the wall clock that dates caches and plans.
+# The budget is checked before each helper read, and each read waits at most for the time left.
 ASK_CHECK_SECONDS = 24.0
+# How long a stop waits for another stop of this backend to end (``Actions._stop_lock``). A stop
+# that waits longer stops nothing (each session: ``failed``, "not stopped"); a host's deadline for
+# a stop counts this wait. Once it holds the lock, the stop checks its plan's expiry again.
+STOP_LOCK_WAIT_SECONDS = 30.0
 MAX_ENCODED_QUERY = 12000
 WORKING_STATUSES = ("processing", "waiting_user_answer")
 
@@ -281,11 +287,14 @@ class Actions:
         writer_factory: WriterFactory,
         *,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._poller = poller
         self._settings = settings
         self._factory = writer_factory
+        # ``clock`` dates caches, plans and answers; ``monotonic`` measures an operation's budget
         self._clock = clock
+        self._monotonic = monotonic
         self._started: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
@@ -312,13 +321,13 @@ class Actions:
         check_name(name)
         req = validate_object(body, ASK)
         _text_ok(req["message"])
-        began = self._clock()
+        deadline = self._monotonic() + ASK_CHECK_SECONDS
         writer = self._writer()
         data = writer.get_session(cao_session_name(name))
         rows = [r for r in data["terminals"] if _valid_id(r)]
         if not rows:
             raise ShelfError("not_found", "that session has no terminals")
-        conductor = self._conductor_of(writer, rows)
+        conductor = self._conductor_of(writer, rows, deadline)
         if conductor is None:
             raise ShelfError(
                 "conflict_changed",
@@ -331,13 +340,7 @@ class Actions:
                 "this session changed, reload",
                 detail={"conductor_id": conductor},
             )
-        if self._clock() - began > ASK_CHECK_SECONDS:
-            late = ShelfError(
-                "cao_timeout",
-                "CAO was too slow to check the session, so nothing was sent. Try again.",
-            )
-            late.not_sent = True
-            raise late
+        self._time_left(deadline)
         try:
             message_id = writer.post_inbox_message(conductor, SENDER_ID, req["message"])
         except ShelfError as err:
@@ -383,16 +386,36 @@ class Actions:
             raise ShelfError("not_found", "that session has no terminals")
         return self._conductor_of(writer, rows)
 
-    def _conductor_of(self, writer: CaoWriter, rows: List[Dict[str, Any]]) -> Optional[str]:
+    def _time_left(self, deadline: float) -> float:
+        """The seconds an ask's checks have left; none left: refused, and nothing is sent."""
+        left = deadline - self._monotonic()
+        if left <= 0:
+            late = ShelfError(
+                "cao_timeout",
+                "CAO was too slow to check the session, so nothing was sent. Try again.",
+            )
+            late.not_sent = True
+            raise late
+        return left
+
+    def _conductor_of(
+        self, writer: CaoWriter, rows: List[Dict[str, Any]], deadline: Optional[float] = None
+    ) -> Optional[str]:
         """The conductor of these rows, never a helper. Every caller of these rows that the poller
         has not read yet is read here: ``pick_conductor`` takes a missing caller for "no caller",
         so one unread helper row would be named conductor. A failed read raises, and nothing is
-        sent."""
+        sent. With a ``deadline`` (monotonic), each read starts only with time left and waits at
+        most for that time."""
         callers = dict(self._poller.caller_ids())
         for row in rows:
             tid = str(row["id"])
             if tid not in callers:
-                caller = writer.get_terminal(tid).get("caller_id")
+                wait = (
+                    READ_TIMEOUT
+                    if deadline is None
+                    else min(READ_TIMEOUT, self._time_left(deadline))
+                )
+                caller = writer.get_terminal(tid, read_timeout=wait).get("caller_id")
                 is_id = isinstance(caller, str) and _valid_text_id(caller)
                 callers[tid] = caller if is_id else None
         return tiering.pick_conductor(rows, callers, self._poller.role_live_ids())
@@ -744,7 +767,18 @@ class Actions:
         thresholds = self._thresholds()
         results: List[Dict[str, Any]] = []
         halted = False
-        with self._stop_lock:
+        # one stop at a time; a stop that cannot start in time stops nothing (its host may have
+        # given up on it), and nothing of its plan is used
+        if not self._stop_lock.acquire(timeout=STOP_LOCK_WAIT_SECONDS):
+            said = "not stopped: another stop on this machine is still running. Try again."
+            return {"results": [_result(i["name"], "failed", said) for i in items]}
+        try:
+            with self._lock:
+                if plan.expires_at <= self._clock():
+                    # it expired while this stop waited for the other: the sessions were not
+                    # read for this stop since, so none is deleted
+                    self._plans.pop(req["plan_id"], None)
+                    raise ShelfError("plan_expired", "that plan is unknown or older than 5 minutes")
             for item in items:
                 name = item["name"]
                 if halted:
@@ -758,6 +792,8 @@ class Actions:
                     outcome,
                 )
                 results.append(_result(name, outcome, message))
+        finally:
+            self._stop_lock.release()
         return {"results": results}
 
     def _stop_one(

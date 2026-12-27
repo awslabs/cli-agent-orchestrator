@@ -36,12 +36,15 @@ export type RpcRequest = (
 // every CAO call connects in at most CAO_CONNECT_S and reads for at most CAO_READ_S (cao.py
 // CONNECT_TIMEOUT, READ_TIMEOUT); the create call reads for CAO_START_READ_S (actions.py
 // START_READ_TIMEOUT); a stop plan or a stop has at most MAX_STOP_TARGETS sessions; an ask's
-// checks before its inbox post end within CAO_ASK_CHECK_S, or nothing is sent (ASK_CHECK_SECONDS).
+// checks before its inbox post end within CAO_ASK_CHECK_S, or nothing is sent (ASK_CHECK_SECONDS); a
+// stop waits at most STOP_LOCK_WAIT_S for another stop of that backend, or stops nothing
+// (STOP_LOCK_WAIT_SECONDS).
 export const CAO_CONNECT_S = 2
 export const CAO_READ_S = 10
 export const CAO_START_READ_S = 30
 export const MAX_STOP_TARGETS = 25
 export const CAO_ASK_CHECK_S = 24
+export const STOP_LOCK_WAIT_S = 30
 const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
 /** Time for the dial and the gateway's own work around the handler. */
 const MARGIN_MS = 15000
@@ -62,7 +65,8 @@ export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
   // the checks (bounded), the inbox post and the delivery read
   ask: CAO_ASK_CHECK_S * 1000 + 2 * CALL_MS + MARGIN_MS,
   'stop.plan': MAX_STOP_TARGETS * CALL_MS + MARGIN_MS, // one read per session
-  'stop.execute': MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS, // a read and a stop per session
+  // the wait for another stop, then a read and a stop per session
+  'stop.execute': STOP_LOCK_WAIT_S * 1000 + MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS,
 }
 
 /** The methods the plugin's Python half serves (`dashboard/plugin_rpc.py`). */

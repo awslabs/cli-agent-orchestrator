@@ -565,7 +565,9 @@ def test_both_doors_give_result_unknown_for_an_ask_cao_got_but_did_not_answer(rp
     monkeypatch.setattr(
         actions.CaoWriter, "get_session", lambda self, name: {"terminals": [{"id": TID}]}
     )
-    monkeypatch.setattr(actions.Actions, "_conductor_of", lambda self, writer, rows: TID)
+    monkeypatch.setattr(
+        actions.Actions, "_conductor_of", lambda self, writer, rows, deadline=None: TID
+    )
     monkeypatch.setattr(actions.CaoWriter, "post_inbox_message", no_answer)
     body = {"message": "hi", "conductor_id": TID}
     app = FastAPI()
@@ -660,3 +662,4 @@ def test_the_page_deadlines_use_the_backend_limits():
     assert page("CAO_START_READ_S") == actions.START_READ_TIMEOUT
     assert page("MAX_STOP_TARGETS") == actions.MAX_STOP_TARGETS
     assert page("CAO_ASK_CHECK_S") == actions.ASK_CHECK_SECONDS
+    assert page("STOP_LOCK_WAIT_S") == actions.STOP_LOCK_WAIT_SECONDS

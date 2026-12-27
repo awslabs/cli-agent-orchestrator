@@ -541,6 +541,8 @@ class ActionsRig:
     ) -> None:
         self.cao = FakeCao(day)
         self.now = clock_of(day).timestamp()
+        # the monotonic clock of the actions' own budgets, apart from the wall clock above
+        self.mono = 1000.0
         self.settings: Dict[str, Any] = dict(DEFAULTS, **(settings or {}))
         self.opener = FakeOpener(self.cao)
         self.poller = Poller(
@@ -554,6 +556,7 @@ class ActionsRig:
             lambda: self.settings,
             lambda url, obs: CaoWriter(url, self.opener, observer=obs),
             clock=lambda: self.now,
+            monotonic=lambda: self.mono,
         )
 
     def warm(self, ticks: int = 6) -> "ActionsRig":
