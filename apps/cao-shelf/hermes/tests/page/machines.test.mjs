@@ -94,7 +94,8 @@ async function mount({ machines, focused = null, active = null, restRoutes = {},
       throw Object.assign(new Error(`unknown method: ${method} — not available on this Hermes backend`), { code: -32601 })
     }
     const result = await handler(params)
-    const served = m.servesAs ?? r.targetProfile
+    // `servesAs: null`: a backend that cannot tell which profile it serves
+    const served = 'servesAs' in m ? m.servesAs : r.targetProfile
     // and this backend's clock as it answers (`served_at`, ms): `clock` shifts it from the test's
     const servedAt = Date.now() + (m.clock ?? 0)
     return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, served_profile: served, served_at: servedAt } : result
@@ -2634,4 +2635,103 @@ test('5064298627: one machine: it becomes not connected while Settings is open; 
   await tick(30000)
   await click(button('Close'))
   assert.ok(document.querySelector('[data-testid="machine-lines"]'), text())
+})
+
+
+// ------------------------------------------------------------------- round 13 (Copilot, pr-review)
+const START_HELD = 'Start is off on this machine until a read shows its shelf after the last start, whose result is not known, ran out of time.'
+const START_INCOMPLETE = 'Start stays off: the last read of this machine was not complete, so it may not show the session of the last start, whose result is not known. Check the shelf first: Start anyway can start that session a second time.'
+const SERVED_UNKNOWN = "This machine's backend cannot tell which profile it serves, so the page shows nothing of it and sends nothing. The gateway log on that machine says why."
+const caoAt = port => ({ reachable: true, base_url: `http://127.0.0.1:${port}`, version: `v${port}` })
+
+test('5065031533: one machine, two profiles with their own CAO: a complete read of ops does not end a held Start of default', async () => {
+  let defaultComplete = true
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => (focus.profile === 'ops'
+        ? shelf(caoAt(9999), [session('pay')])
+        : { ...shelf(caoAt(9889), [session('pay')]), complete: defaultComplete }),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': () => Promise.reject(new Error(`502: ${JSON.stringify(unknownEnvelope('CAO did not answer the start.'))}`))
+    }
+  })
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 1)
+  assert.equal(button('Start session').disabled, true, 'no hold after the unknown Start')
+  monoLater(RPC_START_MS + 2000)
+  setFocus(OPS)
+  await polls()
+  assert.ok(text().includes('v9999'), 'ops was not read')
+  assert.equal(button('Start session').disabled, false, 'ops has its own CAO, but default\'s Start holds it')
+  // back on default: ops's complete read did not end its Start, and default's read is not complete
+  setFocus(LOCAL)
+  defaultComplete = false
+  await polls()
+  assert.ok(text().includes('v9889'), 'default was not read')
+  assert.equal(button('Start session').disabled, true, 'a complete read of another CAO ended the hold')
+  assert.equal(sent('/sessions').length, 1)
+  // pr-review F2: the page says why, and the user who checked the shelf can start anyway
+  const held = document.querySelector('[data-start-held]')
+  assert.ok(held && held.textContent.startsWith(START_INCOMPLETE), held && held.textContent)
+  await click(buttonIn(held, 'Start anyway'))
+  assert.equal(document.querySelector('[data-start-held]'), null, 'Start anyway kept the hold')
+  assert.equal(button('Start session').disabled, false)
+})
+
+test('pr-review F2: a machine section says why its Start is off; Start anyway shows only once the time ran out and the read was not complete', async () => {
+  let complete = true
+  const machines = twoMachines({}, {
+    start: () => { throw new Error('Request timed out') },
+    shelf: () => ({ ...shelf(up('2.b'), [session('pay')]), complete })
+  })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  const held = () => document.querySelector('[data-start-held="vm-1"]')
+  assert.equal(held() && held().textContent, START_HELD)
+  assert.equal(buttonIn(held(), 'Start anyway'), undefined, 'Start anyway before the start\'s time ran out')
+  complete = false
+  monoLater(RPC_START_MS + 2000)
+  await polls()
+  assert.ok(held() && held().textContent.startsWith(START_INCOMPLETE), held() && held().textContent)
+  await click(buttonIn(held(), 'Start anyway'))
+  assert.equal(held(), null, 'Start anyway kept the hold')
+  await click(button('Start session'))
+  assert.deepEqual(startOptions(), ['local', 'vm-1'])
+  await click(button('Cancel'))
+})
+
+test('pr-review F1: a machine whose backend cannot tell its profile says so, not that it runs another profile', async () => {
+  const machines = twoMachines()
+  machines['vm-1'].servesAs = null
+  await mount({ machines })
+  assert.equal(status('vm-1'), SERVED_UNKNOWN)
+  assert.equal(buttonIn(section('vm-1'), 'Stop…'), undefined)
+  assert.equal(status('local'), 'http://127.0.0.1:9889 · 2.a')
+})
+
+test('5065031496: one machine: History and All history opened on a new profile\'s cards before the roster has it stay open when it does', async () => {
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: twoProfiles({ 'GET /history': () => ({ closed: [], complete: true }) })
+  })
+  setFocus(OPS)
+  await polls() // the shelf poll reads ops; the machines are not read again yet
+  assert.ok(text().includes('2.o'), 'ops was not read')
+  const card = () => document.querySelector('[data-session="pay"]')
+  await click([...card().querySelectorAll('button')].find(b => b.textContent.startsWith('History')))
+  await click([...document.querySelectorAll('button')].find(b => b.textContent.startsWith('All history')))
+  assert.ok(regionIn(document.body, 'History of pay'), 'the drawer did not open')
+  assert.ok(regionIn(document.body, 'All history'), 'All history did not open')
+  await tick(30000) // the machines are read again: the roster's route is ops now
+  await polls()
+  assert.ok(regionIn(document.body, 'History of pay'), 'the drawer closed when the roster caught up')
+  assert.ok(regionIn(document.body, 'All history'), 'All history closed when the roster caught up')
 })
