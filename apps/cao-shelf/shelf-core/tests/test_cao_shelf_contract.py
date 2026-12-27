@@ -339,7 +339,7 @@ def test_errors_use_the_envelope_and_never_echo_bodies(stack: Stack) -> None:
         assert sup.SENTINEL not in r.raw.decode(), path
 
 
-@pytest.mark.parametrize("name", ["RUNTIME_ELSEWHERE_MESSAGE", "RUNTIME_UNKNOWN_MESSAGE"])
+@pytest.mark.parametrize("name", ["RUNTIME_ELSEWHERE_MESSAGE"])
 def test_the_runtime_elsewhere_refusal_matches_the_schema_whole(name: str) -> None:
     """The Hermes host refuses a call in a process that does not own the data directory with this
     code (Hermes only); the page shows the message as the machine's status line, so it must not be

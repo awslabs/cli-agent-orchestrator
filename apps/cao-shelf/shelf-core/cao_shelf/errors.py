@@ -51,12 +51,8 @@ RUNTIME_ELSEWHERE_MESSAGE = (
     "cannot call. Set plugins.isolation: host for this profile and restart the gateway, or focus "
     "an agent of the profile the gateway runs as (usually default)."
 )
-# ``runtime_elsewhere`` when the host cannot tell which process owns the directory (a host version
-# that renamed what the plugin reads): refused, never served, so no second owner can start.
-RUNTIME_UNKNOWN_MESSAGE = (
-    "This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, so "
-    "this page does not call it here. Update the CAO Shelf plugin to one made for this Hermes."
-)
+# (``runtime_elsewhere`` when the host cannot tell which process owns the directory is the Hermes
+# host's own text: ``hermes/dashboard/plugin_rpc.py`` ``RUNTIME_UNKNOWN_MESSAGE``.)
 
 # ``runtime_elsewhere`` when another process on this machine owns the data directory (it holds
 # ``owner.lock``, see ``hermes/dashboard/runtimes.py`` ``own``; Hermes only): a standalone

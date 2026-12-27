@@ -56,6 +56,16 @@ Method = Callable[[Dict[str, Any], Optional[float]], Dict[str, Any]]
 # The methods that change CAO (or plan to): each must name the profile its route is for.
 WRITES = frozenset({"ask", "answer", "start", "stop.plan", "stop.execute"})
 
+# ``runtime_elsewhere`` when this Hermes cannot tell which process owns the profile's data
+# (``_not_owner``): refused, never served, so no second owner can start. A Hermes older than the
+# plugin lacks the names; a newer one may have renamed them (pr-review F2). The page shows it whole
+# as the machine's status line (at most 300 characters).
+RUNTIME_UNKNOWN_MESSAGE = (
+    "This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, so "
+    "this page does not call it here. If this Hermes is older than the plugin, update Hermes on "
+    "this machine; if it is newer, update the CAO Shelf plugin."
+)
+
 
 def _not_owner(api: ModuleType) -> Optional[str]:
     """None when this process owns the CAO Shelf of the profile the call is for, else the text of
@@ -77,7 +87,7 @@ def _not_owner(api: ModuleType) -> Optional[str]:
     Remove this check once Hermes runs a secondary profile's plugin RPC in its plugin host:
     https://github.com/NousResearch/hermes-agent/issues/176343
     """
-    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
+    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE
 
     try:
         from hermes_cli.plugin_isolation import HOST_PROCESS_ENV

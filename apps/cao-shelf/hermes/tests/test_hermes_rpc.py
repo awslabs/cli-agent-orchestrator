@@ -445,7 +445,7 @@ def watched(rpc, tmp_path, monkeypatch):
 
 
 def _refused(result, unknown=False):
-    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
+    from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE
 
     # through the `rpc` fixture the profile and the clock are already checked and dropped; a raw
     # handler's too
@@ -455,7 +455,7 @@ def _refused(result, unknown=False):
         "status": 409,
         "error": {
             "code": "runtime_elsewhere",
-            "message": RUNTIME_UNKNOWN_MESSAGE if unknown else RUNTIME_ELSEWHERE_MESSAGE,
+            "message": plugin_rpc.RUNTIME_UNKNOWN_MESSAGE if unknown else RUNTIME_ELSEWHERE_MESSAGE,
             "retryable": False,
         },
     }
@@ -1130,3 +1130,19 @@ def test_a_write_without_its_time_is_refused_before_the_runtime(raw, no_runtime,
 def test_a_read_needs_no_time(rpc, recorded, method):
     rpc[method]({"name": "payments-fix", "terminal_id": TID}, session_id=None)
     assert len(recorded) == 1 and len(recorded[0]) == 3, "a read got an expiry"
+
+
+def test_the_runtime_unknown_refusal_says_which_side_to_update() -> None:
+    """pr-review F2: a Hermes without ``HOST_PROCESS_ENV`` or ``secondary_profile_home`` is older
+    than the plugin, and a plugin update cannot add them; a newer Hermes may have renamed them.
+    The machine's status line says which to update, as the guide's row does. Hermes only: the text
+    is the Hermes host's, not shelf-core's, so Kiro Crew can never show it."""
+    import cao_shelf.errors as shared
+
+    message = plugin_rpc.RUNTIME_UNKNOWN_MESSAGE
+    assert "older than the plugin, update Hermes on this machine" in message
+    assert "newer, update the CAO Shelf plugin" in message
+    assert not hasattr(shared, "RUNTIME_UNKNOWN_MESSAGE")
+    # the page shows it whole as the status line: the schema's 300 at most
+    assert len(message) <= 300
+    assert shared.ShelfError("runtime_elsewhere", message).envelope()["error"]["message"] == message
