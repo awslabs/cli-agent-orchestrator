@@ -2173,3 +2173,131 @@ test('J2: one machine over REST: the refusal is shown, and the next read serves 
   await polls()
   assert.ok(!text().includes(OWNED) && document.querySelector('[data-session="pay"]'), text())
 })
+
+// ------------------------------------------------------------------- round 8 (Copilot, 2026-12)
+const ROUTES2 = [route('local'), opsRoute('local')]
+/** One machine with two profiles: each REST call answers as the profile the focus is on now. */
+function twoProfiles(extra = {}) {
+  return {
+    'GET /shelf': () => shelf(up(focus.profile === 'ops' ? '2.o' : '2.a'), [session('pay', { helpers: [waiter] })]),
+    'GET /terminals/w1/prompt': () => promptOf([`question of ${focus.profile}`])(),
+    'GET /sessions/pay/history': () => HIST(focus.profile === 'ops' ? '0000000f' : '0000000d'),
+    'GET /config': () => config0,
+    ...extra
+  }
+}
+const sent = path => rest.filter(r => r.path === path)
+
+test('5064086801: one machine: Ask, Answer, the question and History of a card go to the route it was read from; after the focus moves, nothing is sent until a fresh read', async () => {
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: twoProfiles({
+      'POST /sessions/pay/ask': () => ({ delivery: 'delivered' }),
+      'POST /terminals/w1/answer': () => ({ delivered: true, terminal_id: 'w1' })
+    })
+  })
+  assert.ok(text().includes('question of default'), text())
+  setFocus(OPS) // pluginCtx.rest() now goes to ops; the cards (and the question) are default's
+  const card = () => document.querySelector('[data-session="pay"]')
+  await type(card().querySelector('input[placeholder="Ask the conductor"]'), 'status?')
+  await click(buttonIn(card(), 'Ask'))
+  assert.deepEqual(sent('/sessions/pay/ask'), [], 'the default card\'s Ask went to ops')
+  await click(buttonIn(card(), 'Approve'))
+  assert.deepEqual(sent('/terminals/w1/answer'), [], 'the default card\'s Answer went to ops')
+  const reads = sent('/terminals/w1/prompt').length
+  await tick(10000) // the question's own refresh (AnswerBox PROMPT_REFRESH_MS)
+  assert.equal(sent('/terminals/w1/prompt').length, reads, 'the default card\'s question was read on ops')
+  assert.ok(!text().includes('question of ops'), 'ops\'s question shows under the default card')
+  await click([...card().querySelectorAll('button')].find(b => b.textContent.startsWith('History')))
+  assert.deepEqual(sent('/sessions/pay/history'), [], 'the default card\'s History was read on ops')
+  assert.ok(text().includes(MOVED), text())
+  const ask = buttonIn(card(), 'Ask')
+  assert.equal(ask.disabled, true, 'Ask stays on after the move')
+  assert.ok(ask.title.includes(MOVED), ask.title)
+  // a fresh read of ops: its cards, and their calls go to ops
+  await polls()
+  assert.ok(text().includes('2.o'), 'the shelf was not read again')
+  await type(card().querySelector('input[placeholder="Ask the conductor"]'), 'status?')
+  await click(buttonIn(card(), 'Ask'))
+  assert.equal(sent('/sessions/pay/ask').length, 1, 'Ask is not on again after a fresh read')
+  assert.ok(text().includes('question of ops'), text())
+})
+
+test('5064086828: one machine: the shelf shows ops before the machines are read again; its Stop stays on once they are', async () => {
+  const stops = []
+  const machines = { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: twoProfiles({
+      'POST /stop/plan': () => planOf('pay'),
+      'POST /stop/execute': () => { stops.push(focus.profile); return { results: [{ name: 'pay', outcome: 'stopped' }] } }
+    })
+  })
+  setFocus(OPS)
+  await polls() // the shelf poll reads ops; the machines are not read again yet (no Settings open)
+  assert.ok(text().includes('2.o'), 'ops was not read')
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  assert.equal(sent('/stop/plan').length, 1, 'ops\'s Stop read no plan')
+  assert.equal(button('Stop session').disabled, false, `Stop is off: ${button('Stop session').title}`)
+  await tick(30000) // the machines are read again: the route is ops
+  await polls()
+  assert.equal(button('Stop session').disabled, false, `Stop is off once the machines caught up: ${button('Stop session').title}`)
+  await click(button('Stop session'))
+  assert.deepEqual(stops, ['ops'])
+})
+
+const NOT_CONNECTED = 'Not connected. Connect to this machine, and the shelf then reads its CAO.'
+
+test('5064086839: one machine that is not connected: the page reads nothing and offers nothing, and says so; once it connects, it reads', async () => {
+  const machines = { local: { label: 'MacBook', kind: 'ssh', error: 'connect-on-demand' } }
+  await mount({ machines, active: 'local', restRoutes: { 'GET /shelf': ONE_SHELF, 'GET /config': () => config0 } })
+  await tick(5000)
+  await polls()
+  assert.deepEqual(rest, [], 'the page called a machine it says is not connected')
+  assert.ok(text().includes(NOT_CONNECTED), text())
+  assert.equal(button('Start session'), undefined, 'Start is offered')
+  assert.equal(button('Settings'), undefined, 'Settings are offered')
+  assert.equal(document.querySelector('[data-session]'), null)
+  // every source not connected, and the page cannot tell where REST goes: the same
+  machines['ssh-2'] = { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  host.activeConnectionId = () => { throw new Error('gone') }
+  await tick(30000)
+  await polls()
+  assert.deepEqual(rest, [])
+  // it connects: the page reads it as before
+  delete machines['ssh-2']
+  delete machines.local.error
+  host.activeConnectionId = () => 'local'
+  await tick(30000)
+  await polls()
+  assert.ok(sent('/shelf').length >= 1, 'the page did not read the machine once it connected')
+  assert.ok(document.querySelector('[data-session="pay"]'), text())
+})
+
+test('5064086839: the focused machine not connected and another not reachable: nothing is read; a roster that does not answer, or a Desktop without it, reads as before', async () => {
+  const machines = {
+    local: { label: 'MacBook', reachable: false, error: 'socket closed' },
+    'ssh-1': { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  }
+  await mount({ machines, focused: { connectionId: 'ssh-1', profile: 'default' }, restRoutes: { 'GET /shelf': ONE_SHELF } })
+  await polls()
+  assert.deepEqual(rest, [], 'the page read the focused machine, which is not connected')
+  assert.ok(text().includes(NOT_CONNECTED) && text().includes('This machine is not reachable: socket closed.'), text())
+  await act(async () => root.unmount())
+  // the roster never answers: after the first wait, the one-machine page reads REST as on main
+  await mount({ machines, hang: true, restRoutes: { 'GET /shelf': ONE_SHELF } })
+  await tick(4000)
+  assert.ok(sent('/shelf').length >= 1, 'a roster that does not answer stopped the page')
+})
+
+test('5064086801: one machine: a poll of the same route does not read a card\'s question again', async () => {
+  await mount({ machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } }, focused: LOCAL, restRoutes: twoProfiles() })
+  const reads = sent('/terminals/w1/prompt').length
+  assert.equal(reads, 1)
+  await tick(5000) // the shelf's poll only, not the question's own refresh
+  await tick(5000)
+  assert.ok(sent('/shelf').length >= 3, 'the shelf was not polled')
+  assert.equal(sent('/terminals/w1/prompt').length, reads, 'each poll read the question again')
+})

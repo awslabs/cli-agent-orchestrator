@@ -49,10 +49,13 @@ export interface HermesHost {
 
 /** A machine of the page: the roster source and the route its calls go to (null: none to use).
  *  `door: 'rest'`: the route is read over `pluginCtx.rest()` only, never over the gateway (the
- *  focused agent's named profile on a secondary URL connection, see `toMachines`). */
+ *  focused agent's named profile on a secondary URL connection, see `toMachines`). `routes`: every
+ *  route of its connection the last read found (one per profile), so the one-machine page can name
+ *  the route of a read before the next read of the machines picks it (`readKey`). */
 export interface HostMachine extends MachineSource {
   route: HermesRoute | null
   door?: 'rest'
+  routes?: HermesRoute[]
 }
 
 /** The roster's error for an SSH source Hermes connects only when the user opens it. */
@@ -177,7 +180,8 @@ export function toMachines(
 ): HostMachine[] {
   return sources.map(source => {
     const route = pickRoute(routes, source.connectionId, owner)
-    const base = { id: source.connectionId, label: source.label || source.connectionId, route }
+    const own = routes.filter(r => r.connectionId === source.connectionId)
+    const base = { id: source.connectionId, label: source.label || source.connectionId, route, ...(own.length ? { routes: own } : {}) }
     // an SSH source (or a sleeping cloud machine, or one waiting for a sign-in) waits for the user
     // to open it: the poll does not open its tunnel or wake it
     if (source.error === CONNECT_ON_DEMAND || source.needsSignIn) return { ...base, reach: 'not_connected' as const }
@@ -281,9 +285,32 @@ export function restMachine(host: HermesHost | undefined, machines: HostMachine[
 
 /** One key per machine and route: a section, its poll, its adapter and its Start state belong to
  *  one route. Another profile on the same machine is another key; a new label is not. */
-export function routeKey(machine: HostMachine): string {
+export function routeKey(machine: Pick<HostMachine, 'id' | 'route'>): string {
   const r = machine.route
   return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null])
+}
+
+/** The route key of the route `target` names (a focused agent's connection and profile: where a
+ *  REST read went), from the routes the machines' last read found on that connection; null when
+ *  the target names no profile (no focused agent) or that read found no such route. It is the key
+ *  the machine's section has once the machines are read with that focus, also when the shelf of the
+ *  new focus answers first. */
+export function readKey(machines: HostMachine[] | null | undefined, target: RestTarget): string | null {
+  if (target.connectionId === null || target.profile === null) return null
+  const m = (machines ?? []).find(x => x.id === target.connectionId)
+  const route = m?.routes?.find(r => r.profile === target.profile) ?? null
+  return route ? routeKey({ id: m!.id, route }) : null
+}
+
+/** True when the machines say that where `pluginCtx.rest()` goes is not connected (Hermes connects
+ *  it only when the user opens it): its machine's reach is `not_connected`, or, when the page cannot
+ *  tell its connection or the roster does not list it, every machine's is. The one-machine page then
+ *  reads and sends nothing. False without a roster (a Desktop without it, or one that did not answer). */
+export function restDisconnected(host: HermesHost | undefined, machines: HostMachine[] | null | undefined): boolean {
+  if (!machines || machines.length === 0) return false
+  const at = restTarget(host).connectionId
+  const target = machines.find(m => m.id === at)
+  return target ? target.reach === 'not_connected' : machines.every(m => m.reach === 'not_connected')
 }
 
 /** Keeps the route's gateway socket open while its section shows, so the polls do not dial again

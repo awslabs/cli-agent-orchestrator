@@ -9,7 +9,7 @@ import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
 import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
-import { type HostMachine, type RestTarget, getHost, restMachine, restStillAt, restTarget, routeKey } from './machines'
+import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restMachine, restStillAt, restTarget, routeKey } from './machines'
 import { restOnly } from './rpc'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
@@ -39,12 +39,13 @@ const hostTimer: PollTimer = {
   },
 }
 
-/** The key of the one-machine page's Stop operation when the route `pluginCtx.rest()` goes to is not
- *  known (no focused agent): no machine section has it, so after a switch to several its Stop is off. */
+/** The key of the one-machine page's Stop operation when the route of its read is not known (no
+ *  focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
 /** Where each full read of the one-machine page went (`restTarget` when it was sent), by its
- *  answer: the cards of a read are that route's, so their Stop goes there and nowhere else. */
+ *  answer: the cards of a read are that route's, so every call of theirs goes there and nowhere
+ *  else. */
 const READ_AT = new WeakMap<object, RestTarget>()
 
 /** Why a call pinned to `at` is refused now: the page cannot tell where REST goes (then or now),
@@ -54,8 +55,9 @@ const pinRefusal = (at: RestTarget) => () =>
 
 /** The one-machine page. `door`: the Desktop has the multi-machine door (`host.agents`), so the
  *  page kind and the route `pluginCtx.rest()` goes to can change under it, also when the machines
- *  could not be read. `routeId`: the key of the machine route REST goes to, '' when not known. */
-function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: string; others?: HostMachine[] }) {
+ *  could not be read. `machines`: the roster's machines (null: none read), which name the route of
+ *  each read. `others`: the machines it does not read, each shown with its status line. */
+function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
   const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner()
@@ -65,12 +67,12 @@ function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: str
   const [historyOpen, toggleHistory] = usePanel('all-history')
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
-  // The adapter of a form or a Stop opened now: `pluginCtx.rest()` only while it still goes where it
-  // went at that moment (asked at each call: the focus can move at any time), else refused with no
-  // call. That is the focused agent's connection and profile; with no focused agent, still none and
-  // the same window connection (an agent focused since, or another connection made the window's
-  // own, is another route); a connection the SDK does not tell is no route at all. The poll follows
-  // the focus, as on main; a form never sends to another route than the one it opened on. On a
+  // The adapter pinned to one route: `pluginCtx.rest()` only while it still goes there (asked at
+  // each call: the focus can move at any time), else refused with no call. That is the focused
+  // agent's connection and profile; with no focused agent, still none and the same window
+  // connection (an agent focused since, or another connection made the window's own, is another
+  // route); a connection the SDK does not tell is no route at all. The poll follows the focus, as
+  // on main. A form (Start, Settings) is pinned to where REST goes when it opens (`pin`). On a
   // Desktop without the door: `api` itself, as on main.
   const pinTo = useCallback((at: RestTarget): ShelfApi => restOnly(api, () => restStillAt(getHost(), at), pinRefusal(at)), [api])
   const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : api), [api, door, pinTo])
@@ -85,19 +87,26 @@ function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: str
   }, [api])
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer })
   const shelf = data as ShelfResponse | null
-  // A card's Stop goes to the route of the read it shows, not to where REST goes when it is pressed:
-  // after the focus moves, a session of the same name elsewhere is another session. Until a read of
-  // the new route answers, Stop is off (and a press then sends nothing).
+  // One rule for the cards: every call of a card (Ask, Answer and its question, History, Stop) and
+  // All history goes to the route of the read the cards came from, through one adapter pinned to it,
+  // not to where REST goes when it is pressed: after the focus moves, a session of the same name
+  // elsewhere is another session. Until a read of the new route answers, their actions are off
+  // (`cardsOff`), and a call sends nothing. The Stop key and its availability come from that read
+  // too (`stopKey`): before the first read, from where it goes.
   const readAt = (door && shelf && READ_AT.get(shelf)) || null
-  const stopPin = useCallback((): ShelfApi => (readAt ? pinTo(readAt) : pin()), [readAt, pinTo, pin])
-  const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
-  const stopOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
-  const stopKey = routeId || ONE_PAGE
-  // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
-  const stopScope = useMemo(
-    () => (door ? { key: stopKey, label: '', pin: stopPin, gone: MACHINE_TEXT.routeMoved, off: stopOff } : null),
-    [door, stopKey, stopPin, stopOff],
+  // kept while the read's route is the same, so a poll does not read a card's question again
+  const read = readAt !== null
+  const readConnection = readAt?.connectionId ?? null
+  const readProfile = readAt?.profile ?? null
+  const cardApi = useMemo(
+    () => (read ? pinTo({ connectionId: readConnection, profile: readProfile }) : api),
+    [read, readConnection, readProfile, pinTo, api],
   )
+  const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
+  const cardsOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
+  const stopKey = (door && readKey(machines, readAt ?? restTarget(getHost()))) || ONE_PAGE
+  // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
+  const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
   const loadError = error ? error.message : ''
 
   const sessions = useMemo(() => (shelf && shelf.sessions) || [], [shelf])
@@ -119,19 +128,20 @@ function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: str
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
-  const routeReason = disabledReason ?? (shelf ? null : MACHINE_TEXT.reading)
+  const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading)
   useEffect(() => {
     if (door) report(stopKey, routeReason)
   }, [door, stopKey, routeReason, report])
   useEffect(() => () => { if (door) report(stopKey, undefined) }, [door, stopKey, report])
+  // the cards' context; a form opened here has its own adapter and the page's own reason
   const ctx = useMemo(() => ({
-    api,
-    disabledReason,
+    api: cardApi,
+    disabledReason: disabledReason ?? cardsOff,
     reasonId: undefined,
     announce: setNotice,
     refresh,
     now,
-  }), [api, disabledReason, refresh, now, setNotice])
+  }), [cardApi, disabledReason, cardsOff, refresh, now, setNotice])
 
   return (
     <ShelfContext.Provider value={ctx}>
@@ -176,12 +186,7 @@ function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: str
           // the machines this page cannot read: each one's status line, and nothing to act on
           <section className="flex flex-col gap-1" aria-label={MACHINE_TEXT.otherMachines} data-testid="other-machines">
             <div className="text-xs font-medium text-(--ui-text-tertiary)">{MACHINE_TEXT.otherMachines}</div>
-            {others.map(m => (
-              <div key={m.id} data-other-machine={m.id}>
-                <span className="font-medium">{m.label}</span>
-                <span className="text-(--ui-text-tertiary)">{` · ${machineView(m, null, null).line}`}</span>
-              </div>
-            ))}
+            <StatusLines machines={others} />
           </section>
         ) : null}
         {shelf && shelf.counts ? (
@@ -240,17 +245,44 @@ function ShelfPage({ door, routeId, others = [] }: { door: boolean; routeId: str
         {historyOpen && shelf ? <AllHistory key={cao.base_url} /> : null}
         {/* below its button, as All history is */}
         {settingsApi ? (
-          <ShelfContext.Provider value={{ ...ctx, api: settingsApi }}>
+          <ShelfContext.Provider value={{ ...ctx, api: settingsApi, disabledReason }}>
             <Settings onClose={() => setSettingsApi(null)} />
           </ShelfContext.Provider>
         ) : null}
         {startApi ? (
-          <ShelfContext.Provider value={{ ...ctx, api: startApi }}>
+          <ShelfContext.Provider value={{ ...ctx, api: startApi, disabledReason }}>
             <StartDialog onClose={() => setStartApi(null)} onNotice={setNotice} />
           </ShelfContext.Provider>
         ) : null}
       </div>
     </ShelfContext.Provider>
+  )
+}
+
+/** Each machine's name and status line, with nothing to act on. */
+function StatusLines({ machines }: { machines: HostMachine[] }) {
+  return (
+    <>
+      {machines.map(m => (
+        <div key={m.id} data-other-machine={m.id}>
+          <span className="font-medium">{m.label}</span>
+          <span className="text-(--ui-text-tertiary)">{` · ${machineView(m, null, null).line}`}</span>
+        </div>
+      ))}
+    </>
+  )
+}
+
+/** The page while where `pluginCtx.rest()` goes is not connected: each machine's status line, and
+ *  no read, no Start, no Settings. */
+function MachineLines({ machines }: { machines: HostMachine[] }) {
+  return (
+    <div className="flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)">
+      <div className="text-base font-medium">CAO Shelf</div>
+      <section className="flex flex-col gap-1" data-testid="machine-lines">
+        <StatusLines machines={machines} />
+      </section>
+    </div>
   )
 }
 
@@ -264,6 +296,9 @@ function Page() {
   const kind = usePageKind(machines)
   if (kind === undefined) return <ReadingMachines />
   if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
+  // where REST goes is not connected (Hermes connects it only when the user opens it): the page
+  // reads and sends nothing, and shows each machine's status line (#2035)
+  if (restDisconnected(getHost(), machines)) return <MachineLines machines={machines || []} />
   // the drawers of the one-machine page are held under the route pluginCtx.rest() goes to, when
   // the page knows it (the machines are read before the page shows, so from the first visit): the
   // same route's section shows them open after a switch to several machines
@@ -275,7 +310,7 @@ function Page() {
   // the door is the Desktop's: when its machines could not be read in time, the page still pins
   return (
     <PanelScopeContext.Provider value={scope}>
-      <ShelfPage door={typeof getHost()?.agents === 'function'} routeId={scope} others={others} />
+      <ShelfPage door={typeof getHost()?.agents === 'function'} machines={machines ?? null} others={others} />
     </PanelScopeContext.Provider>
   )
 }

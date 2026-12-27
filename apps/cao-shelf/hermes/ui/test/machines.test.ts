@@ -1,8 +1,8 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  newRouteCache, preferredMachines, readMachines, restGoesTo, restMachine, restStillAt, restTarget, restTargets, retainRoute, runsAsOtherProfile,
-  routeKey, routeRequest, toMachines,
+  newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restMachine, restStillAt, restTarget, restTargets,
+  retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
 const r = (connectionId: string, profile = 'default', targetProfile = profile): HermesRoute =>
@@ -458,5 +458,45 @@ describe('round 6: a pin whose connection is not known is never a match (5063902
     active = () => 'local'
     expect(restStillAt(h, at)).toBe(true)
     expect(restStillAt(h, { connectionId: null, profile: null })).toBe(false)
+  })
+})
+
+describe('round 8: the route of a read and a target that is not connected (5064086828, 5064086839)', () => {
+  const owner = (connectionId: string, profile: string) => ({ connectionId, profile })
+
+  it('toMachines keeps every route of a connection; readKey names the route a focus reads before it is picked', () => {
+    const routes = [r('local'), r('local', 'ops'), r('vm-1')]
+    const before = toMachines([src('local'), src('vm-1')], routes, owner('local', 'default'))
+    expect(before[0].routes).toEqual([r('local'), r('local', 'ops')])
+    expect(before[1].routes).toEqual([r('vm-1')])
+    const after = toMachines([src('local'), src('vm-1')], routes, owner('local', 'ops'))
+    // the read of ops names the key ops's section has once the machines are read with that focus
+    expect(readKey(before, { connectionId: 'local', profile: 'ops' })).toBe(routeKey(after[0]))
+    expect(readKey(before, { connectionId: 'local', profile: 'default' })).toBe(routeKey(before[0]))
+    // no focused agent, a profile the read did not find, a connection not in the roster, no roster
+    expect(readKey(before, { connectionId: 'local', profile: null })).toBeNull()
+    expect(readKey(before, { connectionId: null, profile: null })).toBeNull()
+    expect(readKey(before, { connectionId: 'local', profile: 'new' })).toBeNull()
+    expect(readKey(before, { connectionId: 'vm-9', profile: 'default' })).toBeNull()
+    expect(readKey(null, { connectionId: 'local', profile: 'ops' })).toBeNull()
+    expect(toMachines([src('vm-2', { reachable: false })], [], null)[0].routes).toBeUndefined()
+  })
+
+  it('restDisconnected: where REST goes is not connected, or every machine is when that is not known', () => {
+    const m = (id: string, reach: 'ready' | 'not_connected' | 'unreachable' | 'other_profile') => ({ id, label: id, reach, route: null })
+    const at = (connectionId: string | null) => ({ activeConnectionId: () => connectionId as string })
+    const focused = { state: { focusedSessionOwner: { get: () => owner('ssh-1', 'default') } } }
+    expect(restDisconnected(at('local'), [m('local', 'not_connected')])).toBe(true)
+    expect(restDisconnected(focused, [m('local', 'unreachable'), m('ssh-1', 'not_connected')])).toBe(true)
+    expect(restDisconnected(at('local'), [m('local', 'unreachable'), m('ssh-1', 'not_connected')])).toBe(false)
+    expect(restDisconnected(at('local'), [m('local', 'ready')])).toBe(false)
+    // the page cannot tell where REST goes, or the roster does not list it: every machine decides
+    expect(restDisconnected(undefined, [m('a', 'not_connected'), m('b', 'not_connected')])).toBe(true)
+    expect(restDisconnected(undefined, [m('a', 'not_connected'), m('b', 'unreachable')])).toBe(false)
+    expect(restDisconnected(at('vm-9'), [m('a', 'not_connected')])).toBe(true)
+    // no roster (a Desktop without it, or one that did not answer), or an empty one: as before
+    expect(restDisconnected(at('local'), null)).toBe(false)
+    expect(restDisconnected(at('local'), undefined)).toBe(false)
+    expect(restDisconnected(at('local'), [])).toBe(false)
   })
 })

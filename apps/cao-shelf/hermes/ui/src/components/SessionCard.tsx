@@ -35,7 +35,7 @@ export function SessionCard({ session, onNotice }: {
   const owner = usePageOwner()
   const held = scope && owner ? { scope, owner } : null
   const busyStop = held?.owner.stopping
-  const stopOff = disabledReason || scope?.off || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
+  const stopOff = disabledReason || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
@@ -68,7 +68,7 @@ export function SessionCard({ session, onNotice }: {
 
   const stop = () => {
     if (held) {
-      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api: held.scope.pin ? held.scope.pin() : api, session, gone: held.scope.gone })
+      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api, session, gone: held.scope.gone })
       return
     }
     // a Desktop without the multi-machine door: the card's own dialog, as on main

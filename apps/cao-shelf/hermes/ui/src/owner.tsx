@@ -86,17 +86,14 @@ export interface SectionValue {
 
 export const SectionContext = createContext<SectionValue | null>(null)
 
-/** Where a card's Stop is held by the page owner: the route key and label of its Stop operation,
- *  and how it gets its adapter when Stop is pressed (`pin`, else the card's own). A machine section
- *  gives its route; the one-machine page pins `pluginCtx.rest()` to where it goes at that moment.
- *  None (a Desktop without the multi-machine door): the card keeps its own Stop dialog, as on main. */
+/** Where a card's Stop is held by the page owner: the route key and label of its Stop operation.
+ *  The Stop uses the card's own adapter, as every call of the card does: a machine section's, or on
+ *  the one-machine page the adapter pinned to the route the cards were read from. None (a Desktop
+ *  without the multi-machine door): the card keeps its own Stop dialog, as on main. */
 export interface StopScope {
   key: string
   label: string
-  pin?: () => ShelfApi
   gone?: string
-  /** Why the cards' Stop is off now (the one-machine page: REST no longer goes where they were read). */
-  off?: string | null
 }
 
 export const StopScopeContext = createContext<StopScope | null>(null)

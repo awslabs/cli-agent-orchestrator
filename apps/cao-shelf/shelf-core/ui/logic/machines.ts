@@ -62,7 +62,7 @@ export const MACHINE_TEXT = {
     'Focus an agent of the machine you mean, and open this again.',
   readMoved:
     "The desktop app now sends this page's calls to another machine or profile than the one these " +
-    'sessions were read from. Stop is off until the page has read it.',
+    'sessions were read from, so nothing is sent from them until the page has read it.',
   otherMachines: 'Other machines',
   stopBusy: 'Another Stop is open. Finish or cancel it first.',
   stopPlanning: 'Another Stop is being planned. Wait for it, or cancel it.',
