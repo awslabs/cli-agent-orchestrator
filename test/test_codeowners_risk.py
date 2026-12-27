@@ -97,6 +97,7 @@ EXPECTED_PATHS = {
     "/apps/cao-shelf/kiro-crew/agents/",
     "/apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py",
     "/apps/cao-shelf/hermes/tests/test_hermes_backend_location.py",
+    "/apps/cao-shelf/shelf-core/tests/test_cao_shelf_guards.py",
     "/src/cli_agent_orchestrator/security/",
     "/src/cli_agent_orchestrator/services/secret_gate.py",
     "/src/cli_agent_orchestrator/services/vault/",
