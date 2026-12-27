@@ -695,8 +695,9 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
 - A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
-  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
-  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  detail `{message, kind, terminal_id}`: a crashed worker, a provider error or a missing
+  declared file is 502 (`kind` `error`, `provider_error` or `produces_failed`), a step that
+  ran long is 504 (`timeout`), and a step whose
   answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
   terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
   plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
@@ -747,6 +748,19 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   with `reuse_terminal_id` return `422` ("delegation fields cannot be combined
   with reuse_terminal_id").
 
+#### Files a step has to write
+
+`produces: string[] | null` (default `null`) is accepted by `RunStepRequest`
+(`POST /terminals/run-step`) only: 1 to 16 paths, relative to the step's working
+directory. The files are read before the terminal is created and again after the
+answer. The step fails with `502` and `kind: "produces_failed"` unless each file is a
+regular file of at most 64 MiB, is not empty, and is new or has changed content. A
+refused path, an unknown working directory or a file that cannot be read before the
+step gives the same error with `terminal_id: null`, and no agent starts. An empty
+list, more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id`
+returns `422`. See
+[Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
+
 ### Durable handoff results
 
 - `POST /terminals/run-step` runs one agent step and accepts an optional
@@ -754,7 +768,8 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   caller). Supplying it opts the call into durable persistence; omitting it
   behaves exactly as before, with no persistence overhead.
 - A step-level `detail.kind` distinguishes worker failures (`error` -> 502),
-  in-band provider refusals (`provider_error` -> 502), and timeouts (`timeout` ->
+  in-band provider refusals (`provider_error` -> 502), declared files that are not
+  new or changed (`produces_failed` -> 502), and timeouts (`timeout` ->
   504); callers branch on `kind`, not the numeric status alone. A reused Kiro
   terminal (`reuse_terminal_id`) whose identity check is still running answers
   `identity_pending` -> 409 with `retryable: true`: nothing was typed, so retry

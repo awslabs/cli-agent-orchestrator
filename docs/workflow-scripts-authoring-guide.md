@@ -56,6 +56,8 @@ emit_output({"reviewed": True})
   whole script at `WORKFLOW_SCRIPT_TIMEOUT` (8,700 s), so a step cannot wait
   longer than what is left of that budget, and a larger `max_waiting` has no
   effect there.
+- **Both step calls accept `produces=[...]` through `**opts`:** the files that the
+  step has to write. See "Declaring the files a step writes" below.
 - **`StepHandle` has six fields:** `.step_id`, `.terminal_id`, `.output`,
   `.status`, `.replayed`, and `.waited_seconds`. **`.replayed` qualifies
   `.terminal_id`.** When it
@@ -234,6 +236,44 @@ to declare a policy, and `run_step` only to declare none. For the same reason,
 `step(..., **opts)` with the policy hidden inside `opts` cannot be verified
 statically either, and validates as `unverifiable-recovery-policy` — pass
 `recovery=` explicitly if you want it seen.
+
+## Declaring the files a step writes
+
+An agent can answer "I wrote the plan" without writing it, and a file from an
+earlier run can hide that. Declare the files, and the server checks them before
+the step counts as completed:
+
+```python
+handle = step(
+    "claude_code", "planner", "Write the plan to docs/plan.md",
+    recovery="idempotent",
+    produces=["docs/plan.md"],
+)
+```
+
+The server reads the files before it creates the terminal and again after the
+answer. The step completes only if each file is new, or its content changed since
+the step began. This is the `artifact_present@1` check of
+[task records](tasks.md#check-kinds) with their baseline rule, so a `touch` or the
+same bytes written again do not count.
+
+- **Paths** are relative to the step's `working_directory`, or to the run's project
+  root. An absolute path, or a path or symlink that leads outside, is refused. Give 1
+  to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
+- **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each
+  file and says whether it is missing, empty, unchanged or unreadable (a folder, or
+  more than 64 MiB). The step is stored as failed, so a resume never replays it as a
+  success. A path that is refused, or a file that cannot be read before the step,
+  fails the step before an agent starts.
+- **A rerun reads the files again.** If the run stopped after the file was written
+  but before the step was stored, a rerun that writes the same bytes fails. Delete
+  the file first, or let the agent write new content.
+- **Limits.** The check shows that a file changed while the step ran, not which agent
+  changed it: give parallel steps different files. A replayed step returns its stored
+  result and does not read the files again. The reads are not part of `timeout`; they
+  use the 30 seconds that the client waits longer than that. A server from before this
+  option ignores it without an error, so restart `cao-server` after an upgrade.
+- **YAML steps** have no `produces`: the spec is refused as invalid.
 
 ## Resume re-executes the script, and the server decides each step
 

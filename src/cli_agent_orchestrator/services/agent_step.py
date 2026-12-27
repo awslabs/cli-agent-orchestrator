@@ -16,10 +16,10 @@ backend alone, with no per-step tmux/herdr branching.
 Failure contract (RD-2.1 / REL-3.3): ``run_agent_step`` returns an
 ``AgentStepResult`` ONLY on success (status COMPLETED). Every failure mode —
 the readiness/completion wait timing out, the terminal reaching
-``TerminalStatus.ERROR``, or an in-band provider refusal — RAISES a narrow
-exception. It NEVER returns a falsy or ``None`` "success". The caller (engine)
-maps the raised exception to its 3x retry policy (FR-5.3); the HTTP handler maps
-it to an ``HTTPException``.
+``TerminalStatus.ERROR``, an in-band provider refusal, or a declared file that is
+not new or changed — RAISES a narrow exception. It NEVER returns a falsy or
+``None`` "success". The caller (engine) maps the raised exception to its 3x retry
+policy (FR-5.3); the HTTP handler maps it to an ``HTTPException``.
 """
 
 import asyncio
@@ -38,6 +38,14 @@ from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStat
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import frozen_run_memory, launch_guard, terminal_service
+from cli_agent_orchestrator.services.done_checks import (
+    MAX_ARTIFACT_BYTES,
+    baseline_facts,
+    evaluate_facts,
+    read_facts,
+    validate_check,
+    with_baseline,
+)
 from cli_agent_orchestrator.services.provider_error_classifier import (
     classify_provider_error,
     needs_rendered_context,
@@ -45,6 +53,7 @@ from cli_agent_orchestrator.services.provider_error_classifier import (
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
 from cli_agent_orchestrator.services.terminal_service import OutputMode
+from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 from cli_agent_orchestrator.utils.terminal import wait_until_status
 
 if TYPE_CHECKING:
@@ -126,9 +135,11 @@ class StepExecutionError(Exception):
     """A step failed to complete successfully.
 
     Raised for a readiness/completion timeout, a terminal that reached
-    ``TerminalStatus.ERROR``, or an in-band provider error (issue #638,
-    ``"provider_error"``). Narrow by design so the caller (engine) can map
-    it to its retry policy and the API boundary can map it to an HTTPException.
+    ``TerminalStatus.ERROR``, an in-band provider error (issue #638,
+    ``"provider_error"``), or a declared file that is not new or changed
+    (issue #639, ``"produces_failed"``). Narrow by design so the caller (engine)
+    can map it to its retry policy and the API boundary can map it to an
+    HTTPException.
 
     Carries two structured fields so callers never have to scrape the message:
 
@@ -138,8 +149,13 @@ class StepExecutionError(Exception):
       and, additively, from one whose provider refused the call *in band*
       (``"provider_error"``), which the step produced no answer for. A consumer
       that switches on ``kind`` must therefore not assume only two members.
-    - ``terminal_id`` is the live terminal the step ran on (when known), so a
+      ``"produces_failed"`` is a worker that settled without the files the caller
+      declared, or a declaration that could not be checked before the start.
+    - ``terminal_id`` is the terminal the step ran on (when known), so a
       failed caller can report/clean it up without regex-scraping the message.
+      It is live after ``"timeout"`` and ``"error"``. ``"provider_error"`` and
+      ``"produces_failed"`` delete a terminal that the step created, unless
+      ``teardown=False``.
     """
 
     def __init__(
@@ -456,6 +472,61 @@ async def resolve_effective_working_directory(
     return working_directory
 
 
+_PRODUCES_UNREADABLE = (
+    f"cannot be read as a regular file of at most {MAX_ARTIFACT_BYTES // 2**20} MiB "
+    "in the step's directory"
+)
+
+
+def _snapshot_produces(
+    produces: list[str], working_directory: Optional[str]
+) -> tuple[str, list[tuple[dict, dict]]]:
+    """Read the files a step declares, before it starts (issue #639).
+
+    Each path becomes the ``artifact_present@1`` check that task records use, so a
+    step and a task share one meaning of "new or changed". Returns the directory and
+    one ``(check, baseline)`` pair per path. Blocking file I/O: run it off the loop.
+
+    Raises:
+        ValueError: the directory or a path is refused, or a file that exists cannot
+            be read. The check could never pass, so no agent should run for it.
+    """
+    if working_directory is None:
+        raise ValueError("the step's directory is unknown; pass working_directory")
+    directory = resolve_and_validate_path(working_directory, description="Working directory")
+    snapshot = []
+    for path in produces:
+        check = {"kind": "artifact_present@1", "path": path, "min_bytes": 1}
+        try:
+            validate_check(check, directory)
+        except ValueError as exc:
+            raise ValueError(f"{path!r}: {exc}") from exc
+        baseline = baseline_facts(check, directory)
+        if baseline["exists"] is None:
+            raise ValueError(f"{path!r}: {_PRODUCES_UNREADABLE}")
+        snapshot.append((check, baseline))
+    return directory, snapshot
+
+
+def _failed_produces(directory: str, snapshot: list[tuple[dict, dict]]) -> list[str]:
+    """Name each declared file that is not new or changed, with the reason. Blocking file I/O."""
+    failed = []
+    for check, baseline in snapshot:
+        facts = with_baseline(check, read_facts(check, directory, None, ""), baseline)
+        if evaluate_facts(check, facts) == "pass":
+            continue
+        if facts is None:
+            reason = _PRODUCES_UNREADABLE
+        elif not facts["exists"]:
+            reason = "missing"
+        elif not facts["size"]:
+            reason = "empty"
+        else:
+            reason = "unchanged since the step began"
+        failed.append(f"{check['path']!r}: {reason}")
+    return failed
+
+
 async def run_agent_step(
     provider: str,
     agent: str,
@@ -489,6 +560,7 @@ async def run_agent_step(
     *,
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
+    produces: Optional[list[str]] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -623,15 +695,23 @@ async def run_agent_step(
             unchanged (no persistence). Failure-path persistence (state="error")
             remains the HTTP handler's responsibility, since only the handler
             can distinguish which exception type occurred.
+        produces: Files that this step has to write (issue #639), relative to
+            ``working_directory``. They are read before the terminal exists and
+            again after the answer. The step fails with ``kind="produces_failed"``
+            unless each one is new or changed and not empty. Not usable with
+            ``use_worktree``, whose directory does not exist yet at the first read;
+            the run-step route refuses that. Default None = no file is read.
 
     Returns:
         ``AgentStepResult`` with status COMPLETED — ONLY on success.
 
     Raises:
         StepExecutionError: readiness/completion wait timed out (``kind="timeout"``),
-            the terminal reached ``TerminalStatus.ERROR`` (``kind="error"``), or the
-            provider refused the call in band (``kind="provider_error"``).
-            ``terminal_id`` carries the live terminal so the caller can clean up.
+            the terminal reached ``TerminalStatus.ERROR`` (``kind="error"``), the
+            provider refused the call in band (``kind="provider_error"``), or a file in
+            ``produces`` is not new or changed (``kind="produces_failed"``).
+            ``terminal_id`` carries the terminal so the caller can clean up; see
+            ``StepExecutionError`` for when it is still live.
         StepCancelledError: ``cancel_event`` fired during the completion wait
             (issue #409b) — a cancellation, NOT a run-failure (do not retry).
         ValueError / TimeoutError: propagated from ``terminal_service`` (e.g.
@@ -749,6 +829,20 @@ async def run_agent_step(
                 ready_terminal_id,
                 exc,
             )
+
+    # Read BEFORE the terminal exists: a declaration that can never pass costs no agent,
+    # and the agent cannot write before the snapshot. The ``ValueError`` is converted
+    # because the run-step route reads a bare one as an unknown terminal (404).
+    produces_snapshot = None
+    if produces:
+        try:
+            produces_snapshot = await asyncio.to_thread(
+                _snapshot_produces, produces, working_directory
+            )
+        except ValueError as exc:
+            raise StepExecutionError(
+                f"step not started, produces cannot be checked: {exc}", kind="produces_failed"
+            ) from exc
 
     if created_here:
         # When no session_name is supplied we must CREATE a fresh tmux session
@@ -989,6 +1083,24 @@ async def run_agent_step(
             kind=provider_error.kind,
             terminal_id=terminal_id,
         )
+
+    # The answer is only a claim: check the declared files BEFORE the result is persisted,
+    # so a step without them is never journaled as a replayable completed outcome. The
+    # ``except`` also covers a cancellation while the files are read.
+    if produces_snapshot is not None:
+        try:
+            failed_produces = await asyncio.to_thread(_failed_produces, *produces_snapshot)
+            if failed_produces:
+                raise StepExecutionError(
+                    f"step on terminal {terminal_id} did not produce its declared files: "
+                    + "; ".join(failed_produces),
+                    kind="produces_failed",
+                    terminal_id=terminal_id,
+                )
+        except BaseException:
+            if teardown and created_here:
+                await _best_effort_teardown(terminal_id, registry)
+            raise
 
     memory_written = None
     memory_receipt_error = None

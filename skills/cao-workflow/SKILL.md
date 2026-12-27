@@ -53,6 +53,11 @@ Its public surface:
   and the socket read have no time limit — but the script runner still stops the whole
   script at `WORKFLOW_SCRIPT_TIMEOUT` (8,700 s), so a step cannot wait longer than what
   is left of that budget, and a larger `max_waiting` has no effect there.
+- Both step calls accept `produces=["docs/plan.md"]` through `**opts`: 1 to 16 files that the
+  step has to write, relative to its working directory. The step fails as HTTP 502 with
+  `kind="produces_failed"` unless each file is new, or its content changed since the step
+  began. Missing, empty and unchanged files fail, and so do the same bytes written again.
+  Declare the files whenever a later step reads them, and give parallel steps different files.
 - `StepHandle` has six fields: `.step_id`, `.terminal_id`, `.output`, `.status`,
   `.replayed`, and `.waited_seconds`. The last is set only when the call passed
   `timeout_excludes_waiting=True` — the seconds the step spent awaiting user answers;
@@ -305,7 +310,7 @@ class from the message, the state, or the status:
 | `classification` | What it means | What to do |
 | --- | --- | --- |
 | `transient` | a persisted timeout; the artifact may still be usable | **Retry — transient failure**: resume the same run |
-| `artifact_defect` | `error` and `provider_error` map here. A `provider_error` is the provider refusing the step in band (authentication, quota, unknown model, rate limit). | **Fix the spec — artifact defect.** For `error`: inspect and repair the script before authoring a new run. If the failing step's `error_kind` is `provider_error`: read its error and tell the user; don't edit the script unless it names the wrong model, and don't resume in a loop. |
+| `artifact_defect` | `error`, `provider_error` and `produces_failed` map here. A `provider_error` is the provider refusing the step in band (authentication, quota, unknown model, rate limit). A `produces_failed` is a step that did not write the files it declared. | **Fix the spec — artifact defect.** For `error`: inspect and repair the script before authoring a new run. If the failing step's `error_kind` is `provider_error`: read its error and tell the user; don't edit the script unless it names the wrong model, and don't resume in a loop. If it is `produces_failed`: the error names each file and why it failed; check the path and what the prompt asks for. |
 | `cancelled` | the run was deliberately cancelled | **Cancelled by a human**: inspect the intent before taking another action; no automatic retry is promised |
 
 `plan_inputs_changed` surfaces later, from an agent step's `POST /terminals/run-step`, rather than

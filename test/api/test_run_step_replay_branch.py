@@ -59,10 +59,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1786,3 +1788,89 @@ class TestEachRequestSettlesItsOwnTerminal:
         assert data["status"] == "failed"
         m_run.assert_not_awaited()
         assert _raw_row(run_id) == before
+
+
+class TestProducesInAScript:
+    """``produces`` from the author's call to the journal and back (#639).
+
+    The real client, route, ``run_agent_step``, journal and replay gate run; only the
+    terminal and the socket are faked.
+    """
+
+    @pytest.fixture
+    def run(self, client, tmp_path, monkeypatch):
+        """A live script run in ``tmp_path`` whose client posts to the test server."""
+        run_id = "run-produces"
+        _register_run(run_id, spec_snapshot=_guarded_snapshot(), working_directory=str(tmp_path))
+        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", run_id)
+        monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "1")
+        monkeypatch.setenv("CAO_API_BASE_URL", "http://localhost")
+
+        def post(url, body, timeout=None):
+            response = client.post(url.removeprefix("http://localhost"), json=body)
+            return SimpleNamespace(status=response.status_code, body=response.text)
+
+        monkeypatch.setattr(cao_workflow, "_post", post)
+        return run_id
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _agent(writes=lambda: None):
+        create, send, *others = _patch_terminal_layer()
+        with create as created, send as prompt:
+            prompt.side_effect = lambda *args, **kwargs: writes()
+            with contextlib.ExitStack() as stack:
+                for other in others:
+                    stack.enter_context(other)
+                yield created
+
+    @pytest.mark.parametrize("surface", ["step", "run_step"])
+    def test_the_failure_reads_the_same_everywhere_and_never_replays(
+        self, client, tmp_path, run, surface
+    ):
+        (tmp_path / "plan.md").write_text("the plan of an earlier run")
+        policy = {"recovery": "idempotent"} if surface == "step" else {}
+
+        def call():
+            return getattr(cao_workflow, surface)(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"], **policy
+            )
+
+        with self._agent(), pytest.raises(cao_workflow.ShimHTTPError) as failed:
+            call()
+        assert failed.value.status == 502
+        assert "(produces_failed)" in str(failed.value)
+        assert "'plan.md': unchanged since the step began" in str(failed.value)
+
+        row = workflow_journal.get_step(run, "s1")
+        assert (row.state, row.error_kind) == ("failed", "produces_failed")
+        live = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        record = workflow_service.run_registry.pop(run)
+        cold = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        for step in (live, cold):
+            assert (step["state"], step["error_kind"]) == ("failed", "produces_failed")
+
+        workflow_service.run_registry[run] = record
+        with self._agent() as created, pytest.raises(cao_workflow.ShimHTTPError) as halted:
+            call()
+        assert halted.value.status == 409
+        assert "(decision_required)" in str(halted.value)
+        created.assert_not_awaited()
+
+    def test_a_completed_step_replays_without_reading_the_file(self, tmp_path, run):
+        """Pins the limit of this slice: a replay serves the stored result, also when the
+        file was deleted after the step."""
+        plan = tmp_path / "plan.md"
+
+        def call():
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"]
+            )
+
+        with self._agent(writes=lambda: plan.write_text("new")):
+            assert call().replayed is False
+        plan.unlink()
+        with self._agent() as created:
+            replayed = call()
+        assert (replayed.replayed, replayed.output) == (True, "fresh output")
+        created.assert_not_awaited()
