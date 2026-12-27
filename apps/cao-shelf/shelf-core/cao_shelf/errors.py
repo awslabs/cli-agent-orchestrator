@@ -57,9 +57,8 @@ RUNTIME_UNKNOWN_MESSAGE = (
 )
 
 # ``runtime_elsewhere`` when another process on this machine owns the data directory (it holds
-# ``owner.lock``, see ``runtimes.own``): Hermes, a standalone ``hermes dashboard`` or
-# ``hermes serve`` beside the gateway; a second Kiro Crew server. ``{owner}`` is the owner the lock
-# file names
+# ``owner.lock``, see ``runtimes.own``; Hermes only): a standalone ``hermes dashboard`` or
+# ``hermes serve`` beside the gateway. ``{owner}`` is the owner the lock file names
 # (" (pid 4242, hermes gateway, since 2026-12-27 10:02 UTC)"), or empty.
 OWNER_ELSEWHERE_MESSAGE = (
     "Another process on this machine runs this CAO Shelf{owner}, and only one may, so this one "

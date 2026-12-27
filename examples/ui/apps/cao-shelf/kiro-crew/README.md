@@ -700,8 +700,6 @@ Kiro Crew's own.
 | `install.sh` exits 4 | `install.sh` | No trust option was given. The script says what is set and prints the exact command to finish. |
 | `install.sh` exits 5 | `install.sh` | A `kirocrew` command failed. |
 | `install.sh` exits 6 | `install.sh` | `cao-ops-mcp-server` is not on `PATH`. Nothing was installed. |
-| "Another process on this machine runs this CAO Shelf (pid …, Kiro Crew server, since …), and only one may, so this one does not. …" | `runtime_elsewhere` | A second backend runs on the same `data/` folder (a second Kiro Crew, or an old backend that has not exited yet). One process owns the folder at a time (an OS lock on `data/owner.lock`, held until it exits), so this one builds nothing and answers every call with this text; `/health` still answers. Stop the other process, or use the Kiro Crew that runs it. This backend tries again every 5 seconds by itself, and the page at each call: once the other process has exited it takes over, with no page open too, and runs its relays' start-up pass and the owed messages then. On a network file system the lock may not hold. |
-| "This CAO Shelf cannot lock owner.lock in its data folder (ENOLCK: …), so it does not run: …" | `runtime_elsewhere` | The OS refused the lock on `data/owner.lock` for another reason than another owner (a file system without file locks, such as some network or FUSE mounts). The backend fails closed: it builds nothing and refuses every call, as when another process owns the folder, and tries again by itself. Keep Kiro Crew's home on a local disk. |
 | "CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again." | `result_unknown` | CAO got the Start (or an Ask or an Answer, each with its own text), but its answer did not come: a read timeout, or the connection lost after the send. It may have happened, so the page does not send it again by itself. Look at the shelf first: if the session is there, it started. Press Start again only if it is not: the dialog keeps its key, but CAO does not keep the key once that session is gone, so a repeat can start a second session and send its first message again. |
 | Enable is refused | `app_execution_denied` (Kiro Crew) | Third-party Apps are not trusted. See [the trust step](#the-trust-step). |
 | `app 'cao-shelf' has no reachable backend` | Kiro Crew | The gateway could not reach the backend's unsigned `GET /health`, so it dropped the App from the proxy. Check the App's log in Kiro Crew and that the install finished. |
@@ -785,8 +783,6 @@ These are design rules, each backed by a test:
   saved. Before each answer the whole output is read once more, uncached. This only checks that the
   prompt is still the one you read. It is not kept or logged either.
 * Inbox row bodies are passed to the page when you ask for them and are not stored.
-* `data/owner.lock` names the one process that runs this App's backend on the folder (pid,
-  kind, since when). The OS drops its lock when that process exits; the file can stay.
 * `data/` holds `config.json` and, if `persist_history` is on, `ledger.json`. The ledger
   holds closed-helper ids, row counts and times, **no text**. The CAO address it was written
   for is in its header.

@@ -573,7 +573,7 @@ def test_the_only_files_written_are_under_data(stack: Stack, tmp_path: Path) -> 
     stack.warm()
     stack.call("PUT", "/api/config", {"poll_seconds": 6})
     written = sorted(p.name for p in (tmp_path / "data").iterdir())
-    assert written == ["config.json", "ledger.json", "owner.lock"]
+    assert written == ["config.json", "ledger.json"]  # Kiro Crew's server takes no owner.lock
 
 
 # ---------------------------------------------------------------------------------- relays

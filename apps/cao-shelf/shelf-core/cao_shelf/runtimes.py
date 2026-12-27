@@ -6,11 +6,11 @@ under another. Each copy would keep its own table and start its own poller on th
 directory. The ``cao_shelf`` package is imported once, so a table kept here is the one table every
 copy reads: one poller and one ledger per data directory.
 
-One process owns a data directory at a time (``own``): before a runtime is built, the process takes
-an exclusive, non-blocking OS lock on ``<data dir>/owner.lock`` and keeps the file open for its
-whole life. Another process that serves a call for that directory (Hermes: a standalone
-``hermes dashboard`` or ``hermes serve`` beside the gateway; a second Kiro Crew server) cannot take
-it, builds nothing, and refuses the call with ``runtime_elsewhere``. It tries again at each call, so
+One process owns a data directory at a time (``own``): before ``runtime_for`` builds a runtime, the
+process takes an exclusive, non-blocking OS lock on ``<data dir>/owner.lock`` and keeps the file
+open for its whole life. Another process that serves a call for that directory (a standalone
+``hermes dashboard`` or ``hermes serve`` beside the gateway) cannot take it, builds nothing, and
+refuses the call with ``runtime_elsewhere``. It tries again at each call, so
 it serves once the owner has exited. The OS drops the lock when the owner exits, a crash too, so a
 lock file left behind does not block. Within one process the lock is taken once per directory (a
 second ``flock`` on another descriptor of the same file would conflict with the first). The lock
@@ -18,7 +18,8 @@ file names its owner (pid, kind, since when) for the refusal's text. Network fil
 honour the lock.
 
 The host builds the runtime and decides the key; ``runtime_for`` holds the table, its lock and the
-directory's lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under
+directory's lock. Hermes is the one host that uses this table and the lock: Kiro Crew's server
+(``http.App``) builds its own runtime and takes no lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under
 ``RUNTIMES_LOCK``), for the same reason: every copy of the host's modules sees one set.
 
 Fork: a child made by ``fork`` closes every lock file it inherited (its copy would keep the lock
@@ -115,7 +116,7 @@ def own(data: Path, kind: str = "") -> None:
     """Make this process the one owner of the data directory ``data``, or refuse
     (``runtime_elsewhere``) while another process owns it or the lock cannot be taken. Taken once
     per directory per process: asked again, it returns at once. ``kind`` names this process in the
-    lock file (``hermes gateway``, ``Kiro Crew server``)."""
+    lock file (``hermes gateway``, ``hermes dashboard``)."""
     with _OWN_LOCK:
         _own(data.resolve(), kind)
 

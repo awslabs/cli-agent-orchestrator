@@ -100,7 +100,7 @@
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
 # The Hermes RPC door: plugin_rpc.py checks the gateway's params before the same shelf-core calls,
 # __init__.py registers it, runtimes.py holds the runtime table both doors share and the
-# single-owner lock of each data directory (both hosts), and served.py refuses a write for another
+# single-owner lock of each Hermes data directory, and served.py refuses a write for another
 # profile than the served one (expect_profile).
 /apps/cao-shelf/hermes/dashboard/plugin_rpc.py @awslabs/multiq
 /apps/cao-shelf/hermes/__init__.py @awslabs/multiq

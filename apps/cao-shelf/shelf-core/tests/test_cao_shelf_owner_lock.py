@@ -16,9 +16,8 @@ import threading
 import time
 import warnings
 from pathlib import Path
-from typing import Callable, Iterator, List
+from typing import Iterator, List
 
-import cao_shelf_support as sup
 import pytest
 from cao_shelf import runtimes
 from cao_shelf.errors import OWNER_ELSEWHERE_MESSAGE, OWNER_LOCK_FAILED_MESSAGE, ShelfError
@@ -133,9 +132,9 @@ def test_a_lock_file_left_by_a_dead_process_does_not_block(tmp_path: Path, end: 
     holder = Holder(data)
     getattr(holder, end)()
     assert (data / "owner.lock").is_file()  # its record is still there
-    runtimes.own(data, "Kiro Crew server")
+    runtimes.own(data, "hermes serve")
     record = json.loads((data / "owner.lock").read_bytes()[1:])
-    assert record["pid"] == os.getpid() and record["kind"] == "Kiro Crew server"
+    assert record["pid"] == os.getpid() and record["kind"] == "hermes serve"
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="fork is POSIX")
@@ -176,7 +175,7 @@ def test_windows_locks_byte_zero_without_waiting(
 
     monkeypatch.setattr(runtimes.sys, "platform", "win32")
     monkeypatch.setitem(sys.modules, "msvcrt", FakeMsvcrt)
-    runtimes.own(tmp_path / "a", "Kiro Crew server")
+    runtimes.own(tmp_path / "a", "hermes serve")
     assert seen == [(0, 2, 1)]
     FakeMsvcrt.busy = True
     assert refusal(tmp_path / "b").code == "runtime_elsewhere"
@@ -370,159 +369,3 @@ def test_the_record_is_best_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.undo()
     runtimes.own(tmp_path / "d")  # still this process's
     assert (tmp_path / "d" / "owner.lock").read_bytes() == b""
-
-
-# ------------------------------------------------------------------ Kiro Crew: a second server
-# the first server: a Kiro Crew backend on the data folder argv[1], until its stdin closes
-SERVER = """
-import os, sys
-sys.path.insert(0, sys.argv[2])
-from pathlib import Path
-from cao_shelf.http import App
-App(Path(sys.argv[1]), "secret", environ={"CAO_SHELF_CAO_URL": "http://127.0.0.1:9"}).start()
-print("owned", os.getpid(), flush=True)
-sys.stdin.read()
-"""
-
-
-class FirstServer(Holder):
-    def __init__(self, data: Path) -> None:
-        self.proc = subprocess.Popen(
-            [sys.executable, "-I", "-c", SERVER, str(data), str(BACKEND)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-        )
-        assert self.proc.stdout is not None
-        line = self.proc.stdout.readline().split()
-        assert line[:1] == ["owned"], line
-        self.pid = int(line[1])
-
-
-def test_a_second_kiro_crew_server_refuses_every_call_until_the_first_exits(tmp_path: Path) -> None:
-    data = tmp_path / "data"
-    first = FirstServer(data)
-    stack = sup.Stack(data, "busy", thread=True)
-    try:
-        assert stack.get("/health").status == 200  # it is up, and says so
-        for method, path, body in [
-            ("GET", "/api/shelf", None),
-            ("GET", "/api/config", None),
-            ("POST", "/api/sessions/payments-fix/ask", {"message": "hi"}),
-            ("GET", "/api/no-such-route", None),
-        ]:
-            reply = stack.call(method, path, body)
-            assert reply.status == 409, (path, reply.status)
-            err = reply.json["error"]
-            assert err["code"] == "runtime_elsewhere" and err["retryable"] is False
-            assert f"(pid {first.pid}, Kiro Crew server, since " in err["message"]
-            sup.validate("errors.schema.json", reply.json)
-        assert stack.get("/api/shelf", sign=False).status == 401  # unsigned: still 401 first
-        assert stack.cao.calls == []  # this one built nothing, so it called no CAO
-    finally:
-        first.exit()
-    try:
-        reply = stack.get("/api/shelf")
-        assert reply.status == 200, reply.json
-        assert stack.app.poller is not None and stack.get("/api/config").status == 200
-    finally:
-        stack.close()
-
-
-def test_a_server_that_owns_its_folder_starts_as_before(tmp_path: Path) -> None:
-    stack = sup.Stack(tmp_path / "data", "busy")
-    try:
-        assert stack.warm().get("/api/shelf").status == 200
-    finally:
-        stack.close()
-    assert (
-        json.loads((tmp_path / "data" / "owner.lock").read_bytes()[1:])["kind"]
-        == "Kiro Crew server"
-    )
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="patches fcntl.flock")
-def test_a_kiro_crew_server_whose_lock_fails_starts_and_refuses_every_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """pr-review F1: App() does not raise on a lock error that is not contention; like a folder
-    another server owns, every call is refused with the shelf-core text, and CAO is not called."""
-    import fcntl
-
-    def broken(fd: int, op: int) -> None:
-        raise OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))
-
-    monkeypatch.setattr(fcntl, "flock", broken)
-    stack = sup.Stack(tmp_path / "data", "busy", thread=True)
-    try:
-        reply = stack.get("/api/shelf")
-        assert reply.status == 409, reply.json
-        err = reply.json["error"]
-        assert err["code"] == "runtime_elsewhere" and "owner.lock" in err["message"]
-        assert "ENOLCK" in err["message"]
-        sup.validate("errors.schema.json", reply.json)
-        assert stack.cao.calls == []
-    finally:
-        stack.close()
-
-
-def _wait_for(check: Callable[[], bool], seconds: float = 10.0) -> bool:
-    end = time.monotonic() + seconds
-    while time.monotonic() < end:
-        if check():
-            return True
-        time.sleep(0.02)
-    return check()
-
-
-def test_a_second_kiro_crew_server_takes_its_folder_by_itself_once_the_first_exits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Copilot 5064086875: with no page open (no request), the second server owns the folder once
-    the first exits, and runs the start-up work it skipped (the relays' start-up pass) once."""
-    from cao_shelf import http as shelf_http
-    from cao_shelf.relays import Relays
-
-    monkeypatch.setattr(shelf_http, "OWNER_RETRY_SECONDS", 0.05, raising=False)
-    passes: List[object] = []
-    real = Relays.startup
-    monkeypatch.setattr(Relays, "startup", lambda self: (passes.append(self), real(self))[1])
-    data = tmp_path / "data"
-    first = FirstServer(data)
-    stack = sup.Stack(data, "busy", thread=True)
-    try:
-        time.sleep(0.3)  # several retries while the first one runs
-        assert passes == [] and stack.cao.calls == []
-        first.exit()
-        assert _wait_for(
-            lambda: len(passes) == 1
-        ), "the start-up work did not run without a request"
-        assert stack.app.poller._thread is not None, "the poller was not started"
-        assert stack.get("/api/shelf").status == 200
-        time.sleep(0.3)
-        assert len(passes) == 1, "the start-up work ran more than once"
-    finally:
-        stack.close()
-
-
-def test_a_stopped_server_stops_trying_to_take_its_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from cao_shelf import http as shelf_http
-    from cao_shelf.relays import Relays
-
-    monkeypatch.setattr(shelf_http, "OWNER_RETRY_SECONDS", 0.05, raising=False)
-    passes: List[object] = []
-    monkeypatch.setattr(Relays, "startup", lambda self: passes.append(self))
-    data = tmp_path / "data"
-    first = FirstServer(data)
-    stack = sup.Stack(data, "busy", thread=True)
-    stack.app.stop()
-    first.exit()
-    time.sleep(0.4)
-    try:
-        assert passes == [] and stack.cao.calls == []
-        assert not stack.app._built, "a stopped server took the folder"
-        assert all(t.name != "shelf-owner-retry" for t in threading.enumerate())
-    finally:
-        stack.close()
