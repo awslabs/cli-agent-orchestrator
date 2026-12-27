@@ -868,21 +868,22 @@ class Runner:
                 self._validate_working_directory(args.get("working_directory")),
                 extra_env=args.get("extra_env") or None,
             )
-            # Recorded before the restore, as before the owner tag: a session
-            # that fails below and cannot be removed keeps being reported.
+            # Recorded and tagged before the restore: a session that fails
+            # below and cannot be removed keeps being reported, and a
+            # restarted runner re-adopts it, so the hub still reaps it.
             self._record(session, name, args["terminal_id"])
+            self._tag_owner(session, name, created_session=True)
             try:
                 # tmux makes the first window's env the session's own: later
                 # windows would inherit this terminal's id (#2058). Put the
                 # session's value back here, where the session lives, before
-                # the server hears the session exists.
+                # the create returns.
                 backend.restore_session_env(
                     session, RUNNER_RESTORED_SESSION_ENV_KEY, args["terminal_id"]
                 )
             except Exception:
                 self._undo_failed_session(session, name)
                 raise  # the restore's own error, whatever the undo did
-            self._tag_owner(session, name, created_session=True)
             return name
         name = backend.create_window(
             session,

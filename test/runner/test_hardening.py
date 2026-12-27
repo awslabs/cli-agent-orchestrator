@@ -20,6 +20,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.backends.base import TerminalBackendError
 from cli_agent_orchestrator.backends.remote_backend import RemoteBackend
+from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
 from cli_agent_orchestrator.clients import database as db_mod
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.runner import agent as agent_mod
@@ -998,6 +999,38 @@ class TestRunnerRestartRecovery:
             assert out.stdout.strip() == "a"
         finally:
             tmux("kill-server")
+            shutil.rmtree(sock_dir, ignore_errors=True)
+
+    def test_a_session_a_failed_restore_left_running_is_re_adopted_after_a_restart(
+        self, tmp_path, monkeypatch
+    ):
+        sock_dir = tempfile.mkdtemp(prefix="cao-rt-", dir="/tmp")
+        monkeypatch.setenv("TMUX_TMPDIR", sock_dir)
+        monkeypatch.delenv("TMUX", raising=False)
+
+        class Refusing(TmuxBackend):
+            def restore_session_env(self, session, key, launch_value):
+                raise ValueError("tmux reports another value")
+
+            def kill_session(self, session):
+                return False  # not confirmed: the session lives on
+
+        try:
+            runner = Runner(
+                "ws://unused", TOKEN, "a", backend=Refusing(), tmp_dir=str(tmp_path / "rt")
+            )
+            runner._owns_tmux = True  # as when it builds its own tmux backend
+            with pytest.raises(ValueError, match="another value"):
+                runner.dispatch(
+                    "create_session",
+                    {"session_name": "s1", "window_name": "w", "terminal_id": "aaaaaaaa"},
+                )
+            # The runner process restarts; its tmux server does not.
+            restarted = Runner("ws://unused", TOKEN, "a", tmp_dir=str(tmp_path / "rt2"))
+            assert restarted.recover_terminals() == 1
+            assert restarted._terminals == {("s1", "w"): "aaaaaaaa"}  # reported, so reaped
+        finally:
+            subprocess.run(["tmux", "kill-server"], capture_output=True, timeout=10)
             shutil.rmtree(sock_dir, ignore_errors=True)
 
     def test_a_runner_with_an_injected_backend_never_reads_tmux(self, tmp_path):
