@@ -16,9 +16,12 @@ Code citations in this entry were checked against commit `a463d90a`.
   - Extra directories: `skills.extra_dirs` in `settings.json`, scanned one level deep
     after `SKILLS_DIR` (`_skill_search_dirs`, `utils/skills.py:75-87`). First valid
     match wins across `list_skills` (`utils/skills.py:134-163`) and `_resolve_skill`.
-  - Validation requires a directory containing `SKILL.md` with non-empty `name` and
-    `description` frontmatter (`models/skill.py:6-19`), folder name equal to `name`,
-    and no `/`, `\`, or `..` in `name` (`utils/skills.py:28-72`).
+  - Validation checks that the folder exists and contains `SKILL.md` with non-empty
+    `name` and `description` frontmatter (`models/skill.py:6-19`) matching the folder
+    name (`validate_skill_folder()` / `_load_skill_folder()`, `utils/skills.py:55-72`,
+    `213-216`), and separately rejects empty names or `/`, `\`, `..`
+    (`validate_skill_name()`, `utils/skills.py:28-37`, called in
+    `cli/commands/skills.py:134`, `272`).
   - `cao init` (and `cao-server` startup) seeds built-in skills via
     `seed_default_skills()` (`cli/commands/init.py:177-209`).
 - **Prompt baking and delivery** (`src/cli_agent_orchestrator/utils/skill_injection.py`):
@@ -214,7 +217,7 @@ Skill 'plugin-skill' removed successfully
 fallback on a filesystem without symlink support were inspected in source and tests
 rather than executed live here.
 
-## What usually goes wrong
+## What usually lies
 
 - **Symptom:** `cao plugin` does not appear in `cao --help`, or its subcommands fail
   even though the code exists. **Cause:** the group is registered with `hidden=True`
@@ -222,23 +225,37 @@ rather than executed live here.
   `agent_plugins_surface_enabled()` (`cli/commands/agent_plugin.py:152`,
   `agent_plugins/gate.py:33-38`); the `/plugins` routes return 404 when off
   (`api/main.py:4864-4866`). **Fix:** export `CAO_AGENT_PLUGINS_ENABLED=1` (or `true` /
-  `yes`) in the shell running the CLI or server.
+  `yes`) in the shell running the CLI or server to enable the `cao plugin` subcommands
+  and `/plugins` HTTP routes. The `cao plugin` group still remains hidden from
+  `cao --help` until graduation (#1393).
 - **Symptom:** `cao plugin validate` fails with `manifest.schema_unsupported` on
-  `.../plugin.json`. **Cause:** Agent Plugins manifests must reference
-  `plugin.schema.json` (`https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` or
-  `1.1.0/plugin.schema.json`), not `plugin.json`. Observed during the Drive run above.
-  **Fix:** change `$schema` in `plugin.json` to `plugin.schema.json`.
+  `plugin.json`. **Cause:** `_check_schema_declaration()`
+  (`agent_plugins/validation.py:511-549`) matches `$schema` against the locally pinned
+  identifiers via `rules_for_schema_id()` (`agent_plugins/validation.py:126-139`) with
+  `PLUGIN_SCHEMA_FILENAME = "plugin.schema.json"` (`agent_plugins/validation.py:70`)
+  and performs no network fetch. Any other value (for example ending in `plugin.json`
+  instead of `plugin.schema.json`) fails as `FATAL` with `unsupported_version_hint()`
+  (`agent_plugins/validation.py:142-145`). **Fix:** set `$schema` in `plugin.json` to
+  `https://agent-plugins.org/schemas/1.0.0/plugin.schema.json` or
+  `https://agent-plugins.org/schemas/1.1.0/plugin.schema.json`.
 - **Symptom:** `cao skills add <folder>` fails with `Skill '<name>' already exists`.
   **Cause:** `_install_skill_folder()` refuses to overwrite any existing entry or
   symlink at `SKILLS_DIR/<name>` unless `--force` is passed
   (`cli/commands/skills.py:146-148`). **Fix:** pass `--force` if you intend to replace
   the installed skill (and take ownership if a plugin previously projected it).
 - **Symptom:** `cao skills remove <name>` refuses to delete a skill that appears in
-  `cao skills list`. **Cause:** `projection_owner()` identifies the skill as owned by an
-  installed agent plugin, via either a readable install record or structural on-disk
-  evidence (a symlink into `AGENT_PLUGINS_DIR` or a verified `.cao-projection.json`
-  marker) (`cli/commands/skills.py:288`, `agent_plugins/projection.py:188-255`).
-  **Fix:** run `cao plugin remove <owner>` to uninstall the plugin, or
+  `cao skills list`. **Cause:** `projection_owner()` (`cli/commands/skills.py:288`,
+  `agent_plugins/projection.py:188-254`) identifies a skill as plugin-owned through
+  two routes: (1) a readable install record claim **plus** structural proof from
+  `_is_managed_projection()` (`agent_plugins/projection.py:1037-1087` — a symlink
+  resolving into `AGENT_PLUGINS_DIR`, a directory with a verified
+  `.cao-projection.json` marker, or a directory byte-identical to the plugin's
+  source), or (2) conclusive structural proof alone via `_structural_owner()`
+  (`agent_plugins/projection.py:257-302`) when no readable record claims the name (a
+  live symlink resolving into `AGENT_PLUGINS_DIR`, or a directory with a verified
+  `.cao-projection.json` marker). A readable record claim alone does not qualify, and
+  byte-identity adoption is not reachable without a record. **Fix:** run
+  `cao plugin remove <owner>` to uninstall the plugin, or
   `cao skills add <folder> --force` to replace it with a user-owned copy.
 - **Symptom:** adding a copy of a plugin's projected skill folder via `cao skills add`
   might be expected to carry over plugin ownership. **Cause:** `_copy_skill_folder()`
@@ -272,9 +289,14 @@ rather than executed live here.
   up any local edits, then remove the unmodified copy (`cao skills remove <name>`) and
   run `cao init`, or replace it with `cao skills add <folder> --force`.
 - **Symptom:** a skill passes `cao skills add` validation, but another Agent Skills
-  client rejects it. **Cause:** `validate_skill_folder()` checks only required
-  frontmatter, folder name match, and traversal safety (`utils/skills.py:55-72`); it
-  does not enforce Agent Skills pattern/length limits (`^[a-z0-9]+(-[a-z0-9]+)*$`, 64
-  char name, 1024 char description, 500 line body). Those are checked separately by
-  `agent_skills_limit_violations()` (`utils/skills.py:232-273`). **Fix:** run the
-  `cao-agent-plugin-audit` skill validator or check against those limits before sharing.
+  client rejects it. **Cause:** `validate_skill_folder()` (`utils/skills.py:213-216`)
+  delegates to `_load_skill_folder()` (`utils/skills.py:55-72`), which checks only that
+  the folder exists, contains `SKILL.md`, has valid required frontmatter, and has a
+  folder name matching `metadata.name`; path-traversal checks (rejecting empty names,
+  `/`, `\`, and `..`) are done separately by `validate_skill_name()`
+  (`utils/skills.py:28-37`, called by `_install_skill_folder()` at
+  `cli/commands/skills.py:134`). Neither enforces Agent Skills pattern/length limits
+  (`^[a-z0-9]+(-[a-z0-9]+)*$`, 64 char name, 1024 char description, 500 line body).
+  Those are checked separately by `agent_skills_limit_violations()`
+  (`utils/skills.py:232-273`). **Fix:** run the `cao-agent-plugin-audit` skill
+  validator or check against those limits before sharing.
