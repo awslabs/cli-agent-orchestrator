@@ -10962,12 +10962,14 @@ async def cancel_workflow_run_endpoint(
 
     if getattr(record, "tier", "yaml") == "script":
         record_state = getattr(record, "state", None)
-        # A run that has ended (``finished_at`` set, teardown or journal write in
-        # flight) is terminal for cancel even while ``state`` still reads RUNNING, or
-        # the cancel would overwrite the terminal row being written and leave the run
-        # resumable, which re-runs the script (issues #1514 P1-1 and #1659).
+        # A run that has ended (teardown or journal write in flight) is terminal for
+        # cancel even while ``state`` still reads RUNNING, or the cancel would overwrite
+        # the terminal row being written and leave the run resumable, which re-runs the
+        # script (issues #1514 P1-1 and #1659).
         settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
-        if script_runner.script_run_is_settling(record) or settled:
+        if settled or script_runner.script_run_is_settling(
+            cast(script_runner.ScriptRunRecord, record)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(

@@ -69,11 +69,6 @@ shut down the scratch server. Even an attempt to run can execute an approved pla
 
 ## What usually lies
 
-- **Symptom:** a cancel just after a script exits returns 409 while the run still
-  reads as running. **Cause:** the subprocess has exited but output and journal
-  settlement may still be in progress. **Fix:** read the final run result rather
-  than retrying the cancel (`services/script_runner.py:script_run_is_settling`).
-
 Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator).
 
 - **Symptom:** the author still follows old instructions after an upgrade.
@@ -105,3 +100,7 @@ Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/a
   `delegateTools: [fs_read]` retains that ceiling even with no tools of its own.
   **Fix:** check `delegateTools` separately, especially for supervisors.
   To prevent delegation when the worker has no tools, also set `delegateTools: []`.
+- **Symptom:** a cancel just after a script exits returns `409` while the run still
+  reads as running. **Cause:** the script has exited, but its output and journal row
+  may still be on their way ([api.md](../api.md#workflows)).
+  **Fix:** read the final run result instead of retrying the cancel.

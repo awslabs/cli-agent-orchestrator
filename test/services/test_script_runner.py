@@ -3967,9 +3967,10 @@ async def test_insert_failure_refuses_when_enforcement_turns_on_after_capture(
 
 
 @pytest.mark.asyncio
-async def test_cancel_refuses_exited_process_before_drive_observes_exit(monkeypatch):
-    process = _FakeProcess(exit_rc=0)
-    process.returncode = 0
+@pytest.mark.parametrize("returncode", [0, 1])
+async def test_cancel_refuses_exited_process_before_drive_observes_exit(returncode):
+    process = _FakeProcess(exit_rc=returncode)
+    process.returncode = returncode
     record = _make_record("exited-before-poll", process=process, generation="1")
     await script_runner.cancel_script_run(record)
     assert not record.cancelled
@@ -3981,20 +3982,20 @@ async def test_cancel_refuses_exited_process_before_drive_observes_exit(monkeypa
 async def test_cancel_wins_when_admission_insert_fails(monkeypatch, tmp_path):
     from cli_agent_orchestrator.services import approval_store, settings_service
 
-    settings_service.SETTINGS_FILE.write_text(
-        json.dumps({"workflow": {"require_approval": True}})
-    )
+    settings_service.SETTINGS_FILE.write_text(json.dumps({"workflow": {"require_approval": True}}))
     monkeypatch.setattr(approval_store, "approval_state", lambda plan: approval_store.APPROVED)
-    monkeypatch.setattr(script_runner.launch_guard.agent_profiles, "list_agent_profiles", lambda: [])
+    monkeypatch.setattr(
+        script_runner.launch_guard.agent_profiles, "list_agent_profiles", lambda: []
+    )
     monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: False)
     loop = asyncio.get_running_loop()
     run_id = "cancel-failed-insert"
 
     def fail_insert(*args, **kwargs):
         record = script_runner.run_registry[run_id]
-        asyncio.run_coroutine_threadsafe(
-            script_runner.cancel_script_run(record), loop
-        ).result(timeout=5)
+        asyncio.run_coroutine_threadsafe(script_runner.cancel_script_run(record), loop).result(
+            timeout=5
+        )
         raise RuntimeError("journal unavailable")
 
     monkeypatch.setattr(workflow_journal, "insert_run", fail_insert)
@@ -4002,7 +4003,7 @@ async def test_cancel_wins_when_admission_insert_fails(monkeypatch, tmp_path):
     result = await run_script_workflow(
         _FakeScriptSpec(), {}, run_id, working_directory=str(tmp_path)
     )
-    assert result.state == RunState.CANCELLED
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
     assert script_runner.run_registry[run_id].state == RunState.CANCELLED
     assert spawned == {}
 

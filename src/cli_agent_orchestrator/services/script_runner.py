@@ -1320,10 +1320,16 @@ def _begin_settling(record: ScriptRunRecord) -> None:
 
 
 def script_run_is_settling(record: ScriptRunRecord) -> bool:
-    """Include exits observed by asyncio before the drive's next poll."""
-    return record.finished_at is not None or (
-        record.process is not None and record.process.returncode is not None
-    )
+    """Whether the run has ended, so that a cancel comes too late (issue #1659).
+
+    The exit code counts besides ``finished_at``, because the drive can notice an exit one
+    ``_EXIT_POLL_INTERVAL`` late while a process the script started holds its pipes. After
+    a cancel it says nothing: repeating a cancel stays a no-op that succeeds (BR-19).
+    """
+    if record.finished_at is not None:
+        return True
+    process = record.process
+    return process is not None and process.returncode is not None and not record.cancelled
 
 
 def _close_pipes(process: asyncio.subprocess.Process) -> bool:

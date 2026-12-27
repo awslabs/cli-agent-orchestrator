@@ -191,23 +191,32 @@ async def test_cancel_during_teardown_cannot_change_how_the_run_ended(
 
 
 @pytest.mark.asyncio
-async def test_cancel_after_a_clean_exit_does_not_discard_the_output(monkeypatch):
-    """The script exited 0 before the cancel, while its pipes were still draining (#1659)."""
-    exited = asyncio.Event()
+@pytest.mark.parametrize("draining", [False, True], ids=["exit-not-polled-yet", "draining"])
+async def test_cancel_after_a_clean_exit_does_not_discard_the_output(monkeypatch, draining):
+    """The script exited 0 before the cancel, whether or not the drive has noticed (#1659)."""
+    waiting = asyncio.Event()
+    noticed = asyncio.Event()
+    process = _HeldPipesProcess(
+        stdout=b"CAO_WORKFLOW_OUTPUT:7\n", wait_holds_for_pipes=True, exit_after=None
+    )
     original = script_runner._await_exit_within_bound
 
     async def tracked(*args):
+        waiting.set()
         await original(*args)
-        exited.set()
+        noticed.set()
 
     async def fake_exec(*args, **kwargs):
-        return _HeldPipesProcess(stdout=b"CAO_WORKFLOW_OUTPUT:7\n", wait_holds_for_pipes=True)
+        return process
 
     monkeypatch.setattr(script_runner, "_await_exit_within_bound", tracked)
     monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TERM_GRACE", 0.2)
     monkeypatch.setattr(script_runner.asyncio, "create_subprocess_exec", fake_exec)
-    record, drive = _start_drive("cancel-during-drain")
-    await asyncio.wait_for(exited.wait(), 5)
+    record, drive = _start_drive("cancel-after-exit")
+    await asyncio.wait_for(waiting.wait(), 5)
+    process._exit(0)  # The pipes stay open, so the drive sees this at its next poll.
+    if draining:
+        await asyncio.wait_for(noticed.wait(), 5)
     await _assert_cancel_refused(record)
     result = await asyncio.wait_for(drive, 5)
     assert result.output == 7
