@@ -54,7 +54,7 @@ from cli_agent_orchestrator.services.provider_error_classifier import (
 from cli_agent_orchestrator.services.secret_gate import redact_secrets
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
-from cli_agent_orchestrator.services.terminal_service import OutputMode
+from cli_agent_orchestrator.services.terminal_service import RAW_PANE_MARKERS, OutputMode
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 from cli_agent_orchestrator.utils.terminal import wait_until_status
 
@@ -1098,12 +1098,16 @@ async def run_agent_step(
                 # of it as a provider error can. Redacted before the cut, which could halve a
                 # secret. The end is kept: Codex can return a whole turn, conclusion last.
                 answer = redact_secrets(last_message)[0].strip()
+                quote = "The agent answered: "
+                if answer.startswith(RAW_PANE_MARKERS):
+                    # No answer was found: keep the line that says so, not the screen below it.
+                    quote, answer = "", answer.splitlines()[0]
                 if len(answer) > PROVIDER_ERROR_MAX_CHARS:
                     answer = "[...] " + answer[-PROVIDER_ERROR_MAX_CHARS:]
                 raise StepExecutionError(
                     f"step on terminal {terminal_id} did not produce its declared files: "
                     + "; ".join(failed_produces)
-                    + (f". The agent answered: {answer}" if answer else ""),
+                    + (f". {quote}{answer}" if answer else ""),
                     kind="produces_failed",
                     terminal_id=terminal_id,
                 )

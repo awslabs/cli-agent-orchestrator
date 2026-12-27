@@ -1184,6 +1184,12 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     return f"{context}\n\n{skill_prompt}" if skill_prompt else context
 
 
+# ``get_output`` starts with one of these when it found no answer. The raw pane follows the line.
+_NO_RESPONSE = "[NO RESPONSE"
+_PARTIAL_RESPONSE = "[PARTIAL RESPONSE"
+RAW_PANE_MARKERS = (_NO_RESPONSE, _PARTIAL_RESPONSE)
+
+
 class OutputMode(str, Enum):
     """Output mode for terminal history retrieval.
 
@@ -8414,7 +8420,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[PARTIAL RESPONSE - response marker not found, buffer overflow likely "
+                    f"{_PARTIAL_RESPONSE} - response marker not found, buffer overflow likely "
                     f"({actual_lines} lines retrieved)]\n{full_output}"
                 )
             else:
@@ -8426,7 +8432,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[NO RESPONSE - agent completed without producing a text response "
+                    f"{_NO_RESPONSE} - agent completed without producing a text response "
                     f"({actual_lines} lines in buffer)]\n{full_output}"
                 )
 

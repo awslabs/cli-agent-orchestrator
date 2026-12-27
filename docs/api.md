@@ -755,11 +755,11 @@ and `RunStepRequest` (`POST /terminals/run-step`).
 directory. The files are read before the terminal is created and again after the
 answer. Then the step fails with `502` and `kind: "produces_failed"` unless each file is
 a regular file of at most 64 MiB in that directory, is not empty, and is new or has
-changed content. The message quotes the end of the answer. A refused path, an unknown or
-refused working directory, or a file that cannot be read before the step gives the same
-error with `terminal_id: null`, and no agent starts. An empty
-list, more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id`
-returns `422`. See
+changed content. The message quotes the end of the answer, if one was found. A refused
+path, an unknown or refused working directory, or a file that cannot be read before the
+step gives the same error with `terminal_id: null`, and no agent starts. An empty list,
+more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` returns
+`422`. See
 [Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
 ### Durable handoff results

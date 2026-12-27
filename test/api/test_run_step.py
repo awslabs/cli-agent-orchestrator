@@ -16,11 +16,16 @@ from fastapi import BackgroundTasks
 
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
 
 _RUN_STEP = "cli_agent_orchestrator.api.main.run_agent_step"
 _AGENT_STEP = "cli_agent_orchestrator.services.agent_step"
 _NOTIFY_TERMINAL_ENDED = "cli_agent_orchestrator.api.main._notify_elastic_terminal_ended"
+_PANE_WITHOUT_ANSWER = (
+    Path(__file__).parents[1] / "providers" / "fixtures" / "claude_code_865_startup_idle.txt"
+)
 
 
 @pytest.fixture
@@ -741,6 +746,45 @@ def test_the_failure_ends_with_a_bounded_part_of_the_answer(client, tmp_path, an
 
     assert response.status_code == 502, response.text
     assert response.json()["detail"]["message"].endswith("'plan.md': missing" + ending)
+
+
+@pytest.mark.parametrize(
+    ("readable_lines", "marker"),
+    [
+        (
+            50000,
+            "[NO RESPONSE - agent completed without producing a text response"
+            " (51 lines in buffer)]",
+        ),
+        (
+            50,
+            "[PARTIAL RESPONSE - response marker not found, buffer overflow likely"
+            " (51 lines retrieved)]",
+        ),
+    ],
+    ids=["no-answer", "answer-scrolled-out"],
+)
+def test_a_raw_pane_is_not_quoted_as_the_answer(client, tmp_path, readable_lines, marker):
+    """The real ``get_output`` reads a recorded Claude Code pane that holds no answer."""
+    get_output = terminal_service.get_output
+    backend = Mock(max_history_lines=readable_lines)
+    backend.get_history.return_value = _PANE_WITHOUT_ANSWER.read_text()
+    metadata = {"tmux_session": "s", "tmux_window": "w"}
+    provider = ClaudeCodeProvider("abc12345", "s", "w")
+    with (
+        _faked_terminal(),
+        patch.object(terminal_service, "get_output", get_output),
+        patch.object(terminal_service, "get_terminal_metadata", return_value=metadata),
+        patch.object(terminal_service, "get_backend", return_value=backend),
+        patch.object(terminal_service.provider_manager, "get_provider", return_value=provider),
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["detail"]["message"].endswith("'plan.md': missing. " + marker)
 
 
 @pytest.mark.parametrize(
