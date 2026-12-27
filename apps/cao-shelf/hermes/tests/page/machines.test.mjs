@@ -2140,6 +2140,21 @@ test('5063708331: no focused agent and the window\'s own connection is down: the
   assert.ok(button('Settings'), 'the one-machine page')
 })
 
+test('5064862723: the Stop dialog says why its Stop is off in its own text, not only in a title', async () => {
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay') })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  assert.equal(button('Stop session').disabled, false)
+  assert.equal(dialog().querySelector('[data-testid=stop-off]'), null, 'no reason while Stop is on')
+  machines['vm-1'].backend.shelf = () => { throw new Error('socket closed') }
+  await live(5000)
+  assert.equal(button('Stop session').disabled, true, 'off while its poll fails')
+  const said = dialog().querySelector('[data-testid=stop-off]')
+  assert.ok(said, 'the dialog shows no text of why Stop is off')
+  assert.equal(said.textContent, 'The CAO Shelf API is not answering.')
+  assert.equal(button('Stop session').getAttribute('aria-describedby'), said.id, 'the button is described by it')
+})
+
 test('5063708324: a Stop planned on several machines whose plan comes while the one-machine page has no shelf yet: Stop stays off', async () => {
   const plan = deferred()
   const firstRead = deferred()

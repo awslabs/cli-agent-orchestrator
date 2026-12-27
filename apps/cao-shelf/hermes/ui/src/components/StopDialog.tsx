@@ -1,5 +1,5 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import { OUTCOME } from 'shelf-core-ui/logic/stops'
 import type { Session } from 'shelf-core-ui/types'
@@ -48,6 +48,7 @@ export function StopDialog({ session, plan, onClose, onNotice, off = null }: {
   const [busy, setBusy] = useState(false)
   const needAck = Boolean(row && row.working)
   const [ack, setAck] = useState(false)
+  const offId = useId()
   const confirm = () => {
     if (!row || (needAck && !ack) || off) return
     setBusy(true)
@@ -102,12 +103,16 @@ export function StopDialog({ session, plan, onClose, onNotice, off = null }: {
             <span>I understand this throws away work in progress.</span>
           </label>
         ) : null}
+        {/* why Stop is off, as text: a disabled button cannot take the focus, so its title alone is
+            not read to a keyboard user, and the section that said it may be gone (Copilot 5064862723) */}
+        {off ? <div id={offId} className="text-(--ui-text-secondary)" data-testid="stop-off">{off}</div> : null}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
             variant="destructive"
             disabled={busy || !row || (needAck && !ack) || Boolean(off)}
             title={off || undefined}
+            aria-describedby={off ? offId : undefined}
             onClick={confirm}
           >
             Stop session
