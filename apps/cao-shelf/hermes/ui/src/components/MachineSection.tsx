@@ -45,7 +45,7 @@ function SectionHistory({ data }: { data: ShelfResponse }) {
  *  machine's backend only. The page mounts one per route (`routeKey`) of the current roster, and
  *  only while the route is on it: what must outlive the section (the notice, an open Stop dialog)
  *  is the page owner's (`owner.tsx`). */
-export function MachineSection({ routeKey, machine, api, timer, onReason, onNotice, onSummary }: {
+export function MachineSection({ routeKey, machine, api, timer, onReason, onNotice, onSummary, onRefresh }: {
   routeKey: string
   machine: HostMachine
   api: ShelfApi | null
@@ -56,6 +56,8 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   onNotice: (msg: string) => void
   /** Told this section's summary for the page (undefined: the section is gone). */
   onSummary: (key: string, summary: SectionSummary | undefined) => void
+  /** Told how to read this section's shelf again now (undefined: the section is gone). */
+  onRefresh?: (key: string, refresh: (() => void) | undefined) => void
 }) {
   // one tier choice for the page: the one-machine page's, kept by the page owner
   const { tiers, toggleTier } = useOwner()
@@ -72,6 +74,10 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   const { id, label } = machine
 
   useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
+  useEffect(() => {
+    onRefresh?.(routeKey, refresh)
+    return () => onRefresh?.(routeKey, undefined)
+  }, [routeKey, refresh, onRefresh])
   useEffect(() => () => onReason(routeKey, undefined), [routeKey, onReason])
 
   // the route's socket stays open while it can be read, so each poll does not dial it again; a

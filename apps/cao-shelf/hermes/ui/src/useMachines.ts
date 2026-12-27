@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pageKindOf } from 'shelf-core-ui/logic/machines'
 import { ctxSetInterval } from './ctx'
-import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines } from './machines'
+import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines, restGoesTo } from './machines'
 import { usePageOwner } from './owner'
 
 /** The machines are read again this often (ms), on the host's interval timer. */
@@ -20,13 +20,17 @@ export type Machines = HostMachine[] | null | undefined
 export type PageKind = 'one' | 'several' | undefined
 
 /** The page kind, decided at each render from the current roster: several when two or more
- *  machines can be read (`pageKindOf`: reach `ready`), else one. A machine that is not connected,
- *  not reachable or run as another profile does not count. While the page owner holds (a dialog is open) the page keeps the kind it has,
+ *  machines can be read (`pageKindOf`: reach `ready`), or when the one that can be read is not where
+ *  `pluginCtx.rest()` goes (`restGoesTo`: the one-machine page would read another machine), else
+ *  one. A machine that is not connected, not reachable or run as another profile does not count.
+ *  While the page owner holds (a dialog is open) the page keeps the kind it has,
  *  since the other kind is another component tree and would unmount the dialog; the roster itself is
  *  never held, so a machine that left has no section, no poll and no Start choice meanwhile. */
 export function usePageKind(machines: Machines): PageKind {
   const holding = usePageOwner()?.holding ?? false
-  const want: PageKind = machines === undefined ? undefined : machines === null ? 'one' : pageKindOf(machines)
+  const want: PageKind = machines === undefined ? undefined
+    : machines === null ? 'one'
+      : pageKindOf(machines, m => restGoesTo(getHost(), m))
   const [kind, setKind] = useState<PageKind>(want)
   const next = kind === undefined || !holding ? want : kind
   if (next !== kind) setKind(next)

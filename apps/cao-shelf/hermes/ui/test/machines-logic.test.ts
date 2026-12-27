@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest'
 import type { ShelfError } from 'shelf-core-ui/api'
 import {
   MACHINE_TEXT, type MachineSource, defaultMachine, directoryOn, machineNotice, machineView, notSent, ownedElsewhere, pageKindOf,
-  refusedBeforeRun,
+  refusedBeforeRun, sameProfile,
 } from 'shelf-core-ui/logic/machines'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 
@@ -125,6 +125,46 @@ describe('pageKindOf (F1)', () => {
   it('the machines page note says the same rule', () => {
     expect(MACHINE_TEXT.settingsOneMachine).toContain('only when it can read one machine')
     expect(MACHINE_TEXT.settingsOneMachine).toContain('not connected, not reachable or run as another profile')
+  })
+
+  // round 5, Copilot 5063708331: the one machine that can be read is not where the host's own
+  // door (its REST calls) goes, for example the focused agent's machine is not reachable
+  it('one machine that can be read, not on the host\'s own door: several (its section)', () => {
+    const one = [{ id: 'local', reach: 'ready' as const }, { id: 'vm-1', reach: 'unreachable' as const }]
+    expect(pageKindOf(one, m => m.id === 'vm-1')).toBe('several')
+    expect(pageKindOf(one, m => m.id === 'local')).toBe('one')
+    expect(pageKindOf(one)).toBe('one') // a host that cannot tell: the one-machine page, as before
+    expect(pageKindOf([{ id: 'vm-1', reach: 'unreachable' as const }], () => false)).toBe('one')
+  })
+
+  it('the note says the one machine is the one the page\'s own calls go to', () => {
+    expect(MACHINE_TEXT.settingsOneMachine).toContain("the one this page's own calls go to")
+  })
+})
+
+describe('the profile a call ran in (round 5, Copilot 5063708307)', () => {
+  it('is the same profile only by name, as hosts compare them', () => {
+    expect(sameProfile('default', 'default')).toBe(true)
+    expect(sameProfile('Work', 'work')).toBe(true)
+    for (const [want, got] of [['default', 'work'], ['default', null], ['default', undefined], ['', ''], ['default', 7]] as const) {
+      expect(sameProfile(want, got)).toBe(false)
+    }
+  })
+
+  it('a backend that runs as another profile: no sessions, actions off, even with an earlier read', () => {
+    const earlier = shelf({ reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.b' })
+    for (const last of [null, earlier]) {
+      expect(machineView(ready, last, err('wrong_profile', 'the backend text'))).toEqual({
+        line: MACHINE_TEXT.servedOther, disabledReason: MACHINE_TEXT.servedOther, showSessions: false,
+      })
+    }
+  })
+})
+
+describe('Start whose outcome is not known (round 5, Copilot 5063708277)', () => {
+  it('offers no retry: it sends the user to the shelf', () => {
+    expect(MACHINE_TEXT.startUnknown).toContain('Check the shelf before you start it again.')
+    expect(MACHINE_TEXT.startUnknown).not.toMatch(/same request key|at most one|Press Start again/)
   })
 })
 

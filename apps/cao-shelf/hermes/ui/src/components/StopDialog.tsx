@@ -1,5 +1,6 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@hermes/plugin-sdk'
 import { useState } from 'react'
+import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import { OUTCOME } from 'shelf-core-ui/logic/stops'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
@@ -12,6 +13,24 @@ interface PlanSession {
   last_active: string
   working: boolean
   terminals: Array<{ role: string; label?: string; id: string; status: string }>
+}
+
+/** A Stop whose plan is still being read: says so, and Cancel ends the operation (nothing was
+ *  stopped: a plan only reads). */
+export function StopPlanning({ session, onCancel }: { session: Session; onCancel: () => void }) {
+  return (
+    <Dialog open={true} onOpenChange={(open: boolean) => { if (!open) onCancel() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Stop {session.name}?</DialogTitle>
+          <DialogDescription>{MACHINE_TEXT.planning}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 /** `off`: why its machine takes no stop now (the page owner's view of the route it opened on; null:

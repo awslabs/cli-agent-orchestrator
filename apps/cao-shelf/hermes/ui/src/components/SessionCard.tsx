@@ -34,7 +34,8 @@ export function SessionCard({ session, onNotice }: {
   const scope = useContext(StopScopeContext)
   const owner = usePageOwner()
   const held = scope && owner ? { scope, owner } : null
-  const stopOff = disabledReason || (held?.owner.stopping ? MACHINE_TEXT.stopBusy : null)
+  const busyStop = held?.owner.stopping
+  const stopOff = disabledReason || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
@@ -48,15 +49,19 @@ export function SessionCard({ session, onNotice }: {
 
   const ask = () => {
     if (!conductor || !text.trim()) return
+    // the box stays editable while the ask runs: only the text that was sent is cleared, never a
+    // newer draft typed meanwhile
+    const sent = text
+    const clearSent = () => setText(now => (now === sent ? '' : now))
     setBusy(true)
-    api.ask(session.name, { message: text.trim(), conductor_id: conductor.id })
+    api.ask(session.name, { message: sent.trim(), conductor_id: conductor.id })
       .then(res => {
         onNotice(deliveryText(res.delivery ?? '', session.name))
-        setText('')
+        clearSent()
       })
       .catch(err => {
         onNotice(messageOf(err))
-        if (resultUnknown(err)) setText('') // it may have been sent: no blind resend
+        if (resultUnknown(err)) clearSent() // it may have been sent: no blind resend
       })
       .finally(() => setBusy(false))
   }

@@ -94,17 +94,46 @@ export function restTargets(host: HermesHost | undefined, route: HermesRoute | n
   return ownsRoute(focusedOwner(host), route)
 }
 
-/** Where `pluginCtx.rest()` goes now: the focused agent's connection and profile, or null when
- *  that is not known (no focused agent: the window's ambient profile, which the SDK does not tell). */
-export function restTarget(host: HermesHost | undefined): HermesOwner | null {
-  const owner = focusedOwner(host)
-  return owner?.connectionId && owner.profile ? { connectionId: owner.connectionId, profile: owner.profile } : null
+/** Where `pluginCtx.rest()` goes: the focused agent's connection and profile; or, with no focused
+ *  agent (`profile` null), the window's ambient profile on the window's own connection
+ *  (`connectionId`: `host.activeConnectionId()`, null there being the local machine; null here when
+ *  the SDK does not tell). The SDK does not tell the ambient profile. */
+export interface RestTarget {
+  connectionId: string | null
+  profile: string | null
 }
 
-/** True when `pluginCtx.rest()` still goes to `target` (a `restTarget` taken earlier). */
-export function restStillAt(host: HermesHost | undefined, target: HermesOwner): boolean {
+/** The window's own connection, or null when the SDK does not tell (an older Desktop, or it throws). */
+function ambientConnection(host: HermesHost | undefined): string | null {
+  if (typeof host?.activeConnectionId !== 'function') return null
+  try {
+    return host.activeConnectionId() || 'local'
+  } catch {
+    return null
+  }
+}
+
+/** Where `pluginCtx.rest()` goes now (`RestTarget`). Ask at each call: the focus can move at any time. */
+export function restTarget(host: HermesHost | undefined): RestTarget {
+  const owner = focusedOwner(host)
+  if (owner?.connectionId && owner.profile) return { connectionId: owner.connectionId, profile: owner.profile }
+  return { connectionId: ambientConnection(host), profile: null }
+}
+
+/** True when `pluginCtx.rest()` still goes where it went when `target` was taken: the same focused
+ *  agent's route, or still no focused agent and the same window connection. An agent focused since,
+ *  or another connection made the window's own, is another target. */
+export function restStillAt(host: HermesHost | undefined, target: RestTarget): boolean {
   const now = restTarget(host)
-  return Boolean(now && now.connectionId === target.connectionId && now.profile === target.profile)
+  return now.connectionId === target.connectionId && now.profile === target.profile
+}
+
+/** True when `pluginCtx.rest()` goes to this machine now: to its connection (the focused agent's,
+ *  else the window's own), whatever the profile (the one-machine page follows the focus there, as
+ *  on main); and true when neither is known (the one-machine page, as before). */
+export function restGoesTo(host: HermesHost | undefined, machine: HostMachine): boolean {
+  const at = restTarget(host).connectionId
+  return at === null || (machine.route?.connectionId ?? machine.id) === at
 }
 
 /** True when `owner` is exactly this route (its connection and its profile). */

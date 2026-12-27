@@ -5,7 +5,7 @@ import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-co
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from './api'
 import { ShelfContext } from './context'
-import { StopDialog } from './components/StopDialog'
+import { StopDialog, StopPlanning } from './components/StopDialog'
 
 /** A Stop pressed on a card: the route it was pressed on (`key`; `label` names its machine, '' on
  *  the one-machine page), that route's adapter and the session as they were then. */
@@ -19,8 +19,9 @@ export interface StopRequest {
 }
 
 /** The page's one Stop operation, from the moment Stop is pressed: its plan is null while it is
- *  read, then the dialog shows. Nothing in it follows the card, the section, the page kind or the
- *  roster afterwards, and no other Stop replaces it before it ends. */
+ *  read (the pending operation shows, with a Cancel that ends it), then the dialog shows. Nothing in
+ *  it follows the card, the section, the page kind or the roster afterwards, and no other Stop
+ *  replaces it before it ends. */
 export interface StopOperation extends StopRequest {
   id: number
   plan: Record<string, unknown> | null
@@ -44,8 +45,9 @@ export interface PageOwnerValue {
   /** Starts the page's Stop operation: reads its plan, then shows its dialog, owned here. False
    *  (and nothing is read) while another is planned or open: one Stop at a time. */
   beginStop: (req: StopRequest) => boolean
-  /** True while a Stop operation is planned or open: the other Stop buttons are off. */
-  stopping: boolean
+  /** While a Stop operation is planned (`planning`) or open (`open`), the other Stop buttons are
+   *  off and say which; null when there is none. */
+  stopping: 'planning' | 'open' | null
   /** The tiers the page shows (#2036's tier toggles): one choice, stored as before, for the
    *  one-machine page and every machine section. */
   tiers: TierVisibility
@@ -220,7 +222,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
     holding: holds > 0,
     hold,
     beginStop,
-    stopping: stop !== null,
+    stopping: stop === null ? null : stop.plan === null ? 'planning' : 'open',
     tiers,
     toggleTier,
     panels,
@@ -244,6 +246,9 @@ export function PageOwner({ children }: { children: ReactNode }) {
   return (
     <PageOwnerContext.Provider value={value}>
       {children}
+      {/* a plan still being read: the operation shows, and Cancel ends it (its late answer is
+          dropped by the operation id). It does not hold the page kind: the plan comes to the owner. */}
+      {stop && !stop.plan ? <StopPlanning key={stop.id} session={stop.session} onCancel={closeStop} /> : null}
       {stop && stop.plan && stopCtx ? (
         <ShelfContext.Provider value={stopCtx}>
           <StopDialog

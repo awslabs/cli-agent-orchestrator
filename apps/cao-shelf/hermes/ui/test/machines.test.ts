@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
-  newRouteCache, preferredMachines, readMachines, restMachine, restStillAt, restTarget, restTargets, retainRoute, runsAsOtherProfile,
+  newRouteCache, preferredMachines, readMachines, restGoesTo, restMachine, restStillAt, restTarget, restTargets, retainRoute, runsAsOtherProfile,
   routeKey, routeRequest, toMachines,
 } from '../src/machines'
 
@@ -370,12 +370,13 @@ describe('round 4: where pluginCtx.rest() goes (5060796603, 5060796648)', () => 
   const focusedOn = (get: () => { connectionId: string; profile: string } | null) =>
     ({ state: { focusedSessionOwner: { get } } })
 
-  it('restTarget is the focused agent\'s connection and profile, or null when not known', () => {
+  it('restTarget is the focused agent\'s connection and profile; with none, no profile and the window\'s connection, if told', () => {
     expect(restTarget(focusedOn(() => ({ connectionId: 'vm-1', profile: 'ops' })))).toEqual({ connectionId: 'vm-1', profile: 'ops' })
-    expect(restTarget(focusedOn(() => null))).toBeNull()
-    expect(restTarget(focusedOn(() => ({ connectionId: '', profile: 'ops' })))).toBeNull()
-    expect(restTarget(focusedOn(() => ({ connectionId: 'vm-1', profile: '' })))).toBeNull()
-    expect(restTarget(undefined)).toBeNull()
+    const none = { connectionId: null, profile: null }
+    expect(restTarget(focusedOn(() => null))).toEqual(none)
+    expect(restTarget(focusedOn(() => ({ connectionId: '', profile: 'ops' })))).toEqual(none)
+    expect(restTarget(focusedOn(() => ({ connectionId: 'vm-1', profile: '' })))).toEqual(none)
+    expect(restTarget(undefined)).toEqual(none)
   })
 
   it('restStillAt follows the focus at each call', () => {
@@ -399,5 +400,41 @@ describe('round 4: where pluginCtx.rest() goes (5060796603, 5060796648)', () => 
     expect(restMachine(host, null)).toBeNull()
     expect(restMachine(host, undefined)).toBeNull()
     expect(restMachine(focusedOn(() => null), [m('vm-1')])).toBeNull()
+  })
+})
+
+describe('round 5: no focused agent (5063708245) and the one machine REST does not reach (5063708331)', () => {
+  const host = (owner: { connectionId: string; profile: string } | null, active: () => string | null) =>
+    ({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: active })
+
+  it('with no focused agent, REST goes to the window\'s own connection (null there is the local machine)', () => {
+    expect(restTarget(host(null, () => 'vm-1'))).toEqual({ connectionId: 'vm-1', profile: null })
+    expect(restTarget(host(null, () => null))).toEqual({ connectionId: 'local', profile: null })
+    expect(restTarget(host(null, () => { throw new Error('gone') }))).toEqual({ connectionId: null, profile: null })
+  })
+
+  it('a form opened with no focused agent stays on it: an agent focused since, or another window connection, is another route', () => {
+    let owner: { connectionId: string; profile: string } | null = null
+    let active: string | null = 'local'
+    const h = { state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => active }
+    const at = restTarget(h)
+    expect(restStillAt(h, at)).toBe(true)
+    owner = { connectionId: 'local', profile: 'default' }
+    expect(restStillAt(h, at)).toBe(false)
+    owner = null
+    active = 'vm-1'
+    expect(restStillAt(h, at)).toBe(false)
+    active = null // the local machine, said as null
+    expect(restStillAt(h, at)).toBe(true)
+  })
+
+  it('restGoesTo: the machine of REST\'s connection, whatever the profile; true when not told', () => {
+    const m = (id: string) => ({ id, label: id, reach: 'ready' as const, route: r(id) })
+    expect(restGoesTo(host({ connectionId: 'vm-1', profile: 'ops' }, () => 'local'), m('vm-1'))).toBe(true)
+    expect(restGoesTo(host({ connectionId: 'vm-1', profile: 'default' }, () => 'local'), m('local'))).toBe(false)
+    expect(restGoesTo(host(null, () => 'vm-1'), m('local'))).toBe(false)
+    expect(restGoesTo(host(null, () => null), m('local'))).toBe(true)
+    expect(restGoesTo(undefined, m('local'))).toBe(true)
+    expect(restGoesTo(host(null, () => 'vm-1'), { ...m('vm-1'), route: null })).toBe(true)
   })
 })

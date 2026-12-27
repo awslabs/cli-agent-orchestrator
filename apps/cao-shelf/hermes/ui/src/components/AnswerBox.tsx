@@ -89,8 +89,10 @@ export function AnswerBox({ terminal, onNotice }: {
           setReads(n => n + 1)
           onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`)
         } else if (resultUnknown(err)) {
-          // it may have been typed (the backend keeps it as answered): read the question again
-          setAnswer('')
+          // it may have been typed (the backend keeps it as answered): read the question again. The
+          // box is cleared only if it still holds what was sent (a suggested answer is sent from
+          // its button, not the box): a draft typed meanwhile, or beside a suggestion, stays
+          setAnswer(now => (now.trim() === value ? '' : now))
           setReads(n => n + 1)
           onNotice(messageOf(err))
         } else if (code === 'already_answered') {

@@ -3,17 +3,28 @@ import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
-  RPC_PREFIX, RPC_TIMEOUT_MS, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly, toRpcShelfError,
-  withRestFallback,
+  RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
+  rpcTimeoutMs, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
+
+/** The adapter of a route for the profile its gateway serves (`default`): each answer names that
+ *  profile, as the backend's answers do (`plugin_rpc.py`). The answer object itself is marked, so a
+ *  test can still check that an envelope is passed through as it came. */
+function rpcOf(request: RpcRequest): ShelfApi {
+  return makeRpcApi(async (...a: Parameters<RpcRequest>) => {
+    const result = await request(...a)
+    if (result && typeof result === 'object') Object.assign(result, { served_profile: 'default' })
+    return result
+  }, 'default')
+}
 
 function recorder(result: unknown = { ok: true }) {
   const request = vi.fn(async (_method: string, _params: Record<string, unknown>, _fg: boolean, _ms?: number) => result)
-  return { request, api: makeRpcApi(request) }
+  return { request, api: rpcOf(request) }
 }
 
 describe('makeRpcApi', () => {
-  it('sends each call to the plugin method, with the body nested and no profile or session_id', async () => {
+  it('sends each call to the plugin method, with the body nested, the route\'s profile and no session_id', async () => {
     const { request, api } = recorder()
     await api.shelf(null)
     await api.shelf(4)
@@ -29,18 +40,18 @@ describe('makeRpcApi', () => {
     await api.stopExecute({ plan_id: 'p', sessions: [] } as never)
     const T = RPC_TIMEOUT_MS
     expect(request.mock.calls).toEqual([
-      [`${RPC_PREFIX}shelf`, {}, false, undefined],
-      [`${RPC_PREFIX}shelf`, { since: 4 }, false, undefined],
-      [`${RPC_PREFIX}history`, { name: 'pay' }, true, undefined],
-      [`${RPC_PREFIX}history.rows`, { name: 'pay', terminal_id: 'abcd1234' }, true, undefined],
-      [`${RPC_PREFIX}history.all`, {}, true, undefined],
-      [`${RPC_PREFIX}prompt`, { terminal_id: 'abcd1234' }, true, undefined],
-      [`${RPC_PREFIX}ask`, { name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' } }, true, T.ask],
-      [`${RPC_PREFIX}answer`, { terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } }, true, T.answer],
-      [`${RPC_PREFIX}profiles`, {}, true, undefined],
-      [`${RPC_PREFIX}start`, { body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' } }, true, T.start],
-      [`${RPC_PREFIX}stop.plan`, { body: { scope: 'named', sessions: ['pay'] } }, true, T['stop.plan']],
-      [`${RPC_PREFIX}stop.execute`, { body: { plan_id: 'p', sessions: [] } }, true, T['stop.execute']],
+      [`${RPC_PREFIX}shelf`, { expect_profile: 'default' }, false, undefined],
+      [`${RPC_PREFIX}shelf`, { expect_profile: 'default', since: 4 }, false, undefined],
+      [`${RPC_PREFIX}history`, { expect_profile: 'default', name: 'pay' }, true, undefined],
+      [`${RPC_PREFIX}history.rows`, { expect_profile: 'default', name: 'pay', terminal_id: 'abcd1234' }, true, undefined],
+      [`${RPC_PREFIX}history.all`, { expect_profile: 'default' }, true, undefined],
+      [`${RPC_PREFIX}prompt`, { expect_profile: 'default', terminal_id: 'abcd1234' }, true, undefined],
+      [`${RPC_PREFIX}ask`, { expect_profile: 'default', name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' } }, true, T.ask],
+      [`${RPC_PREFIX}answer`, { expect_profile: 'default', terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } }, true, T.answer],
+      [`${RPC_PREFIX}profiles`, { expect_profile: 'default' }, true, undefined],
+      [`${RPC_PREFIX}start`, { expect_profile: 'default', body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' } }, true, T.start],
+      [`${RPC_PREFIX}stop.plan`, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] } }, true, (CAO_CONNECT_S + CAO_READ_S) * 1000 + 15000],
+      [`${RPC_PREFIX}stop.execute`, { expect_profile: 'default', body: { plan_id: 'p', sessions: [] } }, true, T['stop.execute']],
     ])
     for (const [, params] of request.mock.calls) {
       expect(params).not.toHaveProperty('profile')
@@ -55,10 +66,10 @@ describe('makeRpcApi', () => {
   })
 
   it('turns "method not found" into the page\'s own text, and passes other failures through', async () => {
-    const missing = makeRpcApi(async () => { throw Object.assign(new Error('unknown method: x'), { code: -32601 }) })
+    const missing = rpcOf(async () => { throw Object.assign(new Error('unknown method: x'), { code: -32601 }) })
     await expect(missing.profiles()).rejects.toMatchObject({ message: MACHINE_TEXT.noBackend, code: METHOD_NOT_FOUND })
     const down = new Error('connect ECONNREFUSED')
-    await expect(makeRpcApi(async () => { throw down }).profiles()).rejects.toBe(down)
+    await expect(rpcOf(async () => { throw down }).profiles()).rejects.toBe(down)
   })
 
   it('refuses the calls no machine serves over RPC, without a request', async () => {
@@ -152,7 +163,7 @@ describe('withRestFallback', () => {
   function apis(rpcFails: unknown = missing) {
     const rpcCall = vi.fn(async () => { throw rpcFails })
     const restCall = vi.fn(async () => ({ from: 'rest' }))
-    const rpc = makeRpcApi(rpcCall)
+    const rpc = rpcOf(rpcCall)
     const rest = { shelf: restCall, ask: restCall, getConfig: restCall } as unknown as ShelfApi
     return { rpcCall, restCall, rpc, rest }
   }
@@ -196,7 +207,7 @@ describe('withRestFallback', () => {
     const rpcCall = vi.fn(async () => result)
     const restCall = vi.fn(async () => ({ from: 'rest' }))
     const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
-    return { rpcCall, restCall, rpc: makeRpcApi(rpcCall), rest }
+    return { rpcCall, restCall, rpc: rpcOf(rpcCall), rest }
   }
 
   it('the gateway does not own the profile and REST reaches this machine: REST, one way, as on -32601', async () => {
@@ -242,7 +253,7 @@ describe('withRestFallback', () => {
       const rpcCall = vi.fn(async () => (served ? { from: 'rpc' } : refusal))
       const restCall = vi.fn(async () => ({ from: 'rest' }))
       const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
-      const rpc = makeRpcApi(async (...a: Parameters<typeof rpcCall>) => {
+      const rpc = rpcOf(async (...a: Parameters<typeof rpcCall>) => {
         const out = await rpcCall(...a)
         if (out instanceof Error) throw out
         return out
@@ -303,7 +314,7 @@ describe('withRestFallback', () => {
         return new Promise((_resolve, reject) => releaseRpc.push(() => { rpcOpen -= 1; reject(missing) }))
       })
       const rest = { shelf: restCall, ask: restCall } as unknown as ShelfApi
-      const api = withRestFallback(makeRpcApi(rpcCall), rest, () => true, () => clock)
+      const api = withRestFallback(rpcOf(rpcCall), rest, () => true, () => clock)
       // two RPC calls in flight; the first is refused while the second still runs: no REST yet
       const a = api.shelf(null)
       const b = api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })
@@ -333,7 +344,7 @@ describe('withRestFallback', () => {
 
 describe('an ask whose answer did not come', () => {
   it('is "result unknown", with the page\'s text: the message may have been sent', async () => {
-    const api = makeRpcApi(async () => { throw new Error('Request timed out') })
+    const api = rpcOf(async () => { throw new Error('Request timed out') })
     const e = await api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' }).then(() => null, (x: unknown) => x)
     expect(resultUnknown(e)).toBe(true)
     expect((e as Error).message).toBe(MACHINE_TEXT.askUnknown)
@@ -341,22 +352,22 @@ describe('an ask whose answer did not come', () => {
 
   it('a refusal the backend sent, or no plugin on the gateway, is known: not "unknown"', async () => {
     const env = { status: 409, error: { code: 'conflict_changed', message: 'changed', retryable: false } }
-    await expect(makeRpcApi(async () => env).ask('pay', {} as never)).rejects.toBe(env)
-    const missing = makeRpcApi(async () => { throw Object.assign(new Error('unknown method'), { code: -32601 }) })
+    await expect(rpcOf(async () => env).ask('pay', {} as never)).rejects.toBe(env)
+    const missing = rpcOf(async () => { throw Object.assign(new Error('unknown method'), { code: -32601 }) })
     const e = await missing.ask('pay', {} as never).then(() => null, (x: unknown) => x)
     expect(resultUnknown(e)).toBe(false)
   })
 
   it('another call keeps its own failure', async () => {
     const down = new Error('Request timed out')
-    await expect(makeRpcApi(async () => { throw down }).shelf(null)).rejects.toBe(down)
+    await expect(rpcOf(async () => { throw down }).shelf(null)).rejects.toBe(down)
     expect(resultUnknown(down)).toBe(false)
     expect(resultUnknown(null)).toBe(false)
   })
 })
 
 describe('round 3: every write whose answer did not come is "result unknown" (5058557026)', () => {
-  const timedOut = () => makeRpcApi(async () => { throw new Error('Request timed out') })
+  const timedOut = () => rpcOf(async () => { throw new Error('Request timed out') })
   const failure = (p: Promise<unknown>) => p.then(() => null, (x: unknown) => x)
 
   it('answer, start and stop.execute too, each with its own text', async () => {
@@ -382,7 +393,7 @@ describe('round 3: every write whose answer did not come is "result unknown" (50
 
   it('the backend\'s own result_unknown (CAO got the write, its answer did not come) is "result unknown" too', async () => {
     const env = { status: 502, error: { code: 'result_unknown', message: 'CAO did not answer', retryable: false } }
-    const e = await failure(makeRpcApi(async () => env).ask('pay', {} as never))
+    const e = await failure(rpcOf(async () => env).ask('pay', {} as never))
     expect(e).toBe(env)
     expect(resultUnknown(e)).toBe(true)
     // the same envelope from the REST door
@@ -398,7 +409,7 @@ describe('round 4: only a write that may have run is "result unknown" (506079668
   it('a refusal Hermes answers before the handler runs is passed through with its reason', async () => {
     expect([...REFUSED_BEFORE_RUN].sort()).toEqual(['invalid_params', 'permission_denied', 'profile_mismatch', 'runtime_draining', 'runtime_retired'])
     for (const reason of REFUSED_BEFORE_RUN) {
-      const api = makeRpcApi(async () => { throw refusal(reason) })
+      const api = rpcOf(async () => { throw refusal(reason) })
       for (const call of [api.ask('pay', {} as never), api.answer('abcd1234', {} as never), api.start({} as never), api.stopExecute({} as never)]) {
         const e = await failure(call)
         expect(resultUnknown(e)).toBe(false)
@@ -416,7 +427,7 @@ describe('round 4: only a write that may have run is "result unknown" (506079668
       new Error('Error: socket is not open'),
     ]
     for (const err of cases) {
-      const e = await failure(makeRpcApi(async () => { throw err }).ask('pay', {} as never))
+      const e = await failure(rpcOf(async () => { throw err }).ask('pay', {} as never))
       expect(resultUnknown(e)).toBe(false)
       expect((e as Error).message.startsWith('The call did not reach this machine, so nothing was sent')).toBe(true)
     }
@@ -438,14 +449,14 @@ describe('round 4: only a write that may have run is "result unknown" (506079668
     ]
     for (const err of cases) {
       expect(notRunText(err)).toBeNull()
-      const e = await failure(makeRpcApi(async () => { throw err }).ask('pay', {} as never))
+      const e = await failure(rpcOf(async () => { throw err }).ask('pay', {} as never))
       expect(resultUnknown(e)).toBe(true)
     }
   })
 
   it('a read keeps its own failure, refused or not', async () => {
     const err = refusal('permission_denied')
-    expect(await failure(makeRpcApi(async () => { throw err }).stopPlan({} as never))).toBe(err)
+    expect(await failure(rpcOf(async () => { throw err }).stopPlan({} as never))).toBe(err)
   })
 })
 
@@ -463,5 +474,94 @@ describe('round 4: restOnly with its own refusal (5060796603)', () => {
     const pinned = restOnly(rest, () => false, MACHINE_TEXT.routeMoved)
     await expect(pinned.getConfig()).rejects.toThrow(MACHINE_TEXT.routeMoved)
     expect(rest.getConfig).not.toHaveBeenCalled()
+  })
+})
+
+describe('round 5: the profile a call ran in (5063708307)', () => {
+  const served = (profile: unknown, body: Record<string, unknown> = { profiles: [] }) =>
+    vi.fn(async (..._a: Parameters<RpcRequest>) => (profile === undefined ? { ...body } : { ...body, served_profile: profile }))
+
+  it('every call names the route\'s profile', async () => {
+    const request = served('work')
+    const api = makeRpcApi(request, 'work')
+    await api.profiles()
+    await api.start({ idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' })
+    for (const [, params] of request.mock.calls) expect(params).toMatchObject({ expect_profile: 'work' })
+  })
+
+  it('a read served in the route\'s profile is its answer, without the profile', async () => {
+    expect(await makeRpcApi(served('Work'), 'work').profiles()).toEqual({ profiles: [] })
+  })
+
+  it('a read served in another profile, or one that does not say, is "another profile": no sessions, no actions', async () => {
+    for (const profile of ['work', null, undefined]) {
+      const e = await makeRpcApi(served(profile), 'default').shelf(null).then(() => null, (x: unknown) => x)
+      expect(toRpcShelfError(e)).toMatchObject({ code: 'wrong_profile', message: MACHINE_TEXT.servedOther, retryable: false })
+      expect(resultUnknown(e)).toBe(false)
+    }
+  })
+
+  it('a refusal served in another profile is "another profile" too, not its own text', async () => {
+    const elsewhere = { status: 409, error: { code: 'runtime_elsewhere', message: 'x', retryable: false }, served_profile: 'work' }
+    const e = await makeRpcApi(async () => elsewhere, 'default').profiles().then(() => null, (x: unknown) => x)
+    expect(toRpcShelfError(e).code).toBe('wrong_profile')
+  })
+
+  it('a write the backend refused for another profile is its refusal: nothing ran, so not "unknown"', async () => {
+    const refusal = { status: 409, error: { code: 'wrong_profile', message: 'nothing was done', retryable: false }, served_profile: 'work' }
+    const e = await makeRpcApi(async () => refusal, 'default').start({} as never).then(() => null, (x: unknown) => x)
+    expect(e).toBe(refusal)
+    expect(resultUnknown(e)).toBe(false)
+  })
+
+  it('on the route REST goes to, "another profile" is read over REST; elsewhere it is the answer, with no REST call', async () => {
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, start: restCall } as unknown as ShelfApi
+    let reaches = true
+    const api = withRestFallback(makeRpcApi(served('work', {}), 'default'), rest, () => reaches)
+    expect(await api.shelf(null)).toEqual({ from: 'rest' })
+    reaches = false
+    const e = await api.shelf(null).then(() => null, (x: unknown) => x)
+    expect(toRpcShelfError(e).code).toBe('wrong_profile')
+    expect(restCall).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('round 5: the Stop deadlines count the request\'s sessions (5063708377)', () => {
+  const call = (CAO_CONNECT_S + CAO_READ_S) * 1000
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `s${i}`)
+
+  it('a named plan: one read per session it names', () => {
+    expect(rpcTimeoutMs('stop.plan', { body: { scope: 'named', sessions: ['pay'] } })).toBe(call + 15000)
+    expect(rpcTimeoutMs('stop.plan', { body: { scope: 'named', sessions: names(3) } })).toBe(3 * call + 15000)
+  })
+
+  it('a stale plan, or one that names more than a stop takes, or none: the maximum', () => {
+    for (const body of [{ scope: 'stale' }, { scope: 'named', sessions: names(40) }, { scope: 'named' }, {}]) {
+      expect(rpcTimeoutMs('stop.plan', { body })).toBe(RPC_TIMEOUT_MS['stop.plan'])
+    }
+    expect(rpcTimeoutMs('stop.plan', {})).toBe(RPC_TIMEOUT_MS['stop.plan'])
+    expect(RPC_TIMEOUT_MS['stop.plan']).toBe(MAX_STOP_TARGETS * call + 15000)
+  })
+
+  it('a stop: the lock wait, then a read and a stop per session it sends', () => {
+    const one = { body: { plan_id: 'p', sessions: [{ name: 'pay', last_active: 't' }] } }
+    expect(rpcTimeoutMs('stop.execute', one)).toBe(STOP_LOCK_WAIT_S * 1000 + 2 * call + 15000)
+    for (const params of [{ body: { plan_id: 'p', sessions: names(30) } }, { body: { plan_id: 'p' } }, {}]) {
+      expect(rpcTimeoutMs('stop.execute', params)).toBe(RPC_TIMEOUT_MS['stop.execute'])
+    }
+  })
+
+  it('the one-session Stop the page sends gets the one-session deadline', async () => {
+    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => ({ served_profile: 'default' }))
+    const api = makeRpcApi(request, 'default')
+    await api.stopPlan({ scope: 'named', sessions: ['pay'] })
+    await api.stopExecute({ plan_id: 'p', sessions: [{ name: 'pay', last_active: 't' }] })
+    expect(request.mock.calls.map(c => c[3])).toEqual([call + 15000, STOP_LOCK_WAIT_S * 1000 + 2 * call + 15000])
+  })
+
+  it('other calls keep theirs', () => {
+    expect(rpcTimeoutMs('start', {})).toBe(RPC_TIMEOUT_MS.start)
+    expect(rpcTimeoutMs('shelf', {})).toBeUndefined()
   })
 })

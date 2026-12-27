@@ -43,9 +43,9 @@ const hostTimer: PollTimer = {
  *  known (no focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
-/** The one-machine page. `door`: the Desktop has the multi-machine door, so the page kind and the
- *  route `pluginCtx.rest()` goes to can change under it. `routeId`: the key of the machine route REST
- *  goes to, '' when not known. */
+/** The one-machine page. `door`: the Desktop has the multi-machine door (`host.agents`), so the
+ *  page kind and the route `pluginCtx.rest()` goes to can change under it, also when the machines
+ *  could not be read. `routeId`: the key of the machine route REST goes to, '' when not known. */
 function ShelfPage({ door, routeId }: { door: boolean; routeId: string }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
@@ -57,14 +57,15 @@ function ShelfPage({ door, routeId }: { door: boolean; routeId: string }) {
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // The adapter of a form or a Stop opened now: `pluginCtx.rest()` only while it still goes where it
-  // went at that moment, the focused agent's connection and profile (asked at each call: the focus
-  // can move at any time), else refused with no call. The poll follows the focus, as on main; a form
-  // never sends to another route than the one it opened on. With no target known (no focused agent)
-  // or on a Desktop without the door: `api` itself, as on main.
+  // went at that moment (asked at each call: the focus can move at any time), else refused with no
+  // call. That is the focused agent's connection and profile; with no focused agent, still none and
+  // the same window connection (an agent focused since, or another connection made the window's
+  // own, is another route). The poll follows the focus, as on main; a form never sends to another
+  // route than the one it opened on. On a Desktop without the door: `api` itself, as on main.
   const pin = useCallback((): ShelfApi => {
-    const host = getHost()
-    const at = door ? restTarget(host) : null
-    return at ? restOnly(api, () => restStillAt(host, at), MACHINE_TEXT.routeMoved) : api
+    if (!door) return api
+    const at = restTarget(getHost())
+    return restOnly(api, () => restStillAt(getHost(), at), MACHINE_TEXT.routeMoved)
   }, [api, door])
   const stopKey = routeId || ONE_PAGE
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
@@ -95,10 +96,12 @@ function ShelfPage({ door, routeId }: { door: boolean; routeId: string }) {
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
-  // route reports for it after a switch to several machines)
+  // route reports for it after a switch to several machines); before the first read, off, as in a
+  // machine section: a Stop planned on the machines page is not on before this page has read CAO
+  const routeReason = disabledReason ?? (shelf ? null : MACHINE_TEXT.reading)
   useEffect(() => {
-    if (door) report(stopKey, disabledReason)
-  }, [door, stopKey, disabledReason, report])
+    if (door) report(stopKey, routeReason)
+  }, [door, stopKey, routeReason, report])
   useEffect(() => () => { if (door) report(stopKey, undefined) }, [door, stopKey, report])
   const ctx = useMemo(() => ({
     api,
@@ -219,7 +222,8 @@ function ShelfPage({ door, routeId }: { door: boolean; routeId: string }) {
 }
 
 /** One machine (or a Desktop without the multi-machine door): the page as it always was. Two or
- *  more connected machines: a section for each, each read from that machine's own backend. Until
+ *  more connected machines, or one that is not where `pluginCtx.rest()` goes: a section for each,
+ *  each read from that machine's own backend. Until
  *  the first read of the machines answers, a placeholder that reads nothing. The page owner
  *  (`owner.tsx`) is around it, so what is in flight outlives a change of kind. */
 function Page() {
@@ -232,9 +236,10 @@ function Page() {
   // same route's section shows them open after a switch to several machines
   const one = restMachine(getHost(), machines)
   const scope = one ? routeKey(one) : ''
+  // the door is the Desktop's: when its machines could not be read in time, the page still pins
   return (
     <PanelScopeContext.Provider value={scope}>
-      <ShelfPage door={machines !== null} routeId={scope} />
+      <ShelfPage door={typeof getHost()?.agents === 'function'} routeId={scope} />
     </PanelScopeContext.Provider>
   )
 }

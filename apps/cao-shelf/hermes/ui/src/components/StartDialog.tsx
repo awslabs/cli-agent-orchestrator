@@ -10,20 +10,22 @@ import { useHoldPage } from '../owner'
 import { resultUnknown } from '../rpc'
 
 /** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
- *  is false while the route cannot start a session (its CAO is not read yet, or not answering). */
+ *  is false while the route cannot start a session (its CAO is not read yet, or not answering).
+ *  `refresh` reads that route's shelf again now. */
 export interface StartMachine {
   id: string
   key: string
   label: string
   api: ShelfApi
   ready: boolean
+  refresh?: () => void
 }
 
-/** A start that was sent: its exact request, the adapter and the route key it went to. */
+/** A start in flight: its request, and the route it went to (its adapter and refresh). */
 interface SentStart {
   body: StartRequest
   api: ShelfApi
-  key: string
+  refresh?: () => void
 }
 
 /** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
@@ -32,11 +34,13 @@ interface SentStart {
  *  list is read from the new route, and Start is off until it is. Without `machines`, it starts on
  *  the page's own backend, as on the one-machine page.
  *
- *  A start in flight, or one whose outcome is not known (`result_unknown`), keeps its request: the
- *  fields and the machine are off, a change of the machine's route does not reset the form, and
- *  Start sends the same body with the same key to the same route (CAO scopes the key by the whole
- *  request, so another body under that key would start a second session). It ends with a known
- *  outcome; an edit after a known outcome gets a new key. */
+ *  A start in flight keeps its request: the fields and the machine are off, and a change of the
+ *  machine's route does not reset the form. A start whose outcome is not known (`result_unknown`)
+ *  is not sent again: CAO's request key does not outlive a first session that was deleted since
+ *  (`terminal_service.py`), so a retry could start the session, and its first message, twice. The
+ *  dialog closes with the text that says to check the shelf, that route's shelf is read again, and
+ *  the next Start is a new dialog with a new key. After a known failure the form stays, with its
+ *  key; an edit after a known outcome gets a new key. */
 export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   onClose: () => void
   onNotice: (msg: string) => void
@@ -62,7 +66,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   const [message, setMessage] = useState('')
   const [model, setModel] = useState('')
   const [idem, setIdem] = useState(newStartKey)
-  // the request in flight or with an unknown outcome; `spent`: the key had a known outcome
+  // the request in flight; `spent`: the key had a known outcome
   const [sent, setSent] = useState<SentStart | null>(null)
   const [spent, setSpent] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -119,9 +123,9 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   const start = () => {
     const chosenModel = startModel(model)
     // keys that are not set are left out: an empty model lets CAO use the profile's or provider's
-    const request: SentStart | null = sent ?? (api ? {
+    const request: SentStart | null = api ? {
       api,
-      key: routeKey,
+      refresh: machines ? machine?.refresh : ctx?.refresh,
       body: {
         idempotency_key: idem,
         agent_profile: profile,
@@ -130,8 +134,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         ...(message.trim() ? { message: message.trim() } : {}),
         ...(chosenModel !== undefined ? { model: chosenModel } : {}),
       },
-    } : null)
-    if (!request) return
+    } : null
+    if (!request || sent) return
     setBusy(true)
     setError('')
     setSent(request)
@@ -151,18 +155,20 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         onClose()
       })
       .catch(err => {
-        setError(messageOf(err))
-        // not known whether it started: the same request stays, for the same key and route
-        if (!resultUnknown(err)) {
-          setSent(null)
-          setSpent(true)
+        setSent(null)
+        if (resultUnknown(err)) {
+          // not known whether it started: no retry is offered; the shelf shows it if it did
+          notify(messageOf(err))
+          request.refresh?.()
+          onClose()
+          return
         }
+        setError(messageOf(err))
+        setSpent(true)
       })
       .finally(() => setBusy(false))
   }
-  // a held request is sent again only to its route, and only while that route can start
-  const sentReady = sent ? (!machines || machines.some(m => m.key === sent.key && m.ready)) : false
-  const canStart = sent ? sentReady : Boolean(api && profile && directory.trim() && !modelBad)
+  const canStart = !sent && Boolean(api && profile && directory.trim() && !modelBad)
 
   if (notApplied) {
     return (
@@ -254,11 +260,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
         {error ? <div className="text-destructive">{error}</div> : null}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
-          <Button
-            disabled={busy || !canStart}
-            title={sent && !sentReady ? MACHINE_TEXT.cannotStart : undefined}
-            onClick={start}
-          >
+          <Button disabled={busy || !canStart} onClick={start}>
             Start
           </Button>
         </DialogFooter>

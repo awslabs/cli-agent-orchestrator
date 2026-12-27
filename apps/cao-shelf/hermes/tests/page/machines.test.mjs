@@ -43,12 +43,15 @@ async function flush() {
 }
 
 /** Render the page with `machines`: { id: { label, kind, reachable, error, routes, offline,
- *  backend: { <bare method>: params => result }, byProfile: { <profile>: backend } } }. A machine
- *  without `backend` has no cao-shelf plugin: its gateway answers -32601. `byProfile` is the backend
- *  of another Hermes profile on that machine. `focused` is the focused chat's owner (setFocus
- *  changes it), `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes
- *  to the focused agent's machine. `retain: false` mounts a Desktop without retainProfileSocket. */
-async function mount({ machines, focused = null, active = null, restRoutes = {}, retain = true }) {
+ *  servesAs, backend: { <bare method>: params => result }, byProfile: { <profile>: backend } } }. A
+ *  machine without `backend` has no cao-shelf plugin: its gateway answers -32601. `byProfile` is the
+ *  backend of another Hermes profile on that machine. Each answer names the profile it was served in
+ *  (`served_profile`), as the plugin's handlers do: the route's own, or `servesAs` (a gateway
+ *  launched as that named profile). `focused` is the focused chat's owner (setFocus changes it),
+ *  `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes to the
+ *  focused agent's machine. `retain: false` mounts a Desktop without retainProfileSocket. `hang`:
+ *  the roster never answers. */
+async function mount({ machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false }) {
   ticks = []
   rest = []
   rpc = []
@@ -82,8 +85,11 @@ async function mount({ machines, focused = null, active = null, restRoutes = {},
     if (!method.startsWith(RPC) || !handler) {
       throw Object.assign(new Error(`unknown method: ${method} — not available on this Hermes backend`), { code: -32601 })
     }
-    return handler(params)
+    const result = await handler(params)
+    const served = m.servesAs ?? r.targetProfile
+    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, served_profile: served } : result
   }
+  if (hang) host.agents = () => new Promise(() => {})
   host.activeConnectionId = () => active
   host.state = { focusedSessionOwner: { get: () => focus } }
   if (retain) {
@@ -248,7 +254,7 @@ test('ask on machine B goes to B only, nested, as a user action, and the notice 
   assert.deepEqual(actionsOn('vm-1'), [{
     machine: 'vm-1',
     method: `${RPC}ask`,
-    params: { name: 'pay', body: { message: 'status?', conductor_id: 'c-pay' } },
+    params: { expect_profile: 'default', name: 'pay', body: { message: 'status?', conductor_id: 'c-pay' } },
     options: { spawnPriority: 'foreground' }
   }])
   assert.deepEqual(actionsOn('local'), [])
@@ -270,6 +276,7 @@ test('answer on machine B reads the prompt from B and sends the answer to B only
   const answers = rpc.filter(c => c.method === `${RPC}answer`)
   assert.deepEqual(answers.map(c => c.machine), ['vm-1'])
   assert.deepEqual(answers[0].params, {
+    expect_profile: 'default',
     terminal_id: 'w1',
     body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: `1:${'a'.repeat(32)}` }
   })
@@ -286,7 +293,7 @@ test('stop on machine B: the plan and the stop go to B only', async () => {
   await click(buttonIn(section('vm-1'), 'Stop…'))
   await click(button('Stop session'))
   assert.deepEqual(actionsOn('vm-1').map(c => c.method), [`${RPC}stop.plan`, `${RPC}stop.execute`])
-  assert.deepEqual(actionsOn('vm-1')[0].params, { body: { scope: 'named', sessions: ['pay'] } })
+  assert.deepEqual(actionsOn('vm-1')[0].params, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] } })
   assert.equal(actionsOn('vm-1')[1].params.body.plan_id, 'p1')
   assert.deepEqual(actionsOn('local'), [])
   assert.ok(text().includes('Build VM: pay: stopped'))
@@ -316,7 +323,9 @@ test('start: the Machine field defaults to the focused agent\'s machine, with th
 
   const starts = rpc.filter(c => c.method === `${RPC}start`)
   assert.deepEqual(starts.map(c => c.machine), ['local'])
-  assert.deepEqual(Object.keys(starts[0].params), ['body'], 'no top-level profile or session_id')
+  // the route's profile, for the backend's check; no `profile` or `session_id` (the gateway's own keys)
+  assert.deepEqual(Object.keys(starts[0].params), ['expect_profile', 'body'], 'a top-level profile or session_id')
+  assert.equal(starts[0].params.expect_profile, 'default')
   assert.equal(starts[0].params.body.agent_profile, 'dev-a')
   assert.equal(starts[0].params.body.working_directory, '/Users/me/a')
   assert.deepEqual(rpc.filter(c => c.method === `${RPC}profiles`).map(c => c.machine), ['vm-1', 'local'])
@@ -443,9 +452,9 @@ test('after unmount, every interval the page started has been stopped, the machi
 // ------------------------------------------------------------------------ review of PR #2040
 const opsRoute = id => ({ ...route(id), profile: 'ops', targetProfile: 'ops' })
 const deferred = () => {
-  let resolve
-  const promise = new Promise(r => { resolve = r })
-  return { promise, resolve }
+  let resolve, reject
+  const promise = new Promise((r, j) => { resolve = r; reject = j })
+  return { promise, resolve, reject }
 }
 const startOptions = () => [...machineSelect().options].filter(o => !o.disabled).map(o => o.value)
 
@@ -656,8 +665,9 @@ test('writes get a deadline above the backend\'s own; the poll keeps the default
   await click(button('Stop session'))
   const deadline = method => calls.find(c => c.method === `${RPC}${method}`)?.timeoutMs
   assert.equal(deadline('shelf'), undefined)
-  assert.ok(deadline('stop.plan') > 25 * 12000, `stop.plan deadline ${deadline('stop.plan')}`)
-  assert.ok(deadline('stop.execute') > 25 * 2 * 12000, `stop.execute deadline ${deadline('stop.execute')}`)
+  // one session: one read for the plan; the wait for another stop, then a read and a stop
+  assert.ok(deadline('stop.plan') > 12000, `stop.plan deadline ${deadline('stop.plan')}`)
+  assert.ok(deadline('stop.execute') > 30000 + 2 * 12000, `stop.execute deadline ${deadline('stop.execute')}`)
 })
 
 test('the focused machine\'s Hermes has no plugin RPC: its section reads over pluginCtx.rest, as before', async () => {
@@ -1265,9 +1275,9 @@ test('5058557026: an answer, a stop and a start whose answer did not come: not k
     'stop.plan': () => planOf('ap'), // the first card's Stop…
     'stop.execute': () => { throw new Error('Request timed out') },
     start: params => {
-      if (startKey === null) { startKey = params.body.idempotency_key; throw new Error('Request timed out') }
-      assert.equal(params.body.idempotency_key, startKey, 'the same key on the second press')
-      return { session: 'cao-otter', conductor_id: 'c9' }
+      assert.equal(startKey, null, 'the start was sent again')
+      startKey = params.body.idempotency_key
+      throw new Error('Request timed out')
     }
   })
   await mount({ machines })
@@ -1282,16 +1292,14 @@ test('5058557026: an answer, a stop and a start whose answer did not come: not k
   assert.ok(text().includes('Build VM: No answer from this machine in time, so it is not known whether the session was stopped.'), text())
   assert.equal(dialog() === null, true)
   assert.equal(callsTo('vm-1', 0, 'stop.execute').length, 1)
-  // start: not known, said in the dialog; Start again is safe (the same key), and says so
+  // start: not known; the dialog closes and says to check the shelf: no retry is offered
   await click(button('Start session'))
   await choose(machineSelect(), 'vm-1')
   await type(dirInput(), '/srv/b')
   await click(button('Start'))
-  assert.ok(dialog().textContent.includes('it is not known whether the session started'), dialog().textContent)
-  assert.ok(dialog().textContent.includes('same request key'))
-  await click(button('Start'))
-  assert.equal(callsTo('vm-1', 0, 'start').length, 2)
-  assert.ok(text().includes('Build VM: Started cao-otter'))
+  assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
+  assert.ok(text().includes(`Build VM: ${START_UNKNOWN_PAGE}`), text())
+  assert.equal(callsTo('vm-1', 0, 'start').length, 1)
 })
 
 test('5058557026: a stop whose DELETE CAO did not answer reports "not known" for that session', async () => {
@@ -1360,7 +1368,7 @@ test('2036 history: the drawer, its rows and All history of machine B go to B on
   assert.deepEqual(callsTo('vm-1', mark).filter(c => c.method !== `${RPC}shelf`).map(c => c.method),
     [`${RPC}history`, `${RPC}history.rows`, `${RPC}history.all`])
   assert.deepEqual(rpc.filter(c => c.machine === 'vm-1' && c.method === `${RPC}history.rows`).map(c => c.params),
-    [{ name: 'pay', terminal_id: '0b0b0b0b' }])
+    [{ expect_profile: 'default', name: 'pay', terminal_id: '0b0b0b0b' }])
   assert.deepEqual(actionsOn('local'), [], 'machine A got nothing')
   assert.deepEqual(rest.filter(r => r.path.includes('history')), [], 'and nothing went over REST')
 })
@@ -1585,7 +1593,7 @@ function caoStarts() {
 const field = placeholder => dialog().querySelector(`[placeholder="${placeholder}"]`)
 const profileSelect = () => [...document.querySelectorAll('[role=dialog] label')].find(l => l.textContent.startsWith('Profile'))?.querySelector('select')
 
-test('5060796563: after an unknown Start, the fields, machine and route stay; the retry is the same request: one session', async () => {
+test('5063708263/5063708291: after an unknown Start the dialog closes, says to check the shelf, and reads the machine again; the next Start is a new request', async () => {
   const cao = caoStarts()
   let lose = true
   const machines = twoMachines({}, {
@@ -1595,38 +1603,31 @@ test('5060796563: after an unknown Start, the fields, machine and route stay; th
       return answer
     }
   })
-  machines['vm-1'].byProfile = { ops: { shelf: () => shelf(up('2.o'), []), profiles: () => ({ profiles: [{ name: 'ops-only' }] }), start: () => assert.fail('the retry went to another route') } }
   await mount({ machines })
   await click(button('Start session'))
   await choose(machineSelect(), 'vm-1')
   await type(dirInput(), '/srv/b')
   await type(field('Name (optional)'), 'otter')
+  const reads = callsTo('vm-1', 0, 'shelf').length
   await click(button('Start'))
-  assert.ok(dialog().textContent.includes('not known whether the session started'), dialog().textContent)
-  for (const [what, el] of [['machine', machineSelect()], ['profile', profileSelect()], ['directory', dirInput()], ['name', field('Name (optional)')], ['message', field('First message (optional)')], ['model', field('Model (optional)')]]) {
-    assert.equal(el.disabled, true, `the ${what} field can be changed after an unknown Start`)
-  }
-  // discovery moves the machine to another route meanwhile: the form keeps its route
-  machines['vm-1'].routes = [opsRoute('vm-1')]
-  await tick(30000)
-  assert.equal(dirInput().value, '/srv/b', 'the form was reset for the new route')
-  assert.equal(profileSelect().value, 'dev-b')
-  assert.equal(callsTo('vm-1', 0, 'profiles').filter(c => c.profile === 'ops').length, 0, 'the new route was read for the open Start')
-  machines['vm-1'].routes = [route('vm-1')]
-  await tick(30000)
+  assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
+  assert.ok(text().includes(`Build VM: ${START_UNKNOWN_PAGE}`), text())
+  assert.ok(callsTo('vm-1', 0, 'shelf').length > reads, 'the machine was not read again')
+  // nothing is sent again by itself, and a new Start is a new request with a new key
+  assert.equal(callsTo('vm-1', 0, 'start').length, 1)
+  await click(button('Start session'))
+  assert.equal(dirInput().value, '', 'the old form came back')
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
   await click(button('Start'))
-  const starts = callsTo('vm-1', 0, 'start')
-  assert.equal(starts.length, 2)
-  assert.ok(starts.every(c => c.profile === 'default'), 'both on the route the form was sent on')
-  const bodies = rpc.filter(c => c.method === `${RPC}start`).map(c => c.params.body)
-  assert.deepEqual(bodies[1], bodies[0], 'the retry is the exact same request')
-  assert.equal(cao.made.size, 1, 'CAO started a second session')
-  assert.ok(text().includes('Build VM: Started cao-s1'))
+  const keys = rpc.filter(c => c.method === `${RPC}start`).map(c => c.params.body.idempotency_key)
+  assert.equal(keys.length, 2)
+  assert.notEqual(keys[1], keys[0], 'the new Start reused the unknown one\'s key')
 })
 
-test('5060796563: one machine: an unknown Start over REST is sent again as it was; a new key only after an edit that follows a known outcome', async () => {
+test('5063708263: one machine: an unknown Start over REST closes with the backend\'s text; a known failure keeps the form and its key; an edit gets a new key', async () => {
   const bodies = []
-  let answer = () => ({ error: { code: 'result_unknown', message: 'CAO did not answer, so it is not known whether the session started.', retryable: false } })
+  let answer = () => ({ error: { code: 'result_unknown', message: START_UNKNOWN_BACKEND, retryable: false } })
   await mount({
     machines: { local: { label: 'MacBook', backend: {} } },
     focused: LOCAL,
@@ -1638,22 +1639,30 @@ test('5060796563: one machine: an unknown Start over REST is sent again as it wa
   })
   await click(button('Start session'))
   await type(dirInput(), '/w')
+  const reads = rest.filter(r => r.path === '/shelf').length
   await click(button('Start'))
-  assert.equal(dirInput().disabled, true, 'the directory can be changed after an unknown Start')
+  assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
+  assert.ok(text().includes(START_UNKNOWN_BACKEND), text())
+  assert.ok(rest.filter(r => r.path === '/shelf').length > reads, 'the shelf was not read again')
+  // a new Start: a new key; a known failure keeps the form and its key...
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
   answer = () => ({ error: { code: 'cao_error', message: 'CAO refused to start the session.', retryable: false } })
   await click(button('Start'))
-  assert.deepEqual(bodies[1], bodies[0], 'the retry is the same request')
-  // a known outcome: the form can be changed again; the same form keeps its key...
+  assert.notEqual(bodies[1].idempotency_key, bodies[0].idempotency_key, 'the unknown Start\'s key was used again')
+  assert.ok(dialog().textContent.includes('CAO refused to start the session.'))
   assert.equal(dirInput().disabled, false)
   await click(button('Start'))
-  assert.equal(bodies[2].idempotency_key, bodies[0].idempotency_key)
+  assert.equal(bodies[2].idempotency_key, bodies[1].idempotency_key)
   // ...and an edit after it gets a new key
   await type(dirInput(), '/w2')
   answer = () => ({ session: 'cao-otter', conductor_id: 'c1' })
   await click(button('Start'))
-  assert.notEqual(bodies[3].idempotency_key, bodies[0].idempotency_key, 'an edited form reused the key')
+  assert.notEqual(bodies[3].idempotency_key, bodies[1].idempotency_key, 'an edited form reused the key')
   assert.equal(bodies[3].working_directory, '/w2')
 })
+const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Check the shelf before you start it again.'
+const START_UNKNOWN_BACKEND = 'CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again.'
 
 test('5060796634: a Stop pressed on the one-machine page whose plan comes after a second machine connects: its dialog opens', async () => {
   const plan = deferred()
@@ -1691,7 +1700,7 @@ test('5060796673: one Stop at a time: while one is planned or running, the other
   await click(buttonIn(section('vm-1'), 'Stop…'))
   const others = () => [...document.querySelectorAll('[data-session] button')].filter(b => b.textContent === 'Stop…')
   assert.ok(others().every(b => b.disabled), 'another Stop can be pressed while one is planned')
-  assert.equal(others()[0].title, 'Another Stop is open. Finish or cancel it first.')
+  assert.equal(others()[0].title, PLANNING_BUSY)
   await act(async () => plan.resolve(planOf('pay')))
   await flush()
   await click(button('Stop session'))
@@ -1771,4 +1780,201 @@ test('5060796648: a first visit with one machine learns its route first: History
   assert.ok(section('local') && section('vm-1'), 'the machines page')
   assert.ok(regionIn(section('local'), 'History of pay'), 'the drawer closed when a second machine connected')
   assert.ok(regionIn(section('local'), 'All history'), 'All history closed')
+})
+
+
+// ------------------------------------------------------------------- round 5 (Copilot, 2026-12)
+const PLANNING_BUSY = 'Another Stop is being planned. Wait for it, or cancel it.'
+const PLANNING = 'Reading what Stop would end…'
+const SERVED_OTHER = "This machine's backend runs this page's calls as another profile than this one, so the page shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection the window's own."
+
+test('5063708245: no focused agent: an open Start sends nothing once an agent is focused', async () => {
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    focused: null,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': () => assert.fail('the start went to the focused agent\'s route')
+    }
+  })
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  setFocus({ connectionId: 'vm-9', profile: 'default' }) // pluginCtx.rest() now goes there
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes(MOVED), dialog().textContent)
+  assert.equal(rest.filter(r => r.path === '/sessions').length, 0)
+})
+
+test('5063708245: no focused agent: open Settings and Stop send nothing once the window\'s own connection changes', async () => {
+  let active = 'local'
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    focused: null,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /config': () => config0,
+      'PUT /config': () => assert.fail('Settings were saved to another connection'),
+      'POST /stop/plan': () => planOf('pay'),
+      'POST /stop/execute': () => assert.fail('the stop went to another connection')
+    }
+  })
+  host.activeConnectionId = () => active
+  await click(button('Settings'))
+  active = 'vm-9'
+  await act(async () => document.querySelector('form[aria-label=Settings]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.equal(rest.filter(r => r.path === '/config' && r.method === 'PUT').length, 0)
+  assert.ok(document.querySelector('form[aria-label=Settings]').textContent.includes(MOVED))
+  active = 'local' // back before Settings close: a window on another connection is the machines page
+  await click(button('Close'))
+  await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+  active = 'vm-9'
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 0)
+})
+
+test('5063708245: the roster does not answer in time: the one-machine page, and its open Start is pinned all the same', async () => {
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {} } },
+    hang: true,
+    focused: null,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': () => assert.fail('the start went to the focused agent\'s route')
+    }
+  })
+  await tick(4000) // the first read of the machines gives up: the one-machine page
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  setFocus({ connectionId: 'vm-9', profile: 'ops' })
+  await click(button('Start'))
+  assert.ok(dialog().textContent.includes(MOVED), dialog().textContent)
+  assert.equal(rest.filter(r => r.path === '/sessions').length, 0)
+})
+
+test('5063708307: a gateway launched as a named profile serves the default route: the section shows nothing of it and sends nothing', async () => {
+  const machines = twoMachines({}, {
+    start: () => assert.fail('a start went to the named profile'),
+    'stop.plan': () => assert.fail('a stop plan went to the named profile'),
+    ask: () => assert.fail('an ask went to the named profile')
+  })
+  machines['vm-1'].kind = 'remote'
+  machines['vm-1'].servesAs = 'work' // `hermes -p work gateway`: Desktop sends the call with no profile
+  await mount({ machines, focused: LOCAL })
+  assert.equal(status('vm-1'), SERVED_OTHER)
+  assert.equal(section('vm-1').querySelectorAll('[data-session]').length, 0, 'its sessions were shown')
+  await click(button('Start session'))
+  assert.deepEqual([...machineSelect().options].map(o => o.textContent), ['MacBook'], 'Start offers the other profile')
+  assert.deepEqual(callsTo('vm-1').filter(c => c.method !== `${RPC}shelf`), [])
+  // every call names the route's profile, so the backend can refuse a write for another one
+  assert.ok(callsTo('vm-1').length > 0)
+  assert.ok(rpc.filter(c => c.machine === 'vm-1').every(c => c.params.expect_profile === 'default'), JSON.stringify(rpc))
+})
+
+test('5063708331: the one machine that can be read is not where REST goes (the focused machine is down): its section, with its sessions and Start', async () => {
+  const machines = twoMachines({ start: () => ({ session: 'cao-otter', conductor_id: 'c1' }) })
+  machines['vm-1'].reachable = false
+  machines['vm-1'].error = 'timed out'
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' }, active: 'local' })
+  assert.ok(section('local'), 'the healthy machine\'s section is gone')
+  assert.ok(section('local').textContent.includes('docs'))
+  assert.equal(status('vm-1'), 'This machine is not reachable: timed out.')
+  assert.ok(text().includes("the one this page's own calls go to"), text())
+  await click(button('Start session'))
+  assert.equal(machineSelect().value, 'local')
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.deepEqual(rpc.filter(c => c.method === `${RPC}start`).map(c => c.machine), ['local'])
+  assert.deepEqual(rest.filter(c => c.method !== 'GET'), [], 'a write went over pluginCtx.rest')
+})
+
+test('5063708331: no focused agent and the window\'s own connection is down: the other machine\'s section; on the window\'s own machine: the one-machine page', async () => {
+  const machines = twoMachines()
+  machines['vm-1'].reachable = false
+  await mount({ machines, focused: null, active: 'vm-1' })
+  assert.ok(section('local'), 'the healthy machine\'s section is gone')
+  await mount({ machines, focused: null, active: 'local', restRoutes: { 'GET /shelf': ONE_SHELF } })
+  assert.equal(section('local'), null)
+  assert.ok(button('Settings'), 'the one-machine page')
+})
+
+test('5063708324: a Stop planned on several machines whose plan comes while the one-machine page has no shelf yet: Stop stays off', async () => {
+  const plan = deferred()
+  const firstRead = deferred()
+  const machines = twoMachines({ 'stop.plan': () => plan.promise })
+  await mount({ machines, focused: LOCAL, restRoutes: { 'GET /shelf': () => firstRead.promise } })
+  await click(buttonIn(cardIn(section('local'), 'pay'), 'Stop…'))
+  delete machines['vm-1']
+  await tick(30000)
+  assert.equal(section('local'), null, 'the one-machine page')
+  await act(async () => plan.resolve(planOf('pay')))
+  await flush()
+  assert.ok(button('Stop session'), 'the dialog shows')
+  assert.equal(button('Stop session').disabled, true, 'Stop was on before the first read')
+  assert.equal(button('Stop session').title, 'Reading CAO…')
+})
+
+test('5063708361: a pending Stop plan shows, with a Cancel that ends it; a late plan is dropped; the other Stops say it is planned', async () => {
+  const plan = deferred()
+  const machines = twoMachines({}, { 'stop.plan': () => plan.promise, 'stop.execute': () => assert.fail('a cancelled Stop ran') })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  assert.ok(dialog() && dialog().textContent.includes(PLANNING), 'no pending Stop shows')
+  const others = () => [...document.querySelectorAll('[data-session] button')].filter(b => b.textContent === 'Stop…')
+  assert.ok(others().every(b => b.disabled))
+  assert.equal(others()[0].title, PLANNING_BUSY)
+  await click(button('Cancel'))
+  assert.equal(dialog() === null, true)
+  assert.ok(others().every(b => !b.disabled), 'the cancelled plan still holds the Stop buttons')
+  await act(async () => plan.resolve(planOf('pay')))
+  await flush()
+  assert.equal(dialog() === null, true, 'the late plan opened a dialog')
+})
+
+test('5063708377: the one-session Stop gets the one-session deadlines', async () => {
+  const machines = twoMachines({}, { 'stop.plan': () => planOf('pay'), 'stop.execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] }) })
+  await mount({ machines })
+  await click(buttonIn(section('vm-1'), 'Stop…'))
+  await click(button('Stop session'))
+  const call = (2 + 10) * 1000
+  assert.deepEqual(callsTo('vm-1', 0, 'stop.plan').map(c => c.timeoutMs), [call + 15000])
+  assert.deepEqual(callsTo('vm-1', 0, 'stop.execute').map(c => c.timeoutMs), [30000 + 2 * call + 15000])
+})
+
+test('5063708347: an Ask whose result is unknown clears only the text it sent; a newer draft stays', async () => {
+  const pending = deferred()
+  const machines = twoMachines({}, { ask: () => pending.promise })
+  await mount({ machines })
+  const input = () => section('vm-1').querySelector('input[placeholder="Ask the conductor"]')
+  await type(input(), 'first')
+  await click(buttonIn(section('vm-1'), 'Ask'))
+  await type(input(), 'second, typed while it ran')
+  await act(async () => pending.reject(new Error('Request timed out')))
+  await flush()
+  assert.ok(text().includes('not known whether the message was sent'), text())
+  assert.equal(input().value, 'second, typed while it ran', 'the newer draft was erased')
+  // unchanged since it was sent: cleared, as before
+  machines['vm-1'].backend.ask = () => { throw new Error('Request timed out') }
+  await type(input(), 'third')
+  await click(buttonIn(section('vm-1'), 'Ask'))
+  assert.equal(input().value, '')
+})
+
+test('5063708347: an Answer whose result is unknown clears the box only if it still holds what was sent (a suggested answer too)', async () => {
+  const waiting = () => shelf(up('2.b'), [session('ap', { helpers: [waiter] })])
+  const machines = twoMachines({}, { shelf: waiting, prompt: promptOf(['Delete? [y/n]']), answer: () => { throw new Error('Request timed out') } })
+  await mount({ machines })
+  const box = () => section('vm-1').querySelector('input[placeholder="Answer"]')
+  await type(box(), 'my own draft')
+  await click(buttonIn(section('vm-1'), 'Approve')) // sends "y"
+  assert.ok(text().includes('not known whether the answer was typed'), text())
+  assert.equal(box().value, 'my own draft', 'the draft was erased by the suggested answer')
+  await type(box(), 'n')
+  await click(buttonIn(section('vm-1'), 'Answer'))
+  assert.equal(box().value, '', 'the answer that was sent stays in the box')
 })

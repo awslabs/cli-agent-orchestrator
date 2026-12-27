@@ -1,5 +1,5 @@
 import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from 'shelf-core-ui/logic/machines'
@@ -47,6 +47,12 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       return was && was.needs === summary.needs && was.said === summary.said ? prev : { ...prev, [key]: summary }
     })
   }, [])
+  // each section's refresh, by route: an unknown Start reads its machine again
+  const refreshers = useRef(new Map<string, () => void>())
+  const onRefresh = useCallback((key: string, refresh: (() => void) | undefined) => {
+    if (refresh) refreshers.current.set(key, refresh)
+    else refreshers.current.delete(key)
+  }, [])
   const shown = machines.map(m => summaries[routeKey(m)]).filter((x): x is SectionSummary => Boolean(x))
   const needsYou = shown.reduce((n, x) => n + x.needs, 0)
   const said = shown.map(x => x.said).filter(Boolean)
@@ -67,7 +73,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       const reaches = () => restTargets(getHost(), route)
       next.set(door, kept.get(door) ?? (m.door === 'rest'
         ? restOnly(rest, reaches)
-        : withRestFallback(makeRpcApi(routeRequest(host, route)), rest, reaches)))
+        : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches)))
       byKey.set(key, next.get(door)!)
     }
     kept.clear()
@@ -78,7 +84,8 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const choices: StartMachine[] = machines.flatMap(m => {
     const key = routeKey(m)
     const api = apis.get(key)
-    return api ? [{ id: m.id, key, label: m.label, api, ready: reasons[key] === null }] : []
+    const refresh = () => refreshers.current.get(key)?.()
+    return api ? [{ id: m.id, key, label: m.label, api, ready: reasons[key] === null, refresh }] : []
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)
   const noStart = startable.length === 0
@@ -128,6 +135,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
             onReason={report}
             onNotice={announce}
             onSummary={onSummary}
+            onRefresh={onRefresh}
           />
         )
       })}

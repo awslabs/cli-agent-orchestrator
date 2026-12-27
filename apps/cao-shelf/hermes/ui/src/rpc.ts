@@ -1,5 +1,5 @@
 import { type ShelfApi, type ShelfError, resultUnknown as isResultUnknown } from 'shelf-core-ui/api'
-import { MACHINE_TEXT, notSent, ownedElsewhere, refusedBeforeRun } from 'shelf-core-ui/logic/machines'
+import { MACHINE_TEXT, notSent, ownedElsewhere, refusedBeforeRun, sameProfile } from 'shelf-core-ui/logic/machines'
 import type {
   AllHistory,
   AnswerRequest,
@@ -49,24 +49,47 @@ const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1000
 /** Time for the dial and the gateway's own work around the handler. */
 const MARGIN_MS = 15000
 
-/** The deadline of each call that changes CAO. With Hermes's 30 s default the page could report a
- *  failure while the backend still starts, answers or stops. Each is above the backend's longest
+/** A stop plan's time for `n` sessions: one read per session. */
+const stopPlanMs = (n: number) => n * CALL_MS + MARGIN_MS
+/** A stop's time for `n` sessions: the wait for another stop, then a read and a stop per session. */
+const stopExecuteMs = (n: number) => STOP_LOCK_WAIT_S * 1000 + n * 2 * CALL_MS + MARGIN_MS
+
+/** The deadline of each call that changes CAO, at its largest (a stop of MAX_STOP_TARGETS
+ *  sessions; `rpcTimeoutMs` gives a call its own). With Hermes's 30 s default the page could report
+ *  a failure while the backend still starts, answers or stops. Each is above the backend's longest
  *  time, counted in CAO calls (each CAO socket wait is bounded, not each call, so a CAO that
  *  trickles its answer can still pass it). For ask: its checks before the inbox post (the session,
- *  and each helper the poll has not read, up to 200) end within CAO_ASK_CHECK_S or nothing is sent,
- *  so the post ends before this deadline. Still, a write that passes its deadline may have been done
- *  (the gateway does not stop the handler): it is "result unknown" on the page, never a plain
- *  failure (`makeRpcApi`). The Hermes gateway puts no limit of its own on a plugin method's time
- *  (gateway/session_plugin_rpc.py `call_plugin_rpc`): this deadline is the page's only one. The
- *  reads keep the default: they are short, and the poll reads again anyway. */
+ *  and each helper the poll has not read, up to 200) end within CAO_ASK_CHECK_S, each read by its
+ *  end, or nothing is sent, so the post ends before this deadline. Still, a write that passes its
+ *  deadline may have been done (the gateway does not stop the handler): it is "result unknown" on
+ *  the page, never a plain failure (`makeRpcApi`). The Hermes gateway puts no limit of its own on a
+ *  plugin method's time (gateway/session_plugin_rpc.py `call_plugin_rpc`): this deadline is the
+ *  page's only one. The reads keep the default: they are short, and the poll reads again anyway. */
 export const RPC_TIMEOUT_MS: Readonly<Record<string, number>> = {
   start: (CAO_CONNECT_S + CAO_START_READ_S) * 1000 + MARGIN_MS, // one create call
   answer: 3 * CALL_MS + MARGIN_MS, // the terminal, its output, the input
   // the checks (bounded), the inbox post and the delivery read
   ask: CAO_ASK_CHECK_S * 1000 + 2 * CALL_MS + MARGIN_MS,
-  'stop.plan': MAX_STOP_TARGETS * CALL_MS + MARGIN_MS, // one read per session
-  // the wait for another stop, then a read and a stop per session
-  'stop.execute': STOP_LOCK_WAIT_S * 1000 + MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS,
+  'stop.plan': stopPlanMs(MAX_STOP_TARGETS),
+  'stop.execute': stopExecuteMs(MAX_STOP_TARGETS),
+}
+
+/** How many sessions a stop call is for: the sessions it sends (a named plan's names, a stop's
+ *  items), at most MAX_STOP_TARGETS; a stale plan, or one that sends none, counts as the most. */
+function stopSessions(name: string, params: Record<string, unknown>): number {
+  const body = (params.body && typeof params.body === 'object' ? params.body : {}) as { scope?: unknown; sessions?: unknown }
+  if (name === 'stop.plan' && body.scope !== 'named') return MAX_STOP_TARGETS
+  const n = Array.isArray(body.sessions) ? body.sessions.length : 0
+  return n > 0 && n <= MAX_STOP_TARGETS ? n : MAX_STOP_TARGETS
+}
+
+/** The deadline of one call (ms), or undefined for a read (Hermes's default). A stop plan or a
+ *  stop gets the time for the sessions it sends, so the page's one-session Stop does not hold every
+ *  Stop button for the time of 25 sessions when its gateway stops answering. */
+export function rpcTimeoutMs(name: string, params: Record<string, unknown>): number | undefined {
+  if (name === 'stop.plan') return stopPlanMs(stopSessions(name, params))
+  if (name === 'stop.execute') return stopExecuteMs(stopSessions(name, params))
+  return RPC_TIMEOUT_MS[name]
 }
 
 /** The methods the plugin's Python half serves (`dashboard/plugin_rpc.py`). */
@@ -173,12 +196,32 @@ export function toRpcShelfError(e: unknown): ShelfError {
   return toShelfError(e)
 }
 
-/** A `ShelfApi` over one machine's plugin RPC methods. Each call goes to that machine only. */
-export function makeRpcApi(request: RpcRequest): ShelfApi {
-  async function call<T>(name: string, params: Record<string, unknown>, foreground = true): Promise<T> {
+/** Thrown when a read was served in another profile than the route's (or the backend did not say
+ *  which): its answer is another profile's, so none of it is shown, and no action is offered. */
+class ServedOther extends Error {
+  readonly error = { code: 'wrong_profile' as const, message: MACHINE_TEXT.servedOther, retryable: false }
+  constructor() {
+    super(MACHINE_TEXT.servedOther)
+  }
+}
+
+/** The calls that change CAO (or plan to): the backend refuses each whose `expect_profile` is not
+ *  the profile it serves, before any CAO call (`wrong_profile`). */
+const WRITES: ReadonlySet<string> = new Set(['ask', 'answer', 'start', 'stop.plan', 'stop.execute'])
+
+/** A `ShelfApi` over one machine's plugin RPC methods, for the route of Hermes profile `profile`
+ *  (the route's `targetProfile`). Each call goes to that machine only and names that profile
+ *  (`expect_profile`). Each answer names the profile it was served in (`served_profile`): a gateway
+ *  launched as a named profile serves a secondary connection's `default` route in that profile
+ *  (Desktop sends the call without the route's profile). The backend refuses a write for another
+ *  profile before it runs; a read served in another profile, or one that does not say, is
+ *  `wrong_profile` here (`ServedOther`): the section shows nothing of it, and offers no action. */
+export function makeRpcApi(request: RpcRequest, profile: string): ShelfApi {
+  async function call<T>(name: string, given: Record<string, unknown>, foreground = true): Promise<T> {
+    const params = { expect_profile: profile, ...given }
     let result: unknown
     try {
-      result = await request(RPC_PREFIX + name, params, foreground, RPC_TIMEOUT_MS[name])
+      result = await request(RPC_PREFIX + name, params, foreground, rpcTimeoutMs(name, params))
     } catch (e) {
       if (isMissingMethod(e)) throw new BackendMissing() // the gateway has no such method: nothing ran
       const text = UNKNOWN_TEXT[name]
@@ -187,8 +230,16 @@ export function makeRpcApi(request: RpcRequest): ShelfApi {
       const why = notRunText(e)
       throw why === null ? new ResultUnknown(text) : new Error(why)
     }
-    const r = result as { error?: ApiError }
-    if (r?.error && typeof r.error.code === 'string') throw r
+    const r = (result && typeof result === 'object' ? result : {}) as { error?: ApiError; served_profile?: unknown }
+    // a write was refused by the backend if it was for another profile (nothing ran); a read
+    // answered by another profile is not this route's
+    if (!WRITES.has(name) && !sameProfile(profile, r.served_profile)) throw new ServedOther()
+    if (r.error && typeof r.error.code === 'string') throw result
+    if (result && typeof result === 'object') {
+      const answer = { ...(result as Record<string, unknown>) }
+      delete answer.served_profile // the backend's word for the check above, not the route's data
+      return answer as T
+    }
     return result as T
   }
   const notOnMachine = <T>(): Promise<T> => Promise.reject(new Error(MACHINE_TEXT.notOnMachine))
@@ -227,7 +278,7 @@ export function restOnly(rest: ShelfApi, reaches: () => boolean, refusal: string
   return out as unknown as ShelfApi
 }
 
-/** How long a gateway's refusal (-32601 or `runtime_elsewhere`) holds before that gateway is asked
+/** How long a gateway's refusal (-32601, `runtime_elsewhere` or `wrong_profile`) holds before that gateway is asked
  *  again (ms): about one read of the machines. A gateway that is restarted, or whose profile is set
  *  to `plugins.isolation: host`, is then used without reopening the page. */
 export const RETRY_RPC_MS = 30000
@@ -235,7 +286,8 @@ export const RETRY_RPC_MS = 30000
 /** `rpc`, but on the route `pluginCtx.rest()` goes to (`reaches()`, asked at each call) a gateway
  *  without the plugin's RPC methods (an older Hermes, or one that has not loaded its plugins since the
  *  install) is read over `rest`, as the one-machine page reads it. So is a gateway that refuses with
- *  `runtime_elsewhere`: it does not own this profile's shelf, and the REST routes are its only owner.
+ *  `runtime_elsewhere`: it does not own this profile's shelf, and the REST routes are its only owner;
+ *  and a gateway that serves another profile (`wrong_profile`): REST goes to this route's profile.
  *  On another route the refusal is the answer, with no call (it keeps its text).
  *
  *  A refusal holds for `RETRY_RPC_MS` (`now` is the clock); the next call then asks the gateway
@@ -257,7 +309,10 @@ export function withRestFallback(rpc: ShelfApi, rest: ShelfApi, reaches: () => b
         try {
           return await viaRpc(...args)
         } catch (e) {
-          if (!(e instanceof BackendMissing) && !ownedElsewhere(toRpcShelfError(e))) throw e
+          // the gateway has no plugin RPC, does not own the profile's shelf, or serves another
+          // profile: on REST's own route, REST reads the right profile (nothing ran here)
+          const refusal = toRpcShelfError(e)
+          if (!(e instanceof BackendMissing) && !ownedElsewhere(refusal) && refusal.code !== 'wrong_profile') throw e
           refused = e
           refusedAt = now()
         } finally {

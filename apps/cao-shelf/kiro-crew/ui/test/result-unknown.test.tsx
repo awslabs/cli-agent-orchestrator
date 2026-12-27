@@ -1,6 +1,7 @@
 // shelf-core's result_unknown (#2035 round 3): a write that CAO got but did not answer. Kiro Crew's
-// page is unchanged; these pin what it shows: shelf-core's own text, no resend by itself, the same
-// Start key on a press again, and the shared stop outcome text.
+// page is unchanged; these pin what it shows: shelf-core's own text (for a Start: check the shelf
+// before starting again; no retry is called safe), no resend by itself, its form keeping its key as
+// on main, and the shared stop outcome text.
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -13,8 +14,7 @@ beforeEach(() => resetStub())
 const card = (name: string) => screen.getByRole('article', { name: new RegExp(name) })
 const unknown = (message: string) => ({ status: 502, body: { error: { code: 'result_unknown', message, retryable: false } } })
 const ASK_TEXT = "CAO did not answer, so it is not known whether the message was sent. Check the conductor's chat before you ask again."
-const START_TEXT =
-  'CAO did not answer, so it is not known whether the session started. Press Start again without changing the form: it sends the same request key, and CAO starts at most one session for it.'
+const START_TEXT = 'CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again.'
 
 describe('result_unknown on the Kiro Crew page', () => {
   it('an ask: shows shelf-core\'s text and sends it once', async () => {
@@ -29,7 +29,7 @@ describe('result_unknown on the Kiro Crew page', () => {
     expect(b.writes().filter((w) => w.path === '/sessions/payments-fix/ask')).toHaveLength(1)
   })
 
-  it('a start: shows the text, and Start again sends the same request key', async () => {
+  it('a start: shows the text, sends nothing by itself, and its form keeps its key (as on main)', async () => {
     const user = userEvent.setup()
     let n = 0
     const b = mockBackend({

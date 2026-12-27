@@ -27,8 +27,9 @@ export const MACHINE_TEXT = {
   noSessions: 'No sessions on this machine.',
   tiersHidden: 'The tiers that hold sessions are hidden.',
   settingsOneMachine:
-    'Settings are on this page only when it can read one machine (a machine that is not connected, ' +
-    'not reachable or run as another profile does not count). Each machine keeps its own settings.',
+    "Settings are on this page only when it can read one machine, the one this page's own calls go to " +
+    '(a machine that is not connected, not reachable or run as another profile does not count). Each ' +
+    'machine keeps its own settings.',
   lastRead: 'Showing the last read. CAO is not answering, so actions are off.',
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
@@ -41,8 +42,7 @@ export const MACHINE_TEXT = {
     'Read the question again before you answer.',
   startUnknown:
     'No answer from this machine in time, so it is not known whether the session started. ' +
-    'Press Start again without changing the form: it sends the same request key, and CAO starts ' +
-    'at most one session for it.',
+    'Check the shelf before you start it again.',
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
@@ -50,10 +50,16 @@ export const MACHINE_TEXT = {
     "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
     'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +
     "or make this connection the window's own.",
+  servedOther:
+    "This machine's backend runs this page's calls as another profile than this one, so the page " +
+    'shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection ' +
+    "the window's own.",
   routeMoved:
     "The desktop app now sends this page's calls to another machine or profile than the one this " +
     'was opened on, so nothing is sent. Close it and open it again.',
   stopBusy: 'Another Stop is open. Finish or cancel it first.',
+  stopPlanning: 'Another Stop is being planned. Wait for it, or cancel it.',
+  planning: 'Reading what Stop would end…',
 } as const
 
 /** A write the machine's host refused before its handler ran (`reason`: the host's own word for
@@ -67,13 +73,28 @@ export function notSent(detail: string): string {
   return `The call did not reach this machine, so nothing was sent${detail ? ` (${detail})` : ''}.`
 }
 
-/** The page kind for these machines: several only when two or more can be read (`ready`; also a
- *  route read over the host's REST door). A machine that is not connected, not reachable, or would
+/** The page kind for these machines: several when two or more can be read (`ready`; also a route
+ *  read over the host's REST door), or when the one that can be read is not where the page's own
+ *  calls go (`ownDoor` false for it: the one-machine page would show another machine, for example
+ *  the focused one that is not reachable). A machine that is not connected, not reachable, or would
  *  be run as another profile does not count, so it cannot take the one-machine page (and its
  *  Settings) away. A ready machine whose backend then fails still counts: that is known only from
- *  its poll, and a poll error must not switch the page under the user. */
-export function pageKindOf(machines: ReadonlyArray<Pick<MachineSource, 'reach'>>): 'one' | 'several' {
-  return machines.filter(m => m.reach === 'ready').length >= 2 ? 'several' : 'one'
+ *  its poll, and a poll error must not switch the page under the user. Without `ownDoor` (a host
+ *  that cannot tell), one machine is the one-machine page. */
+export function pageKindOf<T extends Pick<MachineSource, 'reach'>>(
+  machines: ReadonlyArray<T>,
+  ownDoor: (machine: T) => boolean = () => true,
+): 'one' | 'several' {
+  const ready = machines.filter(m => m.reach === 'ready')
+  return ready.length >= 2 || (ready.length === 1 && !ownDoor(ready[0])) ? 'several' : 'one'
+}
+
+/** True when the profile a backend says it ran a call in (`served`) is the one the call was for
+ *  (`expected`), by name as hosts compare them. Anything else, a missing name too, is not. The
+ *  backend's rule is the same (`cao_shelf/served.py`). */
+export function sameProfile(expected: unknown, served: unknown): boolean {
+  const key = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : '')
+  return key(expected) !== '' && key(expected) === key(served)
 }
 
 /** What one machine's part of the page shows. */
@@ -114,6 +135,10 @@ export function machineView(
   }
   if (error && error.code === 'backend_missing') {
     return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false }
+  }
+  if (error && error.code === 'wrong_profile') {
+    // its sessions are another profile's: none is shown, and nothing is sent
+    return { line: MACHINE_TEXT.servedOther, disabledReason: MACHINE_TEXT.servedOther, showSessions: false }
   }
   if (error && ownedElsewhere(error)) {
     return { line: error.message, disabledReason: error.message, showSessions: false }
