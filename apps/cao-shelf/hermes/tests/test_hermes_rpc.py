@@ -201,11 +201,12 @@ def test_the_plugin_serves_each_method_and_shares_the_runtime_table(rpc):
         # the package's own copy of plugin_api reads the table the dashboard copy reads
         copy = sys.modules["hermes_plugins_test.cao_shelf.dashboard.plugin_api"]
         assert copy is not plugin_api
-        assert copy._built is plugin_api._built
-        assert copy._lock is plugin_api._lock
+        assert copy._runtimes is plugin_api._runtimes  # one table, one lock, one owner lock each
         body = ctx.methods["shelf"]({}, session_id=None)
         assert body["cao"]["reachable"] is False
-        assert len(plugin_api._built) == 1  # the RPC call built the runtime both copies see
+        assert (
+            len(plugin_api._runtimes.RUNTIMES) == 1
+        )  # the RPC call built the runtime both copies see
     finally:
         for key in [k for k in sys.modules if k.startswith("hermes_plugins_test")]:
             del sys.modules[key]
@@ -408,7 +409,7 @@ def _refused(result, unknown=False):
 def _nothing_built(watched):
     assert watched.calls == []
     assert not watched.data.exists()
-    assert plugin_api._built == {}
+    assert plugin_api._runtimes.RUNTIMES == {}
 
 
 def test_launch_profile_in_process_serves(rpc, hermes, watched):
@@ -793,3 +794,118 @@ def test_a_hermes_that_cannot_tell_its_profile_runs_no_write(
     assert read["served_profile"] is None  # the page shows it as another profile
     warnings = [r for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 1 and "profile" in warnings[0].getMessage(), caplog.text
+
+
+# ------------------------------------------- one process per data directory (the owner lock, J2)
+# another Hermes process (a standalone hermes dashboard beside this gateway) builds the CAO Shelf
+# of the data directory argv[1] through its own REST door, and runs until its stdin closes
+HOLDER = """
+import os, sys
+os.environ["CAO_SHELF_DATA_DIR"] = sys.argv[1]
+os.environ["CAO_SHELF_CAO_URL"] = "http://127.0.0.1:9"
+os.environ.pop("KIROCREW_SPAWNED", None)
+sys.path.insert(0, sys.argv[2])
+import plugin_api
+sys.argv = ["hermes", "dashboard"]
+plugin_api.runtime()
+print(os.getpid(), flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.fixture
+def other_owner(watched):
+    import subprocess
+
+    proc = subprocess.Popen(
+        [sys.executable, "-I", "-c", HOLDER, str(watched.data), str(DASHBOARD)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    pid = int(proc.stdout.readline())
+
+    def leave():
+        if proc.poll() is None:
+            proc.stdin.close()
+            proc.wait(10)
+
+    yield SimpleNamespace(pid=pid, leave=leave)
+    leave()
+
+
+CALLS = {
+    "shelf": {},
+    "profiles": {},
+    "history": {"name": "payments-fix"},
+    "history.rows": {"name": "payments-fix", "terminal_id": TID},
+    "history.all": {},
+    "prompt": {"terminal_id": TID},
+    "ask": {"name": "payments-fix", "body": {"message": "hi"}},
+    "answer": {"terminal_id": TID, "body": {"answer": "1"}},
+    "start": {"body": {}},
+    "stop.plan": {"body": {"scope": "stale"}},
+    "stop.execute": {"body": {"plan_id": "p"}},
+}
+
+
+def _owned_elsewhere(result, pid):
+    assert result["status"] == 409, result
+    err = result["error"]
+    assert err["code"] == "runtime_elsewhere" and err["retryable"] is False
+    assert err["message"].startswith("Another process on this machine runs this CAO Shelf (pid ")
+    assert f"(pid {pid}, hermes dashboard, since " in err["message"]
+
+
+@pytest.mark.parametrize("method", sorted(METHODS))
+def test_every_method_is_refused_while_another_process_owns_the_directory(
+    rpc, hermes, watched, other_owner, method
+):
+    assert set(CALLS) == METHODS
+    _owned_elsewhere(rpc[method](dict(CALLS[method]), session_id=None), other_owner.pid)
+    assert sorted(p.name for p in watched.data.iterdir()) == ["owner.lock"]  # nothing was built
+    assert plugin_api._runtimes.RUNTIMES == {}
+
+
+def test_the_gateway_serves_once_the_other_process_has_exited(rpc, hermes, watched, other_owner):
+    _owned_elsewhere(rpc["shelf"]({}, session_id=None), other_owner.pid)
+    other_owner.leave()
+    assert rpc["shelf"]({}, session_id=None)["cao"]["reachable"] is False  # asked again: served
+    assert len(plugin_api._runtimes.RUNTIMES) == 1
+
+
+def test_the_rest_door_is_refused_the_same_way(rpc, hermes, watched, other_owner):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router, prefix="/api/plugins/cao-shelf")
+    with TestClient(app) as client:
+        for method, path in [("GET", "/shelf"), ("GET", "/config"), ("POST", "/sessions")]:
+            response = client.request(method, f"/api/plugins/cao-shelf{path}", json={})
+            assert response.status_code == 409, path
+            _owned_elsewhere({"status": 409, **response.json()}, other_owner.pid)
+        other_owner.leave()
+        assert client.get("/api/plugins/cao-shelf/shelf").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "argv, host, kind",
+    [
+        (["hermes", "gateway", "run"], "", "hermes gateway"),
+        (["hermes", "dashboard"], "", "hermes dashboard"),
+        (["hermes", "serve", "--isolated"], "1", "Hermes plugin host"),
+        (["hermes", "--token=abc"], "", "Hermes"),
+        (["hermes"], "", "Hermes"),
+    ],
+)
+def test_the_lock_names_this_process_without_its_arguments(hermes, monkeypatch, argv, host, kind):
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setenv(HOST_ENV, host)
+    assert plugin_api._process_kind() == kind
+
+
+def test_a_hermes_without_the_plugin_host_name_still_names_this_process(monkeypatch):
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugin_isolation", None)
+    monkeypatch.setattr(sys, "argv", ["hermes", "gateway"])
+    assert plugin_api._process_kind() == "hermes gateway"

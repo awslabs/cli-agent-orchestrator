@@ -1,4 +1,4 @@
-"""The table of a host's shelf runtimes, one per data directory, shared by the whole process.
+"""The table of a host's shelf runtimes, one per data directory, and the one owner of each one.
 
 A host can load its own modules more than once in one process: Hermes imports the dashboard API
 file under one module name and the plugin package (which serves the same calls as RPC methods)
@@ -6,17 +6,144 @@ under another. Each copy would keep its own table and start its own poller on th
 directory. The ``cao_shelf`` package is imported once, so a table kept here is the one table every
 copy reads: one poller and one ledger per data directory.
 
-The host builds the runtime and decides the key; this module only holds the table and its lock,
-and the keys of the warnings a host logs once per process (``WARNED``, under the same lock), for the
-same reason: every copy of the host's modules sees one set.
+One process owns a data directory at a time (``own``): before a runtime is built, the process takes
+an exclusive, non-blocking OS lock on ``<data dir>/owner.lock`` and keeps the file open for its
+whole life. Another process that serves a call for that directory (Hermes: a standalone
+``hermes dashboard`` or ``hermes serve`` beside the gateway; a second Kiro Crew server) cannot take
+it, builds nothing, and refuses the call with ``runtime_elsewhere``. It tries again at each call, so
+it serves once the owner has exited. The OS drops the lock when the owner exits, a crash too, so a
+lock file left behind does not block. Within one process the lock is taken once per directory (a
+second ``flock`` on another descriptor of the same file would conflict with the first). The lock
+file names its owner (pid, kind, since when) for the refusal's text. Network file systems may not
+honour the lock.
+
+The host builds the runtime and decides the key; ``runtime_for`` holds the table, its lock and the
+directory's lock. ``WARNED`` holds the keys of the warnings a host logs once per process (under the
+same lock), for the same reason: every copy of the host's modules sees one set.
 """
 
 from __future__ import annotations
 
+import json
+import os
+import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any, Dict, Set
+from typing import IO, Any, Callable, Dict, Set, TypeVar
+
+from .errors import OWNER_ELSEWHERE_MESSAGE, ShelfError
 
 RUNTIMES_LOCK = threading.Lock()
 RUNTIMES: Dict[Path, Any] = {}
 WARNED: Set[str] = set()
+
+OWNER_FILE = "owner.lock"
+# The open lock file of each data directory this process owns, by resolved path (RUNTIMES_LOCK).
+_OWNED: Dict[Path, IO[bytes]] = {}
+
+T = TypeVar("T")
+# a lock file that is a link is not followed (POSIX)
+_NOFOLLOW = 0 if sys.platform == "win32" else os.O_NOFOLLOW
+
+
+def _lock(fd: int) -> bool:
+    """Take the exclusive lock on the open file ``fd`` without waiting; False if another has it."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            # byte 0 only: the owner's record after it stays readable by the refused process
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _owner_text(path: Path) -> str:
+    """The refusal's text, naming the owner the lock file records when it can be read."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(1)
+            record = json.loads(f.read().decode("utf-8"))
+        pid = int(record["pid"])
+        kind = str(record.get("kind") or "")[:40]
+        since = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(float(record["since"])))
+        who = f" (pid {pid}{', ' + kind if kind else ''}, since {since})"
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        who = ""
+    return OWNER_ELSEWHERE_MESSAGE.format(owner=who)
+
+
+def own(data: Path, kind: str = "") -> None:
+    """Make this process the one owner of the data directory ``data``, or refuse
+    (``runtime_elsewhere``) while another process owns it. Taken once per directory per process:
+    asked again, it returns at once. ``kind`` names this process in the lock file (``hermes
+    gateway``, ``Kiro Crew server``). Takes ``RUNTIMES_LOCK``; do not hold it when calling."""
+    with RUNTIMES_LOCK:
+        _own(data.resolve(), kind)
+
+
+def _own(key: Path, kind: str) -> None:
+    if key in _OWNED:
+        return
+    key.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = key / OWNER_FILE
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o600)
+    if not _lock(fd):
+        os.close(fd)
+        raise ShelfError("runtime_elsewhere", _owner_text(path))
+    f = _OWNED[key] = os.fdopen(fd, "r+b", buffering=0)
+    record = {"pid": os.getpid(), "kind": kind, "since": time.time()}
+    try:
+        # byte 0 (a newline) is the one Windows locks; the record follows it
+        f.write(b"\n" + json.dumps(record).encode("utf-8") + b"\n")
+        f.truncate()
+    except OSError:  # the record only names the owner in a refusal; the lock is what counts
+        pass
+
+
+def runtime_for(key: Path, build: Callable[[Path], T], kind: Callable[[], str] = str) -> T:
+    """The runtime of the data directory ``key`` (resolved), built once per process by
+    ``build(key)`` after this process took the directory's lock; refused (``runtime_elsewhere``),
+    with nothing built, while another process owns it. ``kind()`` names this process (``own``),
+    asked only when the lock is to be taken."""
+    with RUNTIMES_LOCK:
+        built = RUNTIMES.get(key)
+        if built is None:
+            _own(key, kind())
+            built = RUNTIMES[key] = build(key)
+        return built
+
+
+def release_for_tests() -> None:
+    """Forget every runtime and give up every directory's lock (the host stops its pollers)."""
+    with RUNTIMES_LOCK:
+        RUNTIMES.clear()
+        for f in _OWNED.values():
+            f.close()
+        _OWNED.clear()
+
+
+def _forked() -> None:
+    """In a child made by ``fork``: its copies of the lock files would keep the lock after this
+    process exits, and it runs none of this process's runtimes."""
+    for f in _OWNED.values():
+        try:
+            f.close()
+        except OSError:  # pragma: no cover - closing a descriptor the child inherited
+            pass
+    _OWNED.clear()
+    RUNTIMES.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forked)

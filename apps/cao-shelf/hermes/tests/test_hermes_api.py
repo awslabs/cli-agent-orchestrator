@@ -393,9 +393,9 @@ def test_each_profile_data_directory_keeps_its_own_runtime(tmp_path, monkeypatch
             monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(a))  # back to A, no reset in between
             assert client.get("/api/plugins/cao-shelf/config").json()["poll_seconds"] == 7
         assert (a / "config.json").is_file() and (b / "config.json").is_file()
-        pollers = [built[2] for built in plugin_api._built.values()]
+        pollers = [built[2] for built in plugin_api._runtimes.RUNTIMES.values()]
         assert len(pollers) == 2
     finally:
         plugin_api.reset_runtime_for_tests()
-    assert plugin_api._built == {}
+    assert plugin_api._runtimes.RUNTIMES == {}
     assert not any(p.running() for p in pollers)

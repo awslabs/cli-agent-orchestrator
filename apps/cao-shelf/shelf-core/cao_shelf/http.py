@@ -2,9 +2,10 @@
 
 Order of checks for every request except ``GET /health``: a proxy signature header must be present
 (else 401, empty body), the body must fit in 64 KiB (413), the signature must verify over the raw
-request target and the body (else 401), then the route runs. Errors leave as the envelope of
-``errors.schema.json``. Logs carry the route template, the status and the duration, never a body,
-a query or a session name.
+request target and the body (else 401), this process must own the data directory (else 409
+``runtime_elsewhere``: another server runs on it), then the route runs. Errors leave as the
+envelope of ``errors.schema.json``. Logs carry the route template, the status and the duration,
+never a body, a query or a session name.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ from .gateway import GatewayClient
 from .ledger import Ledger
 from .poller import ClientFactory, Poller
 from .relays import Relays, ops_target_from_manifest
+from .runtimes import own
 from .validation import check_name, check_terminal_id
 
 log = logging.getLogger("cao_shelf.http")
@@ -44,7 +46,19 @@ Route = Tuple[Pattern[str], str, Callable[..., Response]]
 
 
 class App:
-    """Everything the handlers need, wired once."""
+    """Everything the handlers need, wired once this process owns the data directory.
+
+    One process owns a data directory (``runtimes.own``). A second server started on the same
+    directory builds nothing: it answers every call with ``runtime_elsewhere`` and tries again at
+    each call, so it serves once the first one has exited (``owned``).
+    """
+
+    config: ConfigStore
+    ledger: Ledger
+    poller: Poller
+    actions: Actions
+    gateway: GatewayClient
+    relays: Relays
 
     def __init__(
         self,
@@ -60,6 +74,30 @@ class App:
     ) -> None:
         self.data_dir = data_dir
         data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.verifier = ProxyVerifier(secret, clock=clock)
+        self._wire: Callable[[], None] = lambda: self._build(
+            environ, client_factory, writer_factory, clock, gateway, manifest_path
+        )
+        self._guard = threading.Lock()
+        self._built = False
+        self._running = False
+        try:
+            self.owned()
+        except ShelfError:
+            log.warning(
+                "another process owns this CAO Shelf's data folder: refusing calls until it exits"
+            )
+
+    def _build(
+        self,
+        environ: Optional[Mapping[str, str]],
+        client_factory: Optional[ClientFactory],
+        writer_factory: Optional[WriterFactory],
+        clock: Callable[[], float],
+        gateway: Optional[GatewayClient],
+        manifest_path: Optional[Path],
+    ) -> None:
+        data_dir = self.data_dir
         self.config = ConfigStore(data_dir / "config.json", environ)
         self.ledger = Ledger(
             data_dir / "ledger.json", enabled=bool(self.config.get()["persist_history"])
@@ -76,7 +114,6 @@ class App:
             writer_factory or (lambda url, obs: CaoWriter(url, observer=obs)),
             clock=clock,
         )
-        self.verifier = ProxyVerifier(secret, clock=clock)
         self.gateway = gateway or GatewayClient(dict(os.environ if environ is None else environ))
         # inside Kiro Crew the data folder sits in the installed App, next to its app.json
         self.relays = Relays(
@@ -89,16 +126,36 @@ class App:
             ops_target=ops_target_from_manifest(manifest_path or data_dir.parent / "app.json"),
         )
 
-    def start(self) -> None:
+    def owned(self) -> None:
+        """Wire the runtime once this process owns the data directory (and start it if the server
+        has started); while another process owns it, refuse (``runtime_elsewhere``)."""
+        with self._guard:
+            if self._built:
+                return
+            own(self.data_dir, "Kiro Crew server")
+            self._wire()
+            self._built = True
+            if self._running:
+                self._start()
+
+    def _start(self) -> None:
         self.poller.start()
         self.relays.start()
 
+    def start(self) -> None:
+        with self._guard:
+            self._running = True
+            if self._built:
+                self._start()
+
     def stop(self) -> None:
-        self.relays.stop()
-        self.poller.stop()
+        with self._guard:
+            self._running = False
+            if self._built:
+                self.relays.stop()
+                self.poller.stop()
 
 
-# ----------------------------------------------------------------------------------- handlers
 def _since(query: Mapping[str, List[str]]) -> Optional[int]:
     values = query.get("since")
     if not values:
@@ -301,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
                 status = 401
                 self._send(401, None)
                 return
+            # a server that does not own the data directory answers nothing else
+            self.app.owned()
             route, found, known = _match(method, parts.path)
             if route is None:
                 if known:

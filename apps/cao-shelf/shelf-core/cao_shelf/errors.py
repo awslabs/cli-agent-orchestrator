@@ -56,6 +56,17 @@ RUNTIME_UNKNOWN_MESSAGE = (
     "this page does not call it here. Update the CAO Shelf plugin to one made for this Hermes."
 )
 
+# ``runtime_elsewhere`` when another process on this machine owns the data directory (it holds
+# ``owner.lock``, see ``runtimes.own``): Hermes, a standalone ``hermes dashboard`` or
+# ``hermes serve`` beside the gateway; a second Kiro Crew server. ``{owner}`` is the owner the lock
+# file names
+# (" (pid 4242, hermes gateway, since 2026-12-27 10:02 UTC)"), or empty.
+OWNER_ELSEWHERE_MESSAGE = (
+    "Another process on this machine runs this CAO Shelf{owner}, and only one may, so this one "
+    "does not. Use that one (with Hermes: the gateway, as Hermes Desktop does), or stop it. This "
+    "page tries again by itself."
+)
+
 # ``result_unknown``: a write went out to CAO, and CAO's answer did not come (a read timeout, or
 # the connection was lost after the request was sent). CAO may have done it, so a host must not
 # offer the same write again as if nothing happened (not retryable). A failure that proves nothing

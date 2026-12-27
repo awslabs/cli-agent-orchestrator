@@ -44,7 +44,8 @@ def test_python_311_syntax_in_tests_too() -> None:
 
 
 def test_only_the_writers_touch_the_filesystem() -> None:
-    """Files are written in config.py (one atomic writer) and the data dir is made in http.py."""
+    """Files are written in config.py (one atomic writer), the data dir is made in http.py, and the
+    owner lock (owner.lock: open, never replaced or removed) is in runtimes.py."""
     sinks = {
         "open",
         "write_text",
@@ -76,8 +77,9 @@ def test_only_the_writers_touch_the_filesystem() -> None:
                     continue  # opener.open(...) and str.replace(...) are not file operations
                 if name in sinks:
                     found.setdefault(path.name, set()).add(name)
-    assert set(found) <= {"config.py", "http.py"}, found
+    assert set(found) <= {"config.py", "http.py", "runtimes.py"}, found
     assert found.get("http.py", set()) <= {"mkdir"}
+    assert found.get("runtimes.py", set()) <= {"open", "fdopen", "mkdir"}
     # reads of the config and the ledger use read_text, which is not a sink above
     assert "ledger.py" not in found and "poller.py" not in found and "actions.py" not in found
 

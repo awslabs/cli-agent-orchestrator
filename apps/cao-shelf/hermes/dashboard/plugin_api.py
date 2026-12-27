@@ -63,9 +63,11 @@ MAX_BODY_BYTES = 64 * 1024
 # process that runs a profile's REST routes builds its runtime. Keying by the directory keeps a
 # profile's config, history and CAO address its own. The table is cao_shelf's, so the plugin
 # package's RPC methods, which load this file under another module name, share it: one poller per
-# directory, whichever door a call came through.
-from cao_shelf.runtimes import RUNTIMES as _built  # noqa: E402
-from cao_shelf.runtimes import RUNTIMES_LOCK as _lock  # noqa: E402
+# directory, whichever door a call came through. Under that, one process per directory: the
+# table takes the directory's owner lock before it builds (cao_shelf.runtimes.own), so a standalone
+# hermes dashboard or hermes serve beside the gateway refuses (runtime_elsewhere) while the gateway
+# owns the directory, and the other way round.
+from cao_shelf import runtimes as _runtimes  # noqa: E402
 
 
 def _data_dir() -> Path:
@@ -95,22 +97,33 @@ def _build(data: Path) -> tuple:
     return config, ledger, poller, actions
 
 
+def _process_kind() -> str:
+    """This process as the owner lock names it: ``hermes gateway``, ``hermes dashboard``, ...; a
+    plugin host says so. Only a plain sub-command word is taken from the command line."""
+    try:
+        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
+
+        if os.environ.get(HOST_PROCESS_ENV) == "1":
+            return "Hermes plugin host"
+    except Exception:  # an older or newer Hermes: the command line still names it
+        pass
+    word = sys.argv[1] if len(sys.argv) > 1 else ""
+    return f"hermes {word}" if re.fullmatch(r"[a-z][a-z-]{0,19}", word) else "Hermes"
+
+
 def runtime() -> tuple:
-    """``(config, ledger, poller, actions)`` for the data directory of this request's profile."""
-    key = _data_dir().resolve()
-    with _lock:
-        built = _built.get(key)
-        if built is None:
-            built = _built[key] = _build(key)
-        return built
+    """``(config, ledger, poller, actions)`` for the data directory of this request's profile;
+    ``runtime_elsewhere`` while another process owns that directory."""
+    return _runtimes.runtime_for(_data_dir().resolve(), _build, _process_kind)
 
 
 def reset_runtime_for_tests() -> None:
-    """Stop every cached poller and drop the runtimes."""
-    with _lock:
-        for built in _built.values():
-            built[2].stop()
-        _built.clear()
+    """Stop every cached poller, drop the runtimes and give up the directories' locks."""
+    with _runtimes.RUNTIMES_LOCK:
+        built = list(_runtimes.RUNTIMES.values())
+    for each in built:
+        each[2].stop()
+    _runtimes.release_for_tests()
 
 
 def _fail(err: ShelfError) -> JSONResponse:
