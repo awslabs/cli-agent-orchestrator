@@ -98,9 +98,13 @@ monotonic clock. Before each CAO call of the write, a call that cannot end by th
 left: an Ask, an answer or a Start is then `409 request_expired` with nothing sent. A stop or a
 stop plan with no room for its first CAO call is refused the same way (`409 request_expired`, no
 results, nothing of the plan used); only a stop that has started marks the sessions it has not
-stopped yet `failed` (`not stopped: ...`). The deadline goes with each call to its send: the
+stopped yet `failed` (`not stopped: ...`); a stop whose wait for another stop left no room is
+refused the same way once it holds the lock. The deadline goes with each call to its send: the
 monotonic clock is read before the wall clock, the writer is built before the time left is taken,
-a call is not made once the deadline has passed, and a connect that ends after it sends nothing.
+a call is not made once the deadline has passed, and it is checked after the connect and before
+each send (the headers, then each part of the body): past it before any byte went out, nothing is
+sent (`request_expired`); past it after part of the request went out, the rest is not sent and the
+write is a read timeout after the send (`result_unknown`).
 No call with a deadline resolves a name: `localhost` is resolved once per process, when the
 address is first checked, and each call connects to the loopback number it resolved to (the
 request still sends `Host: localhost:<port>`; the `loopback_numbers` option, below). So nothing a write sends to CAO is sent
@@ -306,8 +310,10 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   nothing and each session gets `failed` with a message that starts "not stopped" (nothing of the
   plan is used, so it can be sent again). Once the stop holds the lock, it checks the plan's expiry
   again before any `DELETE`. Without the option a stop waits as long as the other one takes.
+  (With an `expires_at`, the stop also checks its room again then: see above.)
 * **`complete`** in the shelf answer (option `complete_reads`): true when the read shows every
-  session CAO listed: no session's read failed, CAO's list was not cut at 500 (`MAX_SESSIONS`), no
+  session CAO listed: no session's read failed, CAO's list was not cut at 500 (`MAX_SESSIONS`) and
+  had no row the backend drops for its shape (`{"name": null}`, a row that is not an object), no
   session is hidden (`hidden_sessions` is 0), and every listed name is a session of the shelf (none
   unread, none left out for having no terminal the shelf can show). It is false for the last good
   read while CAO is not answering, and absent before the first read. It is left out of the change
@@ -322,7 +328,8 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 * **Loopback numbers** (option `loopback_numbers`). `localhost` is resolved once per process, when
   the address is first checked (it must resolve, and only to loopback), and each call connects to
   the loopback numbers it resolved to, in order, so no call with a deadline waits on a resolver; the
-  request still sends `Host: localhost:<port>`. Without it each check resolves the name, and the
+  request still sends `Host: localhost:<port>`. The settings reads check a `CAO_SHELF_CAO_URL`
+  override the same way (`ConfigStore(once=...)`). Without it each check resolves the name, and the
   connect is made to the name.
 
 | Situation (Hermes only) | HTTP | `error.code` |
