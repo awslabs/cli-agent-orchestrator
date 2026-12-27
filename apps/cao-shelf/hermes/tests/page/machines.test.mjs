@@ -2301,3 +2301,86 @@ test('5064086801: one machine: a poll of the same route does not read a card\'s 
   assert.ok(sent('/shelf').length >= 3, 'the shelf was not polled')
   assert.equal(sent('/terminals/w1/prompt').length, reads, 'each poll read the question again')
 })
+
+// ------------------------------------------------------------------- round 9 (Copilot, 2026-12)
+test('5064298601: one machine: the focus moves to a machine the roster already says is not connected; the next poll sends nothing', async () => {
+  const machines = {
+    local: { label: 'MacBook', backend: {} },
+    'ssh-1': { label: 'Lab box', kind: 'ssh', error: 'connect-on-demand' }
+  }
+  await mount({ machines, focused: LOCAL, restRoutes: { 'GET /shelf': ONE_SHELF } })
+  assert.ok(document.querySelector('[data-session="pay"]'), text())
+  const reads = sent('/shelf').length
+  setFocus({ connectionId: 'ssh-1', profile: 'default' }) // the page has not rendered since
+  await tick(5000) // the shelf's poll fires first, before any other timer renders the page
+  assert.equal(sent('/shelf').length, reads, 'the poll called a machine the roster says is not connected')
+  await polls()
+  assert.equal(sent('/shelf').length, reads, 'a later poll called it')
+  assert.ok(text().includes(NOT_CONNECTED), text())
+  setFocus(LOCAL) // back: the poll reads again
+  await tick(30000)
+  await polls()
+  assert.ok(sent('/shelf').length > reads, 'the poll did not read again once the focus came back')
+})
+
+test('5064298627: one machine: it becomes not connected while Start is in flight; the form, its answer and the notice stay, and nothing else is called', async () => {
+  const started = deferred()
+  const machines = { local: { label: 'MacBook', backend: {} } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'POST /sessions': () => started.promise
+    }
+  })
+  await click(button('Start session'))
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  machines.local = { label: 'MacBook', kind: 'ssh', error: 'connect-on-demand' }
+  await tick(30000)
+  assert.ok(dialog(), 'the Start dialog closed when its machine became not connected')
+  assert.ok(text().includes(NOT_CONNECTED), text())
+  const before = rest.length
+  await polls()
+  await polls()
+  assert.deepEqual(rest.slice(before), [], 'the page called the machine that is not connected')
+  await act(async () => started.resolve({ session: 'cao-otter', conductor_id: 'c1' }))
+  await flush()
+  assert.equal(dialog() === null, true, 'the dialog closed')
+  assert.ok(text().includes('Started cao-otter'), `the answer is not shown: ${text()}`)
+  assert.ok(document.querySelector('[data-testid="machine-lines"]'), 'no dialog open: the machine lines')
+  assert.deepEqual(rest.slice(before), [], 'a call after the start answered')
+})
+
+test('5064298627: one machine: it becomes not connected while Settings is open; Settings stays and saves nothing', async () => {
+  const machines = { local: { label: 'MacBook', backend: {} } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': ONE_SHELF,
+      'GET /config': () => config0,
+      'PUT /config': () => assert.fail('Settings were saved to a machine that is not connected')
+    }
+  })
+  await click(button('Settings'))
+  machines.local = { label: 'MacBook', kind: 'ssh', error: 'connect-on-demand' }
+  await tick(30000)
+  const form = () => document.querySelector('form[aria-label=Settings]')
+  assert.ok(form(), 'Settings closed when its machine became not connected')
+  await act(async () => form().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+  await flush()
+  assert.equal(rest.filter(r => r.path === '/config' && r.method === 'PUT').length, 0)
+  assert.ok(form().textContent.includes(NOT_CONNECTED), form().textContent)
+  // it connects again while Settings is open: the page reads it at once, not at the poll's next turn
+  const reads = sent('/shelf').length
+  machines.local = { label: 'MacBook', backend: {} }
+  await tick(30000)
+  assert.ok(sent('/shelf').length > reads, 'the page did not read the machine once it connected again')
+  machines.local = { label: 'MacBook', kind: 'ssh', error: 'connect-on-demand' }
+  await tick(30000)
+  await click(button('Close'))
+  assert.ok(document.querySelector('[data-testid="machine-lines"]'), text())
+})

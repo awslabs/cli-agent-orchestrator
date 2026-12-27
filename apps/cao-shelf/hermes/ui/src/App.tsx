@@ -1,5 +1,5 @@
 import { Badge, Button, EmptyState, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, machineView } from 'shelf-core-ui/logic/machines'
@@ -7,7 +7,7 @@ import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePanel } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restMachine, restStillAt, restTarget, routeKey } from './machines'
 import { restOnly } from './rpc'
@@ -67,6 +67,14 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const [historyOpen, toggleHistory] = usePanel('all-history')
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
+  // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
+  // while a form it holds is open (`Page`). The poll and every call ask at their own time, with the
+  // roster of the last render and the focus as it is then, so a focus that moved to such a machine
+  // since gets no call before the page renders again.
+  const roster = useRef(machines)
+  useLayoutEffect(() => { roster.current = machines })
+  const offNow = useCallback(() => door && restDisconnected(getHost(), roster.current), [door])
+  const off = door && restDisconnected(getHost(), machines)
   // The adapter pinned to one route: `pluginCtx.rest()` only while it still goes there (asked at
   // each call: the focus can move at any time), else refused with no call. That is the focused
   // agent's connection and profile; with no focused agent, still none and the same window
@@ -74,18 +82,26 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // route); a connection the SDK does not tell is no route at all. The poll follows the focus, as
   // on main. A form (Start, Settings) is pinned to where REST goes when it opens (`pin`). On a
   // Desktop without the door: `api` itself, as on main.
-  const pinTo = useCallback((at: RestTarget): ShelfApi => restOnly(api, () => restStillAt(getHost(), at), pinRefusal(at)), [api])
+  const pinTo = useCallback(
+    (at: RestTarget): ShelfApi => restOnly(
+      api,
+      () => !offNow() && restStillAt(getHost(), at),
+      () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()),
+    ),
+    [api, offNow],
+  )
   const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : api), [api, door, pinTo])
   // a full read every time, as the page did before it used the shared poll; each answer keeps the
   // route it was sent to
   const apiFn = useMemo(() => () => {
+    if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
     return api.shelf(null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
-  }, [api])
-  const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer })
+  }, [api, offNow])
+  const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: !off, timer: hostTimer })
   const shelf = data as ShelfResponse | null
   // One rule for the cards: every call of a card (Ask, Answer and its question, History, Stop) and
   // All history goes to the route of the read the cards came from, through one adapter pinned to it,
@@ -118,11 +134,13 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const cao = (shelf && shelf.cao) || ({} as ShelfResponse['cao'])
   const everRead = Boolean(shelf && shelf.last_good_at)
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead
-  const disabledReason = loadError
-    ? 'The CAO Shelf API is not answering.'
+  const disabledReason = off
+    ? MACHINE_TEXT.notConnected
+    : loadError
+      ? 'The CAO Shelf API is not answering.'
     : shelf && !cao.reachable
-      ? 'CAO is not reachable.'
-      : null
+        ? 'CAO is not reachable.'
+        : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
@@ -177,7 +195,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             Showing the last read. CAO is not answering, so actions are off.
           </div>
         ) : null}
-        {loadError ? <div className="text-destructive">{loadError}</div> : null}
+        {off ? (
+          <div className="text-(--ui-text-secondary)" data-testid="not-connected">{MACHINE_TEXT.notConnected}</div>
+        ) : loadError ? <div className="text-destructive">{loadError}</div> : null}
         <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
           {notice ? <div>{notice}</div> : null}
           {needsNotice ? <div data-testid="needs-notice">{needsNotice}</div> : null}
@@ -273,12 +293,16 @@ function StatusLines({ machines }: { machines: HostMachine[] }) {
   )
 }
 
-/** The page while where `pluginCtx.rest()` goes is not connected: each machine's status line, and
- *  no read, no Start, no Settings. */
+/** The page while where `pluginCtx.rest()` goes is not connected: each machine's status line, the
+ *  page owner's notice (the answer of a Start sent before), and no read, no Start, no Settings. */
 function MachineLines({ machines }: { machines: HostMachine[] }) {
+  const { notice } = useOwner()
   return (
     <div className="flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)">
       <div className="text-base font-medium">CAO Shelf</div>
+      <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
+        {notice ? <div>{notice}</div> : null}
+      </div>
       <section className="flex flex-col gap-1" data-testid="machine-lines">
         <StatusLines machines={machines} />
       </section>
@@ -294,11 +318,13 @@ function MachineLines({ machines }: { machines: HostMachine[] }) {
 function Page() {
   const machines = useMachines()
   const kind = usePageKind(machines)
+  const holding = usePageOwner()?.holding ?? false
   if (kind === undefined) return <ReadingMachines />
   if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
   // where REST goes is not connected (Hermes connects it only when the user opens it): the page
-  // reads and sends nothing, and shows each machine's status line (#2035)
-  if (restDisconnected(getHost(), machines)) return <MachineLines machines={machines || []} />
+  // reads and sends nothing, and shows each machine's status line (#2035). While a form is open
+  // (the page kind is held) the page stays, with the form and its notice, and calls nothing there.
+  if (!holding && restDisconnected(getHost(), machines)) return <MachineLines machines={machines || []} />
   // the drawers of the one-machine page are held under the route pluginCtx.rest() goes to, when
   // the page knows it (the machines are read before the page shows, so from the first visit): the
   // same route's section shows them open after a switch to several machines
