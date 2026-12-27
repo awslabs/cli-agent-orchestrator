@@ -991,6 +991,9 @@ The spec-route scope checks apply when authentication is enabled.
   `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
   when the run's journaled spec sets a loop field, which a run journaled before that refusal
   existed can do.
+  Cancel answers `409` once the run has ended, even while the server is still cleaning up
+  after it (`… is already finishing; cannot cancel`). For a script run, the first of these
+  decides its final state: the cancel, the script's exit, a failed start or its time limit.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*

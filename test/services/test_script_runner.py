@@ -1561,7 +1561,9 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
 
 
 @pytest.mark.asyncio
-async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: pytest.MonkeyPatch):
+async def test_resume_after_timeout_arm_refuses_a_later_cancel(monkeypatch: pytest.MonkeyPatch):
+    from fastapi import HTTPException
+
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
 
@@ -1592,11 +1594,12 @@ async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: 
     )
     try:
         await asyncio.wait_for(drive_in_sweep.wait(), 5)
-        assert (await api_main.cancel_workflow_run_endpoint(run_id, []))["success"]
+        with pytest.raises(HTTPException, match="409: .*finishing"):
+            await api_main.cancel_workflow_run_endpoint(run_id, [])
     finally:
         release_sweep.set()
     assert (await asyncio.wait_for(drive, 5)).state == RunState.FAILED
-    assert record.cancelled and record.state == RunState.FAILED
+    assert not record.cancelled and record.state == RunState.FAILED
     assert workflow_journal.get_run(run_id).state == "failed"
     assert run_id not in script_runner._cancels_in_progress
     assert run_id not in workflow_service._active_drives
