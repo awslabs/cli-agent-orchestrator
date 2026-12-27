@@ -1,6 +1,9 @@
 """A read-only client for CAO's REST API on loopback.
 
-* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``).
+* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``). ``localhost`` is
+  resolved once, when it is first checked, and each call connects to the loopback number it
+  resolved to (``loopback_addresses``): no call with a deadline waits on a resolver. The request
+  still names the configured host (``Host: localhost:<port>``).
 * Redirects are refused, environment proxies are ignored, responses are capped at 4 MiB.
 * Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout). A read can be
   given a time (``within``) that it ends by, across the connect, the headers and the whole body.
@@ -19,6 +22,7 @@ import ipaddress
 import json
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -48,11 +52,40 @@ def _is_loopback(address: str) -> bool:
         return False
 
 
+# A host name's loopback numbers, resolved once in this process (Copilot 5065031606). A name that
+# does not resolve, or not only to loopback, is not kept: it is refused each time it is asked.
+_RESOLVED: Dict[str, Tuple[str, ...]] = {}
+_RESOLVED_LOCK = threading.Lock()
+
+
+def loopback_addresses(host: str) -> Tuple[str, ...]:
+    """The loopback numbers to connect to for ``host``: a loopback number itself, else the
+    numbers the name resolved to the first time it was asked, all of them loopback. Raises
+    ``OSError`` when it does not resolve, or not only to loopback (nothing is connected)."""
+    bare = host.strip("[]")
+    if _is_loopback(bare):
+        return (bare,)
+    key = bare.lower()
+    with _RESOLVED_LOCK:
+        known = _RESOLVED.get(key)
+    if known is not None:
+        return known
+    found: List[str] = []
+    for info in socket.getaddrinfo(key, 80, type=socket.SOCK_STREAM):
+        address = str(info[4][0])
+        if address not in found:
+            found.append(address)
+    if not found or not all(_is_loopback(a) for a in found):
+        raise ConnectionRefusedError(f"{key} does not resolve to loopback only")
+    with _RESOLVED_LOCK:
+        return _RESOLVED.setdefault(key, tuple(found))
+
+
 def validate_cao_url(url: Any) -> str:
     """Return the normalised base URL, or raise ``forbidden_host``.
 
     Only ``http`` with a loopback host, no credentials, no path, query or fragment. ``localhost``
-    is resolved and every address it resolves to must be loopback.
+    must resolve, and only to loopback (``loopback_addresses``: once per process).
     """
 
     def refuse(why: str) -> ShelfError:
@@ -76,13 +109,11 @@ def validate_cao_url(url: Any) -> str:
         raise refuse("host must be 127.0.0.1, localhost or ::1")
     if host == "localhost":
         try:
-            found = {
-                info[4][0] for info in socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
-            }
+            loopback_addresses(host)
+        except ConnectionRefusedError:
+            raise refuse("localhost does not resolve to loopback") from None
         except OSError:
             raise refuse("localhost does not resolve") from None
-        if not found or not all(_is_loopback(str(a)) for a in found):
-            raise refuse("localhost does not resolve to loopback")
     shown = f"[{host}]" if ":" in host else host
     return f"http://{shown}:{port}" if port else f"http://{shown}"
 
@@ -121,9 +152,11 @@ class _EndingSocket(socket.socket):
 
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
-    peer that is not on loopback even if a name resolved elsewhere. With ``end`` (on ``clock``),
-    the connect and every receive end by then too. With ``expiry`` (a write's, on ``clock``), a
-    connect that ends after it sends nothing: it is checked once more just before the send."""
+    peer that is not on loopback. It connects to the host's loopback numbers, resolved once
+    (``loopback_addresses``), in order, so the connect resolves no name; the request keeps the
+    host's name in ``Host``. With ``end`` (on ``clock``), the connect and every receive end by
+    then too. With ``expiry`` (a write's, on ``clock``), a connect that ends after it sends
+    nothing: it is checked once more just before the send."""
 
     def __init__(
         self,
@@ -142,10 +175,23 @@ class _LoopbackConnection(http.client.HTTPConnection):
         connect_wait = CONNECT_TIMEOUT
         if self._end is not None:
             connect_wait = min(connect_wait, max(self._end - self._clock(), 0.001))
-        try:
-            sock = socket.create_connection((self.host, self.port), timeout=connect_wait)
-        except socket.timeout:
-            raise _ConnectTimeout("connecting to CAO timed out") from None
+        until = self._clock() + connect_wait
+        sock: Optional[socket.socket] = None
+        failed: OSError = ConnectionRefusedError("no loopback address to connect to")
+        for address in loopback_addresses(self.host):
+            left = until - self._clock()
+            if left <= 0:
+                raise _ConnectTimeout("connecting to CAO timed out")
+            try:
+                # a number: ``create_connection`` resolves nothing for it
+                sock = socket.create_connection((address, self.port), timeout=left)
+                break
+            except socket.timeout:
+                raise _ConnectTimeout("connecting to CAO timed out") from None
+            except OSError as exc:
+                failed = exc  # the next number, as ``create_connection`` does for a name
+        if sock is None:
+            raise failed
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
