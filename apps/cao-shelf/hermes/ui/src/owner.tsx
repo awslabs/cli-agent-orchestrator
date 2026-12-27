@@ -5,6 +5,8 @@ import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-co
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from './api'
 import { ShelfContext } from './context'
+import { routeKey } from './machines'
+import type { Machines } from './useMachines'
 import { StopDialog, StopPlanning } from './components/StopDialog'
 
 /** A Stop pressed on a card: the route it was pressed on (`key`; `label` names its machine, '' on
@@ -56,6 +58,15 @@ export interface PageOwnerValue {
    *  `usePanel`. */
   panels: ReadonlySet<string>
   setPanel: (key: string, open: boolean) => void
+  /** The machines as last read (set by the page on each render; null: none read). Asked at each
+   *  call, so a call kept by an operation sees the roster of now, whatever the page kind. */
+  roster: () => Machines
+  setRoster: (machines: Machines) => void
+  /** Where a kept call of a route may still go (Copilot 5064422070, 5064659278): the page is still
+   *  open and the current roster has that route, ready. An operation that outlives its page kind
+   *  (a Stop whose plan comes after a switch) keeps working on an unchanged route, and nothing is
+   *  called once the whole page is closed. */
+  onRoster: (key: string) => boolean
 }
 
 const PageOwnerContext = createContext<PageOwnerValue | null>(null)
@@ -147,6 +158,16 @@ export function PageOwner({ children }: { children: ReactNode }) {
   const ops = useRef(0)
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
   const [panels, setPanels] = useState<ReadonlySet<string>>(() => new Set())
+  const machines = useRef<Machines>(undefined)
+  const roster = useCallback(() => machines.current, [])
+  const setRoster = useCallback((m: Machines) => { machines.current = m }, [])
+  const open = useRef(true)
+  useEffect(() => {
+    open.current = true
+    return () => { open.current = false }
+  }, [])
+  const onRoster = useCallback((key: string) =>
+    open.current && (machines.current ?? []).some(m => routeKey(m) === key && m.reach === 'ready'), [])
 
   const toggleTier = useCallback((k: TierKey) =>
     setTiers(t => {
@@ -226,7 +247,10 @@ export function PageOwner({ children }: { children: ReactNode }) {
     toggleTier,
     panels,
     setPanel,
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel])
+    roster,
+    setRoster,
+    onRoster,
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)

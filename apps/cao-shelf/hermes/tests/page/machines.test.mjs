@@ -873,6 +873,33 @@ test('5064422070: a refusal that comes after its machine is not connected, left 
   }
 })
 
+// Copilot 5064659278: the guard of a kept call (the page is open, the roster has the route) is the
+// page owner's, so a Stop kept across a switch of page kind still reaches its unchanged route
+test('5064659278: a Stop planned over REST on the machines page, whose plan comes after a switch to one machine, stops over REST', async () => {
+  const plan = deferred()
+  const machines = { local: { label: 'MacBook' }, 'vm-1': twoMachines()['vm-1'] } // local: no plugin RPC
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay')]),
+      'POST /stop/plan': () => plan.promise,
+      'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+    }
+  })
+  assert.ok(section('local').querySelector('[data-session="pay"]'), 'the section did not read local over REST')
+  await click(buttonIn(section('local').querySelector('[data-session="pay"]'), 'Stop…'))
+  assert.equal(rest.filter(r => r.path === '/stop/plan').length, 1)
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(section('local') === null, true, 'still the machines page')
+  await act(async () => plan.resolve(planOf('pay')))
+  await flush()
+  assert.ok(dialog(), 'the plan that came after the switch was lost')
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, `the kept Stop did not reach its route: ${text()}`)
+})
+
 /** Runs every pending poll (any one-shot timer of a section; not the reads of the machines). */
 async function polls() {
   for (const t of ticks.filter(t => t.stops === 0 && t.ms !== 30000 && t.ms !== 4000)) await act(async () => t.fn())

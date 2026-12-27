@@ -1,5 +1,5 @@
 import { Badge, Button, EmptyState, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { type PollTimer, useShelfCore } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, machineView } from 'shelf-core-ui/logic/machines'
@@ -61,7 +61,7 @@ const pinRefusal = (at: RestTarget) => () =>
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
@@ -71,11 +71,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
   // while a form it holds is open (`Page`). The poll and every call ask at their own time, with the
-  // roster of the last render and the focus as it is then, so a focus that moved to such a machine
-  // since gets no call before the page renders again.
-  const roster = useRef(machines)
-  useLayoutEffect(() => { roster.current = machines })
-  const offNow = useCallback(() => door && restDisconnected(getHost(), roster.current), [door])
+  // page owner's roster (the last read: also for a call kept after a switch of page kind) and the
+  // focus as it is then, so a focus that moved to such a machine since gets no call.
+  const offNow = useCallback(() => door && restDisconnected(getHost(), roster()), [door, roster])
   const off = door && restDisconnected(getHost(), machines)
   // The adapter pinned to one route: `pluginCtx.rest()` only while it still goes there (asked at
   // each call: the focus can move at any time), else refused with no call. That is the focused
@@ -323,7 +321,11 @@ function MachineLines({ machines }: { machines: HostMachine[] }) {
 function Page() {
   const machines = useMachines()
   const kind = usePageKind(machines)
-  const holding = usePageOwner()?.holding ?? false
+  const owner = usePageOwner()
+  const holding = owner?.holding ?? false
+  // the page owner keeps the roster for the calls of either page kind (`onRoster`)
+  const setRoster = owner?.setRoster
+  useLayoutEffect(() => setRoster?.(machines))
   if (kind === undefined) return <ReadingMachines />
   if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
   // where REST goes is not connected (Hermes connects it only when the user opens it): the page
