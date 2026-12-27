@@ -137,16 +137,22 @@ def _copy_installed(source: Path, target: Path) -> None:
         shutil.copytree(source, target, symlinks=True)
 
 
+def _require_writable(*folders: str) -> None:
+    for folder in folders:
+        if not os.access(folder, os.W_OK):
+            raise PermissionError(errno.EACCES, "Cannot remove from a read-only folder", folder)
+
+
 def _prepare_removal(path: Path) -> None:
     """Make the folders of a skill writable. Raise if one, or the store, stays read-only."""
     folders = [] if path.is_symlink() else [folder for folder, _, _ in os.walk(path)]
+    # The store and the skill's own folder come first, so a refusal there changes no mode.
+    _require_writable(str(path.parent), *folders[:1])
     for folder in folders:
         # A folder of another user refuses this, and can still be writable for the group.
         with contextlib.suppress(OSError):
             os.chmod(folder, os.stat(folder).st_mode | stat.S_IRWXU)
-    for folder in (str(path.parent), *folders):
-        if not os.access(folder, os.W_OK):
-            raise PermissionError(errno.EACCES, "Cannot remove from a read-only folder", folder)
+    _require_writable(*folders)
 
 
 def _remove_installed(path: Path) -> None:
@@ -215,7 +221,10 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # `_staging_root` gives: an agent's glob would match a half-copied skill.
             # Resolved, because a store that is a link can be on another file system.
             staging_root = _staging_root(SKILLS_DIR.resolve())
-            if not os.access(staging_root.parent, os.W_OK):
+            if not os.access(staging_root.parent, os.W_OK) or (
+                staging_root.exists() and not os.access(staging_root, os.W_OK)
+            ):
+                # Read-only, or another user of a shared store made the staging root.
                 # The CAO home, where the link is, serves too: the swap can copy.
                 staging_root = _staging_root(SKILLS_DIR)
             staging_root.mkdir(mode=0o700, exist_ok=True)
@@ -254,6 +263,7 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # A rename moves a symlink-mode projection as the link it is, like a real folder.
             # Where a rename is impossible, a copy takes its place, and nothing is removed
             # before its copy is complete.
+            touched = False  # True once this run may have left a part of a skill in the store
             try:
                 if not _renamed(destination_dir, replaced):
                     # `replaced` must never be half a skill, so it gets its name last.
@@ -261,16 +271,20 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     _copy_installed(destination_dir, copied_dir)
                     # Before `replaced` exists, so a refusal here has nothing to restore.
                     _prepare_removal(destination_dir)
+                    touched = True
                     copied_dir.rename(replaced)
                     _remove_installed(destination_dir)
                 if not _renamed(staged_dir, destination_dir):
+                    touched = True
                     _copy_installed(staged_dir, destination_dir)
             except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
                 if staged_dir.exists():
                     if os.path.lexists(replaced):
                         try:
-                            # What a copy or a removal that stopped halfway left there.
-                            _remove_installed(destination_dir)
+                            # What a copy or a removal that stopped halfway left there. If this
+                            # run did neither, a skill there is a new install of another run.
+                            if touched:
+                                _remove_installed(destination_dir)
                             if not _renamed(replaced, destination_dir):
                                 _copy_installed(replaced, destination_dir)
                         except BaseException as restore_exc:  # a second Ctrl+C too

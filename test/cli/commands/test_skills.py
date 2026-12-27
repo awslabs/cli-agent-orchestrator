@@ -455,6 +455,34 @@ class TestSkillsAddCommand:
         assert "New description" in (installed_dir / "SKILL.md").read_text()
         assert skill_store.is_symlink()
 
+    def test_add_force_keeps_a_skill_that_another_run_installs_during_the_swap(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """A first install takes no lock, so it can use the name while the old skill is away."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+
+        real_rename = Path.rename
+
+        def install_another_skill(self, target):
+            real_rename(self, target)
+            if self == installed_dir:
+                _create_skill(installed_dir, "python-testing", "Other description")
+
+        monkeypatch.setattr(Path, "rename", install_another_skill)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Other description" in (installed_dir / "SKILL.md").read_text()
+        [replaced] = tmp_path.glob(".skill.*.replaced/python-testing")
+        assert str(replaced) in result.output
+        assert "Installed description" in (replaced / "SKILL.md").read_text()
+
     @pytest.fixture
     def separate_store(self, tmp_path, monkeypatch):
         """A store with one skill. Nothing can be renamed into it or out of it, as for a mount."""
@@ -628,7 +656,8 @@ class TestSkillsAddCommand:
 
         def refuse_the_old_skill(path, *args, **kwargs):
             # Not by inode: Linux can give the number of a removed folder to the new one.
-            if separate_store in (Path(path), *Path(path).parents):
+            # Not a descriptor: `tempfile` of Python 3.12.16 cleans up with one.
+            if not isinstance(path, int) and separate_store in (Path(path), *Path(path).parents):
                 if "Installed description" in (separate_store / "SKILL.md").read_text():
                     refused.append(path)
                     raise PermissionError(errno.EPERM, "Operation not permitted")
@@ -651,23 +680,27 @@ class TestSkillsAddCommand:
         assert "New description" in (skill_of_another_user / "SKILL.md").read_text()
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only folder")
-    @pytest.mark.parametrize("read_only", [".", "python-testing/references"])
+    @pytest.mark.parametrize("read_only", [".", "python-testing", "python-testing/references"])
     def test_add_force_refuses_before_it_removes_a_part_of_a_skill(
         self, runner, tmp_path, request, separate_store, read_only
     ):
         """A skill that cannot be removed was never away, so there is nothing to recover."""
         source_dir = tmp_path / "python-testing"
         _create_skill(source_dir, "python-testing", "New description")
+        references = separate_store / "references"
+        references.chmod(0o555)
         folder = separate_store.parent / read_only
         folder.chmod(0o555)
-        request.getfixturevalue("skill_of_another_user")
+        if folder == references:  # The user's own folder would be made writable.
+            request.getfixturevalue("skill_of_another_user")
 
         result = runner.invoke(skills, ["add", str(source_dir), "--force"])
 
         assert result.exit_code != 0
         assert f"Cannot remove from a read-only folder: '{folder}'" in result.output
         assert "Installed description" in (separate_store / "SKILL.md").read_text()
-        assert (separate_store / "references" / "notes.md").read_text() == "installed notes"
+        assert (references / "notes.md").read_text() == "installed notes"
+        assert stat.S_IMODE(references.stat().st_mode) == 0o555
         assert not list(tmp_path.glob(".skill.*"))
 
     def test_add_force_puts_a_plugin_link_back_into_a_mounted_store(
@@ -707,8 +740,15 @@ class TestSkillsAddCommand:
         assert store.get("demo").projected_skill_names == ("python-testing",)
 
     @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to a read-only folder")
+    @pytest.mark.parametrize(
+        "closed, mode",
+        [
+            pytest.param(".", 0o555, id="read-only folder"),
+            pytest.param(".cao-staging", 0o000, id="staging folder of another user"),
+        ],
+    )
     def test_add_force_accepts_a_linked_store_in_a_read_only_folder(
-        self, runner, tmp_path, monkeypatch
+        self, runner, tmp_path, monkeypatch, closed, mode
     ):
         """If no folder can be made beside a linked store, the CAO home should serve."""
         shared = tmp_path / "shared"
@@ -723,15 +763,17 @@ class TestSkillsAddCommand:
         source_dir = tmp_path / "python-testing"
         _create_skill(source_dir, "python-testing", "New description")
 
-        shared.chmod(0o555)
+        closed_dir = shared / closed
+        closed_dir.mkdir(exist_ok=True)
+        closed_dir.chmod(mode)
         try:
             result = runner.invoke(skills, ["add", str(source_dir), "--force"])
         finally:
-            shared.chmod(0o755)
+            closed_dir.chmod(0o755)
 
         assert result.exit_code == 0, result.output
         assert "New description" in (installed_dir / "SKILL.md").read_text()
-        assert [entry.name for entry in shared.iterdir()] == ["skills"]
+        assert {entry.name for entry in shared.iterdir()} <= {"skills", closed}
         assert not list(home.glob(".skill.*"))
 
     def test_add_force_keeps_the_old_skill_private_during_the_swap(
