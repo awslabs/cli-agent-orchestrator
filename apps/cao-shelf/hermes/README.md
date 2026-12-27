@@ -11,11 +11,14 @@ chat.
 When Hermes Desktop has two or more machines connected that the page can read, the page shows a
 section for each machine, and the **Start session** dialog has a **Machine** field. A machine that
 is not connected (an SSH host not opened yet), not reachable, or run as another profile does not
-count: with one machine to read, the page is the one-machine page, with Settings. Each machine needs its own
-`cao-server` and this plugin. Each machine's backend talks only to the CAO on its own
-loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
+count: with one machine to read, the page is the one-machine page, with Settings, as long as that
+machine is the one the page's own calls go to (the focused agent's machine, else the window's
+own). If they go to another machine (for example the focused one is not reachable), the one
+machine that can be read keeps its section. Each machine needs its own `cao-server` and this
+plugin. Each machine's backend talks only to the CAO on its own loopback. See
+[Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
 
-There is one page, with a section for each machine. Its limits (details in
+With several machines, these limits apply (details in
 [Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits)):
 
 - A secondary Hermes profile with the default `plugins.isolation: in_process` is read only when
@@ -28,7 +31,11 @@ There is one page, with a section for each machine. Its limits (details in
 - On a URL connection that is not the window's own, Hermes Desktop sends a gateway call to the
   gateway's own profile (https://github.com/NousResearch/hermes-agent/issues/170968). So the page
   calls the `default` profile there through the gateway, and the focused agent's own named
-  profile over REST only. Any other named profile there has no actions.
+  profile over REST only. Any other named profile there has no actions. Each call names the
+  profile it is for, and each answer names the profile it ran in: a gateway launched as a named
+  profile (`hermes -p work gateway`) refuses the `default` route's writes, and its section shows
+  nothing and has no actions, unless the focused agent is on that route (then it is read over
+  REST).
 - A machine reached through a standalone `hermes dashboard` or `hermes serve` can still get two
   CAO Shelf runtimes on one data directory.
 - An Ask that waits in the machine's Hermes behind a long call of the same connection can still

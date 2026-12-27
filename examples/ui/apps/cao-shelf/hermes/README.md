@@ -83,6 +83,13 @@ On a URL connection that is not the window's own, the focused agent's named prof
 over REST only (`restOnly` in `ui/src/rpc.ts`): a gateway call there would run as the gateway's
 own profile. Each call goes out only while `pluginCtx.rest` still goes to that route.
 
+Every gateway call names the Hermes profile its route is for (`expect_profile`), and every
+answer names the profile it ran in (`served_profile`: the profile whose Hermes home the call is
+served in). The backend refuses a write for another profile before any CAO call
+(`wrong_profile`), and the page shows a read answered by another profile as that: no sessions,
+no actions. This covers a gateway launched as a named profile, which serves even the `default`
+route of a secondary URL connection in that profile.
+
 One page owner (`ui/src/owner.tsx`) sits above the one-machine page and the machines page and
 never unmounts. It holds the notice, each machine's view, the dialog holds, the open **Stop**
 dialog, the tier choice and which History drawers are open on which route, so an operation in flight is not dropped when a section goes away or the page switches
@@ -109,7 +116,8 @@ not valid JSON (400), or larger than 64 KiB (413).
 **Loopback only.** The backend talks only to CAO on `127.0.0.1`, `localhost` or `::1`.
 
 **The steering module is the only writer.** `cao_shelf.actions` is the only module that
-writes to CAO. Ask, Answer and Stop re-read CAO first. Start relies on its idempotency key.
+writes to CAO. Ask, Answer and Stop re-read CAO first. Start sends an idempotency key, but the
+page does not send a Start again after an outcome it could not learn.
 
 **One runtime per data directory.** Hermes runs another profile's plugin REST routes in that
 profile's host. The runtime is keyed by the data directory, so each profile keeps its own
@@ -290,13 +298,14 @@ If the conductor changed after the page was drawn, nothing is sent. The page tel
 
 When CAO got an Ask, an Answer, a Start or a Stop but its answer did not come in time (or the
 connection broke after the request went out), it may have done it. The page says so and does
-not send it again by itself:
+not send it again by itself. The Ask or Answer box is cleared only if it still holds what was
+sent: a newer draft typed while the call ran stays.
 
 | Action | The page shows | What to do |
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
 | Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. … | Click **Start** again without changing the form. It sends the same request key, and CAO starts at most one session for it. |
+| Start | … not known whether the session started. Check the shelf before you start it again. | The dialog closes and the shelf is read again. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -337,8 +346,9 @@ page showed:
 7. Click **Start**.
 
 Nothing is sent before you click **Start**. When the start succeeds, the page shows the
-name of the new session. If the start fails, click **Start** again in the same dialog
-(same request, not a second session).
+name of the new session. If the start fails with a known error, the dialog stays open with
+the error; change the form or click **Start** again. If it is not known whether it started,
+the dialog closes: see [When CAO does not answer](#when-cao-does-not-answer).
 
 ### Stop a session
 
@@ -359,7 +369,10 @@ Hermes Desktop can connect to more than one machine: this computer, an SSH host,
 gateway. When the page can read two or more of them, it shows one section for each
 machine. A machine that is not connected (an SSH host not opened yet), not reachable, or run as
 another profile does not count: with only one machine to read, the page is the page with one
-machine, with **Settings**. A section has the machine's name, a status line, that machine's tier buttons and
+machine, with **Settings**, as long as that machine is the one the page's own REST calls go to
+(the focused agent's machine; with no focused agent, the Hermes window's own). When they go to
+another machine, for example the focused one is not reachable, the machine that can be read
+keeps its section. A section has the machine's name, a status line, that machine's tier buttons and
 terminal counts, its sessions and its **All history** button.
 
 - The tier buttons count that machine's sessions. The choice is one for the page: a tier you
@@ -369,8 +382,9 @@ terminal counts, its sessions and its **All history** button.
 - The title's **NEEDS YOU: *N*** counts the sessions that need you on every machine shown. The
   page has one live region; when a session starts to need you it says so with the machine's name,
   for example `Build VM: pay needs you`.
-- **Settings** is on the page only when it can read one machine (a machine that is not
-  connected, not reachable or run as another profile does not count). Each machine keeps its own
+- **Settings** is on the page only when it can read one machine, the one the page's own calls go
+  to (a machine that is not connected, not reachable or run as another profile does not count).
+  Each machine keeps its own
   settings, and the plugin reads and saves them over REST only, which reaches only the focused
   agent's machine. The machines page says so at the bottom.
 - Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
@@ -387,8 +401,12 @@ terminal counts, its sessions and its **All history** button.
   stays open for the focused agent's machine and profile, the one the page with one machine reads.
   Other drawers close; open them again in their machine's section.
 - One **Stop** runs at a time on the page: from the moment you press **Stop…** until its dialog
-  closes, the other **Stop…** buttons are off and say why. The page holds it while it reads the
-  plan, so a change between one machine and several does not lose it.
+  closes, the other **Stop…** buttons are off and say why (`Another Stop is being planned. Wait
+  for it, or cancel it.` while its plan is read). While the plan is read, a dialog says `Reading
+  what Stop would end…` and has **Cancel**, which ends that Stop; a plan that comes after that is
+  dropped. The page holds the Stop while it reads the plan, so a change between one machine and
+  several does not lose it. A Stop's deadline counts its sessions: a one-session Stop gives up
+  after the time of one session, not of 25.
 - A **Stop** dialog stays open when its machine stops answering, its session leaves the list or
   the machine leaves the page. **Stop session** is then off and the dialog says why. A stop already
   sent still shows its result. The page sends nothing to a machine that left or cannot be read.
@@ -405,7 +423,11 @@ terminal counts, its sessions and its **All history** button.
   learns the route its REST calls go to before it shows anything, so its drawers stay open when a
   second machine connects. A **Start session**, **Settings** or **Stop** opened on it sends only
   to the machine and profile its REST calls went to when it opened: after the focus moves to
-  another machine or profile, it sends nothing and says so. Close it and open it again.
+  another machine or profile, it sends nothing and says so. Close it and open it again. With no
+  focused agent, that is the Hermes window's own connection and profile: once an agent is
+  focused, or the window's connection changes, it sends nothing. The same holds when the list
+  of machines could not be read in time. Before the page's first read of CAO, its **Stop** is off
+  (`Reading CAO…`).
 
 The status line under each machine's name:
 
@@ -421,6 +443,7 @@ The status line under each machine's name:
 | On this Hermes profile the CAO Shelf runs in the profile's plugin host, … | A secondary Hermes profile with `plugins.isolation: in_process` (see [the limit](#limits)). No actions on that machine. |
 | This Hermes version does not tell the CAO Shelf which process runs this profile's shelf, … | The Hermes on that machine does not have the calls the plugin uses to tell which process owns the profile's data (a Hermes this plugin was not made for), so its RPC methods refuse rather than risk a second copy. The machine's gateway log has the reason once. Update the CAO Shelf plugin there. No actions on that machine. |
 | The desktop app sends this page's calls on this connection to the profile its gateway runs as, … | A named profile on a URL connection that is not the window's own, and not the focused agent's profile (see [the limit](#limits)). No actions on that machine. |
+| This machine's backend runs this page's calls as another profile than this one, … | The machine's gateway answered as another Hermes profile than the route's, for example a gateway launched with `hermes -p work gateway` on a URL connection that is not the window's own. Its sessions are not shown, and no write is sent (the backend refuses one). Focus an agent of that route's profile (the section then reads over REST), or make the connection the window's own. |
 
 A machine that cannot be read does not stop the page or the other machines.
 
@@ -440,11 +463,11 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
    The session starts on the chosen machine's CAO.
 
-While a start is sent, and after one whose outcome is not known, the fields and the machine are
-off: **Start** sends the same request again, with the same key, to the same machine and profile,
-so CAO starts at most one session for it. A change of the machine's route meanwhile does not
-change it. After a known outcome (an error), the fields are on again; a changed form gets a new
-key.
+While a start is sent, the fields and the machine are off, and a change of the machine's route
+meanwhile does not change the form. When its outcome is not known, the dialog closes, says to
+check the shelf, and that machine is read again; the next **Start session** is a new request
+with a new key. After a known outcome (an error), the fields are on again; a changed form gets a
+new key.
 
 ### Set up a second machine
 
@@ -485,6 +508,14 @@ named profile over REST only: that section reads and acts while the focus stays 
 **Start session** offers it. After the focus moves, it makes no call until the page reads the
 machines again. Any other named profile there has no actions, and **Start session** does not
 offer it. Focus an agent of that profile, or make that connection the window's own.
+
+**Limit: a gateway launched as a named profile.** A gateway started as a named profile (for
+example `hermes -p work gateway`) serves every gateway call of a URL connection that is not the
+window's own in that profile, the `default` route's included. Each call names the profile its
+route is for, and each answer names the profile it ran in, so the page shows such a route as run
+as another profile: no sessions and no actions, and the backend refuses its writes
+(`wrong_profile`) before any CAO call. A route whose profile is the focused agent's is read over
+REST instead. Focus an agent of the profile you want, or make that connection the window's own.
 
 **Limit: a secondary profile with `plugins.isolation: in_process`.** A Hermes profile other
 than the one its gateway runs as, with the default `plugins.isolation: in_process`, is not
