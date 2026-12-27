@@ -98,9 +98,11 @@ request it is sent with. Treat them as hardening, not as a sandbox.
 3. The `martllm` MCP server grants network egress that the `reviewer` role's
    native tool defaults deliberately exclude. Do not put secrets or repo content
    in a prompt, and use only the source links named in the brief.
-4. Use only the tools listed above. The server has more (ad accounts, publishing
-   and saving to connected apps, stored secrets, an ad studio); do not call any
-   of them unless the user asks for that exact action.
+4. Of the `martllm` tools, use only the ones listed above. That server has more
+   (ad accounts, publishing and saving to connected apps, stored secrets, an ad
+   studio); do not call any of them unless the user asks for that exact action.
+   `cao-mcp-server` tools stay allowed, so reply to an `assign` task with
+   `send_message`.
 5. Make a person's face or voice only when the user says that person agreed to it.
 
 ## Output
