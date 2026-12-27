@@ -62,8 +62,43 @@ function messageOf(err: unknown): string {
 
 const enc = encodeURIComponent
 
+/** An error's text without the prefix Electron IPC puts on an error from the main process
+ *  ("Error invoking remote method '<name>': Error: ") or an error's own class name. */
+export function bareMessage(e: unknown): string {
+  const message = String((e && typeof e === 'object' ? (e as { message?: unknown }).message : undefined) ?? '')
+  return message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '').replace(/^\w*Error: /, '').trim()
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+
+/** The backend's error envelope that a REST failure carries, or null (Copilot 5064862672). Hermes
+ *  Desktop throws an HTTP answer of 400 or more as an `Error` whose message is `"<status>: <body>"`
+ *  (desktop `electron/api-transport.ts` `httpStatusError`). The backend's body is shelf-core's
+ *  envelope, so a body that is one (a string `code` and `message`, a boolean `retryable`, an object
+ *  `detail` if any) is read back with its status: `result_unknown` and every other code mean on REST
+ *  what they mean on RPC. Any other failure stays the error it was (a plain failure). */
+export function restEnvelope(e: unknown): { status: number; error: ApiError } | null {
+  const m = /^(\d{3}): (\{[\s\S]*\})$/.exec(bareMessage(e))
+  if (!m) return null
+  let body: unknown
+  try {
+    body = JSON.parse(m[2])
+  } catch {
+    return null
+  }
+  const error = isObject(body) ? body.error : undefined
+  if (!isObject(error) || typeof error.code !== 'string' || typeof error.message !== 'string'
+    || typeof error.retryable !== 'boolean' || (error.detail !== undefined && !isObject(error.detail))) return null
+  return { status: Number(m[1]), error: error as unknown as ApiError }
+}
+
 async function call<T>(rest: PluginRest, path: string, options?: { method?: string; body?: unknown }): Promise<T> {
-  const result = await rest(path, options)
+  let result: unknown
+  try {
+    result = await rest(path, options)
+  } catch (e) {
+    throw restEnvelope(e) ?? e
+  }
   const r = result as { error?: ApiError }
   if (r?.error && typeof r.error.code === 'string') throw r
   return result as T

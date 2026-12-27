@@ -20,7 +20,7 @@ import type {
   StopPlanRequest,
   Unchanged,
 } from 'shelf-core-ui/types'
-import { toShelfError } from './api'
+import { bareMessage, toShelfError } from './api'
 
 /** One gateway call to one machine: `host.requestProfile` bound to that machine's route.
  *  `foreground` marks a user action, so a backend that must be started first starts sooner.
@@ -142,13 +142,12 @@ const NOT_SENT_TEXT = [
 /** The page's text for a write that proves its handler did not run (a refusal Hermes answers before
  *  it, or a call that never left), else null: then it may have run. */
 export function notRunText(e: unknown): string | null {
-  const err = (e && typeof e === 'object' ? e : {}) as { code?: unknown; data?: { reason?: unknown }; kind?: unknown; message?: unknown }
+  const err = (e && typeof e === 'object' ? e : {}) as { code?: unknown; data?: { reason?: unknown }; kind?: unknown }
   const reason = err.data && typeof err.data === 'object' ? err.data.reason : undefined
   if (typeof err.code === 'number' && typeof reason === 'string' && REFUSED_BEFORE_RUN.has(reason)) {
     return refusedBeforeRun(reason)
   }
-  const message = String(err.message ?? '')
-  const bare = message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, '').replace(/^\w*Error: /, '').trim()
+  const bare = bareMessage(e)
   if ((typeof err.kind === 'string' && NOT_SENT_KINDS.has(err.kind)) || NOT_SENT_TEXT.some(re => re.test(bare))) {
     return notSent(bare)
   }

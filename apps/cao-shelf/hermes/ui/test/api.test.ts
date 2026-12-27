@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { makeApi, toShelfError, messageOf } from '../src/api'
+import { resultUnknown } from '../src/rpc'
 
 describe('toShelfError', () => {
   it('extracts a shelf-core error envelope', () => {
@@ -156,5 +157,37 @@ describe('makeApi', () => {
     const api = makeApi(rest)
     await api.history('a b')
     expect(calls[0].path).toBe('/sessions/a%20b/history')
+  })
+
+  // Copilot 5064862672: Hermes Desktop throws an HTTP error as an Error whose message is
+  // "<status>: <body>" (electron/api-transport.ts httpStatusError), and Electron IPC puts its own
+  // prefix before it
+  describe('a REST error from Hermes Desktop', () => {
+    const body = JSON.stringify({ error: { code: 'result_unknown', message: 'not known', retryable: false } })
+    const failing = (e: unknown) => makeApi(vi.fn(() => Promise.reject(e)))
+
+    it('keeps the backend envelope of "<status>: <json>", so result_unknown survives', async () => {
+      const e = await failing(new Error(`502: ${body}`)).start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }).catch(x => x)
+      expect(resultUnknown(e)).toBe(true)
+      expect(toShelfError(e)).toEqual({ status: 502, code: 'result_unknown', message: 'not known', retryable: false, detail: undefined })
+    })
+
+    it('reads the same envelope after the Electron IPC prefix, with its detail', async () => {
+      const withDetail = JSON.stringify({ error: { code: 'not_waiting', message: 'idle', retryable: false, detail: { status: 'idle' } } })
+      const e = await failing(new Error(`Error invoking remote method 'hermes:api': Error: 409: ${withDetail}`)).answer('t', { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 'p' }).catch(x => x)
+      expect(toShelfError(e)).toEqual({ status: 409, code: 'not_waiting', message: 'idle', retryable: false, detail: { status: 'idle' } })
+    })
+
+    it('leaves a body that is not JSON, or not the envelope, a plain failure', async () => {
+      for (const text of ['502: Bad Gateway', '502: <html>oops</html>', '502: {"error":"down"}', '502: {"error":{"code":1}}',
+        '502: {"error":{"code":"result_unknown","message":"m","retryable":"no"}}', '502: {"error":{"code":"x","message":"m","retryable":false,"detail":[1]}}',
+        `502: ${body} trailing`, 'timeout']) {
+        const sent = new Error(text)
+        const e = await failing(sent).ask('s', { message: 'hi', conductor_id: 'c' }).catch(x => x)
+        expect(e).toBe(sent)
+        expect(resultUnknown(e)).toBe(false)
+        expect(toShelfError(e).code).toBe('backend_unreachable')
+      }
+    })
   })
 })
