@@ -60,7 +60,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   onRefresh?: (key: string, refresh: (() => void) | undefined) => void
 }) {
   // one tier choice for the page: the one-machine page's, kept by the page owner
-  const { tiers, toggleTier } = useOwner()
+  const { tiers, toggleTier, startHeld, readAt } = useOwner()
   const enabled = machine.reach === 'ready' && api !== null
   const apiFn = useMemo(() => (api ? () => api.shelf(null) : never), [api])
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toRpcShelfError, enabled, timer })
@@ -74,6 +74,15 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   const { id, label } = machine
 
   useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
+  // A read of this route's CAO, in its backend's clock: the poller's last good read (generated_at,
+  // whole seconds, so never later than the read). It ends a Start hold from before it.
+  // Asked again when a hold comes: a read made after its time already ends it.
+  const freshAt = shelf && !shelf.stale_snapshot && shelf.cao?.reachable ? Date.parse(shelf.generated_at) : NaN
+  const holdUntil = startHeld[routeKey]
+  useEffect(() => {
+    if (holdUntil !== undefined && Number.isFinite(freshAt)) readAt(routeKey, freshAt)
+  }, [routeKey, freshAt, holdUntil, readAt])
+  const startOff = holdUntil !== undefined
   useEffect(() => {
     onRefresh?.(routeKey, refresh)
     return () => onRefresh?.(routeKey, undefined)
@@ -126,6 +135,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
           </>
         ) : null}
       </div>
+      {startOff ? <div className="text-(--ui-text-secondary)" data-start-held={id}>{MACHINE_TEXT.startHeld}</div> : null}
       {shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? (
         <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.lastRead}</div>
       ) : null}

@@ -12,7 +12,7 @@ Each method makes the same shelf-core call as its REST route, with the same chec
 id are checked before the runtime is built, so a bad one never starts a poller.
 
 Params are a JSON object: ``name``, ``terminal_id``, ``since`` and, for a write, ``body`` (the
-REST body, unchanged). The body is nested because the gateway reads two keys at the top level
+REST body, unchanged), ``expect_profile`` and ``expires_at`` (both below). The body is nested because the gateway reads two keys at the top level
 itself: ``profile`` (the Hermes profile to route to) and ``session_id`` (a chat to authorize). Any
 other key is ignored, so a ``profile`` the desktop adds while routing does no harm.
 
@@ -31,6 +31,14 @@ profile, or for none, is refused with ``wrong_profile`` before any CAO call (she
 ``served.check_expected``). On a secondary URL connection Desktop sends the call without the
 route's profile, so a gateway launched as a named profile would run the ``default`` route's call in
 that named profile: its writes are refused, and the page shows its reads as another profile.
+
+The time a write expires: the gateway runs one connection's calls one after another
+(``tui_gateway/ws.py``, ``_WSDispatchLanes``: the serial lane drains in arrival order), so a write
+can wait behind another call and run after the page stopped waiting for it. Every answer names
+this backend's clock (``served_at``), and every write the time the page stops waiting for it in
+that clock (``expires_at``). The rule is shelf-core's (``served.expiry_of``, ``Actions._room``):
+a write that comes later is refused (``request_expired``, nothing sent), and each CAO call of it
+ends by then. This layer only passes the value through.
 """
 
 from __future__ import annotations
@@ -42,6 +50,8 @@ from types import ModuleType
 from typing import Any, Callable, Dict, Optional
 
 Handler = Callable[..., Dict[str, Any]]
+# a method of the table: the params, and a write's expiry (monotonic; None for a read)
+Method = Callable[[Dict[str, Any], Optional[float]], Dict[str, Any]]
 
 # The methods that change CAO (or plan to): each must name the profile its route is for.
 WRITES = frozenset({"ask", "answer", "start", "stop.plan", "stop.execute"})
@@ -145,54 +155,54 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
             raise api._too_large()
         return value
 
-    def shelf(params: Dict[str, Any]) -> Dict[str, Any]:
+    def shelf(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         since = api._parse_since(params.get("since"))
         return api.runtime()[2].shelf(since)
 
-    def profiles(params: Dict[str, Any]) -> Dict[str, Any]:
+    def profiles(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         return api.runtime()[3].profiles()
 
-    def history(params: Dict[str, Any]) -> Dict[str, Any]:
+    def history(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         name = check_name(params.get("name"))
         return api.runtime()[2].history(name)
 
-    def history_rows(params: Dict[str, Any]) -> Dict[str, Any]:
+    def history_rows(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         name = check_name(params.get("name"))
         tid = check_terminal_id(params.get("terminal_id"))
         return api.runtime()[2].history_rows(name, tid)
 
-    def history_all(params: Dict[str, Any]) -> Dict[str, Any]:
+    def history_all(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         return api.runtime()[2].history_all()
 
-    def prompt(params: Dict[str, Any]) -> Dict[str, Any]:
+    def prompt(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         tid = check_terminal_id(params.get("terminal_id"))
         return api.runtime()[3].prompt(tid)
 
-    def ask(params: Dict[str, Any]) -> Dict[str, Any]:
+    def ask(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         name = check_name(params.get("name"))
         sent = body(params)
-        return api.runtime()[3].ask(name, sent)
+        return api.runtime()[3].ask(name, sent, expiry=expiry)
 
-    def answer(params: Dict[str, Any]) -> Dict[str, Any]:
+    def answer(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         tid = check_terminal_id(params.get("terminal_id"))
         sent = body(params)
         # the page's deadline counts this budget: the wait for another answer and the checks end
         # by it, or nothing is typed (the REST route has no deadline, so it waits as before)
-        return api.runtime()[3].answer(tid, sent, within=ANSWER_CHECK_SECONDS)
+        return api.runtime()[3].answer(tid, sent, within=ANSWER_CHECK_SECONDS, expiry=expiry)
 
-    def start(params: Dict[str, Any]) -> Dict[str, Any]:
+    def start(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         sent = body(params)
-        return api.runtime()[3].start(sent)
+        return api.runtime()[3].start(sent, expiry=expiry)
 
-    def stop_plan(params: Dict[str, Any]) -> Dict[str, Any]:
+    def stop_plan(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         sent = body(params)
-        return api.runtime()[3].stop_plan(sent)
+        return api.runtime()[3].stop_plan(sent, expiry=expiry)
 
-    def stop_execute(params: Dict[str, Any]) -> Dict[str, Any]:
+    def stop_execute(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         sent = body(params)
-        return api.runtime()[3].stop_execute(sent)
+        return api.runtime()[3].stop_execute(sent, expiry=expiry)
 
-    def served(name: str, fn: Callable[[Dict[str, Any]], Dict[str, Any]]) -> Handler:
+    def served(name: str, fn: Method) -> Handler:
         def handler(params: Any, *, session_id: Any = None, **_kwargs: Any) -> Dict[str, Any]:
             # session_id is None for these calls: the page sends none, so no chat is needed
             profile = _served_profile(api)
@@ -203,9 +213,12 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
                     raise ShelfError("runtime_elsewhere", refusal)
                 if not isinstance(params, dict):
                     raise ShelfError("invalid_request", "the params must be a JSON object")
+                expiry = None
                 if name in WRITES:
                     served_rule.check_expected(params.get(served_rule.EXPECT_PROFILE), profile)
-                answer = fn(params)
+                    # before anything else of it: a write that comes too late does nothing
+                    expiry = served_rule.expiry_of(params.get(served_rule.EXPIRES_AT))
+                answer = fn(params, expiry)
             except ShelfError as err:
                 answer = {"status": err.http_status, **err.envelope()}
             except Exception as exc:  # the envelope, not the gateway's plugin_rpc_failed
@@ -216,7 +229,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
         handler.__name__ = f"cao_shelf_rpc_{name.replace('.', '_')}"
         return handler
 
-    table: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
+    table: Dict[str, Method] = {
         "shelf": shelf,
         "profiles": profiles,
         "history": history,

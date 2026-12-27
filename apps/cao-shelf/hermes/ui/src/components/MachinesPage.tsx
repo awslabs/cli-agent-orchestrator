@@ -29,7 +29,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const [start, setStart] = useState<{ default: string } | null>(null)
   // the page owner holds the notice and why each route's actions are off (null: on; a route that
   // has not reported yet is not startable): both outlive this page and its sections
-  const { notice, announce, reasons, report } = useOwner()
+  const { notice, announce, reasons, report, startHeld, holdStart } = useOwner()
   const rest = useMemo(() => makeApi(getCtx().rest), [])
   // the adapters of the last render, by machine, route and door
   const [kept] = useState(() => new Map<string, ShelfApi>())
@@ -85,7 +85,10 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     const key = routeKey(m)
     const api = apis.get(key)
     const refresh = () => refreshers.current.get(key)?.()
-    return api ? [{ id: m.id, key, label: m.label, api, ready: reasons[key] === null, refresh }] : []
+    // a Start there whose outcome is not known holds Start on that route (`startHeld`)
+    const ready = reasons[key] === null && startHeld[key] === undefined
+    const hold = (until: number) => holdStart(key, until)
+    return api ? [{ id: m.id, key, label: m.label, api, ready, refresh, hold }] : []
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)
   const noStart = startable.length === 0

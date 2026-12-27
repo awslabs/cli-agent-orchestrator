@@ -338,6 +338,7 @@ class CaoClient:
         limit: int = 100,
         order: str = "desc",
         sender_id: Optional[str] = None,
+        within: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         tid = check_terminal_id(terminal_id)
         if order not in ("asc", "desc") or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -348,6 +349,7 @@ class CaoClient:
             "GET",
             f"/terminals/{tid}/inbox/messages",
             {"limit": limit, "order": order, "sender_id": sender_id},
+            within=within,
         )
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")

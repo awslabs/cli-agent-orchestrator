@@ -511,7 +511,7 @@ def test_an_unexpected_error_while_typing_counts_as_answered(rig: ActionsRig) ->
     def writer() -> Any:
         w = real()
 
-        def post_input(tid: str, message: str) -> None:
+        def post_input(tid: str, message: str, **kw: Any) -> None:
             raise Boom()
 
         w.post_input = post_input  # type: ignore[method-assign]

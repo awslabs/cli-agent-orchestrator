@@ -52,9 +52,10 @@ def test_a_write_for_another_profile_is_refused(expected: Any, got: Optional[str
     assert (exc.value.code, exc.value.message) == ("wrong_profile", WRONG_PROFILE_MESSAGE)
 
 
-def test_an_answer_names_the_profile_it_was_served_in() -> None:
+def test_an_answer_names_the_profile_it_was_served_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(served, "wall", lambda: 1.5)  # and the backend's clock (ms): round 10
     body = {"sessions": []}
     out = served.named(body, "work")
-    assert out == {"sessions": [], served.SERVED_PROFILE: "work"}
+    assert out == {"sessions": [], served.SERVED_PROFILE: "work", served.SERVED_AT: 1500}
     assert body == {"sessions": []}, "the answer is a copy: a cached shelf is not changed"
-    assert served.named({"a": 1}, None) == {"a": 1, "served_profile": None}
+    assert served.named({"a": 1}, None) == {"a": 1, "served_profile": None, "served_at": 1500}

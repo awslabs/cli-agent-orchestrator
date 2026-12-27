@@ -1,0 +1,398 @@
+"""The time a host door's write expires (PR #2040 review, round 10: Copilot 5064422085).
+
+The Hermes gateway runs one connection's calls one after another, so a write can wait there and
+run after the page gave up on it: a Start the page called "not known" could then start a session
+after the user checked the shelf and started it again. Every answer of the door names this
+backend's clock (``served_at``); every write the time its page stops waiting, in that clock
+(``expires_at``). These rules are shelf-core's:
+
+* ``served.expiry_of``: a write that comes after its ``expires_at`` is refused before anything
+  (``request_expired``); its time left becomes a monotonic deadline. The page's clock is not used:
+  a backend clock minutes ahead of the page, or behind it, makes no difference, as the page sends
+  the time in the backend's clock.
+* ``Actions``: with that deadline, each CAO call is made only when it can end by it (its connect and
+  its read; the create call's longer read), and is given the time left, so nothing of the write is
+  sent after it. Without one (REST, Kiro Crew) nothing changes.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, List, Optional, Tuple
+
+import pytest
+from cao_shelf import actions, cao, served
+from cao_shelf.errors import HTTP_STATUS, REQUEST_EXPIRED_MESSAGE, ShelfError
+from cao_shelf_support import ActionsRig, validate
+
+INBOX = "/terminals/b2ce9908/inbox/messages"
+WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
+ASK = {"message": "status?", "conductor_id": "b2ce9908"}
+START = {"idempotency_key": "k" * 16, "agent_profile": "developer", "working_directory": "/w"}
+
+
+def refused(fn: Any, *a: Any, **kw: Any) -> ShelfError:
+    with pytest.raises(ShelfError) as exc:
+        fn(*a, **kw)
+    return exc.value
+
+
+def expired(e: ShelfError) -> bool:
+    return e.code == "request_expired" and e.message == REQUEST_EXPIRED_MESSAGE
+
+
+class Spy:
+    """The writer's calls, with the time each was given (``within``)."""
+
+    def __init__(self, rig: ActionsRig) -> None:
+        self.calls: List[Tuple[str, Optional[float]]] = []
+        real = rig.actions._writer
+
+        def writer() -> Any:
+            w = real()
+            for name in (
+                "get_session",
+                "get_terminal",
+                "get_output",
+                "inbox_messages",
+                "post_inbox_message",
+                "post_input",
+                "create_session",
+                "delete_session",
+            ):
+                setattr(w, name, self._wrap(name, getattr(w, name)))
+            return w
+
+        rig.actions._writer = writer  # type: ignore[method-assign]
+
+    def _wrap(self, name: str, fn: Any) -> Any:
+        def call(*a: Any, **kw: Any) -> Any:
+            self.calls.append((name, kw.get("within")))
+            return fn(*a, **kw)
+
+        return call
+
+    def names(self) -> List[str]:
+        return [n for n, _ in self.calls]
+
+
+# ----------------------------------------------------------------------------- the contract
+def test_request_expired_is_a_code_of_the_contract() -> None:
+    assert HTTP_STATUS["request_expired"] == 409
+    validate(
+        "errors.schema.json", ShelfError("request_expired", REQUEST_EXPIRED_MESSAGE).envelope()
+    )
+    assert ShelfError("request_expired", "x").retryable is False
+
+
+# ------------------------------------------------------------------ served: the backend's clock
+@pytest.fixture
+def clocks(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """This backend's wall clock and monotonic clock, set by the test."""
+
+    class Clocks:
+        wall = 1_800_000_000.0
+        mono = 500.0
+
+    monkeypatch.setattr(served, "wall", lambda: Clocks.wall)
+    monkeypatch.setattr(served, "monotonic", lambda: Clocks.mono)
+    return Clocks
+
+
+def test_the_clocks_are_the_wall_clock_and_the_monotonic_one_of_actions() -> None:
+    import time
+
+    assert abs(served.wall() - time.time()) < 5
+    assert abs(served.monotonic() - time.monotonic()) < 5
+
+
+def test_every_answer_names_the_backends_clock_in_ms(clocks: Any) -> None:
+    clocks.wall = 1_800_000_000.123
+    assert served.named({"a": 1}, "default") == {
+        "a": 1,
+        "served_profile": "default",
+        "served_at": 1_800_000_000_123,
+    }
+
+
+@pytest.mark.parametrize("skew", [-600.0, -120.0, 0.0, 120.0, 600.0])
+def test_a_write_in_time_gets_its_time_left_whatever_the_skew_to_the_page(
+    clocks: Any, skew: float
+) -> None:
+    """The page's clock is minutes off this backend's (``skew``): the page reads ``served_at``
+    and sends ``expires_at`` in this backend's clock, so the write gets the time the page gave it.
+    """
+    page = 1_800_000_000.0
+    clocks.wall = page + skew
+    answered = served.named({}, "default")["served_at"]  # the page's last read
+    # the page: this backend's time now (its read was just now) plus its deadline, 40 s
+    expires_at = answered + 40_000
+    clocks.wall += 0.5  # the write arrives half a second later
+    assert served.expiry_of(expires_at) == pytest.approx(clocks.mono + 39.5)
+
+
+@pytest.mark.parametrize("skew", [-600.0, 600.0])
+def test_a_write_that_waited_past_its_time_is_refused_before_anything(
+    clocks: Any, skew: float
+) -> None:
+    """The write waited in the gateway for longer than the page's deadline: refused, nothing done."""
+    clocks.wall = 1_800_000_000.0 + skew
+    expires_at = served.named({}, "default")["served_at"] + 40_000
+    clocks.wall += 40.001
+    assert expired(refused(served.expiry_of, expires_at))
+
+
+@pytest.mark.parametrize("value", [None, "1800000000000", True, float("nan"), float("inf"), [1]])
+def test_a_write_without_a_time_is_refused(clocks: Any, value: Any) -> None:
+    e = refused(served.expiry_of, value)
+    assert e.code == "invalid_request"
+
+
+# ------------------------------------------------------------------------ actions: each CAO call
+@pytest.fixture
+def rig(tmp_path: Path) -> ActionsRig:
+    return ActionsRig(tmp_path, "busy").warm()
+
+
+def test_the_call_bounds_are_the_clients_own() -> None:
+    assert actions.CALL_SECONDS == cao.CONNECT_TIMEOUT + cao.READ_TIMEOUT
+    assert actions.START_CALL_SECONDS == cao.CONNECT_TIMEOUT + actions.START_READ_TIMEOUT
+
+
+def test_a_queued_ask_that_runs_after_its_expiry_sends_nothing(rig: ActionsRig) -> None:
+    spy = Spy(rig)
+    expiry = rig.mono + actions.CALL_SECONDS - 0.001  # not even one call fits
+    assert expired(refused(rig.actions.ask, "payments-fix", ASK, expiry=expiry))
+    assert spy.calls == [], "a CAO call was made after the write's time"
+    assert rig.cao.count("POST", INBOX) == 0
+
+
+def test_an_ask_whose_checks_reach_its_expiry_posts_nothing(rig: ActionsRig) -> None:
+    spy = Spy(rig)
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        get_session = w.get_session
+
+        def slow(name: str, **kw: Any) -> Any:
+            rig.mono += 10  # the read took 10 s: 5 s are left, less than one more call
+            return get_session(name, **kw)
+
+        w.get_session = slow  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    expiry = rig.mono + 15
+    assert expired(refused(rig.actions.ask, "payments-fix", ASK, expiry=expiry))
+    assert rig.cao.count("POST", INBOX) == 0
+    assert "post_inbox_message" not in spy.names()
+
+
+def test_an_ask_in_time_gives_each_call_the_time_left_and_reads_delivery_only_in_time(
+    rig: ActionsRig,
+) -> None:
+    spy = Spy(rig)
+    expiry = rig.mono + 2 * actions.CALL_SECONDS + 1
+    got = rig.actions.ask("payments-fix", ASK, expiry=expiry)
+    assert got["accepted"] is True
+    assert rig.cao.count("POST", INBOX) == 1
+    post = dict(spy.calls)["post_inbox_message"]
+    assert post == pytest.approx(2 * actions.CALL_SECONDS + 1), "the post was not bounded"
+    assert dict(spy.calls)["inbox_messages"] is not None
+    # less time: the post is made (it takes 2 s), the delivery read is not (the answer comes in
+    # time)
+    spy.calls.clear()
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        post = w.post_inbox_message
+
+        def slow(*a: Any, **kw: Any) -> Any:
+            rig.mono += 2
+            return post(*a, **kw)
+
+        w.post_inbox_message = slow  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    got = rig.actions.ask("payments-fix", ASK, expiry=rig.mono + actions.CALL_SECONDS + 1)
+    assert got["accepted"] is True and got["delivery"] == "unknown"
+    assert "inbox_messages" not in spy.names()
+
+
+def test_a_queued_start_that_runs_after_its_expiry_starts_nothing(rig: ActionsRig) -> None:
+    before = len(rig.cao.writes())
+    expiry = rig.mono + actions.START_CALL_SECONDS - 0.001  # the create call cannot end in time
+    assert expired(refused(rig.actions.start, START, expiry=expiry))
+    assert len(rig.cao.writes()) == before, "a session was created after the write's time"
+
+
+def test_a_start_in_time_is_made_and_ends_by_its_expiry(rig: ActionsRig) -> None:
+    spy = Spy(rig)
+    got = rig.actions.start(START, expiry=rig.mono + actions.START_CALL_SECONDS + 3)
+    assert got["conductor_id"]
+    assert spy.calls == [("create_session", pytest.approx(actions.START_CALL_SECONDS + 3))]
+
+
+def answer_body(rig: ActionsRig) -> Any:
+    token = rig.actions.prompt(WAITING)["prompt_token"]
+    return {"answer": "y", "expect_status": "waiting_user_answer", "prompt_token": token}
+
+
+def test_a_queued_answer_that_runs_after_its_expiry_types_nothing(rig: ActionsRig) -> None:
+    body = answer_body(rig)
+    spy = Spy(rig)
+    e = refused(
+        rig.actions.answer,
+        WAITING,
+        body,
+        within=actions.ANSWER_CHECK_SECONDS,
+        expiry=rig.mono + 1,
+    )
+    assert expired(e)
+    assert spy.calls == [] and rig.cao.count("POST", f"/terminals/{WAITING}/input") == 0
+
+
+def test_an_answer_whose_checks_reach_its_expiry_types_nothing(rig: ActionsRig) -> None:
+    body = answer_body(rig)
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        get_output = w.get_output
+
+        def slow(tid: str, mode: str = "full", **kw: Any) -> Any:
+            rig.mono += 10
+            return get_output(tid, mode, **kw)
+
+        w.get_output = slow  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    expiry = rig.mono + actions.CALL_SECONDS + 5  # the output read leaves 7 s: no input
+    e = refused(
+        rig.actions.answer, WAITING, body, within=actions.ANSWER_CHECK_SECONDS, expiry=expiry
+    )
+    assert expired(e)
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 0
+
+
+def test_an_answer_in_time_bounds_its_input_by_the_expiry(rig: ActionsRig) -> None:
+    body = answer_body(rig)
+    spy = Spy(rig)
+    expiry = rig.mono + 40
+    got = rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS, expiry=expiry)
+    assert got["delivered"] is True
+    calls = dict(spy.calls)
+    assert calls["post_input"] == pytest.approx(40)
+    assert calls["get_terminal"] == pytest.approx(actions.ANSWER_CHECK_SECONDS)
+
+
+def test_the_wait_for_another_answer_ends_by_the_expiry(rig: ActionsRig) -> None:
+    body = answer_body(rig)
+    waits: List[float] = []
+
+    class Held:
+        def acquire(self, timeout: float = -1) -> bool:
+            waits.append(timeout)
+            rig.mono += timeout
+            return False
+
+    with rig.actions._lock:
+        rig.actions._answer_locks[WAITING] = (Held(), 0)  # type: ignore[assignment]
+    expiry = rig.mono + actions.CALL_SECONDS + 3
+    e = refused(
+        rig.actions.answer, WAITING, body, within=actions.ANSWER_CHECK_SECONDS, expiry=expiry
+    )
+    assert expired(e) and waits == [pytest.approx(actions.CALL_SECONDS + 3)]
+    assert rig.cao.count("POST", f"/terminals/{WAITING}/input") == 0
+
+
+def planned(rig: ActionsRig, names: List[str]) -> Any:
+    rig.poller.tick()
+    plan = rig.actions.stop_plan({"scope": "named", "sessions": names})
+    items = [{"name": s["name"], "last_active": s["last_active"]} for s in plan["sessions"]]
+    return {"plan_id": plan["plan_id"], "sessions": items}
+
+
+def test_a_queued_stop_plan_reads_nothing(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    names = rig.add_stale(1)
+    rig.poller.tick()
+    spy = Spy(rig)
+    body = {"scope": "named", "sessions": names}
+    assert expired(refused(rig.actions.stop_plan, body, expiry=rig.mono + 1))
+    assert spy.calls == []
+
+
+def test_a_queued_stop_that_runs_after_its_expiry_stops_nothing(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    body = planned(rig, rig.add_stale(2))
+    spy = Spy(rig)
+    assert expired(refused(rig.actions.stop_execute, body, expiry=rig.mono + 1))
+    assert spy.calls == [] and rig.cao.deletes() == []
+    # nothing of the plan was used: sent again in time, it stops both
+    got = rig.actions.stop_execute(body, expiry=rig.mono + 100)
+    assert [r["outcome"] for r in got["results"]] == ["stopped", "stopped"]
+
+
+def test_a_stop_that_reaches_its_expiry_between_sessions_stops_no_more(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    body = planned(rig, rig.add_stale(3))
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        read, delete = w.get_session, w.delete_session
+
+        def slow_read(name: str, **kw: Any) -> Any:
+            rig.mono += 5
+            return read(name, **kw)
+
+        def slow_stop(name: str, **kw: Any) -> Any:
+            rig.mono += 10
+            return delete(name, **kw)
+
+        w.get_session = slow_read  # type: ignore[method-assign]
+        w.delete_session = slow_stop  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    # 30 s: the first session's read (5 s) and stop (10 s) fit; 15 s are left: the second's read
+    # fits, its stop does not (10 s left); the third gets nothing
+    got = rig.actions.stop_execute(body, expiry=rig.mono + 30)
+    validate("actions.schema.json", got, "StopExecuteResponse")
+    outcomes = [(r["outcome"], r.get("message")) for r in got["results"]]
+    assert outcomes == [
+        ("stopped", None),
+        ("failed", actions.STOP_EXPIRED_MESSAGE),
+        ("failed", actions.STOP_EXPIRED_MESSAGE),
+    ]
+    assert len(rig.cao.deletes()) == 1
+
+
+def test_the_wait_for_another_stop_ends_by_the_expiry(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "quiet").warm()
+    body = planned(rig, rig.add_stale(1))
+    timeouts: List[float] = []
+
+    class Busy:
+        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+            timeouts.append(timeout)
+            return False
+
+    rig.actions._stop_lock = Busy()  # type: ignore[assignment]
+    got = rig.actions.stop_execute(body, expiry=rig.mono + 20)
+    assert timeouts == [pytest.approx(20)]
+    assert got["results"][0]["outcome"] == "failed" and rig.cao.deletes() == []
+
+
+def test_without_an_expiry_nothing_changes(rig: ActionsRig) -> None:
+    """REST (Hermes's one-machine page, Kiro Crew): no expiry, no time given to a write call."""
+    spy = Spy(rig)
+    rig.actions.ask("payments-fix", ASK)
+    rig.actions.start(START)
+    writes = [w for n, w in spy.calls if n in ("post_inbox_message", "create_session")]
+    assert writes == [None, None]

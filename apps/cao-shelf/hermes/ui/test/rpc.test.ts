@@ -2,20 +2,32 @@ import { describe, it, expect, vi } from 'vitest'
 import { MACHINE_TEXT } from 'shelf-core-ui/logic/machines'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import {
-  CAO_ASK_CHECK_S, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
+  CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
   RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
-  rpcTimeoutMs, toRpcShelfError, withRestFallback,
+  rpcTimeoutMs, toRpcShelfError, unknownUntil, withRestFallback,
 } from '../src/rpc'
 
 /** The adapter of a route for the profile its gateway serves (`default`): each answer names that
  *  profile, as the backend's answers do (`plugin_rpc.py`). The answer object itself is marked, so a
  *  test can still check that an envelope is passed through as it came. */
 function rpcOf(request: RpcRequest): ShelfApi {
-  return makeRpcApi(async (...a: Parameters<RpcRequest>) => {
+  // the page's clock stands still at 0, and the backend's answers say 0 too: a write's expires_at
+  // is its deadline less CLOCK_MARGIN_MS. The adapter has read the backend's clock once (a write
+  // before any answer is refused), from an answer `request` does not see.
+  let primed = false
+  const api = makeRpcApi(async (...a: Parameters<RpcRequest>) => {
+    if (!primed) return { served_profile: 'default', served_at: 0 }
     const result = await request(...a)
-    if (result && typeof result === 'object') Object.assign(result, { served_profile: 'default' })
+    if (result && typeof result === 'object') Object.assign(result, { served_profile: 'default', served_at: 0 })
     return result
-  }, 'default')
+  }, 'default', () => 0)
+  const ready = api.shelf(null).then(() => { primed = true })
+  const out = {} as Record<string, (...args: unknown[]) => Promise<unknown>>
+  for (const key of Object.keys(api) as Array<keyof ShelfApi>) {
+    const fn = api[key] as (...args: unknown[]) => Promise<unknown>
+    out[key] = (...args: unknown[]) => ready.then(() => fn(...args))
+  }
+  return out as unknown as ShelfApi
 }
 
 function recorder(result: unknown = { ok: true }) {
@@ -39,6 +51,8 @@ describe('makeRpcApi', () => {
     await api.stopPlan({ scope: 'named', sessions: ['pay'] })
     await api.stopExecute({ plan_id: 'p', sessions: [] } as never)
     const T = RPC_TIMEOUT_MS
+    const M = CLOCK_MARGIN_MS
+    const plan1 = (CAO_CONNECT_S + CAO_READ_S) * 1000 + 15000
     expect(request.mock.calls).toEqual([
       [`${RPC_PREFIX}shelf`, { expect_profile: 'default' }, false, undefined],
       [`${RPC_PREFIX}shelf`, { expect_profile: 'default', since: 4 }, false, undefined],
@@ -46,12 +60,13 @@ describe('makeRpcApi', () => {
       [`${RPC_PREFIX}history.rows`, { expect_profile: 'default', name: 'pay', terminal_id: 'abcd1234' }, true, undefined],
       [`${RPC_PREFIX}history.all`, { expect_profile: 'default' }, true, undefined],
       [`${RPC_PREFIX}prompt`, { expect_profile: 'default', terminal_id: 'abcd1234' }, true, undefined],
-      [`${RPC_PREFIX}ask`, { expect_profile: 'default', name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' } }, true, T.ask],
-      [`${RPC_PREFIX}answer`, { expect_profile: 'default', terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' } }, true, T.answer],
+      // each write: the time the page stops waiting, in the backend's clock (here the page's)
+      [`${RPC_PREFIX}ask`, { expect_profile: 'default', name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' }, expires_at: T.ask - M }, true, T.ask],
+      [`${RPC_PREFIX}answer`, { expect_profile: 'default', terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' }, expires_at: T.answer - M }, true, T.answer],
       [`${RPC_PREFIX}profiles`, { expect_profile: 'default' }, true, undefined],
-      [`${RPC_PREFIX}start`, { expect_profile: 'default', body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' } }, true, T.start],
-      [`${RPC_PREFIX}stop.plan`, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] } }, true, (CAO_CONNECT_S + CAO_READ_S) * 1000 + 15000],
-      [`${RPC_PREFIX}stop.execute`, { expect_profile: 'default', body: { plan_id: 'p', sessions: [] } }, true, T['stop.execute']],
+      [`${RPC_PREFIX}start`, { expect_profile: 'default', body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' }, expires_at: T.start - M }, true, T.start],
+      [`${RPC_PREFIX}stop.plan`, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] }, expires_at: plan1 - M }, true, plan1],
+      [`${RPC_PREFIX}stop.execute`, { expect_profile: 'default', body: { plan_id: 'p', sessions: [] }, expires_at: T['stop.execute'] - M }, true, T['stop.execute']],
     ])
     for (const [, params] of request.mock.calls) {
       expect(params).not.toHaveProperty('profile')
@@ -62,7 +77,8 @@ describe('makeRpcApi', () => {
   it('returns the result, and throws an error envelope the backend returned', async () => {
     expect(await recorder({ profiles: [] }).api.profiles()).toEqual({ profiles: [] })
     const env = { status: 409, error: { code: 'not_waiting', message: 'idle', retryable: false } }
-    await expect(recorder(env).api.answer('abcd1234', {} as never)).rejects.toBe(env)
+    // a write's refusal is the envelope, with the write's expires_at (`until`)
+    await expect(recorder(env).api.answer('abcd1234', {} as never)).rejects.toEqual({ ...env, served_profile: 'default', served_at: 0, until: RPC_TIMEOUT_MS.answer - CLOCK_MARGIN_MS })
   })
 
   it('turns "method not found" into the page\'s own text, and passes other failures through', async () => {
@@ -227,7 +243,7 @@ describe('withRestFallback', () => {
       const e = await api.shelf(null).then(() => null, (x: unknown) => x)
       expect(toRpcShelfError(e)).toMatchObject({ code: 'runtime_elsewhere', message: 'runs in the plugin host' })
     }
-    await expect(api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).rejects.toBe(elsewhere)
+    await expect(api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })).rejects.toMatchObject(elsewhere)
     expect(restCall).not.toHaveBeenCalled()
     expect(rpcCall).toHaveBeenCalledTimes(1) // the RPC door is not asked again
     focused = true
@@ -318,7 +334,7 @@ describe('withRestFallback', () => {
       // two RPC calls in flight; the first is refused while the second still runs: no REST yet
       const a = api.shelf(null)
       const b = api.ask('pay', { message: 'hi', conductor_id: 'abcd1234' })
-      await Promise.resolve()
+      await vi.waitFor(() => expect(releaseRpc).toHaveLength(2))
       releaseRpc[0]()
       await expect(a).rejects.toMatchObject({ code: METHOD_NOT_FOUND })
       expect(restCall).not.toHaveBeenCalled()
@@ -352,7 +368,7 @@ describe('an ask whose answer did not come', () => {
 
   it('a refusal the backend sent, or no plugin on the gateway, is known: not "unknown"', async () => {
     const env = { status: 409, error: { code: 'conflict_changed', message: 'changed', retryable: false } }
-    await expect(rpcOf(async () => env).ask('pay', {} as never)).rejects.toBe(env)
+    await expect(rpcOf(async () => env).ask('pay', {} as never)).rejects.toMatchObject(env)
     const missing = rpcOf(async () => { throw Object.assign(new Error('unknown method'), { code: -32601 }) })
     const e = await missing.ask('pay', {} as never).then(() => null, (x: unknown) => x)
     expect(resultUnknown(e)).toBe(false)
@@ -394,8 +410,10 @@ describe('round 3: every write whose answer did not come is "result unknown" (50
   it('the backend\'s own result_unknown (CAO got the write, its answer did not come) is "result unknown" too', async () => {
     const env = { status: 502, error: { code: 'result_unknown', message: 'CAO did not answer', retryable: false } }
     const e = await failure(rpcOf(async () => env).ask('pay', {} as never))
-    expect(e).toBe(env)
+    expect(e).toMatchObject(env)
     expect(resultUnknown(e)).toBe(true)
+    // it ends by the write's expires_at too: a read after it shows what it did
+    expect(unknownUntil(e)).toBe(RPC_TIMEOUT_MS.ask - CLOCK_MARGIN_MS)
     // the same envelope from the REST door
     expect(resultUnknown(env)).toBe(true)
   })
@@ -479,7 +497,7 @@ describe('round 4: restOnly with its own refusal (5060796603)', () => {
 
 describe('round 5: the profile a call ran in (5063708307)', () => {
   const served = (profile: unknown, body: Record<string, unknown> = { profiles: [] }) =>
-    vi.fn(async (..._a: Parameters<RpcRequest>) => (profile === undefined ? { ...body } : { ...body, served_profile: profile }))
+    vi.fn(async (..._a: Parameters<RpcRequest>) => (profile === undefined ? { ...body, served_at: 0 } : { ...body, served_profile: profile, served_at: 0 }))
 
   it('every call names the route\'s profile', async () => {
     const request = served('work')
@@ -509,8 +527,10 @@ describe('round 5: the profile a call ran in (5063708307)', () => {
 
   it('a write the backend refused for another profile is its refusal: nothing ran, so not "unknown"', async () => {
     const refusal = { status: 409, error: { code: 'wrong_profile', message: 'nothing was done', retryable: false }, served_profile: 'work' }
-    const e = await makeRpcApi(async () => refusal, 'default').start({} as never).then(() => null, (x: unknown) => x)
-    expect(e).toBe(refusal)
+    const api = makeRpcApi(async (m: string) => (m.endsWith('.profiles') ? { profiles: [], served_profile: 'default', served_at: 0 } : refusal), 'default')
+    await api.profiles() // the backend's clock is read first
+    const e = await api.start({} as never).then(() => null, (x: unknown) => x)
+    expect(e).toMatchObject(refusal)
     expect(resultUnknown(e)).toBe(false)
   })
 
@@ -553,11 +573,12 @@ describe('round 5: the Stop deadlines count the request\'s sessions (5063708377)
   })
 
   it('the one-session Stop the page sends gets the one-session deadline', async () => {
-    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => ({ served_profile: 'default' }))
+    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => ({ served_profile: 'default', served_at: 0 }))
     const api = makeRpcApi(request, 'default')
+    await api.profiles()
     await api.stopPlan({ scope: 'named', sessions: ['pay'] })
     await api.stopExecute({ plan_id: 'p', sessions: [{ name: 'pay', last_active: 't' }] })
-    expect(request.mock.calls.map(c => c[3])).toEqual([call + 15000, STOP_LOCK_WAIT_S * 1000 + 2 * call + 15000])
+    expect(request.mock.calls.map(c => c[3])).toEqual([undefined, call + 15000, STOP_LOCK_WAIT_S * 1000 + 2 * call + 15000])
   })
 
   it('other calls keep theirs', () => {
@@ -575,5 +596,126 @@ describe('round 6: restOnly with a refusal asked when it refuses (5063902661)', 
     text = 'second'
     await expect(pinned.shelf(null)).rejects.toThrow('second')
     expect(rest.shelf).not.toHaveBeenCalled()
+  })
+})
+
+describe('round 10: the time a write expires, in the backend\'s clock (5064422085)', () => {
+  /** A backend whose wall clock is `skew` ms off the page's, answering after `half` ms each way. */
+  function backend(skew: number, half = 50) {
+    const page = { now: 1_000_000 } // the page's monotonic clock (ms)
+    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => {
+      page.now += half
+      const servedAt = page.now + skew
+      page.now += half
+      return { served_profile: 'default', served_at: servedAt }
+    })
+    const api = makeRpcApi(request, 'default', () => page.now)
+    return { page, request, api }
+  }
+  const sentAt = (request: ReturnType<typeof backend>['request'], i: number) =>
+    request.mock.calls[i][1].expires_at as number
+
+  for (const skew of [-5 * 60_000, -90_000, 0, 90_000, 5 * 60_000]) {
+    it(`a backend clock ${skew / 1000} s off the page's gets expires_at in its own clock`, async () => {
+      const { page, request, api } = backend(skew)
+      await api.shelf(null)
+      page.now += 2000 // the user presses Start two seconds after the read
+      const press = page.now
+      await api.start({} as never)
+      // the backend's time at the press (press + skew), plus the deadline, less half the round trip
+      // (50 ms) and the margin: the write expires before the page stops waiting
+      expect(sentAt(request, 1)).toBe(Math.floor(press + skew + RPC_TIMEOUT_MS.start - 50 - CLOCK_MARGIN_MS))
+      const givesUp = press + skew + RPC_TIMEOUT_MS.start // in the backend's clock
+      expect(sentAt(request, 1)).toBeLessThan(givesUp)
+    })
+  }
+
+  it('the estimate is off by at most half the round trip, so a slow read gives less time, never more', async () => {
+    const { page, request, api } = backend(60_000, 2000) // a 4 s round trip
+    await api.profiles()
+    const press = page.now
+    await api.ask('pay', {} as never)
+    // served_at was taken somewhere in the round trip: assume the worst (the read's receive)
+    expect(sentAt(request, 1)).toBe(Math.floor(press + 60_000 + RPC_TIMEOUT_MS.ask - 2000 - CLOCK_MARGIN_MS))
+  })
+
+  it('takes the clock of the latest answer', async () => {
+    const { page, request, api } = backend(0)
+    await api.shelf(null)
+    request.mockImplementationOnce(async () => ({ served_profile: 'default', served_at: page.now + 30_000 }))
+    await api.shelf(null) // the backend's clock was stepped 30 s ahead
+    await api.answer('abcd1234', {} as never)
+    const press = page.now - 100
+    expect(sentAt(request, 2)).toBe(Math.floor(press + 30_000 + RPC_TIMEOUT_MS.answer - 0 - CLOCK_MARGIN_MS))
+  })
+
+  it('a write before any answer is refused with no call: nothing was sent', async () => {
+    const { request, api } = backend(0)
+    for (const call of [
+      () => api.ask('pay', {} as never), () => api.answer('abcd1234', {} as never), () => api.start({} as never),
+      () => api.stopPlan({} as never), () => api.stopExecute({} as never),
+    ]) {
+      const e = await call().then(() => null, (x: unknown) => x)
+      expect((e as Error).message).toBe(`The call did not reach this machine, so nothing was sent (${MACHINE_TEXT.noClock}).`)
+      expect(resultUnknown(e)).toBe(false)
+    }
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('an answer without served_at does not set the clock; a refusal with it does', async () => {
+    const page = { now: 0 }
+    const answers: unknown[] = [
+      { served_profile: 'default' },
+      { status: 409, error: { code: 'not_found', message: 'x', retryable: false }, served_profile: 'default', served_at: 777 },
+      {},
+    ]
+    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => answers.shift())
+    const api = makeRpcApi(request, 'default', () => page.now)
+    await api.shelf(null)
+    await expect(api.start({} as never)).rejects.toThrow(MACHINE_TEXT.noClock)
+    await api.history('pay').catch(() => null)
+    await api.start({} as never)
+    expect(request.mock.calls[2][1].expires_at).toBe(777 + RPC_TIMEOUT_MS.start - CLOCK_MARGIN_MS)
+  })
+
+  it('a write\'s answer that is not an object is passed through as it came', async () => {
+    const answers: unknown[] = [{ served_profile: 'default', served_at: 0 }, null]
+    const api = makeRpcApi(async () => answers.shift(), 'default', () => 0)
+    await api.shelf(null)
+    expect(await api.start({} as never)).toBeNull()
+  })
+
+  it('every write has a deadline to count from', () => {
+    for (const name of ['ask', 'answer', 'start', 'stop.plan', 'stop.execute']) {
+      expect(typeof rpcTimeoutMs(name, {})).toBe('number')
+    }
+  })
+
+  it('a served_at that is not a finite number does not set the clock', async () => {
+    const answers: unknown[] = [{ served_profile: 'default', served_at: Infinity }, { served_profile: 'default', served_at: '5' }]
+    const api = makeRpcApi(async () => answers.shift(), 'default', () => 0)
+    await api.shelf(null)
+    await api.shelf(null)
+    await expect(api.ask('pay', {} as never)).rejects.toThrow(MACHINE_TEXT.noClock)
+  })
+
+  it('served_at is the backend\'s word, not the route\'s data', async () => {
+    const api = makeRpcApi(async () => ({ profiles: [], served_profile: 'default', served_at: 5 }), 'default', () => 0)
+    expect(await api.profiles()).toEqual({ profiles: [] })
+  })
+
+  it('a write that got no answer is "not known" until its expires_at, and says so', async () => {
+    const { request, api } = backend(120_000)
+    await api.shelf(null)
+    request.mockImplementationOnce(async () => { throw new Error('Request timed out') })
+    const e = await api.start({} as never).then(() => null, (x: unknown) => x)
+    expect(resultUnknown(e)).toBe(true)
+    expect(unknownUntil(e)).toBe(sentAt(request, 1))
+    // a known failure, a read's failure and a REST error have no such time
+    expect(unknownUntil(new Error('x'))).toBeNull()
+    expect(unknownUntil(null)).toBeNull()
+    expect(unknownUntil('Request timed out')).toBeNull()
+    expect(unknownUntil({ error: { code: 'result_unknown', message: 'm', retryable: false } })).toBeNull()
+    expect(unknownUntil({ error: { code: 'not_found', message: 'm', retryable: false }, until: 5 })).toBeNull()
   })
 })

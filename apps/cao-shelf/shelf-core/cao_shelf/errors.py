@@ -30,6 +30,8 @@ HTTP_STATUS: Dict[str, int] = {
     "result_unknown": 502,
     # the host runs the call as another profile than the one it was asked for (see served.py)
     "wrong_profile": 409,
+    # a host door's write that reached the backend after the page's time for it (see served.py)
+    "request_expired": 409,
     # remote control
     "no_conductor": 409,
     "relay_exists": 409,
@@ -101,6 +103,15 @@ WRONG_PROFILE_MESSAGE = (
     "This machine's gateway did not confirm that it runs this call as the Hermes profile the page "
     "asked for, so nothing was done. Focus an agent of that profile, or make this connection the "
     "window's own."
+)
+
+# ``request_expired``: a write of a host door with a deadline (Hermes plugin RPC) came with the
+# time the page stops waiting for it (``expires_at``, in this backend's clock); it reached the
+# backend too late, or its next CAO call could not end by then, so that call was not made. Nothing
+# more of it is sent, so the page's "not known" ends with that time (``served.expiry_of``).
+REQUEST_EXPIRED_MESSAGE = (
+    "This request reached this machine too late (the page had stopped waiting for it), so nothing "
+    "was sent to CAO. Try again."
 )
 
 RETRYABLE = frozenset({"cao_unreachable", "cao_timeout", "gateway_unavailable"})

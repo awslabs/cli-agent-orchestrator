@@ -47,7 +47,8 @@ async function flush() {
  *  machine without `backend` has no cao-shelf plugin: its gateway answers -32601. `byProfile` is the
  *  backend of another Hermes profile on that machine. Each answer names the profile it was served in
  *  (`served_profile`), as the plugin's handlers do: the route's own, or `servesAs` (a gateway
- *  launched as that named profile). `focused` is the focused chat's owner (setFocus changes it),
+ *  launched as that named profile), and the backend's clock (`served_at`; `clock`: ms it is off the
+ *  test's). `focused` is the focused chat's owner (setFocus changes it),
  *  `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes to the
  *  focused agent's machine. `retain: false` mounts a Desktop without retainProfileSocket. `hang`:
  *  the roster never answers. */
@@ -87,7 +88,9 @@ async function mount({ machines, focused = null, active = null, restRoutes = {},
     }
     const result = await handler(params)
     const served = m.servesAs ?? r.targetProfile
-    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, served_profile: served } : result
+    // and this backend's clock as it answers (`served_at`, ms): `clock` shifts it from the test's
+    const servedAt = Date.now() + (m.clock ?? 0)
+    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, served_profile: served, served_at: servedAt } : result
   }
   if (hang) host.agents = () => new Promise(() => {})
   host.activeConnectionId = () => active
@@ -242,6 +245,16 @@ test('two machines: one section each, with its own CAO line and its own sessions
 })
 
 // -------------------------------------------------------------------------- actions on B only
+/** A write's params without its `expires_at`, checked: a time in the backend's clock (here the
+ *  test's) after now and no later than the call's deadline from now. */
+function timed(call) {
+  const { expires_at: at, ...params } = call.params
+  assert.equal(typeof at, 'number', `${call.method} has no expires_at`)
+  const deadline = calls.find(c => c.method === call.method)?.timeoutMs ?? 0
+  assert.ok(at > Date.now() - 60000 && at <= Date.now() + deadline, `${call.method} expires_at ${at}`)
+  return { ...call, params }
+}
+
 test('ask on machine B goes to B only, nested, as a user action, and the notice names B', async () => {
   const machines = twoMachines(
     { ask: () => assert.fail('machine A got the ask') },
@@ -251,7 +264,7 @@ test('ask on machine B goes to B only, nested, as a user action, and the notice 
   const ask = section('vm-1').querySelector('input[placeholder="Ask the conductor"]')
   await type(ask, 'status?')
   await click(buttonIn(section('vm-1'), 'Ask'))
-  assert.deepEqual(actionsOn('vm-1'), [{
+  assert.deepEqual(actionsOn('vm-1').map(timed), [{
     machine: 'vm-1',
     method: `${RPC}ask`,
     params: { expect_profile: 'default', name: 'pay', body: { message: 'status?', conductor_id: 'c-pay' } },
@@ -275,7 +288,7 @@ test('answer on machine B reads the prompt from B and sends the answer to B only
   await click(buttonIn(section('vm-1'), 'Approve'))
   const answers = rpc.filter(c => c.method === `${RPC}answer`)
   assert.deepEqual(answers.map(c => c.machine), ['vm-1'])
-  assert.deepEqual(answers[0].params, {
+  assert.deepEqual(timed(answers[0]).params, {
     expect_profile: 'default',
     terminal_id: 'w1',
     body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: `1:${'a'.repeat(32)}` }
@@ -293,7 +306,7 @@ test('stop on machine B: the plan and the stop go to B only', async () => {
   await click(buttonIn(section('vm-1'), 'Stop…'))
   await click(button('Stop session'))
   assert.deepEqual(actionsOn('vm-1').map(c => c.method), [`${RPC}stop.plan`, `${RPC}stop.execute`])
-  assert.deepEqual(actionsOn('vm-1')[0].params, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] } })
+  assert.deepEqual(timed(actionsOn('vm-1')[0]).params, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] } })
   assert.equal(actionsOn('vm-1')[1].params.body.plan_id, 'p1')
   assert.deepEqual(actionsOn('local'), [])
   assert.ok(text().includes('Build VM: pay: stopped'))
@@ -324,7 +337,7 @@ test('start: the Machine field defaults to the focused agent\'s machine, with th
   const starts = rpc.filter(c => c.method === `${RPC}start`)
   assert.deepEqual(starts.map(c => c.machine), ['local'])
   // the route's profile, for the backend's check; no `profile` or `session_id` (the gateway's own keys)
-  assert.deepEqual(Object.keys(starts[0].params), ['expect_profile', 'body'], 'a top-level profile or session_id')
+  assert.deepEqual(Object.keys(timed(starts[0]).params), ['expect_profile', 'body'], 'a top-level profile or session_id')
   assert.equal(starts[0].params.expect_profile, 'default')
   assert.equal(starts[0].params.body.agent_profile, 'dev-a')
   assert.equal(starts[0].params.body.working_directory, '/Users/me/a')
@@ -783,6 +796,31 @@ test('a REST fallback is bound to its route: after the focus moves to another pr
   await click(buttonIn(section('local'), 'Ask'))
   await tick(5000)
   assert.deepEqual(rest.slice(before), [], 'no REST call is made for the default section')
+})
+
+test('5064422085: each write names when the page stops waiting, in its own machine\'s clock (minutes off the page\'s)', async () => {
+  const machines = twoMachines({ start: () => ({ session: 'cao-a', conductor_id: 'c1' }) }, { ask: () => ({ delivery: 'delivered' }) })
+  machines.local.clock = -5 * 60000 // this machine's clock is five minutes behind the page's
+  machines['vm-1'].clock = 5 * 60000 // and this one five minutes ahead
+  await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+  await type(section('vm-1').querySelector('input[placeholder="Ask the conductor"]'), 'status?')
+  const askAt = Date.now()
+  await click(buttonIn(section('vm-1'), 'Ask'))
+  await click(button('Start session'))
+  await choose(machineSelect(), 'local')
+  await type(dirInput(), '/w')
+  const startAt = Date.now()
+  await click(button('Start'))
+  const sent = method => rpc.find(c => c.method === `${RPC}${method}`)
+  const deadline = method => calls.find(c => c.method === `${RPC}${method}`).timeoutMs
+  for (const [method, machine, skew, at] of [['ask', 'vm-1', 5 * 60000, askAt], ['start', 'local', -5 * 60000, startAt]]) {
+    const { machine: to, params } = sent(method)
+    assert.equal(to, machine)
+    // the machine's time at the press, plus the deadline, less the margin: before the page gives up
+    assert.ok(params.expires_at <= at + skew + deadline(method), `${method} expires after the page gives up`)
+    assert.ok(params.expires_at >= at + skew + deadline(method) - 3000, `${method} expires too early: ${params.expires_at - at - skew}`)
+  }
+  assert.ok(text().includes('MacBook: Started cao-a'), text())
 })
 
 /** Runs every pending poll (any one-shot timer of a section; not the reads of the machines). */
@@ -1596,7 +1634,10 @@ const profileSelect = () => [...document.querySelectorAll('[role=dialog] label')
 test('5063708263/5063708291: after an unknown Start the dialog closes, says to check the shelf, and reads the machine again; the next Start is a new request', async () => {
   const cao = caoStarts()
   let lose = true
+  // when the backend read its CAO for the shelf (generated_at, its clock): before the start, first
+  let readAt = new Date(Date.now() - 1000).toISOString()
   const machines = twoMachines({}, {
+    shelf: () => ({ ...shelf(up('2.b'), [session('pay')]), generated_at: readAt }),
     start: params => {
       const answer = cao.start(params.body) // CAO starts it...
       if (lose) { lose = false; throw transport('no_reply', 'request timed out after 62s: plugin.cao-shelf.start') } // ...the answer is lost
@@ -1613,8 +1654,20 @@ test('5063708263/5063708291: after an unknown Start the dialog closes, says to c
   assert.equal(dialog() === null, true, 'the Start dialog stayed open after an unknown Start')
   assert.ok(text().includes(`Build VM: ${START_UNKNOWN_PAGE}`), text())
   assert.ok(callsTo('vm-1', 0, 'shelf').length > reads, 'the machine was not read again')
-  // nothing is sent again by itself, and a new Start is a new request with a new key
+  // nothing is sent again by itself; 5064422085: Start on that machine is off until a read made
+  // after the start's expires_at (the shelf may not show it yet), and says so
   assert.equal(callsTo('vm-1', 0, 'start').length, 1)
+  const until = rpc.filter(c => c.method === `${RPC}start`)[0].params.expires_at
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'no text says Start is off there')
+  await click(button('Start session'))
+  assert.deepEqual([...machineSelect().options].filter(o => !o.disabled).map(o => o.textContent), ['MacBook'])
+  await click(button('Cancel'))
+  readAt = new Date(until - 1000).toISOString() // a read from before it: still off
+  await polls()
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'a read before expires_at ended the hold')
+  readAt = new Date(until + 1000).toISOString() // a read after it: the shelf is the whole story
+  await polls()
+  assert.equal(document.querySelector('[data-start-held="vm-1"]') === null, true, 'a read after expires_at did not end the hold')
   await click(button('Start session'))
   assert.equal(dirInput().value, '', 'the old form came back')
   await choose(machineSelect(), 'vm-1')
@@ -1623,6 +1676,35 @@ test('5063708263/5063708291: after an unknown Start the dialog closes, says to c
   const keys = rpc.filter(c => c.method === `${RPC}start`).map(c => c.params.body.idempotency_key)
   assert.equal(keys.length, 2)
   assert.notEqual(keys[1], keys[0], 'the new Start reused the unknown one\'s key')
+})
+
+test('5064422085: the hold outlives a switch to the one-machine page: its Start is off until a read after expires_at', async () => {
+  let readAt = new Date(Date.now() - 1000).toISOString()
+  const machines = twoMachines({ start: () => { throw new Error('Request timed out') } }, {})
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => ({ ...shelf(up('2.r'), [session('pay')]), generated_at: readAt }),
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] })
+    }
+  })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'local')
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  const until = rpc.find(c => c.method === `${RPC}start`).params.expires_at
+  assert.ok(document.querySelector('[data-start-held="local"]'), 'no hold after the unknown Start')
+  // the other machine goes away: the page is the one-machine page of the same route
+  machines['vm-1'].reachable = false
+  await tick(30000)
+  assert.equal(section('local') === null, true, 'still the machines page')
+  assert.equal(button('Start session').disabled, true, 'the one-machine page offered Start during the hold')
+  assert.ok(button('Start session').title.includes('Start is off on this machine'), button('Start session').title)
+  readAt = new Date(until + 1000).toISOString()
+  await tick(5000)
+  await polls()
+  assert.equal(button('Start session').disabled, false, 'a read after expires_at did not end the hold')
 })
 
 test('5063708263: one machine: an unknown Start over REST closes with the backend\'s text; a known failure keeps the form and its key; an edit gets a new key', async () => {
@@ -1661,7 +1743,7 @@ test('5063708263: one machine: an unknown Start over REST closes with the backen
   assert.notEqual(bodies[3].idempotency_key, bodies[1].idempotency_key, 'an edited form reused the key')
   assert.equal(bodies[3].working_directory, '/w2')
 })
-const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Check the shelf before you start it again.'
+const START_UNKNOWN_PAGE = 'No answer from this machine in time, so it is not known whether the session started. Start is off on this machine until a read shows the shelf after the start\'s time ran out. Check the shelf before you start it again.'
 const START_UNKNOWN_BACKEND = 'CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again.'
 
 test('5060796634: a Stop pressed on the one-machine page whose plan comes after a second machine connects: its dialog opens', async () => {

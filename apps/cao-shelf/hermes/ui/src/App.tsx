@@ -60,7 +60,7 @@ const pinRefusal = (at: RestTarget) => () =>
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, startHeld, readAt: readCao } = useOwner()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
@@ -143,6 +143,14 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
+  // A Start on this route over RPC (the machines page) whose outcome is not known holds Start here
+  // too, until a read of this route's CAO made after its expires_at (as in a machine section)
+  const freshAt = door && shelf && !shelf.stale_snapshot && cao.reachable ? Date.parse(shelf.generated_at) : NaN
+  const holdUntil = door ? startHeld[stopKey] : undefined
+  useEffect(() => {
+    if (holdUntil !== undefined && Number.isFinite(freshAt)) readCao(stopKey, freshAt)
+  }, [stopKey, freshAt, holdUntil, readCao])
+  const startOff = holdUntil !== undefined ? MACHINE_TEXT.startHeld : null
   // the owner's Stop of this page is on only while this page's actions are (a section of the same
   // route reports for it after a switch to several machines); before the first read, off, as in a
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
@@ -182,8 +190,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
           <div className="flex items-center gap-2">
             <Button
               size="sm"
-              disabled={!shelf || Boolean(disabledReason)}
-              title={disabledReason || undefined}
+              disabled={!shelf || Boolean(disabledReason) || startOff !== null}
+              title={disabledReason || startOff || undefined}
               onClick={() => setStartApi(pin())}
             >
               Start session

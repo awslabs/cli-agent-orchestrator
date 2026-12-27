@@ -34,18 +34,27 @@ export const MACHINE_TEXT = {
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
   notOnMachine: 'This is not available for a machine in the list yet.',
+  // A write the page got no answer to does nothing later than its expires_at, which is at most
+  // its deadline (about a minute for Ask and Answer) after the press (the host's RPC adapter).
   askUnknown:
-    'No answer from this machine in time, so it is not known whether the message was sent. ' +
+    'No answer from this machine in time, so it is not known whether the message was sent. It ' +
+    'is not sent later than about a minute after you pressed Ask. ' +
     "Check the conductor's chat before you ask again.",
   answerUnknown:
-    'No answer from this machine in time, so it is not known whether the answer was typed. ' +
+    'No answer from this machine in time, so it is not known whether the answer was typed. It ' +
+    'is not typed later than about a minute after you answered. ' +
     'Read the question again before you answer.',
   startUnknown:
-    'No answer from this machine in time, so it is not known whether the session started. ' +
+    'No answer from this machine in time, so it is not known whether the session started. Start ' +
+    "is off on this machine until a read shows the shelf after the start's time ran out. " +
     'Check the shelf before you start it again.',
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
+  startHeld:
+    'Start is off on this machine until a read shows its shelf after the last start, whose ' +
+    'result is not known, ran out of time.',
+  noClock: "the page has not read this machine's clock yet",
   focusedProfileMissing:
     "its list of profiles does not have the focused agent's profile yet, so the page does " +
     'not call another profile in its place',

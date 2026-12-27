@@ -8,16 +8,40 @@ profile it expects in every write (``expect_profile``). A write whose profile is
 one, or that names none, is refused before any CAO call (``wrong_profile``): it did not run, so it
 is not ``result_unknown``. A host that cannot tell which profile it serves passes ``None``: every
 write is refused. The host supplies the name only; these rules are here, for every host.
+
+The time a write expires, for a host door whose calls can wait before they run (Hermes plugin RPC:
+the gateway runs a connection's calls one after another, so a write can run after the page gave up
+on it). Every answer names this backend's wall-clock time (``SERVED_AT``, ms), and every write the
+time the page stops waiting for it, in that clock (``EXPIRES_AT``: the page estimates this
+backend's clock from ``served_at``). A write that comes later is refused before anything
+(``request_expired``: nothing was sent); else its time left becomes a monotonic deadline
+(``expiry_of``), and ``Actions`` makes a CAO call of it only when that call can end by then. So
+nothing of a write is sent after its ``expires_at``. Only a jump of this backend's wall clock
+between the page's last answer and the write's start can move it.
 """
 
 from __future__ import annotations
 
+import math
+import time
 from typing import Any, Dict, Mapping, Optional
 
-from .errors import WRONG_PROFILE_MESSAGE, ShelfError
+from .errors import REQUEST_EXPIRED_MESSAGE, WRONG_PROFILE_MESSAGE, ShelfError
 
 SERVED_PROFILE = "served_profile"
 EXPECT_PROFILE = "expect_profile"
+SERVED_AT = "served_at"
+EXPIRES_AT = "expires_at"
+
+
+def wall() -> float:
+    """This backend's wall clock (s): the clock of ``served_at`` and ``expires_at``."""
+    return time.time()
+
+
+def monotonic() -> float:
+    """The clock of ``Actions``' deadlines (s)."""
+    return time.monotonic()
 
 
 def _key(name: Any) -> str:
@@ -38,5 +62,22 @@ def check_expected(expected: Any, served: Optional[str]) -> None:
 
 
 def named(answer: Mapping[str, Any], served: Optional[str]) -> Dict[str, Any]:
-    """A copy of ``answer`` that names the profile it was served in (a cached shelf is shared)."""
-    return {**answer, SERVED_PROFILE: served}
+    """A copy of ``answer`` that names the profile it was served in (a cached shelf is shared) and
+    this backend's time as it is answered (``served_at``, ms)."""
+    return {**answer, SERVED_PROFILE: served, SERVED_AT: int(wall() * 1000)}
+
+
+def expiry_of(expires_at: Any) -> float:
+    """The monotonic deadline of a write whose page stops waiting at ``expires_at`` (this
+    backend's wall clock, ms). Refused before anything: not a number (``invalid_request``), or
+    already past (``request_expired``: nothing was sent)."""
+    if (
+        isinstance(expires_at, bool)
+        or not isinstance(expires_at, (int, float))
+        or not math.isfinite(expires_at)
+    ):
+        raise ShelfError("invalid_request", "expires_at must be a time in milliseconds")
+    left = expires_at / 1000.0 - wall()
+    if left <= 0:
+        raise ShelfError("request_expired", REQUEST_EXPIRED_MESSAGE)
+    return monotonic() + left

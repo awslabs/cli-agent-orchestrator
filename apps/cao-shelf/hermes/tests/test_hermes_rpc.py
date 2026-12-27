@@ -10,6 +10,7 @@ import importlib.util
 import json
 import socket
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,22 +116,39 @@ def raw(tmp_path, monkeypatch, closed_cao_url, hermes):
     plugin_api.reset_runtime_for_tests()
 
 
+def in_time(seconds=60.0):
+    """An ``expires_at`` for a write: this backend's clock now plus ``seconds``, in ms."""
+    return int((time.time() + seconds) * 1000)
+
+
 @pytest.fixture
 def rpc(raw):
     """The handlers as the page calls them on a route of the profile the gateway serves (the
-    default): each call names that profile (``expect_profile``), and each answer must name it
-    (``served_profile``), which is then dropped so a test compares the route's own JSON."""
+    default): each call names that profile (``expect_profile``), each write the time the page
+    stops waiting for it (``expires_at``, a minute from now), and each answer must name the profile
+    (``served_profile``) and the backend's clock (``served_at``), which are then dropped so a test
+    compares the route's own JSON."""
 
-    def door(handler):
+    def door(name, handler):
         def call(params, **kwargs):
-            sent = {"expect_profile": "default", **params} if isinstance(params, dict) else params
+            sent = params
+            if isinstance(params, dict):
+                sent = {"expect_profile": "default", **params}
+                if name in WRITES:
+                    sent = {"expires_at": in_time(), **sent}
+            before = int(time.time() * 1000)
             result = handler(sent, **kwargs)
             assert result.pop("served_profile") == "default"
+            served_at = result.pop("served_at")
+            assert isinstance(served_at, int) and before <= served_at <= time.time() * 1000
             return result
 
         return call
 
-    return {name: door(handler) for name, handler in raw.items()}
+    return {name: door(name, handler) for name, handler in raw.items()}
+
+
+DEADLINE = "<a monotonic deadline>"
 
 
 class _Recorder:
@@ -142,6 +160,8 @@ class _Recorder:
 
     def __getattr__(self, method):
         def call(*args, **kwargs):
+            if isinstance(kwargs.get("expiry"), float):
+                kwargs["expiry"] = DEADLINE  # a monotonic time: compared by kind
             self._calls.append((self._part, method, args, *([kwargs] if kwargs else [])))
             return {"part": self._part, "method": method}
 
@@ -241,17 +261,25 @@ def test_a_hermes_without_plugin_rpc_gets_no_methods():
         (
             "ask",
             {"name": "payments-fix", "body": {"k": "v"}},
-            ("actions", "ask", ("payments-fix", {"k": "v"})),
+            ("actions", "ask", ("payments-fix", {"k": "v"}), {"expiry": DEADLINE}),
         ),
         (
             # the RPC answer has a deadline (the page's), so its checks get the budget
             "answer",
             {"terminal_id": TID, "body": {"k": "v"}},
-            ("actions", "answer", (TID, {"k": "v"}), {"within": 24.0}),
+            ("actions", "answer", (TID, {"k": "v"}), {"within": 24.0, "expiry": DEADLINE}),
         ),
-        ("start", {"body": {"k": "v"}}, ("actions", "start", ({"k": "v"},))),
-        ("stop.plan", {"body": {"k": "v"}}, ("actions", "stop_plan", ({"k": "v"},))),
-        ("stop.execute", {"body": {"k": "v"}}, ("actions", "stop_execute", ({"k": "v"},))),
+        ("start", {"body": {"k": "v"}}, ("actions", "start", ({"k": "v"},), {"expiry": DEADLINE})),
+        (
+            "stop.plan",
+            {"body": {"k": "v"}},
+            ("actions", "stop_plan", ({"k": "v"},), {"expiry": DEADLINE}),
+        ),
+        (
+            "stop.execute",
+            {"body": {"k": "v"}},
+            ("actions", "stop_execute", ({"k": "v"},), {"expiry": DEADLINE}),
+        ),
     ],
 )
 def test_each_method_asks_the_same_part_of_the_runtime_as_its_route(
@@ -269,13 +297,18 @@ def test_the_profile_the_desktop_adds_is_ignored_and_the_body_stays_nested(rpc, 
         session_id=None,
     )
     assert recorded == [
-        ("actions", "start", ({"agent_profile": "dev", "working_directory": "/w"},))
+        (
+            "actions",
+            "start",
+            ({"agent_profile": "dev", "working_directory": "/w"},),
+            {"expiry": DEADLINE},
+        )
     ]
 
 
 def test_a_write_without_a_body_sends_an_empty_object(rpc, recorded):
     rpc["stop.plan"]({}, session_id=None)
-    assert recorded == [("actions", "stop_plan", ({},))]
+    assert recorded == [("actions", "stop_plan", ({},), {"expiry": DEADLINE})]
 
 
 # ------------------------------------------------------------------------- refused before the runtime
@@ -357,7 +390,7 @@ def test_params_that_are_not_an_object_are_refused(rpc, no_runtime):
 
 def test_an_unexpected_error_keeps_the_envelope_and_logs_the_method(rpc, monkeypatch, caplog):
     class Broken:
-        def ask(self, name, body):
+        def ask(self, name, body, **kwargs):
             raise KeyError("boom")
 
     monkeypatch.setattr(plugin_api, "runtime", lambda: (None, None, None, Broken()))
@@ -395,8 +428,10 @@ def watched(rpc, tmp_path, monkeypatch):
 def _refused(result, unknown=False):
     from cao_shelf.errors import RUNTIME_ELSEWHERE_MESSAGE, RUNTIME_UNKNOWN_MESSAGE
 
-    # through the `rpc` fixture the profile is already checked and dropped; a raw handler's too
+    # through the `rpc` fixture the profile and the clock are already checked and dropped; a raw
+    # handler's too
     assert result.pop("served_profile", "default") == "default"
+    assert isinstance(result.pop("served_at", 0), int)
     assert result == {
         "status": 409,
         "error": {
@@ -598,14 +633,14 @@ def test_both_doors_give_result_unknown_for_an_ask_cao_got_but_did_not_answer(rp
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    def no_answer(self, receiver_id, sender_id, message):
+    def no_answer(self, receiver_id, sender_id, message, **kwargs):
         raise ShelfError("cao_timeout", "CAO did not answer in time")  # read timeout: sent
 
     monkeypatch.setattr(
         actions.CaoWriter, "get_session", lambda self, name, **kw: {"terminals": [{"id": TID}]}
     )
     monkeypatch.setattr(
-        actions.Actions, "_conductor_of", lambda self, writer, rows, deadline=None: TID
+        actions.Actions, "_conductor_of", lambda self, writer, rows, within=None: TID
     )
     monkeypatch.setattr(actions.CaoWriter, "post_inbox_message", no_answer)
     body = {"message": "hi", "conductor_id": TID}
@@ -712,6 +747,7 @@ WORK = ROOT / "profiles" / "work"
 def _wrong_profile(result, served):
     from cao_shelf.errors import WRONG_PROFILE_MESSAGE
 
+    assert isinstance(result.pop("served_at"), int)
     assert result == {
         "status": 409,
         "error": {"code": "wrong_profile", "message": WRONG_PROFILE_MESSAGE, "retryable": False},
@@ -747,6 +783,7 @@ def test_a_gateway_launched_as_a_named_profile_answers_a_read_and_names_its_prof
 def test_every_answer_names_the_profile_it_was_served_in(raw, recorded, hermes, method):
     hermes.home = WORK
     params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "work"}
+    params["expires_at"] = in_time()
     result = raw[method](params, session_id=None)
     assert result["served_profile"] == "work"
     assert len(recorded) == 1, "a write for the served profile runs"
@@ -911,3 +948,165 @@ def test_a_hermes_without_the_plugin_host_name_still_names_this_process(monkeypa
     monkeypatch.setitem(sys.modules, "hermes_cli.plugin_isolation", None)
     monkeypatch.setattr(sys, "argv", ["hermes", "gateway"])
     assert plugin_api._process_kind() == "hermes gateway"
+
+
+# --------------------------------------------- the time a write expires (round 10: 5064422085)
+class _Cao:
+    """A loopback CAO that records each call: the session, its terminal, a create, an inbox post."""
+
+    def __init__(self):
+        import http.server
+        import threading
+
+        calls = self.calls = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _send(self, body):
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                calls.append(("GET", self.path))
+                if self.path.startswith("/sessions/cao-payments-fix"):
+                    when = "2026-12-27T10:00:00Z"
+                    self._send({"terminals": [{"id": TID, "status": "idle", "last_active": when}]})
+                elif self.path.startswith(f"/terminals/{TID}/inbox"):
+                    self._send([])
+                elif self.path.startswith(f"/terminals/{TID}"):
+                    self._send({"id": TID, "status": "idle", "caller_id": None})
+                elif self.path.startswith("/sessions"):
+                    self._send([])
+                else:
+                    self._send({})
+
+            def do_POST(self):
+                calls.append(("POST", self.path.split("?")[0]))
+                if self.path.startswith("/sessions"):
+                    self._send({"id": "feed0001", "session_name": "cao-new-one"})
+                else:
+                    self._send({"message_id": 7})
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def writes(self):
+        return [c for c in self.calls if c[0] == "POST"]
+
+
+@pytest.fixture
+def cao(raw, monkeypatch):
+    server = _Cao()
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", server.url)
+    plugin_api.reset_runtime_for_tests()
+    yield server
+    plugin_api.reset_runtime_for_tests()
+    server.server.shutdown()
+
+
+START_BODY = {"idempotency_key": "k" * 16, "agent_profile": "dev", "working_directory": "/tmp"}
+ASK_BODY = {"message": "status?", "conductor_id": TID}
+
+
+class _Page:
+    """The page's side (``ui/src/rpc.ts``): it keeps this backend's clock from the last answer
+    (``served_at`` minus the midpoint of its send and its receive, on the page's own clock) and
+    sends a write's ``expires_at`` in the backend's clock: its estimate of the backend's time now,
+    plus its deadline, less half the round trip and a margin."""
+
+    MARGIN_MS = 1000
+
+    def __init__(self, raw, page_clock):
+        self.raw = raw
+        self.clock = page_clock
+        self.offset = None
+        self.rtt = None
+
+    def call(self, method, params, deadline_ms=None):
+        sent = self.clock()
+        params = {"expect_profile": "default", **params}
+        if deadline_ms is not None:
+            est = sent + self.offset + deadline_ms - self.rtt / 2 - self.MARGIN_MS
+            params["expires_at"] = int(est)
+        result = self.raw[method](params, session_id=None)
+        received = self.clock()
+        self.offset = result["served_at"] - (sent + received) / 2
+        self.rtt = received - sent
+        return result
+
+
+@pytest.mark.parametrize("skew_s", [-300.0, -90.0, 90.0, 300.0])
+def test_a_backend_clock_minutes_off_the_pages_runs_a_write_in_time(raw, cao, monkeypatch, skew_s):
+    """This backend's clock is minutes ahead of the page's or behind it: the page sends the time
+    in the backend's clock, from its last answer, so the Start runs."""
+    from cao_shelf import served
+
+    real = served.wall
+    monkeypatch.setattr(served, "wall", lambda: real() + skew_s)
+    page = _Page(raw, lambda: time.time() * 1000)
+    page.call("shelf", {})
+    got = page.call("start", {"body": START_BODY}, deadline_ms=47000)
+    assert "error" not in got, got
+    assert cao.writes() == [("POST", "/sessions")]
+
+
+@pytest.mark.parametrize("skew_s", [-300.0, 300.0])
+@pytest.mark.parametrize(
+    ("method", "params", "deadline_ms"),
+    [
+        ("start", {"body": START_BODY}, 47000),
+        ("ask", {"name": "payments-fix", "body": ASK_BODY}, 63000),
+    ],
+)
+def test_a_write_queued_past_its_expiry_sends_nothing_to_cao(
+    raw, cao, monkeypatch, skew_s, method, params, deadline_ms
+):
+    """Copilot 5064422085: the write waited in the gateway's serial lane behind another call for
+    longer than the page's deadline (the page said "not known" and gave up). When it runs, it is
+    refused before any CAO call, whatever the skew between the two clocks."""
+    from cao_shelf import served
+    from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
+
+    waited = {"s": 0.0}
+    real = served.wall
+    monkeypatch.setattr(served, "wall", lambda: real() + skew_s + waited["s"])
+    page = _Page(raw, lambda: (time.time() + waited["s"]) * 1000)
+    page.call("shelf", {})
+    before = list(cao.calls)
+    # the write is sent now; it runs only after the page's deadline (the lane was busy)
+    sent = page.clock()
+    params = {"expect_profile": "default", **params}
+    params["expires_at"] = int(sent + page.offset + deadline_ms - page.rtt / 2 - page.MARGIN_MS)
+    waited["s"] = deadline_ms / 1000 + 0.5
+    got = raw[method](params, session_id=None)
+    assert got["error"] == {
+        "code": "request_expired",
+        "message": REQUEST_EXPIRED_MESSAGE,
+        "retryable": False,
+    }
+    assert got["status"] == 409
+    assert [c for c in cao.calls if c not in before and c[0] == "POST"] == []
+    assert cao.writes() == []
+
+
+@pytest.mark.parametrize("value", [None, "soon", True])
+@pytest.mark.parametrize("method", sorted(WRITES))
+def test_a_write_without_its_time_is_refused_before_the_runtime(raw, no_runtime, method, value):
+    params = {"name": "payments-fix", "terminal_id": TID, "body": {}, "expect_profile": "default"}
+    if value is not None:
+        params["expires_at"] = value
+    result = raw[method](params, session_id=None)
+    assert result["status"] == 400 and result["error"]["code"] == "invalid_request"
+
+
+@pytest.mark.parametrize("method", sorted(METHODS - WRITES))
+def test_a_read_needs_no_time(rpc, recorded, method):
+    rpc[method]({"name": "payments-fix", "terminal_id": TID}, session_id=None)
+    assert len(recorded) == 1 and len(recorded[0]) == 3, "a read got an expiry"

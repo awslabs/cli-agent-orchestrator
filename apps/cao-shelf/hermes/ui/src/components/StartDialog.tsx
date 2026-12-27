@@ -7,7 +7,7 @@ import type { Profiles, StartRequest } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { ShelfContext } from '../context'
 import { useHoldPage } from '../owner'
-import { resultUnknown } from '../rpc'
+import { resultUnknown, unknownUntil } from '../rpc'
 
 /** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
  *  is false while the route cannot start a session (its CAO is not read yet, or not answering).
@@ -19,13 +19,16 @@ export interface StartMachine {
   api: ShelfApi
   ready: boolean
   refresh?: () => void
+  /** A start there got no answer: Start on that route is off until a read made after `until`. */
+  hold?: (until: number) => void
 }
 
-/** A start in flight: its request, and the route it went to (its adapter and refresh). */
+/** A start in flight: its request, and the route it went to (its adapter, refresh and hold). */
 interface SentStart {
   body: StartRequest
   api: ShelfApi
   refresh?: () => void
+  hold?: (until: number) => void
 }
 
 /** With `machines` (two or more connected machines), the dialog has a Machine field: the profiles,
@@ -39,7 +42,9 @@ interface SentStart {
  *  is not sent again: CAO's request key does not outlive a first session that was deleted since
  *  (`terminal_service.py`), so a retry could start the session, and its first message, twice. The
  *  dialog closes with the text that says to check the shelf, that route's shelf is read again, and
- *  the next Start is a new dialog with a new key. After a known failure the form stays, with its
+ *  the next Start is a new dialog with a new key. An RPC start does nothing after its `expires_at`
+ *  (`rpc.ts`), so Start on that machine is off until a read made after it (`hold`): then the shelf
+ *  shows whether it started, and a new Start cannot be a second one. After a known failure the form stays, with its
  *  key and what was typed, and the page notice says it too (if the route changed meanwhile, the form
  *  starts again for the new route, so only the notice keeps it); an edit after a known outcome gets
  *  a new key. */
@@ -128,6 +133,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
     const request: SentStart | null = api ? {
       api,
       refresh: machines ? machine?.refresh : ctx?.refresh,
+      hold: machines ? machine?.hold : undefined,
       body: {
         idempotency_key: idem,
         agent_profile: profile,
@@ -159,7 +165,10 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       .catch(err => {
         setSent(null)
         if (resultUnknown(err)) {
-          // not known whether it started: no retry is offered; the shelf shows it if it did
+          // not known whether it started: no retry is offered, and Start on that machine is off
+          // until a read made after the start's time ran out shows the shelf (an RPC start's)
+          const until = unknownUntil(err)
+          if (until !== null) request.hold?.(until)
           notify(messageOf(err))
           request.refresh?.()
           onClose()

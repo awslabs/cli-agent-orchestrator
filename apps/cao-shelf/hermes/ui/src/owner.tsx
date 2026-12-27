@@ -56,6 +56,14 @@ export interface PageOwnerValue {
    *  `usePanel`. */
   panels: ReadonlySet<string>
   setPanel: (key: string, open: boolean) => void
+  /** The routes whose Start is off, by route key: a Start there got no answer, and until a read of
+   *  that route's CAO made after the start's `expires_at` (that value, in the backend's clock, ms),
+   *  the shelf may not show the session it started. Held here, so a change of page kind keeps it. */
+  startHeld: Readonly<Record<string, number>>
+  /** A Start on that route got no answer: its Start is off until a read made after `until`. */
+  holdStart: (key: string, until: number) => void
+  /** A read of that route's CAO made at `at` (the backend's clock, ms): it ends a hold before it. */
+  readAt: (key: string, at: number) => void
 }
 
 const PageOwnerContext = createContext<PageOwnerValue | null>(null)
@@ -147,6 +155,16 @@ export function PageOwner({ children }: { children: ReactNode }) {
   const ops = useRef(0)
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
   const [panels, setPanels] = useState<ReadonlySet<string>>(() => new Set())
+  const [startHeld, setStartHeld] = useState<Readonly<Record<string, number>>>({})
+  const holdStart = useCallback((key: string, until: number) =>
+    setStartHeld(prev => (prev[key] !== undefined && prev[key] >= until ? prev : { ...prev, [key]: until })), [])
+  const readAt = useCallback((key: string, at: number) =>
+    setStartHeld(prev => {
+      if (prev[key] === undefined || at < prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    }), [])
 
   const toggleTier = useCallback((k: TierKey) =>
     setTiers(t => {
@@ -226,7 +244,10 @@ export function PageOwner({ children }: { children: ReactNode }) {
     toggleTier,
     panels,
     setPanel,
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel])
+    startHeld,
+    holdStart,
+    readAt,
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, startHeld, holdStart, readAt])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
