@@ -506,10 +506,14 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 
 While a start is sent, the fields and the machine are off, and a change of the machine's Hermes
 profile meanwhile does not change the form. **Start session** stays off on that machine until the
-start has an answer, also if you leave the page and come back. When its outcome is not known, the dialog closes, says to
-check the shelf, and that machine is read again; the next **Start session** is a new request
-with a new key. After a known outcome (an error), the fields are on again; a changed form gets a
-new key.
+start has an answer, also if you leave the page and come back.
+
+When its outcome is not known, the dialog closes, says to check the shelf, and that machine is
+read again. **Start session** then stays off on that whole machine until you choose **Start
+anyway**: see "Limit: Start after a not-known Start" in [Limits](#limits). A Start after that is
+a new request with a new key.
+
+After a known outcome (an error), the fields are on again; a changed form gets a new key.
 
 ### Set up a second machine
 
