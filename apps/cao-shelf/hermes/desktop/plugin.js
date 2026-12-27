@@ -416,6 +416,10 @@ class ServedOther extends Error {
     this.error = { code: "wrong_profile", message: text, retryable: false };
   }
 }
+const DEADLINES = /* @__PURE__ */ new WeakMap();
+function rpcDeadline(body) {
+  return body && typeof body === "object" ? DEADLINES.get(body) : void 0;
+}
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
 function makeRpcApi(request, profile, clock2 = () => performance.now()) {
   let backend = null;
@@ -426,6 +430,7 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
     if (WRITES.has(name)) {
       if (backend === null) throw new NoClock();
       params.expires_at = Math.floor(sent + backend.offset + timeoutMs - backend.rtt / 2 - CLOCK_MARGIN_MS);
+      if (given.body && typeof given.body === "object") DEADLINES.set(given.body, sent + timeoutMs);
     }
     let result;
     try {
@@ -515,6 +520,7 @@ function withRestFallback(rpc, rest, reaches, now = () => Date.now()) {
         }
       }
       if (onRpc > 0 || !reaches()) throw refused ?? notSentHere;
+      for (const a of args) if (a && typeof a === "object") DEADLINES.delete(a);
       onRest += 1;
       try {
         return await viaRest(...args);
@@ -570,15 +576,14 @@ function answerHeldOn(connection, terminal) {
   const key = answerKey(connection, terminal);
   const hold = answers.get(key);
   if (hold === void 0) return false;
-  if (clock() < hold.until) return true;
+  if (clock() < (rpcDeadline(hold) ?? Infinity)) return true;
   answers.delete(key);
   return false;
 }
-function answerOn(connection, terminal, answer) {
+function answerOn(connection, terminal, body, answer) {
   if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld));
   const key = answerKey(connection, terminal);
-  const sent = clock();
-  const hold = { until: sent + RPC_TIMEOUT_MS.answer };
+  const hold = { ...body };
   answers.set(key, hold);
   changed();
   const release = () => {
@@ -586,14 +591,13 @@ function answerOn(connection, terminal, answer) {
     answers.delete(key);
     changed();
   };
-  return answer().then(
+  return answer(hold).then(
     (res) => {
       release();
       return res;
     },
     (err) => {
-      if (noReply(err)) hold.until = expiryOf(sent, RPC_TIMEOUT_MS.answer);
-      else release();
+      if (!noReply(err)) release();
       throw err;
     }
   );
@@ -637,7 +641,7 @@ function onMachine(api, connection) {
   const out = {
     ...api,
     start: (body) => startOn(connection, () => api.start(body)),
-    answer: (id, body) => answerOn(connection, id, () => api.answer(id, body)),
+    answer: (id, body) => answerOn(connection, id, body, (b) => api.answer(id, b)),
     shelf: (since) => {
       const sent = clock();
       return api.shelf(since).then((r) => {
