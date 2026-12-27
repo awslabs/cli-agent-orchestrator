@@ -629,10 +629,10 @@ class Poller:
                     current.poll_class = s["poll_class"]
             if self._options.complete_reads:
                 # every session CAO listed is on it: none failed, the list was not cut nor had a
-                # row it cannot read (Copilot 5064862690, 5065350487), none is hidden, and each listed name is a card (none unread, none
-                # left out for having no terminal it can show; Copilot 5065031433). CAO answers a
-                # listing it could not make as an empty list, which this cannot tell from no
-                # sessions (#2075).
+                # row it cannot read (Copilot 5064862690, 5065350487), none is hidden, and each
+                # listed name is a card (none unread, none left out for having no terminal it can
+                # show; Copilot 5065031433). CAO answers a listing it could not make as an empty
+                # list, which this cannot tell from no sessions (#2075).
                 shown = {s["cao_name"] for s in shelf["sessions"]}
                 shelf["complete"] = (
                     st.partial is None
