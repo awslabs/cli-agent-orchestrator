@@ -369,7 +369,8 @@ def waking(provider: str, name: str) -> tuple[bool, str]:
         hook = "CAO passes its Stop hook to this agent only, to hand it ready work."
         return True, f"{hook} {told}" if messages else hook
     if messages:
-        return False, told
+        # A Claude Code conductor still loses the hook, so the reason stays.
+        return False, f"{reason} {told}" if provider == "claude_code" else told
     return False, f"{reason} Ask the agent to check `backlog_list`."
 
 

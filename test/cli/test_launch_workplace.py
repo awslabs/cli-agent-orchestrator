@@ -446,6 +446,28 @@ def test_with_messages_on_any_provider_is_told_that_cao_wakes_it(api, person, pr
     assert status["params"] == {"workplace": "demo"}
 
 
+@pytest.mark.parametrize("path", ["ok", "stalled", "failing"])
+@pytest.mark.parametrize(
+    ("name", "answer", "said"),
+    [
+        ("find_stop_hook", None, "no cao-stop-hook program"),
+        ("blocked_by_policy", True, "managed Claude Code settings block this hook"),
+    ],
+)
+def test_with_messages_on_a_missing_hook_is_still_named(
+    api, person, monkeypatch, name, answer, said, path
+):
+    from cli_agent_orchestrator.utils import stop_hook
+
+    monkeypatch.setattr(stop_hook, name, lambda: answer)
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch()
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and not hook_sent(api)
+    assert said in asked and "types a message" in asked
+
+
 @pytest.mark.parametrize("wake", ["dry_run", None, "unavailable", "invalid_settings"])
 def test_without_real_wakes_no_hook_is_passed(api, person, wake):
     api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})

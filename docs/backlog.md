@@ -1167,8 +1167,9 @@ after `spacing_seconds`.
   `spacing_seconds`, and none was typed in between. Work that the hook hands over, or a
   message that failed, doesn't restart the count. The next message then stays in the
   inbox while one of its items can be started. The state clears when one is typed or
-  when a new launch is bound. It stays although the hook hands over work. A single turn
-  of three times `spacing_seconds` sets it too.
+  when a new launch is bound. It stays although the hook hands over work. A conductor
+  that is busy with one turn for three times `spacing_seconds` sets it too, because each
+  waiting message is taken back after `spacing_seconds`.
 - `wake_failing`: the inbox gave up on three messages in a row. CAO then sends at most
   one message an hour for this workplace, to find out whether the conductor can be
   reached again. That message stays in the inbox while one of its items can be
@@ -1210,7 +1211,8 @@ To switch messages off, follow these steps in this order:
 A refresh before the restart can still send a new message. The inbox then delivers
 that one as usual, and CAO no longer takes it back when it is out of date. After the
 restart no more are sent, and the hook hands over the items of the last one only
-after `spacing_seconds`.
+after `spacing_seconds`. CAO doesn't record its outcome any more either: even after it is
+typed, it stays `queued` in the ledger and `outstanding` in the status.
 
 ### Preview, ledger and status
 
@@ -1340,15 +1342,23 @@ A dry-run pass, a message, or a claim that hands over work, records `wake_sent` 
 its path and item count) and one `wake_item` per picked item, with its wake
 count. `simulated` is true only for the dry run. A message also records
 `wake_queued` with its inbox row number once it is stored, and `wake_delivered` with
-its outcome in `delivery`. A dry-run
-pass, or with messages on any pass, that wakes nothing, or a pass in `on` that finds a workplace gate closed,
-records `wake_skipped` with the reason, but only when
-the reason changes from the last pass. Recording a skip is best effort: a pass
-that meets a busy database only logs it. Marking an item late records `late` on
-the item, with the reason, the episode, `ready_since` and `simulated`, once per
-episode, reason and mode. If a stored number is out of range, the event leaves it out
-and the server log names the field; the wake itself goes on. These events go to the backlog history
-and, with `events.enabled`, to the event journal.
+its outcome in `delivery`.
+
+These passes record `wake_skipped` with the reason, but only when the reason changes
+from the last pass:
+
+- a dry-run pass that wakes nothing;
+- with messages on, any pass that sends nothing;
+- in `on`, any pass that finds a workplace gate closed;
+- in every mode, a pass that finds that the list has changed since its refresh.
+
+Recording a skip is best effort: a pass that meets a busy database only logs it.
+
+Marking an item late records `late` on the item, with the reason, the episode,
+`ready_since` and `simulated`, once per episode, reason and mode. If a stored number is
+out of range, the event leaves it out and the server log names the field; the wake itself
+goes on. These events go to the backlog history and, with `events.enabled`, to the event
+journal.
 
 ### Turning wakes off
 
