@@ -125,6 +125,8 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | `providers/kimi_code` | yes | from `terminals` | no | - | Work folders of Kimi agents |
 | `providers/minimax_code` | yes | from `terminals` | no | - | Work folders of MiniMax agents |
 | `remote` | no | none | no | - | Boxes that the person at this computer can reach |
+| `runner-hub.json` | not decided | none | no | - | On a server with the `remote` backend: its cao-runners, the sessions each claims, and the terminals still to be reaped, kept across a restart. Open: runners belong to the operator today; with several organisations, would each have its own? |
+| `runner-ready` | no | none | no | - | On a cao-runner: exists while it is connected to the server, for a readiness probe. Holds the runner's id |
 | `server.lock` | no | none | no | `utils.server_lock.SERVER_LOCK_FILE` | Lock |
 | `settings.json` | no | none | no | `services.settings_service.SETTINGS_FILE` | The operator's settings for the installation |
 | `skills` | yes | own | yes | `constants.SKILLS_DIR` | Skills; the folder name is the skill's name. CAO also puts its own skills here, which belong to nobody |

@@ -492,8 +492,9 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   slug that `cao launch --workplace` sends. The new Claude Code agent then gets the
   [Stop hook](backlog.md#handing-work-to-the-conductor) for that workplace. The request is
   refused with 400 for another provider, for a launch that names a calling terminal
-  (`caller_id`, `launched_from_terminal_id` or `caller_ceiling`), and when this install has
-  no `cao-stop-hook` program.
+  (`caller_id`, `launched_from_terminal_id` or `caller_ceiling`), when this install has
+  no `cao-stop-hook` program, and when the server's terminals run on cao-runners (terminal
+  backend `remote`), where the hook cannot claim work.
 - `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
   that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
   the new terminal's creator, which lets that terminal `send_message` to it, and the
