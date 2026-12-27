@@ -90,6 +90,91 @@ function useShelfCore(opts) {
   }, []);
   return { data, receivedAt, error, loading, refresh };
 }
+const MACHINE_TEXT = {
+  notConnected: "Not connected. Connect to this machine, and the shelf then reads its CAO.",
+  unreachable: "This machine is not reachable",
+  noBackend: "The CAO Shelf plugin is not enabled on this machine.",
+  backendDown: "The CAO Shelf API on this machine is not answering",
+  apiDown: "The CAO Shelf API is not answering.",
+  reading: "Reading CAO…",
+  caoDown: "CAO unreachable",
+  caoNotReachable: "CAO is not reachable.",
+  noSessions: "No sessions on this machine.",
+  tiersHidden: "The tiers that hold sessions are hidden.",
+  settingsOneMachine: "Settings are on this page only when it can read one machine (a machine that is not connected, not reachable or run as another profile does not count). Each machine keeps its own settings.",
+  lastRead: "Showing the last read. CAO is not answering, so actions are off.",
+  noStart: "No machine can start a session now.",
+  cannotStart: "This machine cannot start a session now.",
+  notOnMachine: "This is not available for a machine in the list yet.",
+  askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
+  answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
+  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Press Start again without changing the form: it sends the same request key, and CAO starts at most one session for it.",
+  stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
+  otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own.",
+  routeMoved: "The desktop app now sends this page's calls to another machine or profile than the one this was opened on, so nothing is sent. Close it and open it again.",
+  stopBusy: "Another Stop is open. Finish or cancel it first."
+};
+function refusedBeforeRun(reason) {
+  return `This machine refused the call before it ran (${reason}), so nothing was sent.`;
+}
+function notSent(detail) {
+  return `The call did not reach this machine, so nothing was sent${detail ? ` (${detail})` : ""}.`;
+}
+function pageKindOf(machines) {
+  return machines.filter((m) => m.reach === "ready").length >= 2 ? "several" : "one";
+}
+const withReason = (text, reason) => reason ? `${text}: ${reason}` : text;
+function ownedElsewhere(error) {
+  return error?.code === "runtime_elsewhere";
+}
+function machineView(source, shelf, error) {
+  if (source.reach === "not_connected") {
+    return { line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false };
+  }
+  if (source.reach === "other_profile") {
+    return { line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false };
+  }
+  if (source.reach === "unreachable") {
+    const line = `${withReason(MACHINE_TEXT.unreachable, source.error)}.`;
+    return { line, disabledReason: line, showSessions: false };
+  }
+  if (error && error.code === "backend_missing") {
+    return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false };
+  }
+  if (error && ownedElsewhere(error)) {
+    return { line: error.message, disabledReason: error.message, showSessions: false };
+  }
+  if (error) {
+    return {
+      line: withReason(MACHINE_TEXT.backendDown, error.message),
+      disabledReason: MACHINE_TEXT.apiDown,
+      showSessions: shelf !== null
+    };
+  }
+  if (!shelf) {
+    return { line: MACHINE_TEXT.reading, disabledReason: MACHINE_TEXT.reading, showSessions: false };
+  }
+  if (!shelf.cao.reachable) {
+    return {
+      line: withReason(MACHINE_TEXT.caoDown, shelf.cao.error?.message),
+      disabledReason: MACHINE_TEXT.caoNotReachable,
+      showSessions: Boolean(shelf.last_good_at)
+    };
+  }
+  return { line: `${shelf.cao.base_url} · ${shelf.cao.version || "CAO"}`, disabledReason: null, showSessions: true };
+}
+function defaultMachine(startable, preferred) {
+  for (const id of preferred) {
+    if (id && startable.includes(id)) return id;
+  }
+  return startable[0] ?? "";
+}
+function directoryOn(label) {
+  return `Working directory on ${label}`;
+}
+function machineNotice(label, message) {
+  return `${label}: ${message}`;
+}
 function fmtAge(seconds) {
   const s = Math.max(0, seconds);
   if (s < 60) return "<1 min";
@@ -162,80 +247,6 @@ function newStartKey() {
   const c = globalThis.crypto;
   if (c?.randomUUID) return c.randomUUID();
   return `k${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`.padEnd(20, "0");
-}
-const MACHINE_TEXT = {
-  notConnected: "Not connected. Connect to this machine, and the shelf then reads its CAO.",
-  unreachable: "This machine is not reachable",
-  noBackend: "The CAO Shelf plugin is not enabled on this machine.",
-  backendDown: "The CAO Shelf API on this machine is not answering",
-  apiDown: "The CAO Shelf API is not answering.",
-  reading: "Reading CAO…",
-  caoDown: "CAO unreachable",
-  caoNotReachable: "CAO is not reachable.",
-  noSessions: "No sessions on this machine.",
-  tiersHidden: "The tiers that hold sessions are hidden.",
-  settingsOneMachine: "Settings are on this page only when one machine is connected. Each machine keeps its own settings.",
-  lastRead: "Showing the last read. CAO is not answering, so actions are off.",
-  noStart: "No machine can start a session now.",
-  cannotStart: "This machine cannot start a session now.",
-  notOnMachine: "This is not available for a machine in the list yet.",
-  askUnknown: "No answer from this machine in time, so it is not known whether the message was sent. Check the conductor's chat before you ask again.",
-  answerUnknown: "No answer from this machine in time, so it is not known whether the answer was typed. Read the question again before you answer.",
-  startUnknown: "No answer from this machine in time, so it is not known whether the session started. Press Start again without changing the form: it sends the same request key, and CAO starts at most one session for it.",
-  stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
-  otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own."
-};
-const withReason = (text, reason) => reason ? `${text}: ${reason}` : text;
-function ownedElsewhere(error) {
-  return error?.code === "runtime_elsewhere";
-}
-function machineView(source, shelf, error) {
-  if (source.reach === "not_connected") {
-    return { line: MACHINE_TEXT.notConnected, disabledReason: MACHINE_TEXT.notConnected, showSessions: false };
-  }
-  if (source.reach === "other_profile") {
-    return { line: MACHINE_TEXT.otherProfile, disabledReason: MACHINE_TEXT.otherProfile, showSessions: false };
-  }
-  if (source.reach === "unreachable") {
-    const line = `${withReason(MACHINE_TEXT.unreachable, source.error)}.`;
-    return { line, disabledReason: line, showSessions: false };
-  }
-  if (error && error.code === "backend_missing") {
-    return { line: MACHINE_TEXT.noBackend, disabledReason: MACHINE_TEXT.noBackend, showSessions: false };
-  }
-  if (error && ownedElsewhere(error)) {
-    return { line: error.message, disabledReason: error.message, showSessions: false };
-  }
-  if (error) {
-    return {
-      line: withReason(MACHINE_TEXT.backendDown, error.message),
-      disabledReason: MACHINE_TEXT.apiDown,
-      showSessions: shelf !== null
-    };
-  }
-  if (!shelf) {
-    return { line: MACHINE_TEXT.reading, disabledReason: MACHINE_TEXT.reading, showSessions: false };
-  }
-  if (!shelf.cao.reachable) {
-    return {
-      line: withReason(MACHINE_TEXT.caoDown, shelf.cao.error?.message),
-      disabledReason: MACHINE_TEXT.caoNotReachable,
-      showSessions: Boolean(shelf.last_good_at)
-    };
-  }
-  return { line: `${shelf.cao.base_url} · ${shelf.cao.version || "CAO"}`, disabledReason: null, showSessions: true };
-}
-function defaultMachine(startable, preferred) {
-  for (const id of preferred) {
-    if (id && startable.includes(id)) return id;
-  }
-  return startable[0] ?? "";
-}
-function directoryOn(label) {
-  return `Working directory on ${label}`;
-}
-function machineNotice(label, message) {
-  return `${label}: ${message}`;
 }
 function toShelfError(e) {
   const err = e;
@@ -324,6 +335,14 @@ function preferredMachines(host2) {
 function restTargets(host2, route) {
   return ownsRoute(focusedOwner(host2), route);
 }
+function restTarget(host2) {
+  const owner = focusedOwner(host2);
+  return owner?.connectionId && owner.profile ? { connectionId: owner.connectionId, profile: owner.profile } : null;
+}
+function restStillAt(host2, target) {
+  const now = restTarget(host2);
+  return Boolean(now && now.connectionId === target.connectionId && now.profile === target.profile);
+}
 function ownsRoute(owner, route) {
   return Boolean(route && owner?.connectionId && owner.profile && owner.connectionId === route.connectionId && owner.profile === route.profile);
 }
@@ -375,7 +394,7 @@ async function readMachines(host2, cache = newRouteCache(), onLate) {
   const read = ++cache.reads;
   const roster = await host2.agents();
   const sources = Array.isArray(roster?.sources) ? roster.sources : [];
-  const reads = sources.filter((s) => sources.length >= 2 && s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, cache, read) }));
+  const reads = sources.filter((s) => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, cache, read) }));
   const pending = new Set(reads.map((r) => r.id));
   for (const r of reads) void r.done.then(() => pending.delete(r.id));
   const machines = () => toMachines(sources, sources.flatMap((s) => cache.routes.get(s.connectionId) ?? []), focusedOwner(host2)).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
@@ -391,6 +410,9 @@ async function readMachines(host2, cache = newRouteCache(), onLate) {
     for (const r of reads) if (pending.has(r.id)) void r.done.then(() => onLate(machines()));
   }
   return machines();
+}
+function restMachine(host2, machines) {
+  return (machines ?? []).find((m) => m.reach === "ready" && restTargets(host2, m.route)) ?? null;
 }
 function routeKey(machine) {
   const r = machine.route;
@@ -433,6 +455,7 @@ const CAO_READ_S = 10;
 const CAO_START_READ_S = 30;
 const MAX_STOP_TARGETS = 25;
 const CAO_ASK_CHECK_S = 24;
+const STOP_LOCK_WAIT_S = 30;
 const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1e3;
 const MARGIN_MS = 15e3;
 const RPC_TIMEOUT_MS = {
@@ -444,8 +467,8 @@ const RPC_TIMEOUT_MS = {
   ask: CAO_ASK_CHECK_S * 1e3 + 2 * CALL_MS + MARGIN_MS,
   "stop.plan": MAX_STOP_TARGETS * CALL_MS + MARGIN_MS,
   // one read per session
-  "stop.execute": MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS
-  // a read and a stop per session
+  // the wait for another stop, then a read and a stop per session
+  "stop.execute": STOP_LOCK_WAIT_S * 1e3 + MAX_STOP_TARGETS * 2 * CALL_MS + MARGIN_MS
 };
 const RPC_PREFIX = "plugin.cao-shelf.";
 const METHOD_NOT_FOUND = -32601;
@@ -454,6 +477,38 @@ function isMissingMethod(e) {
   if (typeof code === "number") return code === METHOD_NOT_FOUND;
   const message = e && typeof e === "object" ? e.message : e;
   return /method not found|-32601|unknown method|no such method/i.test(String(message ?? ""));
+}
+const REFUSED_BEFORE_RUN = /* @__PURE__ */ new Set([
+  "invalid_params",
+  "runtime_draining",
+  "runtime_retired",
+  "profile_mismatch",
+  "permission_denied"
+]);
+const NOT_SENT_KINDS = /* @__PURE__ */ new Set(["not_connected", "unreachable"]);
+const NOT_SENT_TEXT = [
+  /\bTimed out connecting to Hermes backend\b/,
+  /\bCould not connect to Hermes gateway\b/,
+  /\bconnection closed before protocol readiness\b/,
+  /\bprotocol readiness timed out\b/,
+  /^gateway websocket (?:unavailable|connection failed|startup failed)\b/,
+  /^gateway websocket closed \(\d+\) during connect\b/,
+  /^gateway not (?:connected|running)\b/,
+  /\bHermes gateway is not connected\b/,
+  /^socket is not open$/
+];
+function notRunText(e) {
+  const err = e && typeof e === "object" ? e : {};
+  const reason = err.data && typeof err.data === "object" ? err.data.reason : void 0;
+  if (typeof err.code === "number" && typeof reason === "string" && REFUSED_BEFORE_RUN.has(reason)) {
+    return refusedBeforeRun(reason);
+  }
+  const message = String(err.message ?? "");
+  const bare = message.replace(/^Error invoking remote method '[^']+': (?:\w*Error: )?/, "").replace(/^\w*Error: /, "").trim();
+  if (typeof err.kind === "string" && NOT_SENT_KINDS.has(err.kind) || NOT_SENT_TEXT.some((re) => re.test(bare))) {
+    return notSent(bare);
+  }
+  return null;
 }
 class BackendMissing extends Error {
   code = METHOD_NOT_FOUND;
@@ -492,7 +547,9 @@ function makeRpcApi(request) {
     } catch (e) {
       if (isMissingMethod(e)) throw new BackendMissing();
       const text = UNKNOWN_TEXT[name];
-      throw text ? new ResultUnknown(text) : e;
+      if (!text) throw e;
+      const why = notRunText(e);
+      throw why === null ? new ResultUnknown(text) : new Error(why);
     }
     const r = result;
     if (r?.error && typeof r.error.code === "string") throw r;
@@ -520,11 +577,11 @@ function makeRpcApi(request) {
     relayTakeover: notOnMachine
   };
 }
-function restOnly(rest, reaches) {
+function restOnly(rest, reaches, refusal = MACHINE_TEXT.otherProfile) {
   const out = {};
   for (const key of Object.keys(rest)) {
     const viaRest = rest[key];
-    out[key] = (...args) => reaches() ? viaRest(...args) : Promise.reject(new Error(MACHINE_TEXT.otherProfile));
+    out[key] = (...args) => reaches() ? viaRest(...args) : Promise.reject(new Error(refusal));
   }
   return out;
 }
@@ -649,6 +706,7 @@ function useHoldPage() {
   useEffect(() => hold ? hold() : void 0, [hold]);
 }
 const SectionContext = createContext(null);
+const StopScopeContext = createContext(null);
 const PanelScopeContext = createContext("");
 function CaoScope({ base, children }) {
   const outer = useContext(PanelScopeContext);
@@ -670,14 +728,16 @@ ${id}`;
   }, [setPanel, key, open]);
   return [open, toggle];
 }
-function reasonOf(reasons, key) {
-  return key in reasons ? reasons[key] : `${MACHINE_TEXT.unreachable}.`;
+function reasonOf(reasons, key, gone) {
+  return key in reasons ? reasons[key] : gone ?? `${MACHINE_TEXT.unreachable}.`;
 }
 function PageOwner({ children }) {
   const [notice, setNotice] = useState("");
   const [reasons, setReasons] = useState({});
   const [holds, setHolds] = useState(0);
   const [stop, setStop] = useState(null);
+  const current = useRef(null);
+  const ops = useRef(0);
   const [tiers, setTiers] = useState(loadTiers);
   const [panels, setPanels] = useState(() => /* @__PURE__ */ new Set());
   const toggleTier = useCallback((k) => setTiers((t) => {
@@ -715,8 +775,25 @@ function PageOwner({ children }) {
       setHolds((n) => n - 1);
     };
   }, []);
-  const openStop = useCallback((op) => setStop(op), []);
-  const closeStop = useCallback(() => setStop(null), []);
+  const setOp = useCallback((op) => {
+    current.current = op;
+    setStop(op);
+  }, []);
+  const beginStop = useCallback((req) => {
+    if (current.current) return false;
+    const op = { ...req, id: ++ops.current, plan: null };
+    setOp(op);
+    req.api.stopPlan({ scope: "named", sessions: [req.session.name] }).then((res) => {
+      if (current.current?.id === op.id) setOp({ ...op, plan: res });
+    }).catch((err) => {
+      if (current.current?.id !== op.id) return;
+      setOp(null);
+      const msg = messageOf(err);
+      setNotice(req.label ? machineNotice(req.label, msg) : msg);
+    });
+    return true;
+  }, [setOp]);
+  const closeStop = useCallback(() => setOp(null), [setOp]);
   const value = useMemo(() => ({
     notice,
     announce: setNotice,
@@ -724,35 +801,37 @@ function PageOwner({ children }) {
     report,
     holding: holds > 0,
     hold,
-    openStop,
+    beginStop,
+    stopping: stop !== null,
     tiers,
     toggleTier,
     panels,
     setPanel
-  }), [notice, reasons, report, holds, hold, openStop, tiers, toggleTier, panels, setPanel]);
-  const stopCtx = useMemo(() => stop ? {
-    api: stop.api,
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel]);
+  const stopApi = stop?.api ?? null;
+  const stopCtx = useMemo(() => stopApi ? {
+    api: stopApi,
     disabledReason: null,
     reasonId: void 0,
     announce: setNotice,
     refresh: () => {
     },
     now: (/* @__PURE__ */ new Date()).toISOString()
-  } : null, [stop]);
+  } : null, [stopApi]);
   const stopLabel = stop?.label ?? "";
-  const stopNotice = useCallback((msg) => setNotice(machineNotice(stopLabel, msg)), [stopLabel]);
+  const stopNotice = useCallback((msg) => setNotice(stopLabel ? machineNotice(stopLabel, msg) : msg), [stopLabel]);
   return /* @__PURE__ */ jsxs(PageOwnerContext.Provider, { value, children: [
     children,
-    stop && stopCtx ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: stopCtx, children: /* @__PURE__ */ jsx(
+    stop && stop.plan && stopCtx ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: stopCtx, children: /* @__PURE__ */ jsx(
       StopDialog,
       {
         session: stop.session,
         plan: stop.plan,
-        off: reasonOf(reasons, stop.key),
+        off: reasonOf(reasons, stop.key, stop.gone),
         onClose: closeStop,
         onNotice: stopNotice
       },
-      String(stop.plan.plan_id)
+      stop.id
     ) }) : null
   ] });
 }
@@ -1104,8 +1183,10 @@ const TONE = {
 };
 function SessionCard({ session, onNotice }) {
   const { api, disabledReason } = useShelfCtx();
-  const section = useContext(SectionContext);
+  const scope = useContext(StopScopeContext);
   const owner = usePageOwner();
+  const held = scope && owner ? { scope, owner } : null;
+  const stopOff = disabledReason || (held?.owner.stopping ? MACHINE_TEXT.stopBusy : null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState(null);
@@ -1128,12 +1209,12 @@ ${session.name}`);
     }).finally(() => setBusy(false));
   };
   const stop = () => {
+    if (held) {
+      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api: held.scope.pin ? held.scope.pin() : api, session, gone: held.scope.gone });
+      return;
+    }
     setBusy(true);
-    api.stopPlan({ scope: "named", sessions: [session.name] }).then((res) => {
-      const planned = res;
-      if (section && owner) owner.openStop({ key: section.key, label: section.label, api, session, plan: planned });
-      else setPlan(planned);
-    }).catch((err) => onNotice(messageOf(err))).finally(() => setBusy(false));
+    api.stopPlan({ scope: "named", sessions: [session.name] }).then((res) => setPlan(res)).catch((err) => onNotice(messageOf(err))).finally(() => setBusy(false));
   };
   return /* @__PURE__ */ jsxs(
     "div",
@@ -1160,8 +1241,8 @@ ${session.name}`);
               {
                 variant: "destructiveOutline",
                 size: "xs",
-                disabled: busy || Boolean(disabledReason),
-                title: disabledReason || void 0,
+                disabled: busy || Boolean(stopOff),
+                title: stopOff || void 0,
                 onClick: stop,
                 children: "Stop…"
               }
@@ -1319,7 +1400,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
       ) : null
     ] }),
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
-    ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
+    ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
       /* @__PURE__ */ jsx(CaoScope, { base: cards.cao.base_url, children: groups ? tierItems(cards).filter(([tier]) => tiers[tier]).map(([tier, tierLabel]) => {
         const rows = groups[tier];
         if (!rows.length) return null;
@@ -1338,7 +1419,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
         }
       ) }),
       /* @__PURE__ */ jsx(SectionHistory, { data: cards })
-    ] }) }) }) : null
+    ] }) }) }) }) : null
   ] });
 }
 function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2 }) {
@@ -1356,22 +1437,25 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
   const [name, setName] = useState("");
   const [message, setMessage] = useState("");
   const [model, setModel] = useState("");
-  const [idem] = useState(newStartKey);
+  const [idem, setIdem] = useState(newStartKey);
+  const [sent, setSent] = useState(null);
+  const [spent, setSpent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notApplied, setNotApplied] = useState(null);
   const id = useId();
-  if (chosen && routeKey2 !== formFor) {
+  if (chosen && routeKey2 !== formFor && !sent) {
     setFormFor(routeKey2);
     setProfiles([]);
     setProfile("");
     setError("");
     setDirectory("");
   }
+  const formApi = sent ? sent.api : api;
   useEffect(() => {
-    if (!api) return;
+    if (!formApi) return;
     let current = true;
-    api.profiles().then((data) => {
+    formApi.profiles().then((data) => {
       if (!current) return;
       const rows = data.profiles || [];
       setProfiles(rows);
@@ -1382,28 +1466,45 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     return () => {
       current = false;
     };
-  }, [api]);
-  const chooseMachine = (id2) => {
-    if (id2 !== machineId) setMachineId(id2);
+  }, [formApi]);
+  const locked = busy || sent !== null;
+  const edit = (set) => (v) => {
+    if (locked) return;
+    if (spent) {
+      setIdem(newStartKey());
+      setSpent(false);
+    }
+    set(v);
   };
+  const chooseMachine = edit((id2) => {
+    if (id2 !== machineId) setMachineId(id2);
+  });
   const notify = (text) => onNotice(machine ? machineNotice(machine.label, text) : text);
   const modelBad = modelProblem(model);
   const start = () => {
-    if (!api) return;
+    const chosenModel = startModel(model);
+    const request = sent ?? (api ? {
+      api,
+      key: routeKey2,
+      body: {
+        idempotency_key: idem,
+        agent_profile: profile,
+        working_directory: directory.trim(),
+        ...name.trim() ? { name: name.trim() } : {},
+        ...message.trim() ? { message: message.trim() } : {},
+        ...chosenModel !== void 0 ? { model: chosenModel } : {}
+      }
+    } : null);
+    if (!request) return;
     setBusy(true);
     setError("");
-    const chosenModel = startModel(model);
-    const body = {
-      idempotency_key: idem,
-      agent_profile: profile,
-      working_directory: directory.trim(),
-      ...name.trim() ? { name: name.trim() } : {},
-      ...message.trim() ? { message: message.trim() } : {},
-      ...chosenModel !== void 0 ? { model: chosenModel } : {}
-    };
-    api.start(body).then((res) => {
-      if (chosenModel && res.model_honored === false) {
-        const text = modelNotApplied(res.session || "session", chosenModel);
+    setSent(request);
+    const asked = request.body.model;
+    request.api.start(request.body).then((res) => {
+      setSent(null);
+      setSpent(true);
+      if (asked && res.model_honored === false) {
+        const text = modelNotApplied(res.session || "session", asked);
         setNotApplied(text);
         notify(text);
         setBusy(false);
@@ -1411,8 +1512,16 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       }
       notify(`Started ${res.session || "session"}`);
       onClose();
-    }).catch((err) => setError(messageOf(err))).finally(() => setBusy(false));
+    }).catch((err) => {
+      setError(messageOf(err));
+      if (!resultUnknown(err)) {
+        setSent(null);
+        setSpent(true);
+      }
+    }).finally(() => setBusy(false));
   };
+  const sentReady = sent ? !machines || machines.some((m) => m.key === sent.key && m.ready) : false;
+  const canStart = sent ? sentReady : Boolean(api && profile && directory.trim() && !modelBad);
   if (notApplied) {
     return /* @__PURE__ */ jsx(
       Dialog,
@@ -1450,7 +1559,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
             {
               className: "bg-transparent p-1 text-(--ui-text-primary)",
               value: machineId,
-              disabled: busy,
+              disabled: locked,
               onChange: (e) => chooseMachine(e.target.value),
               children: [
                 machine ? null : /* @__PURE__ */ jsx("option", { value: machineId, disabled: true, children: MACHINE_TEXT.cannotStart }),
@@ -1466,7 +1575,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
             {
               className: "bg-transparent p-1 text-(--ui-text-primary)",
               value: profile,
-              onChange: (e) => setProfile(e.target.value),
+              disabled: locked,
+              onChange: (e) => edit(setProfile)(e.target.value),
               children: profiles.map((p) => /* @__PURE__ */ jsx("option", { value: p.name, children: p.name }, p.name))
             }
           )
@@ -1476,7 +1586,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           {
             value: directory,
             placeholder: machine ? directoryOn(machine.label) : "Working directory",
-            onChange: (e) => setDirectory(e.target.value)
+            disabled: locked,
+            onChange: (e) => edit(setDirectory)(e.target.value)
           }
         ),
         /* @__PURE__ */ jsx(
@@ -1484,7 +1595,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           {
             value: name,
             placeholder: "Name (optional)",
-            onChange: (e) => setName(e.target.value)
+            disabled: locked,
+            onChange: (e) => edit(setName)(e.target.value)
           }
         ),
         /* @__PURE__ */ jsx(
@@ -1492,7 +1604,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           {
             value: message,
             placeholder: "First message (optional)",
-            onChange: (e) => setMessage(e.target.value)
+            disabled: locked,
+            onChange: (e) => edit(setMessage)(e.target.value)
           }
         ),
         /* @__PURE__ */ jsx("label", { htmlFor: `${id}-model`, children: "Model (optional)" }),
@@ -1502,7 +1615,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
             id: `${id}-model`,
             value: model,
             placeholder: "Model (optional)",
-            onChange: (e) => setModel(e.target.value),
+            disabled: locked,
+            onChange: (e) => edit(setModel)(e.target.value),
             "aria-invalid": !!modelBad,
             "aria-describedby": modelBad ? `${id}-model-err` : void 0
           }
@@ -1514,7 +1628,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
           /* @__PURE__ */ jsx(
             Button,
             {
-              disabled: busy || !api || !profile || !directory.trim() || Boolean(modelBad),
+              disabled: busy || !canStart,
+              title: sent && !sentReady ? MACHINE_TEXT.cannotStart : void 0,
               onClick: start,
               children: "Start"
             }
@@ -1630,7 +1745,7 @@ const MACHINES_MS = 3e4;
 const FIRST_READ_MS = 4e3;
 function usePageKind(machines) {
   const holding = usePageOwner()?.holding ?? false;
-  const want = machines === void 0 ? void 0 : machines !== null && machines.length >= 2 ? "several" : "one";
+  const want = machines === void 0 ? void 0 : machines === null ? "one" : pageKindOf(machines);
   const [kind, setKind] = useState(want);
   const next = kind === void 0 || !holding ? want : kind;
   if (next !== kind) setKind(next);
@@ -1783,12 +1898,23 @@ const hostTimer = {
     };
   }
 };
-function ShelfPage() {
-  const { notice, announce: setNotice, tiers, toggleTier: toggle } = useOwner();
-  const [startOpen, setStartOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+const ONE_PAGE = "\none-machine page";
+function ShelfPage({ door, routeId }) {
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report } = useOwner();
+  const [startApi, setStartApi] = useState(null);
+  const [settingsApi, setSettingsApi] = useState(null);
   const [historyOpen, toggleHistory] = usePanel("all-history");
   const api = useMemo(() => makeApi(getCtx().rest), []);
+  const pin = useCallback(() => {
+    const host2 = getHost();
+    const at = door ? restTarget(host2) : null;
+    return at ? restOnly(api, () => restStillAt(host2, at), MACHINE_TEXT.routeMoved) : api;
+  }, [api, door]);
+  const stopKey = routeId || ONE_PAGE;
+  const stopScope = useMemo(
+    () => door ? { key: stopKey, label: "", pin, gone: MACHINE_TEXT.routeMoved } : null,
+    [door, stopKey, pin]
+  );
   const apiFn = useMemo(() => () => api.shelf(null), [api]);
   const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: true, timer: hostTimer });
   const shelf = data;
@@ -1803,6 +1929,12 @@ function ShelfPage() {
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
+  useEffect(() => {
+    if (door) report(stopKey, disabledReason);
+  }, [door, stopKey, disabledReason, report]);
+  useEffect(() => () => {
+    if (door) report(stopKey, void 0);
+  }, [door, stopKey, report]);
   const ctx = useMemo(() => ({
     api,
     disabledReason,
@@ -1826,7 +1958,7 @@ function ShelfPage() {
           size: "sm",
           disabled: !shelf || Boolean(disabledReason),
           title: disabledReason || void 0,
-          onClick: () => setStartOpen(true),
+          onClick: () => setStartApi(pin()),
           children: "Start session"
         }
       ) })
@@ -1862,7 +1994,7 @@ function ShelfPage() {
           // keyed by the CAO address too: a session of the same name on another CAO is a new card,
           // so an open history drawer does not keep the old server's rows
           // (and its drawer, held by the page owner, is that CAO's)
-          /* @__PURE__ */ jsx(CaoScope, { base: cao.base_url, children: /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }) }, `${cao.base_url}/${session.name}`)
+          /* @__PURE__ */ jsx(CaoScope, { base: cao.base_url, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: stopScope, children: /* @__PURE__ */ jsx(SessionCard, { session, onNotice: setNotice }) }) }, `${cao.base_url}/${session.name}`)
         ))
       ] }, id);
     }),
@@ -1870,12 +2002,12 @@ function ShelfPage() {
       // history and settings are the backend's own data, so they stay on while CAO is down
       /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2", children: [
         /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": historyOpen, onClick: toggleHistory, children: `All history${shelf.history_total == null ? "" : ` (${shelf.history_total} closed helpers)`}` }),
-        /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": settingsOpen, onClick: () => setSettingsOpen((v) => !v), children: "Settings" })
+        /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": settingsApi !== null, onClick: () => setSettingsApi((v) => v ? null : pin()), children: "Settings" })
       ] })
     ) : null,
     historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, cao.base_url) : null,
-    settingsOpen ? /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsOpen(false) }) : null,
-    startOpen ? /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartOpen(false), onNotice: setNotice }) : null
+    settingsApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: settingsApi }, children: /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsApi(null) }) }) : null,
+    startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null
   ] }) });
 }
 function Page() {
@@ -1883,9 +2015,9 @@ function Page() {
   const kind = usePageKind(machines);
   if (kind === void 0) return /* @__PURE__ */ jsx(ReadingMachines, {});
   if (kind === "several") return /* @__PURE__ */ jsx(MachinesPage, { machines: machines || [], timer: hostTimer });
-  const one = machines && machines.length === 1 ? machines[0] : null;
-  const scope = one && restTargets(getHost(), one.route) ? routeKey(one) : "";
-  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: scope, children: /* @__PURE__ */ jsx(ShelfPage, {}) });
+  const one = restMachine(getHost(), machines);
+  const scope = one ? routeKey(one) : "";
+  return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: scope, children: /* @__PURE__ */ jsx(ShelfPage, { door: machines !== null, routeId: scope }) });
 }
 const App = {
   id: "cao-shelf",
