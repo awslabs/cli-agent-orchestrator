@@ -57,7 +57,8 @@ _OWNED: Dict[Path, IO[bytes]] = {}
 
 T = TypeVar("T")
 # a lock file that is a link is not followed (POSIX); no program a subprocess runs gets a copy
-_FLAGS = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+_POSIX_FLAGS = 0 if sys.platform == "win32" else os.O_NOFOLLOW | os.O_CLOEXEC
+_FLAGS = os.O_RDWR | os.O_CREAT | _POSIX_FLAGS
 # msvcrt.locking's errors when another process holds the byte
 _WIN_BUSY = frozenset({errno.EACCES, errno.EDEADLK})
 
