@@ -823,6 +823,38 @@ test('5064422085: each write names when the page stops waiting, in its own machi
   assert.ok(text().includes('MacBook: Started cao-a'), text())
 })
 
+test('5064422070: a refusal that comes after its machine is not connected, left the roster or the page closed gets no REST call', async () => {
+  for (const change of ['not connected', 'left the roster', 'page closed']) {
+    const answer = deferred()
+    const machines = {
+      local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), [session('pay')]), ask: () => answer.promise } },
+      'vm-1': twoMachines()['vm-1'],
+      'vm-2': { label: 'Other VM', backend: { shelf: () => shelf(up('2.c'), [session('ops')]) } }
+    }
+    await mount({
+      machines,
+      focused: { connectionId: 'local', profile: 'default' },
+      restRoutes: { 'POST /sessions/pay/ask': () => ({ delivery: 'delivered' }) }
+    })
+    await type(section('local').querySelector('input[placeholder="Ask the conductor"]'), 'hi')
+    await click(buttonIn(section('local'), 'Ask'))
+    assert.equal(rpc.filter(c => c.method === `${RPC}ask`).length, 1, change)
+    if (change === 'not connected') machines.local.error = 'connect-on-demand'
+    if (change === 'left the roster') delete machines.local
+    if (change === 'page closed') {
+      await act(async () => root.unmount())
+      root = null
+    } else {
+      await tick(30000) // the machines are read again
+    }
+    // the gateway refuses only now (it does not own the profile's shelf): the focus is still on
+    // that machine, but its route is not on the page as a machine that can be read
+    await act(async () => answer.resolve(elsewhere()))
+    await flush()
+    assert.deepEqual(rest.filter(c => c.method !== 'GET'), [], `a REST ask after: ${change}`)
+  }
+})
+
 /** Runs every pending poll (any one-shot timer of a section; not the reads of the machines). */
 async function polls() {
   for (const t of ticks.filter(t => t.stops === 0 && t.ms !== 30000 && t.ms !== 4000)) await act(async () => t.fn())

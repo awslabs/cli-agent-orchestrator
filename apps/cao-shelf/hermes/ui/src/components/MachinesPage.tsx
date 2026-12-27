@@ -1,5 +1,5 @@
 import { Badge, Button, EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from 'shelf-core-ui/logic/machines'
@@ -57,6 +57,20 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   const needsYou = shown.reduce((n, x) => n + x.needs, 0)
   const said = shown.map(x => x.said).filter(Boolean)
 
+  // Where a REST fallback may go (Copilot 5064422070): asked at each call, with the roster of the
+  // last render and while the page is mounted. A route that left the roster, or whose machine is
+  // not connected or not ready now, gets no REST call, nor any once the page is gone; the focus
+  // check (`restTargets`) is the other half.
+  const roster = useRef(machines)
+  useLayoutEffect(() => { roster.current = machines })
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const onRoster = useCallback((key: string) =>
+    mounted.current && roster.current.some(m => routeKey(m) === key && m.reach === 'ready'), [])
+
   // One adapter per machine and route, kept across reads of the machines: a change on one machine
   // (its label, its reach, its route) does not give another machine a new adapter, so that
   // machine's poll is not restarted. A new route gets a new adapter. Only the machines of the
@@ -70,7 +84,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       const key = routeKey(m)
       const route = m.route
       const door = `${key}\n${m.door ?? 'gateway'}`
-      const reaches = () => restTargets(getHost(), route)
+      const reaches = () => onRoster(key) && restTargets(getHost(), route)
       next.set(door, kept.get(door) ?? (m.door === 'rest'
         ? restOnly(rest, reaches)
         : withRestFallback(makeRpcApi(routeRequest(host, route), route.targetProfile), rest, reaches)))
@@ -79,7 +93,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
     kept.clear()
     next.forEach((api, door) => kept.set(door, api))
     return byKey
-  }, [machines, kept, rest])
+  }, [machines, kept, rest, onRoster])
 
   const choices: StartMachine[] = machines.flatMap(m => {
     const key = routeKey(m)
