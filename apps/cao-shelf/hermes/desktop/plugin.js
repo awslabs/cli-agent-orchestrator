@@ -117,6 +117,8 @@ const MACHINE_TEXT = {
   // a Start whose result is not known holds Start on its whole machine; no read ends it
   // (`starts.ts`). Until its time ran out and a read of the machine reached CAO after that:
   startHeld: "Start is off on this machine: the last start's result is not known. It stays off until that start's time runs out and the page reads this machine again.",
+  // its machine's answers carry no clock (REST, an older backend): no Start anyway (Copilot 5065981858)
+  startNoClock: "Start is off on this machine: the last start's result is not known. This machine's answers do not carry its clock, so the page cannot tell when the shelf is newer than that start. Check the shelf, then use Reload desktop plugins (⌘K or Ctrl+K) to turn Start on again. That can start that session a second time.",
   // then: the user checks the shelf and ends the hold (pr-review F2)
   startCheck: "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time.",
   startAnyway: "Start anyway",
@@ -644,6 +646,10 @@ class ServedOther extends Error {
   }
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
+const SERVED_AT = /* @__PURE__ */ new WeakMap();
+function servedAt(answer) {
+  return answer && typeof answer === "object" ? SERVED_AT.get(answer) ?? null : null;
+}
 function makeRpcApi(request, profile, clock2 = () => performance.now()) {
   let backend = null;
   async function call2(name, given, foreground = true) {
@@ -675,6 +681,7 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
       const answer = { ...result };
       delete answer.served_profile;
       delete answer.served_at;
+      if (typeof r.served_at === "number" && Number.isFinite(r.served_at)) SERVED_AT.set(answer, r.served_at);
       return answer;
     }
     return result;
@@ -1016,7 +1023,7 @@ const expiryOf = (sent) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start);
 function startOn(connection, start) {
   const held = heldReason(connection);
   if (held !== null) return Promise.reject(new Error(held));
-  const entry = { connection, sent: clock(), expiry: null, read: false };
+  const entry = { connection, sent: clock(), expiry: null, mark: null, noClock: false, read: false };
   starts = [...starts, entry];
   changed();
   const settle = (unknown) => {
@@ -1042,32 +1049,50 @@ function startOn(connection, start) {
     }
   );
 }
-function readOn(connection, at, shelf) {
+function readOn(connection, sent, shelf) {
   const s = shelf && typeof shelf === "object" ? shelf : {};
-  if (s.cao?.reachable !== true) return;
-  const marked = starts.filter((x) => x.connection === connection && !x.read && x.expiry !== null && at >= x.expiry);
-  if (marked.length === 0) return;
-  marked.forEach((x) => {
-    x.read = true;
-  });
-  changed();
+  const at = servedAt(shelf);
+  const good = s.cao?.reachable === true && typeof s.last_good_at === "string" ? Date.parse(s.last_good_at) : NaN;
+  let any = false;
+  for (const x of starts) {
+    if (x.connection !== connection || x.read || x.expiry === null) continue;
+    if (x.mark === null && sent >= x.expiry) {
+      if (at !== null) {
+        x.mark = at;
+        x.noClock = false;
+        any = true;
+      } else if (!x.noClock) {
+        x.noClock = true;
+        any = true;
+      }
+    }
+    if (x.mark !== null && good >= x.mark) {
+      x.read = true;
+      any = true;
+    }
+  }
+  if (any) changed();
 }
 function onMachine(api, connection) {
   if (connection === null) return api;
   return {
     ...api,
     start: (body) => startOn(connection, () => api.start(body)),
-    shelf: (since) => api.shelf(since).then((r) => {
-      readOn(connection, clock(), r);
-      return r;
-    })
+    shelf: (since) => {
+      const sent = clock();
+      return api.shelf(since).then((r) => {
+        readOn(connection, sent, r);
+        return r;
+      });
+    }
   };
 }
 const holding = (connection) => connection === null ? starts : starts.filter((x) => x.connection === connection);
 function heldReason(connection) {
   const held = holding(connection);
   if (held.length === 0) return null;
-  return held.every((x) => x.read) ? MACHINE_TEXT.startCheck : MACHINE_TEXT.startHeld;
+  if (held.every((x) => x.read)) return MACHINE_TEXT.startCheck;
+  return held.every((x) => x.read || x.noClock) ? MACHINE_TEXT.startNoClock : MACHINE_TEXT.startHeld;
 }
 function startHeld(connection) {
   return heldReason(connection) !== null;

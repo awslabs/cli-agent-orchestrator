@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
-import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
+import { RPC_TIMEOUT_MS, resultUnknown, servedAt } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
  *  state of the page bundle, so it lives while the plugin is loaded: navigation, reopening the
@@ -13,16 +13,27 @@ import { RPC_TIMEOUT_MS, resultUnknown } from './rpc'
  *  its whole machine, every profile of it. A known outcome (it started, or a known failure)
  *  resolves it at once. No read ends it: CAO cannot say that a Start is over, and the page cannot
  *  tell which CAO a route's backend sent it to (Copilot 5065350369, 5065350396, 5065350435,
- *  5065814993). Once its time ran out (its expiry), a read of its machine that reached CAO and
- *  finished after the expiry, of any route, lets the user end it after checking the shelf
- *  (`startAnyway`; pr-review F2). Times are the page's monotonic clock. */
+ *  5065814993). Once its time ran out (its expiry), the user can end it after checking the shelf
+ *  (`startAnyway`; pr-review F2), when the shelf shown was read from CAO after the expiry (Copilot
+ *  5065981858: an answer after the expiry can carry a snapshot read before it). That is told on
+ *  the backend's own clock, so the page's clock is never compared with it: the first answer to a
+ *  read of its machine (any route) sent after the expiry gives a mark, the backend's clock as it
+ *  answered (`served_at`, RPC only); then an answer of that machine that reached CAO, whose last
+ *  good read of CAO began at or after the mark (`last_good_at`), lets the user end it. The routes
+ *  of one machine share its clock. An answer without the backend's clock (REST, an older backend)
+ *  gives no mark: the page says so, and the way out is a new load of the plugin. `expiry` and
+ *  `sent` are the page's monotonic clock. */
 interface Start {
   connection: string
   sent: number
   /** Null while in flight; once its outcome is not known, the time after which it does nothing. */
   expiry: number | null
-  /** A read of its machine that reached CAO finished after its expiry: the user can end the hold
-   *  after checking the shelf (`startAnyway`). */
+  /** The backend's clock (ms) as it answered the first read of its machine sent after its expiry. */
+  mark: number | null
+  /** A read sent after its expiry was answered without the backend's clock, and none gave a mark. */
+  noClock: boolean
+  /** A read of CAO began at or after the mark: the user can end the hold after checking the shelf
+   *  (`startAnyway`). */
   read: boolean
 }
 
@@ -48,7 +59,7 @@ const expiryOf = (sent: number) => Math.max(clock(), sent + RPC_TIMEOUT_MS.start
 export function startOn<T>(connection: string, start: () => Promise<T>): Promise<T> {
   const held = heldReason(connection)
   if (held !== null) return Promise.reject(new Error(held))
-  const entry: Start = { connection, sent: clock(), expiry: null, read: false }
+  const entry: Start = { connection, sent: clock(), expiry: null, mark: null, noClock: false, read: false }
   starts = [...starts, entry]
   changed()
   const settle = (unknown: boolean) => {
@@ -69,30 +80,49 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
   )
 }
 
-/** A read of machine `connection` that finished at `at` (any route): when its answer says it
- *  reached CAO, it marks each not-known Start of that machine whose expiry is not after `at`, so
- *  the user can end it. It ends none. */
-export function readOn(connection: string, at: number, shelf: unknown): void {
-  const s = (shelf && typeof shelf === 'object' ? shelf : {}) as { cao?: { reachable?: unknown } }
-  if (s.cao?.reachable !== true) return
-  const marked = starts.filter(x => x.connection === connection && !x.read && x.expiry !== null && at >= x.expiry)
-  if (marked.length === 0) return
-  marked.forEach(x => { x.read = true })
-  changed()
+/** An answer to a read of machine `connection` (any route) sent at `sent`: for each of its
+ *  not-known Starts past their expiry, the first one sent after it gives the mark, and one that
+ *  reached CAO with a read begun at or after the mark lets the user end it. It ends none. */
+export function readOn(connection: string, sent: number, shelf: unknown): void {
+  const s = (shelf && typeof shelf === 'object' ? shelf : {}) as { cao?: { reachable?: unknown }; last_good_at?: unknown }
+  const at = servedAt(shelf)
+  const good = s.cao?.reachable === true && typeof s.last_good_at === 'string' ? Date.parse(s.last_good_at) : NaN
+  let any = false
+  for (const x of starts) {
+    if (x.connection !== connection || x.read || x.expiry === null) continue
+    if (x.mark === null && sent >= x.expiry) {
+      if (at !== null) {
+        x.mark = at
+        x.noClock = false
+        any = true
+      } else if (!x.noClock) {
+        x.noClock = true
+        any = true
+      }
+    }
+    if (x.mark !== null && good >= x.mark) {
+      x.read = true
+      any = true
+    }
+  }
+  if (any) changed()
 }
 
-/** `api`, whose Starts are recorded for machine `connection`, and whose full reads count for them.
- *  No connection (the page cannot tell it): `api`. A Desktop without the multi-machine door gives
- *  the one-machine page's own key (`App.tsx` `LOCAL`). */
+/** `api`, whose Starts are recorded for machine `connection`, and whose reads count for them, each
+ *  from when it was sent. No connection (the page cannot tell it): `api`. A Desktop without the
+ *  multi-machine door gives the one-machine page's own key (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   return {
     ...api,
     start: body => startOn(connection, () => api.start(body)),
-    shelf: since => api.shelf(since).then(r => {
-      readOn(connection, clock(), r)
-      return r
-    }),
+    shelf: since => {
+      const sent = clock()
+      return api.shelf(since).then(r => {
+        readOn(connection, sent, r)
+        return r
+      })
+    },
   }
 }
 
@@ -102,12 +132,14 @@ const holding = (connection: string | null): Start[] =>
   (connection === null ? starts : starts.filter(x => x.connection === connection))
 
 /** Why Start on that machine is off (see above), or null when it is on: it waits for its Start's
- *  time to run out and a read after it (`startHeld`), or the user can check the shelf, then
+ *  time to run out and a read after it (`startHeld`); its answers carry no clock, so only a new
+ *  load of the plugin ends it (`startNoClock`); or the user can check the shelf, then
  *  `startAnyway` (`startCheck`). */
 export function heldReason(connection: string | null): string | null {
   const held = holding(connection)
   if (held.length === 0) return null
-  return held.every(x => x.read) ? MACHINE_TEXT.startCheck : MACHINE_TEXT.startHeld
+  if (held.every(x => x.read)) return MACHINE_TEXT.startCheck
+  return held.every(x => x.read || x.noClock) ? MACHINE_TEXT.startNoClock : MACHINE_TEXT.startHeld
 }
 
 /** True while Start on that machine is off. */
@@ -116,7 +148,7 @@ export function startHeld(connection: string | null): boolean {
 }
 
 /** The user checked the shelf and starts anyway (pr-review F2): the holds of that machine that a
- *  read after their expiry marked end. A Start in flight, or one not read since its time ran out,
+ *  read of CAO after their mark marked end. A Start in flight, or one not read since its time ran out,
  *  still holds. */
 export function startAnyway(connection: string): void {
   const ended = new Set(holding(connection).filter(x => x.read))

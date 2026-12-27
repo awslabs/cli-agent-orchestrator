@@ -56,6 +56,12 @@ export const MACHINE_TEXT = {
   startHeld:
     "Start is off on this machine: the last start's result is not known. It stays off until " +
     "that start's time runs out and the page reads this machine again.",
+  // its machine's answers carry no clock (REST, an older backend): no Start anyway (Copilot 5065981858)
+  startNoClock:
+    "Start is off on this machine: the last start's result is not known. This machine's answers do " +
+    'not carry its clock, so the page cannot tell when the shelf is newer than that start. Check ' +
+    'the shelf, then use Reload desktop plugins (⌘K or Ctrl+K) to turn Start on again. That can ' +
+    'start that session a second time.',
   // then: the user checks the shelf and ends the hold (pr-review F2)
   startCheck:
     "Start is off on this machine: the last start's result is not known, and it may still have " +

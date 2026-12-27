@@ -1008,15 +1008,16 @@ test('without the multi-machine door a History drawer is the card\'s own, as on 
 })
 
 // ------------------------------- PR #2040 round 12: a Desktop without host.agents holds an unknown Start
-test('5064862657, 5065350435: without the multi-machine door, a REST Start whose outcome is not known holds Start until Start anyway after a read after it', async () => {
+test('5064862657, 5065350435, 5065981858: without the multi-machine door, a REST Start whose outcome is not known holds Start until a new load of the plugin', async () => {
   const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
   let read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 })
-  await mount({
+  const routes = {
     'GET /shelf': () => read(),
     'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
     // Hermes Desktop's REST failure: an Error of "<status>: <body>" (api-transport.ts httpStatusError)
     'POST /sessions': () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }
-  })
+  }
+  await mount(routes)
   await click(button('Start session'))
   await type(input('Working directory'), '/tmp/x')
   await click(button('Start'))
@@ -1033,16 +1034,20 @@ test('5064862657, 5065350435: without the multi-machine door, a REST Start whose
   await tick(5000)
   assert.equal(button('Start session').disabled, true, 'a read that did not reach CAO ended the hold')
   assert.equal([...document.querySelectorAll('[data-start-held] button')].some(b => b.textContent === 'Start anyway'), false, 'Start anyway without a read of CAO')
-  // no read ends the hold, a complete one neither; one that reached CAO offers Start anyway
+  // no read ends the hold, a complete one neither. A REST answer does not carry the backend's
+  // clock (Copilot 5065981858), so none shows the shelf is newer than the Start: no Start anyway
   read = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, complete: true })
   await tick(5000)
   await tick(5000)
   assert.equal(button('Start session').disabled, true, 'a read ended a Start whose outcome is not known')
   const held = document.querySelector('[data-start-held]')
-  assert.ok(held && held.textContent.includes('it may still have made a session. Check the shelf first: Start anyway can start that session a second time.'), held && held.textContent)
-  await click(button('Start anyway'))
-  assert.equal(document.querySelector('[data-start-held]') === null, true, 'Start anyway kept the hold')
-  assert.equal(button('Start session').disabled, false, 'Start anyway did not end the hold')
+  assert.equal(held && held.textContent, "Start is off on this machine: the last start's result is not known. This machine's answers do not carry its clock, so the page cannot tell when the shelf is newer than that start. Check the shelf, then use Reload desktop plugins (⌘K or Ctrl+K) to turn Start on again. That can start that session a second time.")
+  assert.equal(button('Start anyway'), undefined, 'Start anyway without a read on the backend\'s clock')
   assert.equal(sent('/sessions').length, 1)
+  // the way out: a new load of the plugin (Reload desktop plugins) starts with no Starts
+  await act(async () => root.unmount())
+  await mount(routes)
+  assert.equal(document.querySelector('[data-start-held]') === null, true, 'a new load of the plugin kept the hold')
+  assert.equal(button('Start session').disabled, false, 'a new load of the plugin did not end the hold')
 })
 

@@ -1,22 +1,46 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ShelfApi } from 'shelf-core-ui/api'
-import { RPC_TIMEOUT_MS } from '../src/rpc'
+import { RPC_TIMEOUT_MS, makeRpcApi } from '../src/rpc'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { clearStarts, heldReason, onMachine, readOn, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
 
-// The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, on the
-// page's monotonic clock, kept outside the page components. No read ends a held Start (round 17).
+// The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, kept
+// outside the page components. No read ends a held Start (round 17). Start anyway only after a
+// read of CAO that began after the first answer to a read sent after the expiry (Copilot
+// 5065981858), both on the backend's clock.
 let now = 0
+// the machine's wall clock (ms): years from the page's monotonic clock
+let backend = 0
 const unknown = { error: { code: 'result_unknown', message: 'not known', retryable: false } }
 const known = { error: { code: 'cao_error', message: 'refused', retryable: false } }
-// a read that reached CAO, with every field the backend can send, `complete` too
-const fresh = (url = 'http://127.0.0.1:9889') =>
-  ({ stale_snapshot: false, cao: { reachable: true, base_url: url }, snapshot_age_seconds: 0, complete: true })
-const down = { stale_snapshot: true, cao: { reachable: false }, snapshot_age_seconds: 40 }
+// the backend's ISO time, as tiering._iso writes it (whole seconds)
+const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+// a shelf that reached CAO, whose last good read began at `readAt` on the backend's clock
+const fresh = (readAt: number, url = 'http://127.0.0.1:9889') =>
+  ({ stale_snapshot: false, cao: { reachable: true, base_url: url }, snapshot_age_seconds: 0, last_good_at: iso(readAt) })
+const down = (readAt: number) => ({ stale_snapshot: true, cao: { reachable: false }, snapshot_age_seconds: 40, last_good_at: iso(readAt) })
 const T = RPC_TIMEOUT_MS.start
+
+/** `shelf` as the RPC door gives it: the backend's clock as it answered (`served_at`, `at`). */
+async function viaRpc(shelf: object, at = backend): Promise<unknown> {
+  const api = makeRpcApi(async () => ({ ...shelf, served_profile: 'default', served_at: at }), 'default', () => now)
+  return api.shelf(null)
+}
+/** A read of `machine` sent now, through the RPC door: the backend answers at `backend`, and its
+ *  last good read of CAO began half a second before (`readAt`). */
+async function read(machine: string, shelf: (readAt: number) => object = fresh, readAt = backend - 500): Promise<void> {
+  readOn(machine, now, await viaRpc(shelf(readAt)))
+}
+/** The page's next poll: time goes on, on both clocks. */
+async function poll(machine: string, shelf: (readAt: number) => object = fresh): Promise<void> {
+  now += 5000
+  backend += 5000
+  await read(machine, shelf)
+}
 
 beforeEach(() => {
   now = 1000
+  backend = Date.UTC(2031, 0, 1)
   vi.spyOn(performance, 'now').mockImplementation(() => now)
   clearStarts()
 })
@@ -27,6 +51,8 @@ function pending() {
   const p = new Promise((ok, fail) => { settle = { ok, fail } })
   return { p, settle }
 }
+const after = () => { now = 1000 + T + 5000 }
+const failed = async (machine = 'vm-1') => expect(startOn(machine, async () => { throw unknown })).rejects.toBe(unknown)
 
 describe('starts: one rule for Start on a machine', () => {
   it('a Start in flight holds its machine only, by connection', async () => {
@@ -52,15 +78,17 @@ describe('starts: one rule for Start on a machine', () => {
   it('a Start not known holds its machine; no read ends it, before or after its expiry', async () => {
     await expect(startOn('vm-1', async () => { now += 5000; throw unknown })).rejects.toBe(unknown)
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
-    readOn('vm-1', now, fresh()) // before the expiry (1000 + T): a read shows nothing of the Start
+    await read('vm-1') // before the expiry (1000 + T): a read shows nothing of the Start
+    await poll('vm-1')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     startAnyway('vm-1') // its time has not run out: the user cannot end it yet
     expect(startHeld('vm-1')).toBe(true)
-    now = 1000 + T + 5000
+    after()
+    await read('vm-1') // the first answer after the expiry: its snapshot can be older
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     for (let i = 0; i < 3; i += 1) {
-      readOn('vm-1', now, fresh()) // complete reads after the expiry: Start anyway, never an end
+      await poll('vm-1') // a read of CAO after that answer: Start anyway, never an end
       expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
-      now += 3000
     }
     startAnyway('vm-1')
     expect(startHeld('vm-1')).toBe(false)
@@ -72,16 +100,20 @@ describe('starts: one rule for Start on a machine', () => {
     now += T + 20_000
     s.settle.fail(unknown)
     await sent
-    readOn('local', 1000 + T + 1000, fresh()) // a read that finished before the answer came
+    readOn('local', 1000 + T + 1000, await viaRpc(fresh(backend - 500))) // sent before the answer came
+    await poll('local')
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
-    readOn('local', now, fresh())
+    await poll('local') // the first one sent after it
+    await poll('local')
     expect(heldReason('local')).toBe(MACHINE_TEXT.startCheck)
   })
 
   it('a read while a Start is in flight does nothing to it', async () => {
     const s = pending()
     void startOn('vm-1', () => s.p)
-    readOn('vm-1', now + 10 * T, fresh())
+    now += 10 * T
+    await read('vm-1')
+    await poll('vm-1')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     startAnyway('vm-1')
     expect(startHeld('vm-1')).toBe(true)
@@ -92,7 +124,7 @@ describe('starts: one rule for Start on a machine', () => {
     const stop = subscribeStarts(seen)
     await startOn('vm-1', async () => ({ session: 'x' }))
     expect(seen).toHaveBeenCalledTimes(2) // sent, then resolved
-    readOn('vm-1', now, fresh()) // nothing to mark: no change
+    await read('vm-1') // nothing to mark: no change
     expect(seen).toHaveBeenCalledTimes(2)
     stop()
     await startOn('vm-1', async () => ({ session: 'y' }))
@@ -106,42 +138,178 @@ describe('starts: one rule for Start on a machine', () => {
   })
 })
 
+// Copilot 5065981858: a shelf answer after the expiry can carry a snapshot read before it (the
+// poller was busy), so reaching CAO is not enough. The first answer to a read sent after the expiry
+// gives a mark: its backend's clock as it answered (`served_at`). Start anyway needs a read of CAO
+// that began at or after the mark (`last_good_at`), on that same clock: no skew to the page's.
+describe('starts: Start anyway only after a read of CAO that began after the expiry', () => {
+  it('a snapshot read before the expiry and answered after it does not offer Start anyway', async () => {
+    await failed()
+    const before = backend // the poller's last good read began before the Start's time ran out
+    after()
+    backend += T + 5000
+    for (let i = 0; i < 3; i += 1) {
+      now += 5000
+      backend += 5000
+      await read('vm-1', fresh, before) // the poller is busy: the same old snapshot, answered later
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    }
+    // the next answer with a new read, begun after the first answer: Start anyway
+    await read('vm-1', fresh, backend - 1000)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('a new read begun before the mark does not count; one at or after it does, also in the same answer', async () => {
+    await failed()
+    after()
+    const mark = backend
+    await read('vm-1', fresh, mark - 2000) // the first answer: the mark
+    now += 5000
+    backend += 5000
+    await read('vm-1', fresh, mark - 1) // a newer read, but begun before the mark
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    await read('vm-1', fresh, mark) // begun at the mark (whole seconds)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+    startAnyway('vm-1')
+    // the same answer can do both, when its read began as it answered
+    await failed()
+    now += T + 5000
+    backend = Date.UTC(2031, 0, 2)
+    await read('vm-1', fresh, backend)
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('a read sent before the expiry gives no mark, though it was answered after it', async () => {
+    await failed()
+    const sentAt = now // before the expiry
+    after()
+    backend += T + 5000
+    readOn('vm-1', sentAt, await viaRpc(fresh(backend - 500)))
+    now += 5000
+    backend += 5000
+    readOn('vm-1', sentAt, await viaRpc(fresh(backend - 500))) // its new read counts for no mark
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    await read('vm-1') // sent after it: the mark
+    await poll('vm-1')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('a machine whose CAO is down does not offer Start anyway, whatever its read times', async () => {
+    await failed()
+    after()
+    await read('vm-1', down)
+    for (let i = 0; i < 3; i += 1) {
+      await poll('vm-1', down)
+      await read('vm-1', down, backend + 60_000)
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    }
+    await poll('vm-1') // CAO answers again, a read begun after the mark
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+
+  it('a backend clock far behind or ahead of the page works: only the backend\'s own times are compared', async () => {
+    for (const at of [Date.UTC(1999, 0, 1), Date.UTC(2125, 5, 1), 5000]) {
+      clearStarts()
+      now = 1000
+      backend = at
+      await failed()
+      after()
+      await read('vm-1')
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+      await poll('vm-1')
+      expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+    }
+  })
+
+  it('an answer without the backend\'s clock (REST, an older backend) gives no mark: it says so, and the way out', async () => {
+    await failed()
+    after()
+    const rest = (readAt: number) => fresh(readAt) // no served_at
+    readOn('vm-1', now, rest(backend + 60_000))
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startNoClock)
+    now += 5000
+    readOn('vm-1', now, rest(backend + 120_000))
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startNoClock)
+    startAnyway('vm-1') // not offered: nothing ends
+    expect(startHeld('vm-1')).toBe(true)
+    // an answer with the clock gives the mark; a read after it Start anyway, REST or not
+    await read('vm-1')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    backend += 5000
+    readOn('vm-1', now, rest(backend - 500))
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+    // a new load of the plugin (Reload desktop plugins) starts with none
+    clearStarts()
+    expect(startHeld('vm-1')).toBe(false)
+  })
+
+  it('reads that are not shelves, or bad times, do nothing', async () => {
+    await failed()
+    after()
+    for (const bad of [null, 'x', { revision: 3, unchanged: true }, { ...fresh(backend), last_good_at: 'soon' }, { ...fresh(backend), last_good_at: null }]) {
+      readOn('vm-1', now, await viaRpc(bad === null || typeof bad !== 'object' ? {} : bad))
+      readOn('vm-1', now, bad)
+    }
+    await poll('vm-1', () => ({ ...fresh(backend), last_good_at: 'soon' }))
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    await poll('vm-1')
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
+  })
+})
+
 describe('onMachine: the adapter of one machine', () => {
+  // a machine read through the RPC door; each answer comes at the backend's clock then
   const api = () => {
-    const shelf = vi.fn(async () => fresh())
-    const start = vi.fn(async () => { throw unknown })
-    return { shelf, start, ask: vi.fn() } as unknown as ShelfApi & { shelf: typeof shelf; start: typeof start }
+    const request = vi.fn(async (method: string): Promise<unknown> => {
+      if (method.endsWith('.start')) return { ...unknown, status: 502, served_profile: 'default', served_at: backend }
+      return { ...fresh(backend - 500), served_profile: 'default', served_at: backend }
+    })
+    const rpc = makeRpcApi(request, 'default', () => now)
+    return { rpc, request }
   }
 
   it('records its Starts; its reads after the expiry offer Start anyway and end nothing', async () => {
-    const a = api()
-    const m = onMachine(a, 'vm-1')
-    await expect(m.start({} as never)).rejects.toBe(unknown)
+    const { rpc } = api()
+    const m = onMachine(rpc, 'vm-1')
+    await m.shelf(null) // the first answer gives the RPC door its clock
+    await expect(m.start({} as never)).rejects.toMatchObject({ error: { code: 'result_unknown' } })
     expect(startHeld('vm-1')).toBe(true)
     now = 1000 + T - 1
-    await m.shelf(null) // finished before the expiry
+    await m.shelf(null) // sent before the expiry
+    backend += 5000
+    await m.shelf(null)
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     now = 1000 + T
+    await m.shelf(null) // sent at the expiry: the mark
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    backend += 5000
     await m.shelf(null)
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
-    expect(m.ask).toBe(a.ask)
+    expect(m.ask).toBe(rpc.ask)
   })
 
-  it('a read sent before the expiry that finished after it counts: the time is when it finished', async () => {
-    const a = api()
-    const m = onMachine(a, 'vm-1')
+  it('the time of a read is when it was sent, not when it finished', async () => {
+    const { rpc, request } = api()
+    const m = onMachine(rpc, 'vm-1')
+    await m.shelf(null)
     await m.start({} as never).catch(() => null)
-    let answer!: (v: ReturnType<typeof fresh>) => void
-    a.shelf.mockImplementationOnce(() => new Promise(ok => { answer = ok }))
-    const read = m.shelf(null)
+    let answer!: (v: unknown) => void
+    request.mockImplementationOnce(() => new Promise(ok => { answer = ok }))
+    const slow = m.shelf(null) // sent before the expiry
     now = 1000 + T + 60_000
-    answer(fresh())
-    await read
+    backend += T + 60_000
+    answer({ ...fresh(backend - 500), served_profile: 'default', served_at: backend })
+    await slow
+    backend += 5000
+    await m.shelf(null) // the mark
+    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
+    backend += 5000
+    await m.shelf(null)
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
   })
 
   it('no connection: the adapter itself, nothing recorded', () => {
-    const a = api()
+    const a = { shelf: vi.fn(), start: vi.fn() } as unknown as ShelfApi
     expect(onMachine(a, null)).toBe(a)
   })
 })
@@ -153,25 +321,24 @@ describe('onMachine: the adapter of one machine', () => {
 describe('starts: no read ends a held Start', () => {
   const A = 'http://127.0.0.1:9889'
   const B = 'http://127.0.0.1:9999'
-  const failed = async () => expect(startOn('vm-1', async () => { throw unknown })).rejects.toBe(unknown)
-  const after = () => { now = 1000 + T + 5000 }
+  const at = (url: string) => (readAt: number) => fresh(readAt, url)
 
-  it('5065814993: Settings move the profile to another cao_url: a complete read there ends nothing', async () => {
-    readOn('vm-1', now, fresh(A)) // the profile reads A
+  it('5065814993: Settings move the profile to another cao_url: a read there ends nothing', async () => {
+    await read('vm-1', at(A)) // the profile reads A
     await failed() // the Start went to A
     after()
-    readOn('vm-1', now, fresh(B)) // Settings moved it to B: a complete read of B
-    readOn('vm-1', now, fresh(B))
+    await read('vm-1', at(B)) // Settings moved it to B
+    await poll('vm-1', at(B))
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
-    readOn('vm-1', now, fresh(A)) // and back to A
+    await poll('vm-1', at(A)) // and back to A
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
   })
 
-  it('complete reads of its own CAO, of another profile, by another address of one CAO: none ends it', async () => {
+  it('reads of its own CAO, of another profile, by another address of one CAO: none ends it', async () => {
     await failed()
     after()
     for (const url of [A, B, 'http://localhost:9889', A]) {
-      readOn('vm-1', now, fresh(url))
+      await poll('vm-1', at(url))
       expect(startHeld('vm-1')).toBe(true)
     }
     startAnyway('vm-1')
@@ -181,30 +348,17 @@ describe('starts: no read ends a held Start', () => {
   it('a read of another machine does nothing to it', async () => {
     await failed()
     after()
-    readOn('vm-2', now, fresh(A))
+    await read('vm-2')
+    await poll('vm-2')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
     expect(startHeld('vm-2')).toBe(false)
     startAnyway('vm-2')
     expect(startHeld('vm-1')).toBe(true)
   })
-
-  it('a read that did not reach CAO, or is not a shelf, does not offer Start anyway', async () => {
-    await failed()
-    after()
-    readOn('vm-1', now, down)
-    readOn('vm-1', now, { ...fresh(), cao: { reachable: false } })
-    readOn('vm-1', now, { revision: 3, unchanged: true })
-    readOn('vm-1', now, null)
-    readOn('vm-1', now, 'x')
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld)
-    // one that reached CAO does, complete or not, stale age or not
-    readOn('vm-1', now, { stale_snapshot: false, cao: { reachable: true }, complete: false })
-    expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
-  })
 })
 
-// pr-review F2: a held Start says why; once its time ran out and a read of its machine reached CAO,
-// the user who checked the shelf can end the hold (Start anyway).
+// pr-review F2: a held Start says why; once its time ran out and a read of its machine reached CAO
+// after it, the user who checked the shelf can end the hold (Start anyway).
 describe('starts: why Start is off, and Start anyway', () => {
   it('says it waits, then offers Start anyway; a machine the page cannot tell is held too', async () => {
     expect(heldReason('vm-1')).toBeNull()
@@ -213,9 +367,10 @@ describe('starts: why Start is off, and Start anyway', () => {
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // in flight
     s.settle.fail(unknown)
     await sent
-    now = 1000 + T + 5000
+    after()
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startHeld) // no read since
-    readOn('vm-1', now, fresh())
+    await read('vm-1')
+    await poll('vm-1')
     expect(heldReason('vm-1')).toBe(MACHINE_TEXT.startCheck)
     expect(heldReason(null)).toBe(MACHINE_TEXT.startCheck)
     startAnyway('vm-1')
@@ -231,10 +386,13 @@ describe('starts: why Start is off, and Start anyway', () => {
     await expect(startOn('vm-1', send)).rejects.toThrow(MACHINE_TEXT.startHeld)
     expect(send).not.toHaveBeenCalled()
     expect(seen).not.toHaveBeenCalled() // nothing recorded
-    now = 1000 + T + 5000
-    readOn('vm-1', now, fresh())
+    after()
+    await read('vm-1')
+    await poll('vm-1')
+    seen.mockClear()
     await expect(startOn('vm-1', send)).rejects.toThrow(MACHINE_TEXT.startCheck)
     expect(send).not.toHaveBeenCalled()
+    expect(seen).not.toHaveBeenCalled()
     stop()
     // the click ended the hold first: the next Start is sent
     startAnyway('vm-1')
