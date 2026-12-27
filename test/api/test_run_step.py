@@ -714,6 +714,36 @@ def test_file_that_is_no_new_work_fails_the_step(client, tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize(
+    ("answer", "ending"),
+    [
+        ("", ""),
+        (" \n", ""),
+        ("Access denied.\n", ". The agent answered: Access denied."),
+        ("x" * 512, ". The agent answered: " + "x" * 512),
+        ("a" + "x" * 512, ". The agent answered: [...] " + "x" * 512),
+        # Cut first, and the end of the token stays, which no pattern recognizes any more.
+        (
+            "ghp_" + "a1B2" * 9 + " " + "y" * 500,
+            ". The agent answered: [...] github_pat] " + "y" * 500,
+        ),
+    ],
+    ids=["empty", "blank", "short", "at-the-limit", "over-the-limit", "secret-at-the-cut"],
+)
+def test_the_failure_ends_with_a_bounded_part_of_the_answer(client, tmp_path, answer, ending):
+    with (
+        _faked_terminal(),
+        patch(f"{_AGENT_STEP}.terminal_service.get_output", return_value=answer),
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["detail"]["message"].endswith("'plan.md': missing" + ending)
+
+
+@pytest.mark.parametrize(
     ("path", "reason"),
     [
         ("", "must be relative"),

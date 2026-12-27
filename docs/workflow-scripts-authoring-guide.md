@@ -260,9 +260,11 @@ same bytes written again do not count.
 - **Paths** are relative to the step's `working_directory`, or to the run's project
   root. An absolute path, or a path or symlink that leads outside, is refused. Give 1
   to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
-- **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each
-  file and says whether it is missing, empty, unchanged or unreadable (a folder, or
-  more than 64 MiB). The step is stored as failed, so a resume never replays it as a
+- **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each file
+  that failed and says whether it is missing, empty, unchanged or unreadable (for example
+  a folder, or more than 64 MiB). Then it quotes the agent's answer, because that often
+  says why. Of a long answer it quotes the last 512 characters. Secrets that CAO recognizes
+  are redacted. The step is stored as failed, so a resume never replays it as a
   success. A path that is refused, or a file that cannot be read before the step,
   fails the step before an agent starts.
 - **A rerun reads the files again.** A file that an earlier attempt finished now counts

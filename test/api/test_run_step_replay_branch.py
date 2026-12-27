@@ -1857,6 +1857,29 @@ class TestProducesInAScript:
         assert "(decision_required)" in str(halted.value)
         created.assert_not_awaited()
 
+    def test_the_failure_says_what_the_agent_answered(self, client, run):
+        """The terminal is gone, so the answer is what says why the file is missing. It is
+        stored where a provider error is stored, and a secret in it is stored nowhere."""
+        secret = "ghp_" + "a1B2" * 9
+        answer = f"I could not write plan.md: access denied for {secret}"
+        with (
+            self._agent(),
+            patch(f"{_AGENT_STEP}.terminal_service.get_output", return_value=answer),
+            pytest.raises(cao_workflow.ShimHTTPError) as failed,
+        ):
+            cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"]
+            )
+
+        row = workflow_journal.get_step(run, "s1")
+        live = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        workflow_service.run_registry.pop(run)
+        cold = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        for error in (str(failed.value), row.error, live["error"], cold["error"]):
+            assert "'plan.md': missing" in error
+            assert "I could not write plan.md: access denied for " in error
+            assert secret not in error
+
     def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
         """The way out that the authoring guide names for a step that wrote only some files."""
         first, second = tmp_path / "first.md", tmp_path / "second.md"

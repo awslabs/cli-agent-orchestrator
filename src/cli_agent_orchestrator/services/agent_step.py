@@ -47,9 +47,11 @@ from cli_agent_orchestrator.services.done_checks import (
     with_baseline,
 )
 from cli_agent_orchestrator.services.provider_error_classifier import (
+    PROVIDER_ERROR_MAX_CHARS,
     classify_provider_error,
     needs_rendered_context,
 )
+from cli_agent_orchestrator.services.secret_gate import redact_secrets
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
 from cli_agent_orchestrator.services.terminal_service import OutputMode
@@ -1092,9 +1094,16 @@ async def run_agent_step(
         try:
             failed_produces = await asyncio.to_thread(_failed_produces, *produces_snapshot)
             if failed_produces:
+                # The answer often says why a file is missing, so the failure carries as much
+                # of it as a provider error can. Redacted before the cut, which could halve a
+                # secret. The end is kept: Codex returns the whole turn, conclusion last.
+                answer = redact_secrets(last_message)[0].strip()
+                if len(answer) > PROVIDER_ERROR_MAX_CHARS:
+                    answer = "[...] " + answer[-PROVIDER_ERROR_MAX_CHARS:]
                 raise StepExecutionError(
                     f"step on terminal {terminal_id} did not produce its declared files: "
-                    + "; ".join(failed_produces),
+                    + "; ".join(failed_produces)
+                    + (f". The agent answered: {answer}" if answer else ""),
                     kind="produces_failed",
                     terminal_id=terminal_id,
                 )
