@@ -51,8 +51,8 @@ export const MACHINE_TEXT = {
   // an Answer whose call got no reply may still wait in the gateway's queue, and run until its
   // expiry (Copilot 5066347133): no other answer to that terminal until then (`starts.ts`)
   answerHeld:
-    "Answering is off for this terminal: the last answer's call got no reply, so that answer may " +
-    "still be typed. It comes back once that answer's time has run out, within a minute.",
+    'Answering is off for this terminal: the last answer has had no reply, so it may still be typed. ' +
+    "It comes back when that answer's reply comes or its time has run out, within a minute.",
   stopUnknown:
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',

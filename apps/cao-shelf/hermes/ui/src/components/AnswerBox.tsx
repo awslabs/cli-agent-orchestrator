@@ -70,10 +70,13 @@ export function AnswerBox({ terminal, onNotice }: {
   }, [api, terminal.id, terminal.last_active, reads, paused])
 
   const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
-  // an earlier Answer to this terminal whose call got no reply may still be typed: none is offered
-  // until its time has run out (Copilot 5066347133; the record is the page's, `starts.ts`). Asked at
-  // each render: the question's reread renders the box again.
+  // an earlier Answer to this terminal that is pending, or whose call got no reply, may still be
+  // typed: none is offered until its reply comes or its time has run out (Copilot 5066347133,
+  // 5066536891; the record is the page's, `starts.ts`, so a card that mounts again sees it). Asked at
+  // each render: the page renders again on each change of the record (`useStarts`). While this
+  // box's own answer runs, it says nothing more than busy.
   const held = answerHeld(api, terminal.id)
+  const heldText = held && !busy ? MACHINE_TEXT.answerHeld : null
 
   const send = (text: string) => {
     const value = (text || '').trim()
@@ -122,7 +125,7 @@ export function AnswerBox({ terminal, onNotice }: {
     (s): s is { label: string; send: string } => s != null && typeof s.label === 'string' && typeof s.send === 'string'
   )
   const off = busy || Boolean(disabledReason) || !token || held
-  const why = disabledReason || (held ? MACHINE_TEXT.answerHeld : null)
+  const why = disabledReason || heldText
   return (
     <div className="flex flex-col gap-1">
       <div className="text-(--ui-text-secondary)">
@@ -146,7 +149,7 @@ export function AnswerBox({ terminal, onNotice }: {
           The question has no readable text yet, so it cannot be answered here. It is read again shortly.
         </div>
       ) : null}
-      {held && !disabledReason ? <div className="text-(--ui-text-secondary)">{MACHINE_TEXT.answerHeld}</div> : null}
+      {heldText && !disabledReason ? <div className="text-(--ui-text-secondary)">{heldText}</div> : null}
       {changed ? (
         <div className="text-(--ui-text-secondary)">
           The question changed. Your typed answer was cleared. Read the new question first.

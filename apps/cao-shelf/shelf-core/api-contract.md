@@ -153,8 +153,10 @@ backend) gives no mark: the machine says so, and a new load of the plugin ends t
 
 **An Answer with no reply.** An RPC Answer whose call got no reply may still wait in the gateway
 and run until its `expires_at`, after the 30 s `already_answered` guard of a second answer has
-ended. So the page offers no other answer to that terminal of that machine until its own deadline
-of that call, which comes after the `expires_at` it sent (`hermes/ui/src/starts.ts`).
+ended. So the page holds that terminal of that machine from the send: it offers and sends no other
+answer there, on any card or page kind. A reply of any kind ends the hold at once. A call with no
+reply keeps it until the page's own deadline of that call, which comes after the `expires_at` it
+sent (`hermes/ui/src/starts.ts`).
 
 ### Shelf semantics (A implements, B relies on)
 

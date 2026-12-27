@@ -614,13 +614,15 @@ and delivers a stored Ask message when the conductor is ready). The page sends n
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount.
 
-**Limit: an Answer the machine did not answer.** When a machine did not answer an Answer (the
-text starts "No answer from this machine in time"), that Answer may still wait in its Hermes and
-be typed until its time runs out. So the page offers no other answer to that terminal until then:
-its buttons are off and it says "Answering is off for this terminal: …". That is at most 51
-seconds after you pressed it, and leaving the page or coming back keeps it. Then the buttons come
-back at the next read of the question. A machine that did answer (also with "not known") turns
-nothing off: the plugin itself refuses a second answer to the same question for 30 seconds.
+**Limit: an Answer the machine did not answer.** While an Answer waits for its machine's reply,
+or after the machine did not answer it (the text starts "No answer from this machine in time"),
+that Answer may still wait in its Hermes and be typed. So the page offers no other answer to that
+terminal: its buttons are off and it says "Answering is off for this terminal: …". Leaving the page
+or coming back, and a switch between one machine and several, keep it. A reply ends it at once.
+With no reply, it ends at most 51 seconds after you pressed it, and the buttons come back at the
+next read of the question. A reply that says "not known" turns nothing more off: the plugin itself
+refuses a second answer to the same question for 30 seconds. On a Hermes Desktop without
+`host.agents`, the page holds nothing, as before.
 
 **Limit: Start after a not-known Start.** After a Start the page calls "not known", or one
 still waiting for its answer, the page keeps Start off on that whole machine, every profile of

@@ -584,6 +584,70 @@ describe('answers: an Answer whose call got no reply holds its terminal until it
     expect(answerHeld(rest, 'w1')).toBe(false)
   })
 
+  // Copilot 5066536891: the hold is taken at the send, so a card that mounts again (another adapter
+  // of the machine: a reopened page, or the one-machine page's REST adapter) sends no second answer
+  // while the first is pending; a reply of any kind ends it at once
+  it('a pending call holds that terminal from its send, on every adapter of the machine; its reply ends it at once', async () => {
+    const replies: Array<{ give: (s: ReturnType<typeof pending>['settle']) => void; holds: boolean }> = [
+      { give: s => s.ok({ delivered: true, served_profile: 'default', served_at: backend }), holds: false },
+      { give: s => s.ok({ error: { code: 'prompt_changed', message: 'changed', retryable: false }, status: 409, served_profile: 'default', served_at: backend }), holds: false },
+      { give: s => s.ok({ ...unknown, status: 502, served_profile: 'default', served_at: backend }), holds: false },
+      { give: s => s.fail(new Error('the connection dropped')), holds: true },
+    ]
+    for (const { give, holds } of replies) {
+      clearStarts()
+      const call = pending()
+      const { m, answers } = await machine('vm-1', () => call.p)
+      const sent = m.answer('w1', body).catch(() => null)
+      expect(answerHeld(m, 'w1')).toBe(true)
+      const rest = vi.fn(async () => ({ delivered: true }))
+      const again = onMachine(makeApi(rest), 'vm-1') // the one-machine page's REST adapter
+      expect(answerHeld(again, 'w1')).toBe(true)
+      await expect(again.answer('w1', body)).rejects.toThrow(MACHINE_TEXT.answerHeld)
+      expect(rest).not.toHaveBeenCalled()
+      expect(answers()).toBe(1)
+      give(call.settle)
+      await sent
+      expect(answerHeld(m, 'w1')).toBe(holds)
+      expect(answerHeld(again, 'w1')).toBe(holds)
+    }
+  })
+
+  it('a REST answer holds its terminal while pending and ends at its reply; one that never answers holds to the deadline only', async () => {
+    const call = pending()
+    const rest = onMachine(makeApi(() => call.p as Promise<never>), 'local')
+    const sent = rest.answer('w1', body).catch(() => null)
+    expect(answerHeld(rest, 'w1')).toBe(true)
+    call.settle.fail(new Error(`502: ${JSON.stringify(unknown)}`))
+    await sent
+    expect(answerHeld(rest, 'w1')).toBe(false)
+    // a call that never answers: the hold ends at the page's deadline of an answer
+    const hung = vi.fn(() => new Promise<never>(() => {}))
+    const stuck = onMachine(makeApi(hung), 'local')
+    void stuck.answer('w2', body)
+    now += A - 1
+    expect(answerHeld(stuck, 'w2')).toBe(true)
+    now += 1
+    expect(answerHeld(stuck, 'w2')).toBe(false)
+  })
+
+  it('a reply that comes after a later answer was sent ends only its own hold', async () => {
+    const first = pending()
+    let n = 0
+    const later = pending()
+    const m = onMachine(makeApi(() => (++n === 1 ? first.p : later.p) as Promise<never>), 'local')
+    const one = m.answer('w1', body).catch(() => null)
+    now += A // the first one's hold ran out: a second answer goes out
+    const two = m.answer('w1', body).catch(() => null)
+    expect(answerHeld(m, 'w1')).toBe(true)
+    first.settle.ok({ delivered: true })
+    await one
+    expect(answerHeld(m, 'w1')).toBe(true)
+    later.settle.ok({ delivered: true })
+    await two
+    expect(answerHeld(m, 'w1')).toBe(false)
+  })
+
   it('an adapter onMachine did not make holds nothing; a new load of the plugin starts with none', async () => {
     const { m } = await machine('vm-1', async () => { throw new Error('the connection dropped') })
     await m.answer('w1', body).catch(() => null)

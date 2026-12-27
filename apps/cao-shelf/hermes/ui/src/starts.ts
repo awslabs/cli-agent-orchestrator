@@ -81,38 +81,50 @@ export function startOn<T>(connection: string, start: () => Promise<T>): Promise
   )
 }
 
-/** The page's record of its Answers whose call got no reply (Copilot 5066347133), by machine and
- *  terminal: the time after which each does nothing. The gateway runs one connection's calls one
- *  after another, so such an Answer may still wait there, and its backend runs it until its
- *  `expires_at` (before the page's deadline), after its 30 s "already answered" guard of a second
- *  answer has ended. So no other answer to that terminal goes out until then. Module state, as the
- *  Starts: a card that mounts again, or another page kind, keeps it. */
-const answers = new Map<string, number>()
+/** The page's record of its Answers (Copilot 5066347133, 5066536891), by machine and terminal: the
+ *  time after which each does nothing. It is taken at the send, so a card that mounts again (a
+ *  reopened page, the other page kind) sends no second answer while the first is pending. A reply
+ *  of any kind ends it at once. A call that got no reply keeps it until the page's deadline of that
+ *  call: the gateway runs one connection's calls one after another, so such an Answer may still
+ *  wait there, and its backend runs it until its `expires_at` (before that deadline), after its
+ *  30 s "already answered" guard of a second answer has ended. A call with no answer at all holds
+ *  until that deadline only. Module state, as the Starts. */
+const answers = new Map<string, { until: number }>()
 const answerKey = (connection: string, terminal: string) => `${connection}\n${terminal}`
 
-/** True while an Answer to that terminal of machine `connection` may still run. */
+/** True while an Answer to that terminal of machine `connection` is pending or may still run. */
 function answerHeldOn(connection: string, terminal: string): boolean {
   const key = answerKey(connection, terminal)
-  const until = answers.get(key)
-  if (until === undefined) return false
-  if (clock() < until) return true
+  const hold = answers.get(key)
+  if (hold === undefined) return false
+  if (clock() < hold.until) return true
   answers.delete(key)
   return false
 }
 
-/** Sends `answer` as an Answer to `terminal` on machine `connection`. While an earlier one may still
- *  run, it is refused with no call (the box draws its buttons from the last render). A call that
- *  got no reply holds that terminal until the page's deadline of it. */
+/** Sends `answer` as an Answer to `terminal` on machine `connection`, held from its send. While an
+ *  earlier one holds, it is refused with no call (the box draws its buttons from the last render). */
 function answerOn<T>(connection: string, terminal: string, answer: () => Promise<T>): Promise<T> {
   if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld))
+  const key = answerKey(connection, terminal)
   const sent = clock()
-  return answer().catch((err: unknown) => {
-    if (noReply(err)) {
-      answers.set(answerKey(connection, terminal), expiryOf(sent, RPC_TIMEOUT_MS.answer))
-      changed()
-    }
-    throw err
-  })
+  const hold = { until: sent + RPC_TIMEOUT_MS.answer }
+  answers.set(key, hold)
+  changed()
+  // only its own hold: one that ran out may have been replaced by a later answer's
+  const release = () => {
+    if (answers.get(key) !== hold) return
+    answers.delete(key)
+    changed()
+  }
+  return answer().then(
+    res => { release(); return res },
+    (err: unknown) => {
+      if (noReply(err)) hold.until = expiryOf(sent, RPC_TIMEOUT_MS.answer)
+      else release()
+      throw err
+    },
+  )
 }
 
 /** The machine of each adapter `onMachine` made. */
@@ -165,8 +177,9 @@ export function readOn(connection: string, sent: number, shelf: unknown): void {
 }
 
 /** `api`, whose Starts are recorded for machine `connection`, and whose reads count for them, each
- *  from when it was sent, once the page shows it (`shelfShown`). Its Answers that got no reply
- *  hold their terminal (`answerHeld`; a REST call's failure never does). No connection (the page
+ *  from when it was sent, once the page shows it (`shelfShown`). Its Answers hold their terminal
+ *  while pending, and after an RPC call that got no reply (`answerHeld`; a REST call's failure
+ *  never does). No connection (the page
  *  cannot tell it): `api`. A Desktop without the multi-machine door gives the one-machine page's
  *  own key (`App.tsx` `LOCAL`). */
 export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {

@@ -3018,7 +3018,7 @@ test('5065031496: one machine: History and All history opened on a new profile\'
 // the page's deadline of an RPC Answer (rpc.ts RPC_TIMEOUT_MS.answer): 24 s + (2 s + 10 s) + 15 s.
 // The Answer's expires_at is before it, and the backend refuses the call after that.
 const RPC_ANSWER_MS = 51000
-const ANSWER_HELD = "Answering is off for this terminal: the last answer's call got no reply, so that answer may still be typed. It comes back once that answer's time has run out, within a minute."
+const ANSWER_HELD = "Answering is off for this terminal: the last answer has had no reply, so it may still be typed. It comes back when that answer's reply comes or its time has run out, within a minute."
 
 test('5066347133: an Answer whose call got no reply: no other answer to that terminal until its expiry, across a reread and a reopen', async () => {
   let answers = 0
@@ -3136,4 +3136,69 @@ test('5066347222: a shelf poll the page drops (a new read took its place) does n
   snapshot = 'fresh'
   await readAgain() // the page shows a read of CAO begun after the mark
   await startAnyway('[data-start-held="vm-1"]')
+})
+
+// ------------------------------------------------------------------ round 20 (Copilot, 2026-12)
+// Copilot 5066536891: the Answer's hold is taken at the send, so a card that mounts again while
+// the first answer is pending (a reopened page, the one-machine page's REST card) sends no second
+// one; a reply ends the hold at once
+test('5066536891: a pending RPC Answer, then a reopened page: no second answer; its reply turns the buttons on at once', async () => {
+  const replies = []
+  const machines = twoMachines({}, {
+    shelf: () => shelf(up('2.b'), [session('pay', { helpers: [waiter] })]),
+    prompt: promptOf(['Delete? [y/n]']),
+    answer: () => { const d = deferred(); replies.push(d); return d.promise }
+  })
+  await mount({ machines })
+  const approve = () => buttonIn(section('vm-1'), 'Approve')
+  const held = () => section('vm-1').textContent.includes(ANSWER_HELD)
+  await click(approve()) // pending: the gateway has not answered
+  assert.equal(replies.length, 1)
+  assert.equal(approve().disabled, true)
+  assert.ok(!held(), 'the box that sent it says it is held')
+  await reopen() // the cards mount again while the first answer is pending
+  assert.equal(approve().disabled, true, 'a remounted card offered a second answer while the first was pending')
+  assert.ok(held(), section('vm-1').textContent)
+  await click(approve())
+  assert.equal(replies.length, 1, 'a second answer went out while the first was pending')
+  await act(async () => replies[0].resolve({ delivered: true }))
+  await flush()
+  assert.equal(approve().disabled, false, 'the reply did not turn the buttons on')
+  assert.ok(!held(), section('vm-1').textContent)
+  await click(approve())
+  assert.equal(replies.length, 2)
+})
+
+test('5066536891: a pending RPC Answer, then the one-machine page of that machine over REST: no second answer until its reply', async () => {
+  const replies = []
+  const restAnswers = []
+  const machines = twoMachines({
+    shelf: () => shelf(up('2.a'), [session('pay', { helpers: [waiter] })]),
+    prompt: promptOf(['Deploy? [y/n]']),
+    answer: () => { const d = deferred(); replies.push(d); return d.promise }
+  }, {})
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay', { helpers: [waiter] })]),
+      'GET /terminals/w1/prompt': promptOf(['Deploy? [y/n]']),
+      'POST /terminals/w1/answer': body => { restAnswers.push(body); return { delivered: true } }
+    }
+  })
+  await click(buttonIn(section('local'), 'Approve'))
+  assert.equal(replies.length, 1)
+  machines['vm-1'].reachable = false
+  await tick(30000) // the other machine left: the one-machine page of local, over REST
+  assert.equal(section('local') === null, true, 'still the machines page')
+  const approve = () => button('Approve')
+  assert.equal(approve().disabled, true, 'the REST card offered a second answer while the RPC one was pending')
+  assert.ok(text().includes(ANSWER_HELD), text())
+  await click(approve())
+  assert.deepEqual(restAnswers, [], 'a second answer went out over REST while the first was pending')
+  await act(async () => replies[0].resolve({ error: { code: 'prompt_changed', message: 'changed', retryable: false }, status: 409 }))
+  await flush()
+  assert.equal(approve().disabled, false, 'a known reply did not turn the buttons on')
+  await click(approve())
+  assert.equal(restAnswers.length, 1)
 })

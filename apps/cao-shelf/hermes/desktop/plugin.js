@@ -114,7 +114,7 @@ const MACHINE_TEXT = {
   startUnknown: "No answer from this machine in time, so it is not known whether the session started. Start stays off on this machine until the start's time has run out and this machine has read CAO since then. Then check the shelf before you choose Start anyway.",
   // an Answer whose call got no reply may still wait in the gateway's queue, and run until its
   // expiry (Copilot 5066347133): no other answer to that terminal until then (`starts.ts`)
-  answerHeld: "Answering is off for this terminal: the last answer's call got no reply, so that answer may still be typed. It comes back once that answer's time has run out, within a minute.",
+  answerHeld: "Answering is off for this terminal: the last answer has had no reply, so it may still be typed. It comes back when that answer's reply comes or its time has run out, within a minute.",
   stopUnknown: "No answer from this machine in time, so it is not known whether the session was stopped. The next read shows it.",
   // a Start whose result is not known holds Start on its whole machine; no read ends it
   // (`starts.ts`). Until its time ran out and the machine read CAO after that, on its own clock:
@@ -568,22 +568,35 @@ const answerKey = (connection, terminal) => `${connection}
 ${terminal}`;
 function answerHeldOn(connection, terminal) {
   const key = answerKey(connection, terminal);
-  const until = answers.get(key);
-  if (until === void 0) return false;
-  if (clock() < until) return true;
+  const hold = answers.get(key);
+  if (hold === void 0) return false;
+  if (clock() < hold.until) return true;
   answers.delete(key);
   return false;
 }
 function answerOn(connection, terminal, answer) {
   if (answerHeldOn(connection, terminal)) return Promise.reject(new Error(MACHINE_TEXT.answerHeld));
+  const key = answerKey(connection, terminal);
   const sent = clock();
-  return answer().catch((err) => {
-    if (noReply(err)) {
-      answers.set(answerKey(connection, terminal), expiryOf(sent, RPC_TIMEOUT_MS.answer));
-      changed();
+  const hold = { until: sent + RPC_TIMEOUT_MS.answer };
+  answers.set(key, hold);
+  changed();
+  const release = () => {
+    if (answers.get(key) !== hold) return;
+    answers.delete(key);
+    changed();
+  };
+  return answer().then(
+    (res) => {
+      release();
+      return res;
+    },
+    (err) => {
+      if (noReply(err)) hold.until = expiryOf(sent, RPC_TIMEOUT_MS.answer);
+      else release();
+      throw err;
     }
-    throw err;
-  });
+  );
 }
 const MACHINE_OF = /* @__PURE__ */ new WeakMap();
 function answerHeld(api, terminal) {
@@ -1428,6 +1441,7 @@ function AnswerBox({ terminal, onNotice }) {
   }, [api, terminal.id, terminal.last_active, reads, paused]);
   const token = prompt && typeof prompt.prompt_token === "string" && prompt.prompt_token || "";
   const held = answerHeld(api, terminal.id);
+  const heldText = held && !busy ? MACHINE_TEXT.answerHeld : null;
   const send = (text) => {
     const value = (text || "").trim();
     if (!value || busy || disabledReason || !token || held) return;
@@ -1466,7 +1480,7 @@ function AnswerBox({ terminal, onNotice }) {
     (s) => s != null && typeof s.label === "string" && typeof s.send === "string"
   );
   const off = busy || Boolean(disabledReason) || !token || held;
-  const why = disabledReason || (held ? MACHINE_TEXT.answerHeld : null);
+  const why = disabledReason || heldText;
   return /* @__PURE__ */ jsxs("div", { className: "flex flex-col gap-1", children: [
     /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: question ? `${terminal.label || terminal.id} asks: ${question.length > 140 ? `${question.slice(0, 140)}…` : question}` : `${terminal.label || terminal.id} is waiting` }),
     tail.length ? /* @__PURE__ */ jsxs("details", { children: [
@@ -1482,7 +1496,7 @@ function AnswerBox({ terminal, onNotice }) {
       readError
     ] }) : null,
     prompt && !token && !readError ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "The question has no readable text yet, so it cannot be answered here. It is read again shortly." }) : null,
-    held && !disabledReason ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.answerHeld }) : null,
+    heldText && !disabledReason ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: heldText }) : null,
     changed2 ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
     suggested.length ? /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-1", children: [
       /* @__PURE__ */ jsx("span", { className: "text-(--ui-text-tertiary)", children: "Sends at once:" }),
