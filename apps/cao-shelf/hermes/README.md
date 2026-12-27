@@ -47,6 +47,10 @@ With several machines, these limits apply (details in
   before each CAO call and again just before the send. A jump of the machine's clock between a
   read and the write moves that time by the same amount. CAO can still finish a request it got
   in time (type an answer, deliver an Ask) after the page said "not known".
+- After a Start the page called "not known", Start on that machine is off until a complete read
+  of it after the start's time ran out. That read is the page's best evidence, not proof: CAO
+  can still make the session later, because it cannot tell a caller that a Start is over
+  (https://github.com/awslabs/cli-agent-orchestrator/issues/2075).
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

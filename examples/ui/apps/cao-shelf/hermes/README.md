@@ -311,7 +311,7 @@ sent: a newer draft typed while the call ran stays.
 |---|---|---|
 | Ask | CAO did not answer, so it is not known whether the message was sent. … | Check the conductor's chat before you ask again. |
 | Answer | … not known whether the answer was typed. … | The page reads the question again and clears your answer. Read it before you answer. |
-| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a read of that machine shows its CAO after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. If the session is not there, start it again: that is a new request. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
+| Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that machine ("Start is off on this machine until …"), on either page and also after you leave the page and come back, until a complete read of that machine (every session read, the list not cut) shows its CAO after that start's time ran out (about 50 seconds after you pressed Start): from then on, the plugin sends nothing more for it. This holds on a Hermes Desktop without several machines too. If the session is not there, start it again: that is a new request. CAO can still make the first session later (see [the limit](#limits) on Starts), so if a second one shows up, stop the one you do not need. A retry with the same key is not offered, because CAO does not keep the key once that session is stopped. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 With several machines, the text starts "No answer from this machine in time" when the machine
@@ -612,11 +612,24 @@ and delivers a stored Ask message when the conductor is ready). The page sends n
 that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
 large NTP step) between the page's read and the write moves that time by the same amount. After
 a Start the page calls "not known", or one still waiting for its answer, the page keeps Start
-off on that machine until a read of that machine shows its CAO after the start's time ran out, so
-a second start cannot go out while the first one could still be made. The page keeps this record
-while the plugin is loaded: leaving the page and coming back, or a switch between one machine and
-several, keeps it. It counts the machine, not the profile. The one-machine page reads over REST,
-where calls are not queued like this.
+off on that machine until a complete read of that machine shows its CAO after the start's time
+ran out, so a second start cannot go out while the plugin could still send the first. A read is
+complete when it shows every session CAO has: no session's read failed, and CAO's list was not
+cut at 500 sessions (the shelf's `complete`). The page keeps this record while the plugin is
+loaded: leaving the page and coming back, or a switch between one machine and several, keeps
+it. It counts the machine, not the profile. The one-machine page reads over REST, where calls
+are not queued like this; it keeps the same record, also on a Hermes Desktop without several
+machines.
+
+**Limit: CAO cannot say that a Start is over.** A Start's time bounds the plugin's request to
+CAO, not CAO's own work. CAO makes the session in a worker that keeps running when the request
+that started it has gone (`create_terminal` in CAO's `terminal_service.py`), and that worker can
+wait or run after the plugin gave up. CAO keeps a Start's request key only with the session it
+made, and cannot tell a caller that the request of a key is still running or is over. So when
+Start is on again after a Start the page called "not known", a complete read after the start's
+time ran out is the page's best evidence that the first start made no session, not proof. If a
+second session shows up later, the first start made it: stop the one you do not need. CAO
+issue: https://github.com/awslabs/cli-agent-orchestrator/issues/2075.
 
 ## Where the plugin keeps its data
 
