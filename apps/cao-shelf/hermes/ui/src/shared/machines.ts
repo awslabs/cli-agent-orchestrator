@@ -52,7 +52,7 @@ export const MACHINE_TEXT = {
     'No answer from this machine in time, so it is not known whether the session was stopped. ' +
     'The next read shows it.',
   // a Start whose result is not known holds Start on its whole machine; no read ends it
-  // (`starts.ts`). Until its time ran out and a read of the machine reached CAO after that:
+  // (`starts.ts`). Until its time ran out and the machine read CAO after that, on its own clock:
   startHeld:
     "Start is off on this machine: the last start's result is not known. It stays off until " +
     "that start's time runs out and the page reads this machine again.",
