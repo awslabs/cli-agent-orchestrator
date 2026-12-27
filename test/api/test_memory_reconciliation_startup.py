@@ -85,6 +85,31 @@ def test_unexpected_reconciliation_failure_logs_and_returns(caplog) -> None:
     assert "cao memory repair --apply" in caplog.text
 
 
+def test_startup_repair_logs_import_failure_without_unbound_local_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import builtins
+
+    real_import = builtins.__import__
+
+    def failing_import(name: str, *args: object, **kwargs: object) -> object:
+        if (
+            name == "cli_agent_orchestrator.services"
+            and args
+            and args[2] == ("memory_reconciliation",)
+        ):
+            raise OSError(24, "Too many open files")
+        return real_import(name, *args, **kwargs)
+
+    with (
+        patch("builtins.__import__", side_effect=failing_import),
+        caplog.at_level(logging.ERROR, logger="cli_agent_orchestrator.api.main"),
+    ):
+        _reconcile_memory_at_startup()
+
+    assert "automatic memory repair failed (OSError)" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_lifespan_repairs_replacement_database_and_second_startup_is_noop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

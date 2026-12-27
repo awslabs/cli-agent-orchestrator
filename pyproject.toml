@@ -136,6 +136,7 @@ otel = [
 "cao-mcp-server" = "cli_agent_orchestrator.mcp_server.server:main"
 "cao-ops-mcp-server" = "cli_agent_orchestrator.ops_mcp_server.server:main"
 "cao-runner" = "cli_agent_orchestrator.runner.agent:main"
+"cao-stop-hook" = "cli_agent_orchestrator.hooks.stop_hook:main"
 
 [project.entry-points."cao.plugins"]
 claude_code_memory = "cli_agent_orchestrator.plugins.builtin.claude_code_memory:ClaudeCodeMemoryPlugin"

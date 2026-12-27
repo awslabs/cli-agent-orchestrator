@@ -288,6 +288,7 @@ from cli_agent_orchestrator.utils.skills import (
     load_skill_content,
     validate_skill_name,
 )
+from cli_agent_orchestrator.utils.stop_hook import find_stop_hook
 from cli_agent_orchestrator.utils.terminal import ensure_session_prefix, validate_tmux_name
 
 logger = logging.getLogger(__name__)
@@ -637,6 +638,9 @@ class CreateSessionBody(_CreateMessageBody):
     # for this launch. Never a caller identity, never a ceiling key, and ignored
     # unless it names a local terminal row (terminal_service._resolve_spawn_parent).
     launched_from_terminal_id: Optional[str] = Field(default=None, max_length=64)
+    # `cao launch --workplace` (#1648): give this Claude Code conductor the backlog's Stop hook.
+    # Operator only. The server builds the command; the request names only the workplace.
+    stop_hook_workplace: Optional[str] = Field(default=None, pattern=r"^[a-z0-9-]{1,64}$")
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -647,6 +651,18 @@ class CreateSessionBody(_CreateMessageBody):
             self.initial_message_orchestration_type,
         )
         return self
+
+
+def _check_stop_hook(
+    body: CreateSessionBody, provider: Optional[str], agent_profile: str, caller_id: Optional[str]
+) -> None:
+    if caller_id or body.launched_from_terminal_id or body.caller_ceiling is not None:
+        raise ValueError("stop_hook_workplace is for an operator's own launch")
+    provider = provider or resolve_provider(agent_profile, fallback_provider="kiro_cli")
+    if provider != ProviderType.CLAUDE_CODE.value:
+        raise ValueError(f"stop_hook_workplace needs claude_code (got provider '{provider}')")
+    if find_stop_hook() is None:
+        raise ValueError("stop_hook_workplace: this CAO install has no cao-stop-hook program")
 
 
 RESUME_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}\Z")
@@ -1879,9 +1895,11 @@ class UpdateFlowRequest(BaseModel):
 
 def _reconcile_memory_at_startup() -> None:
     """Apply bounded memory repair and keep server startup resilient."""
+    format_repair_error: Optional[Callable[[Exception], str]] = None
     try:
         from cli_agent_orchestrator.services import memory_reconciliation
 
+        format_repair_error = memory_reconciliation.format_repair_error
         repair_report = memory_reconciliation.reconcile_memory_startup()
         if repair_report is not None:
             logger.info(repair_report.summary_text())
@@ -1893,9 +1911,12 @@ def _reconcile_memory_at_startup() -> None:
                 report.summary_text(),
             )
         else:
+            error_detail = (
+                format_repair_error(exc) if format_repair_error is not None else type(exc).__name__
+            )
             logger.error(
                 "automatic memory repair failed (%s); run `cao memory repair --apply`",
-                type(exc).__name__,
+                error_detail,
             )
 
 
@@ -2882,12 +2903,13 @@ async def needs_you(
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
 
-    Two kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    Three kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
     status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
     ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
     ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
     ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
-    and ``last_requested_at``. No prompt, answer, input or plan is ever returned.
+    and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
+    have arrived. No prompt, answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
@@ -4606,8 +4628,8 @@ async def get_agent_profile_source_endpoint(
     *before* parsing, so substitution reaches the Markdown body as well as the
     frontmatter, and the substitution source is the managed CAO ``.env`` file.
     Using that response to pre-fill an editor and then PUT it back would persist
-    resolved secret values into a plaintext profile. ``safe_substitute`` leaves
-    unset variables intact, which would make the damage selective and silent.
+    resolved secret values into a plaintext profile. Unset variables stay
+    intact, which would make the damage selective and silent.
 
     Reads across all configured stores, not only the local one, so a built-in can
     be fetched as the starting point for a clone. Writing it back still requires
@@ -5483,6 +5505,9 @@ async def create_session(
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
         if caller_id is not None:
             optional_kwargs["caller_id"] = caller_id
+        if body and body.stop_hook_workplace is not None:
+            _check_stop_hook(body, provider, agent_profile, caller_id)
+            optional_kwargs["stop_hook_workplace"] = body.stop_hook_workplace
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider
@@ -6139,9 +6164,15 @@ async def create_terminal_in_session(
             # delivered once already) and would stay OPEN for good.
             if expect_callback:
                 existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                # The wait of a follow-up says nothing about the first task (#2015).
+                if existing_edge is not None and await asyncio.to_thread(
+                    delegation_callback_service.hides_a_cut_off_task, existing_edge
+                ):
+                    existing_edge = None
                 if existing_edge is None:
-                    await asyncio.to_thread(
-                        create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
+                    edge = await asyncio.to_thread(
+                        delegation_callback_service.try_twice,
+                        lambda: create_delegation_edge(caller_id, result.id, EdgeSource.ASSIGN),
                     )
                     settled = False
                     if terminal_service.last_create_was_replay():
@@ -6156,9 +6187,10 @@ async def create_terminal_in_session(
                         ):
                             try:
                                 await asyncio.to_thread(
-                                    delegation_callback_service.handle_task_never_delivered,
-                                    result.id,
-                                    registry=get_plugin_registry(request),
+                                    delegation_callback_service.try_twice,
+                                    lambda: delegation_callback_service.handle_task_never_delivered(
+                                        result.id, registry=get_plugin_registry(request)
+                                    ),
                                 )
                                 settled = True
                             except Exception:
@@ -6168,6 +6200,11 @@ async def create_terminal_in_session(
                                     exc_info=True,
                                 )
                     if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.end_late_wait,
+                            edge,
+                            get_plugin_registry(request),
+                        )
                         await asyncio.to_thread(
                             delegation_callback_service.refresh_waiting_labels, [caller_id]
                         )

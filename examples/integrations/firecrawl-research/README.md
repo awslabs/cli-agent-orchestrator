@@ -92,7 +92,7 @@ first four tools above; the rest are available if a question needs them.
 
 ## If the key is missing or wrong
 
-CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
+CAO only replaces a `${VAR}` that has a value, so an unset
 `FIRECRAWL_API_KEY` leaves the placeholder text in place rather than failing at
 load time. The server is still registered and receives the placeholder text as
 the key: it lists only `firecrawl_search`, `firecrawl_scrape` and

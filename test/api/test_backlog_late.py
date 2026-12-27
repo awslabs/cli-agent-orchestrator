@@ -91,7 +91,6 @@ OFF_VARIANTS = {
     "late_out_of_range": ({"mode": "dry_run", "late_ready_hours": 0}, False, "invalid_settings"),
     "not_an_object": ("dry_run", False, "invalid_settings"),
     "mcp_off": ({"mode": "on"}, False, "unavailable_mcp_off"),
-    "no_delivery_path": ({"mode": "on"}, True, "unavailable_no_delivery_path"),
 }
 
 
@@ -99,7 +98,7 @@ OFF_VARIANTS = {
 
 
 def as_on(engines, **fields):
-    """Run the coordinator as an `on` binary would. A 3a-2 binary can't reach `on` (§10)."""
+    """Run a dry-run server's coordinator in `on`, without a restart."""
     current = engine(engines)
     current.wakes = replace(current.wakes, mode="on", **fields)
 

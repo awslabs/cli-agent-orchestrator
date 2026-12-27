@@ -400,7 +400,7 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         return JSONResponse(value, status_code=code)
 
     if engine.wakes is not None:
-        # Slice 3, parts 3a-1 and 3a-2: read routes only, mounted only while wakes are active.
+        # Slice 3: the read routes and 3c's claim, mounted only while wakes are active.
 
         @router.get(WPATH + "/wakes", dependencies=[READ])
         def wake_ledger(
@@ -421,6 +421,19 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         def wake_preview(request: Request, workplace: str):
             _read_access(request)
             return _call(engine.wake_preview, _value(SLUG_ADAPTER, workplace))
+
+        @router.post(WPATH + "/wakes/claim", dependencies=[WRITE])
+        def wake_claim(request: Request, workplace: str):
+            # The guards of `start`. A caller that isn't the bound conductor gets an empty answer.
+            if not _local_installation():
+                raise HTTPException(403, "agent identity unavailable")
+            _require_direct_local(request)
+            slug = _value(SLUG_ADAPTER, workplace)
+            try:
+                key = _idempotency_key(request)
+            except HTTPException:
+                raise HTTPException(400, "valid Idempotency-Key required") from None
+            return engine.wake_claim(slug, key, request.query_params.get("caller_id", ""))
 
         @router.get(WPATH + "/needs-you", dependencies=[READ])
         def needs_you(request: Request, workplace: str):

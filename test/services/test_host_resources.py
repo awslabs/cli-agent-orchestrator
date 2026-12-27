@@ -737,10 +737,10 @@ def test_load_matches_proc_loadavg() -> None:
     with open("/proc/loadavg") as f:
         load = float(f.read().split()[0])
     cores = len(os.sched_getaffinity(0))
-    # The sampler rounds load/cores to one decimal; compare in the same units, with the
-    # rounding step and the drift between the two reads as slack.
+    # Allow half a rounding step for the sampler and up to 0.5 load drift between reads.
+    # Rounding the independent read too would add a full step at a rounding boundary.
     tolerance = 0.5 / cores + 0.05
-    assert abs(entry["load_per_core"] - round(load / cores, 1)) <= tolerance
+    assert abs(entry["load_per_core"] - load / cores) <= tolerance
 
 
 @LINUX_ONLY

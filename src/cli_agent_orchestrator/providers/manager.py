@@ -81,6 +81,7 @@ class ProviderManager:
         session_id: Optional[str] = None,
         kiro_launch: Optional[KiroLaunch] = None,
         ephemeral: bool = False,
+        stop_hook_workplace: Optional[str] = None,
     ) -> BaseProvider:
         """Create and store provider instance.
 
@@ -96,6 +97,7 @@ class ProviderManager:
         terminal ephemeral, never from the profile text. Only
         ``claude_code`` accepts it; Kiro helpers are told apart by ``kiro_launch``
         and Codex helpers launch as before.
+        Only ``claude_code`` reads ``stop_hook_workplace`` (#1648).
         """
         try:
             provider: BaseProvider
@@ -140,6 +142,7 @@ class ProviderManager:
                     resume_session_id=resume_session_id,
                     session_id=session_id,
                     ephemeral=ephemeral,
+                    stop_hook_workplace=stop_hook_workplace,
                 )
             elif provider_type == ProviderType.CODEX.value:
                 provider = CodexProvider(

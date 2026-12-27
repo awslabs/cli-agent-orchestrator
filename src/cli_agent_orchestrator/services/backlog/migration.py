@@ -168,11 +168,12 @@ ATTEMPTS_DDL = (
 
 @contextmanager
 def connect(
-    database: Path, transaction: Literal["read", "write"] | None = None
+    database: Path,
+    transaction: Literal["read", "write"] | None = None,
+    *,
+    timeout: float = DB_BUSY_TIMEOUT_SECONDS,
 ) -> Iterator[sqlite3.Connection]:
-    with closing_transaction(
-        connect_checked(database, timeout=DB_BUSY_TIMEOUT_SECONDS)
-    ) as connection:
+    with closing_transaction(connect_checked(database, timeout=timeout)) as connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         if transaction is not None:
