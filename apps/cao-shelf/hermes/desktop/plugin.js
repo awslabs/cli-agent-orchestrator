@@ -17,7 +17,7 @@ const browserTimer = {
     return () => clearTimeout(t);
   }
 };
-function useShelfCore(opts) {
+function useShelfCore$1(opts) {
   const { apiFn, toError, enabled } = opts;
   const pollTimer = opts.timer ?? browserTimer;
   const [data, setData] = useState(null);
@@ -90,6 +90,7 @@ function useShelfCore(opts) {
   }, []);
   return { data, receivedAt, error, loading, refresh };
 }
+const useShelfCore = useShelfCore$1;
 const MACHINE_TEXT = {
   notConnected: "Not connected. Connect to this machine, and the shelf then reads its CAO.",
   unreachable: "This machine is not reachable",
@@ -512,13 +513,16 @@ function useShelfCtx() {
   if (!c) throw new Error("ShelfContext missing");
   return c;
 }
-const OUTCOME = {
+const OUTCOME$1 = {
   stopped: "stopped",
   skipped_changed: "skipped, it changed since the list was made",
   skipped_working: "skipped, it is working or waiting",
   skipped_not_in_plan: "skipped, it was not in the list",
   not_found: "already gone",
-  failed: "failed",
+  failed: "failed"
+};
+const OUTCOME = {
+  ...OUTCOME$1,
   unknown: "not known whether it stopped"
 };
 function resultUnknown$1(e) {
