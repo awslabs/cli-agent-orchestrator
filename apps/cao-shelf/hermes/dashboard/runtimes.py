@@ -13,9 +13,9 @@ its own runtime and takes no lock.
 
 One process owns a data directory at a time (``own``): before ``runtime_for`` builds a runtime, the
 process takes an exclusive, non-blocking OS lock on ``<data dir>/owner.lock`` and keeps the file
-open for its whole life. Another process that serves a call for that directory (a standalone
-``hermes dashboard`` or ``hermes serve`` beside the gateway) cannot take it, builds nothing, and
-refuses the call with ``runtime_elsewhere``. It tries again at each call, so
+open for its whole life (a build that raises gives it up). Another process that serves a call for
+that directory (a standalone ``hermes dashboard`` or ``hermes serve`` beside the gateway) cannot
+take it, builds nothing, and refuses the call with ``runtime_elsewhere``. It tries again at each call, so
 it serves once the owner has exited. The OS drops the lock when the owner exits, a crash too, so a
 lock file left behind does not block. Within one process the lock is taken once per directory (a
 second ``flock`` on another descriptor of the same file would conflict with the first). The lock
@@ -119,18 +119,26 @@ def _lock_failed(exc: OSError) -> ShelfError:
     return ShelfError("runtime_elsewhere", OWNER_LOCK_FAILED_MESSAGE.format(error=error))
 
 
-def own(data: Path, kind: str = "") -> None:
+def own(data: Path, kind: str = "") -> bool:
     """Make this process the one owner of the data directory ``data``, or refuse
     (``runtime_elsewhere``) while another process owns it or the lock cannot be taken. Taken once
     per directory per process: asked again, it returns at once. ``kind`` names this process in the
-    lock file (``hermes gateway``, ``hermes dashboard``)."""
+    lock file (``hermes gateway``, ``hermes dashboard``). True when this call took the lock."""
     with _OWN_LOCK:
-        _own(data.resolve(), kind)
+        return _own(data.resolve(), kind)
 
 
-def _own(key: Path, kind: str) -> None:
+def _give_up(data: Path) -> None:
+    """Give up this process's lock of ``data``: another process can own it."""
+    with _OWN_LOCK:
+        f = _OWNED.pop(data.resolve(), None)
+        if f is not None:
+            f.close()
+
+
+def _own(key: Path, kind: str) -> bool:
     if key in _OWNED:
-        return
+        return False
     key.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = key / OWNER_FILE
     try:
@@ -153,18 +161,26 @@ def _own(key: Path, kind: str) -> None:
         f.truncate()
     except OSError:  # the record only names the owner in a refusal; the lock is what counts
         pass
+    return True
 
 
 def runtime_for(key: Path, build: Callable[[Path], T], kind: Callable[[], str] = str) -> T:
     """The runtime of the data directory ``key`` (resolved), built once per process by
     ``build(key)`` after this process took the directory's lock; refused (``runtime_elsewhere``),
     with nothing built, while another process owns it. ``kind()`` names this process (``own``),
-    asked only when the lock is to be taken."""
+    asked only when the lock is to be taken. A build that raises publishes nothing and gives up the
+    lock this call took (Copilot 5065981814), so another process can own the directory; the host's
+    build starts its poller last, so nothing of it runs then."""
     with RUNTIMES_LOCK:
         built = RUNTIMES.get(key)
         if built is None:
-            own(key, kind())
-            built = RUNTIMES[key] = build(key)
+            took = own(key, kind())
+            try:
+                built = RUNTIMES[key] = build(key)
+            except BaseException:
+                if took:
+                    _give_up(key)
+                raise
         return built
 
 

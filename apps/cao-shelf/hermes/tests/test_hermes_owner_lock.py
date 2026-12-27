@@ -420,3 +420,32 @@ def test_the_record_is_best_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.undo()
     runtimes.own(tmp_path / "d")  # still this process's
     assert (tmp_path / "d" / "owner.lock").read_bytes() == b""
+
+
+def test_a_build_that_fails_gives_the_lock_up_for_another_process(tmp_path: Path) -> None:
+    """Copilot 5065981814: a build that raises after the lock was taken publishes no runtime and
+    gives the lock up, so another process can own the directory; this one takes it again at its
+    next call. A lock taken before the call (``own``) is not this call's to give up."""
+    data = (tmp_path / "d").resolve()
+
+    def broken(_: Path) -> str:
+        raise RuntimeError("can't start new thread")
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        runtimes.runtime_for(data, broken)
+    assert data not in runtimes.RUNTIMES and data not in runtimes._OWNED
+    other = Holder(data, "hermes dashboard")  # the other process owns it now
+    try:
+        with pytest.raises(ShelfError) as caught:
+            runtimes.runtime_for(data, lambda d: "rt")
+        assert caught.value.code == "runtime_elsewhere"
+        assert f"(pid {other.pid}, hermes dashboard, since " in caught.value.message
+    finally:
+        other.exit()
+    assert runtimes.runtime_for(data, lambda d: "rt") == "rt"
+    # owned before the call: a failed build keeps it
+    kept = (tmp_path / "e").resolve()
+    runtimes.own(kept)
+    with pytest.raises(RuntimeError):
+        runtimes.runtime_for(kept, broken)
+    assert kept in runtimes._OWNED
