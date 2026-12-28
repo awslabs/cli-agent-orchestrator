@@ -297,6 +297,10 @@ class TmuxBackend(TerminalBackend):
         """Ask tmux, which notes for each attached client when it last sent input."""
         return self._client.has_recent_client_input(session_name, window_name, within_seconds)
 
+    def reads_input_pane(self, session_name: str, window_name: str) -> bool:
+        """Ask tmux, where a person can split a window and leave it on another pane."""
+        return self._client.reads_input_pane(session_name, window_name)
+
     # --- Pipe-pane ---
 
     def pipe_pane(self, session_name: str, window_name: str, file_path: str) -> None:

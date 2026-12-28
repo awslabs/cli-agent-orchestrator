@@ -860,8 +860,9 @@ class InboxService:
         """Whether a person used the terminal's window just now, and may have a draft there.
 
         A paste would join that draft, and its Enter would submit both. A box that is
-        known to be empty holds no draft. One that cannot be read may hold one.
-        ``message_id`` is the message that has to wait: the log names it once.
+        known to be empty holds no draft, if it is in the pane that gets the paste. One that
+        cannot be read may hold one. ``message_id`` is the message that has to wait: the log
+        names it once.
         """
         backend = get_backend()
         # A backend with an event inbox cannot tell: spare it the read of the database.
@@ -874,7 +875,8 @@ class InboxService:
             window = (metadata["tmux_session"], metadata["tmux_window"])
             if backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is not True:
                 return False
-            if terminal_service.input_box_is_empty(terminal_id):
+            empty = terminal_service.input_box_is_empty(terminal_id)
+            if empty and backend.reads_input_pane(*window):
                 return False
         except Exception as exc:  # noqa: BLE001 - if the error lasts, the dispatch reports it
             logger.warning(

@@ -198,6 +198,7 @@ class TestSendTargetAddressesThePane:
         )
 
         assert tmux.has_recent_client_input("ses", "coder-3", 60) is expected
+        assert tmux.reads_input_pane("ses", "coder-3") is True
         assert not caplog.records
 
     def test_a_mark_that_cannot_be_read_is_an_error(self, tmux):

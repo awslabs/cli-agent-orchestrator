@@ -202,9 +202,16 @@ class TestTmuxBackendDelegation:
         assert backend.has_recent_client_input("cao-test", "window-0", 60) is True
         mock_client.has_recent_client_input.assert_called_once_with("cao-test", "window-0", 60)
 
-    def test_a_backend_that_cannot_tell_reports_no_client_input(self, backend):
-        """The default of the base class, which both herdr backends keep."""
+    def test_reads_input_pane_delegates(self, backend, mock_client):
+        """The answer of the client reaches the inbox."""
+        mock_client.reads_input_pane.return_value = False
+        assert backend.reads_input_pane("cao-test", "window-0") is False
+        mock_client.reads_input_pane.assert_called_once_with("cao-test", "window-0")
+
+    def test_a_backend_that_cannot_tell_holds_no_message(self, backend):
+        """The defaults of the base class, which both herdr backends keep."""
         assert TerminalBackend.has_recent_client_input(backend, "cao-test", "window-0", 60) is False
+        assert TerminalBackend.reads_input_pane(backend, "cao-test", "window-0") is True
 
 
 class TestTmuxBackendDefaultClient:

@@ -3,6 +3,7 @@
 import asyncio
 import textwrap
 import threading
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from operator import attrgetter
@@ -1967,6 +1968,7 @@ class TestPersonTypingHoldsDelivery:
         receiver.metadata.side_effect = inbox_module.get_terminal_metadata
         receiver.backend.supports_event_inbox.return_value = False
         receiver.backend.has_recent_client_input.return_value = True
+        receiver.backend.reads_input_pane.return_value = True
         receiver.box.return_value = self.DRAFT
         receiver.providers.get_provider.return_value.extract_current_composer = receiver.box
         create_terminal("term-1", "cao-s", "w1", "claude_code")
@@ -2014,13 +2016,40 @@ class TestPersonTypingHoldsDelivery:
         assert receiver.paste.call_args.args == ("term-1", "report")
         assert receiver.confirm.called is confirmation
         receiver.box.assert_called_once()  # only after a recent key
+        receiver.backend.reads_input_pane.assert_not_called()  # only for an empty box
 
-    def test_an_empty_box_takes_the_message_at_once(self, receiver):
-        """A key that is recent, such as the Enter of the person's own prompt, does not matter."""
-        receiver.box.return_value = ""
+    @pytest.mark.parametrize(
+        "panes, active, result",
+        [(1, 0, 1), (2, 0, 1), (2, 1, DELIVERY_DEFERRED)],
+        ids=["one-pane", "split-first-active", "split-second-active"],
+    )
+    def test_an_empty_box_counts_only_in_the_pane_that_gets_the_message(
+        self, receiver, monkeypatch, panes, active, result
+    ):
+        """It then takes the message at once: the recent key can be the Enter of a prompt.
 
-        assert InboxService().deliver_pending("term-1") == 1
-        receiver.backend.has_recent_client_input.assert_called_once()
+        CAO reads the first pane of a window and types into the active one. They are two
+        panes when a person has split the window. The real tmux client selects them here.
+        """
+        from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
+        from cli_agent_orchestrator.clients.tmux import TmuxClient
+
+        client = TmuxClient()
+        client.server = MagicMock()
+        client.server.cmd.return_value.returncode = 0
+        client.server.cmd.return_value.stdout = [f"{int(time.time())} %{active}"]
+        window = client.server.sessions.get.return_value.windows.get.return_value
+        window.panes = [MagicMock(pane_id=f"%{number}") for number in range(panes)]
+        window.active_pane = window.panes[active]
+        for pane, text in zip(window.panes, ["", self.DRAFT]):
+            pane.cmd.return_value.stdout = [text]
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.backends.registry._backend", TmuxBackend(client)
+        )
+        receiver.box.side_effect = lambda viewport: viewport
+
+        assert InboxService().deliver_pending("term-1") == result
+        receiver.box.assert_called_once_with("")
 
     @pytest.mark.parametrize(
         "quiet, event_inbox",
@@ -2039,9 +2068,18 @@ class TestPersonTypingHoldsDelivery:
         receiver.backend.has_recent_client_input.assert_not_called()
         receiver.box.assert_not_called()
 
-    @pytest.mark.parametrize("read", ["metadata", "backend.has_recent_client_input"])
-    def test_a_failed_read_is_a_warning_and_the_delivery_goes_on(self, receiver, caplog, read):
+    @pytest.mark.parametrize(
+        "read, box",
+        [
+            ("metadata", DRAFT),
+            ("backend.has_recent_client_input", DRAFT),
+            ("backend.reads_input_pane", ""),
+        ],
+        ids=["metadata", "client-input", "panes"],
+    )
+    def test_a_failed_read_is_a_warning_and_the_delivery_goes_on(self, receiver, caplog, read, box):
         """The dispatch then counts the attempt and tells the sender. A hold would do neither."""
+        receiver.box.return_value = box
         attrgetter(read)(receiver).side_effect = RuntimeError("contents of the row")
 
         assert InboxService().deliver_pending("term-1") == 1

@@ -591,6 +591,14 @@ class TerminalBackend(ABC):
         """
         return False
 
+    def reads_input_pane(self, session_name: str, window_name: str) -> bool:
+        """Whether ``get_history`` reads the pane that ``send_keys`` types into.
+
+        The inbox asks before it trusts an input box that looks empty: in a tmux window
+        that a person has split, these can be two panes. A failed lookup raises.
+        """
+        return True
+
     def event_inbox_confirms_submit(self) -> bool:
         """Whether inbox deliveries on this event-inbox backend run the submit confirmation.
 

@@ -1193,7 +1193,16 @@ class TmuxClient:
                 recent.add(pane_id)
         return bool(recent) and self._pane_id(session_name, terminal_name) in recent
 
-    def _pane_id(self, session_name: str, terminal_name: str) -> str:
+    def reads_input_pane(self, session_name: str, terminal_name: str) -> bool:
+        """Whether ``get_history`` reads the pane that a paste to this terminal reaches.
+
+        A window is read in its first pane, and typed into in its active one. They differ
+        when a person has split it. Raises like ``has_recent_client_input``.
+        """
+        read = self._pane_id(session_name, terminal_name, first=True)
+        return read == self._pane_id(session_name, terminal_name)
+
+    def _pane_id(self, session_name: str, terminal_name: str, *, first: bool = False) -> str:
         """Return the id of the pane that ``_resolve_pane`` finds.
 
         Raises:
@@ -1201,7 +1210,11 @@ class TmuxClient:
             TmuxLookupError: tmux could not be read.
         """
         session = self._find_session(session_name)
-        pane = self._resolve_pane(session, session_name, terminal_name) if session else None
+        pane = (
+            self._resolve_pane(session, session_name, terminal_name, first=first)
+            if session
+            else None
+        )
         if pane is None or not pane.pane_id:
             raise ValueError(f"No pane found for {session_name}:{terminal_name}")
         return pane.pane_id

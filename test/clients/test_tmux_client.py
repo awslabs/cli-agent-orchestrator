@@ -2057,7 +2057,7 @@ class TestKillRefusesForeignSessions:
 
 @pytest.mark.integration
 class TestRealTmuxClientInput:
-    """What tmux counts as the input of an attached client."""
+    """What tmux counts as the input of an attached client, and which panes CAO uses."""
 
     @pytest.mark.parametrize("browser_view", [False, True], ids=["attached", "browser-view"])
     def test_a_key_counts_and_what_cao_types_does_not(self, _isolated_tmux, browser_view):
@@ -2109,6 +2109,10 @@ class TestRealTmuxClientInput:
             wait_until(lambda: last_input() > attached_at)
             assert client.has_recent_client_input(session, "shown", 3600)
             assert not client.has_recent_client_input(session, "hidden", 3600)
+
+            assert client.reads_input_pane(session, "shown")
+            tmux("split-window", "-t", f"{session}:shown", "cat")
+            assert not client.reads_input_pane(session, "shown")
         finally:
             person.kill()
             person.wait()

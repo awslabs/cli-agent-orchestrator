@@ -94,7 +94,7 @@ On the tmux backend, a message waits while a person types in the receiver's wind
 Before CAO types, it asks tmux whether a client that shows the receiver's pane sent input in the last 60 seconds. A browser terminal is such a client too. If one did, CAO reads the input box:
 
 - **The box is empty.** CAO types the message at once.
-- **The box holds text, or CAO can't read it.** CAO types nothing. The message stays PENDING and uses no delivery attempt. The sender gets `queued`, as for a busy receiver, and the server log names the message once.
+- **The box holds text, CAO can't read it, or it is not in the pane that CAO types into.** CAO types nothing. The message stays PENDING and uses no delivery attempt. The sender gets `queued`, as for a busy receiver, and the server log names the message once.
 
 The next status event, OpenCode poll or sweep tries again. The message is typed at most about 90 seconds after the last key, or 60 seconds after it was sent if that is later. [Eager delivery](#eager-delivery) waits in the same way.
 
@@ -107,6 +107,7 @@ To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` before you start 
 - **A draft that is left alone for longer** is not protected. The message is typed into it.
 - **A draft in a window that the person has left** is not protected either, because tmux only tells what each client shows now.
 - **Keys between the paste and the Enter** still join the message.
+- **In a window that the person has split**, CAO types into the active pane, as before, so the message goes there after the wait.
 - **More than keys counts.** Scrolling, mouse input, a focus change, a window switch and attaching count too, so a message can wait although nobody types.
 - **A box that CAO can't read counts as a draft.** For a CLI without a composer reader (see [Submit Confirmation](#submit-confirmation)), each message waits for the 60 seconds, also after the person has sent a prompt. A prompt that the CLI suggests in its box can count as text.
 - **A client in tmux control mode** (iTerm2 with `tmux -CC`) is not seen, because tmux does not record its input.
