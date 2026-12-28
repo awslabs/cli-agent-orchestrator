@@ -1172,8 +1172,8 @@ def test_a_write_whose_deadline_passed_in_a_system_suspend_sends_nothing(
     """Copilot 5071889853: the machine sleeps after the write's ``expires_at`` became a deadline
     (``converted``), or once its first CAO call has connected, before it sends (``connected``),
     for longer than the time it had left. ``time.monotonic`` does not count a suspend on Linux
-    (nor on macOS), so on it the deadline would still be ahead after the resume. Every check of the write is on this host's one
-    deadline clock, which counts it: nothing is sent."""
+    (nor on macOS), so on it the deadline would still be ahead after the resume. Every check of
+    the write is on this host's one deadline clock, which counts it: nothing is sent."""
     from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
 
     suspend = _Suspend(monkeypatch)
