@@ -22,6 +22,13 @@ This document is the full reference: install, configure, use, troubleshoot and r
 To see the sessions of more than one machine on one page, each machine needs its own
 `cao-server` and the plugin. See [Several machines](#several-machines).
 
+For several machines, use a Hermes Desktop with the fix that sends a plugin's REST calls to the
+focused agent (NousResearch/hermes-agent commit `f05d8aa717`, 10 Dec 2026; first in Hermes
+v1.0.3). An older Desktop that already tells the page the focused agent still sends them to the
+window's own machine and profile, while the page takes them to go to the focused agent's. The
+page can then show one machine's sessions under another machine's name, and an action sent over
+REST can change sessions on the wrong machine.
+
 ## Architecture
 
 The plugin has two halves: a Python backend (`dashboard/plugin_api.py`) and a page
@@ -462,6 +469,11 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   nothing and say to focus an agent of the machine. A Hermes Desktop too old to tell the focused
   agent sends REST calls to the window's own connection, so there the page uses that one. The same holds when the list of
   machines could not be read in time.
+- On the machines page, while the focused agent cannot be read, each machine is still read on
+  its `default` profile (else its first), as with no focused agent, but **Start session** sends
+  nothing on any machine.
+  The dialog says "The desktop app does not tell which agent is focused, …". Focus an agent, then
+  open Start again.
 - Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
 
 ### Actions and calls that get no answer
@@ -494,7 +506,15 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
 
 ### The page with one machine
 
-- With one machine, the page is the same as before.
+- With one machine, the page works as before, except for these changes:
+  - On every Hermes Desktop, **Start session** stays off after a Start whose result is not
+    known (see "Limit: Start after a not-known Start" in [Limits](#limits)).
+  - On a Hermes Desktop that lists several machines (`host.agents`), also: the **Other
+    machines** list; the card calls (below) and the **Start session**, **Settings** and **Stop**
+    dialogs send only to the machine and profile they were read or opened on (see
+    [Focus and the list of machines](#focus-and-the-list-of-machines)); an Answer with no reply
+    holds its terminal (see "Limit: an Answer the machine did not answer"); and the page reads
+    nothing while the machine its REST calls go to is not connected (below).
 - On the page with one machine, every call of a card (**Ask**, **Answer** and the question it
   reads, **History**, **Stop**) and **All history** go to the machine and profile the cards were
   read from. After the focus moves, a session of the same name elsewhere is another session, so the
@@ -563,7 +583,9 @@ After a known outcome (an error), the fields are on again; a changed form gets a
 
 ### Set up a second machine
 
-Do these steps on the second machine (for example, a VM that Hermes Desktop reaches over SSH):
+First check that Hermes Desktop on your computer has the REST fix named in
+[Requirements](#requirements). Then do these steps on the second machine (for example, a VM that
+Hermes Desktop reaches over SSH):
 
 1. Install CAO and start `cao-server` on `http://127.0.0.1:9889` there.
 2. Clone this repository there, and go to the root of the clone (`cd cli-agent-orchestrator`).

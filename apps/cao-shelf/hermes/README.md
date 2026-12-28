@@ -22,9 +22,13 @@ profile cannot be read; it shows only its status line.
 
 Each machine needs its own `cao-server` and this plugin. Each machine's backend talks only to the
 CAO on its own loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
+For several machines, Hermes Desktop needs the fix that sends a plugin's REST calls to the focused
+agent (NousResearch/hermes-agent `f05d8aa717`, 10 Dec 2026; first in v1.0.3). Without it, those
+calls go to the window's own machine, so the page can show or change another machine's sessions.
 
-With several machines, these limits apply. Each one is explained once, in
-[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits) in the guide:
+Each limit below is explained once, in
+[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits) in the guide. These apply
+with several machines:
 
 - A named profile on a URL connection that is not the window's own has actions only while the
   focused agent is in it.
@@ -32,14 +36,18 @@ With several machines, these limits apply. Each one is explained once, in
   `default` route with no sessions and no actions, unless the focused agent is on it.
 - A secondary profile with the default `plugins.isolation: in_process` has actions only while the
   focused agent is in it.
+- A write that waits in Hermes past the page's deadline sends nothing to CAO, except after a jump
+  of that machine's clock, or a suspend or pause between the last check and the send.
+
+These apply with one machine too:
+
 - With a standalone `hermes dashboard` or `hermes serve` beside the gateway, only the first of
   the two processes to serve a call runs the CAO Shelf; the other refuses each call.
 - After you update the plugin, restart every Hermes process that loads it.
-- A write that waits in Hermes past the page's deadline sends nothing to CAO, except after a jump
-  of that machine's clock, or a suspend or pause between the last check and the send.
-- An Answer with no reply holds its terminal: no other answer goes there for a while.
 - After a Start the page calls "not known", Start stays off on that machine until you choose
   **Start anyway**.
+- On a Hermes Desktop that lists several machines, an Answer with no reply holds its terminal:
+  no other answer goes there for a while.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
