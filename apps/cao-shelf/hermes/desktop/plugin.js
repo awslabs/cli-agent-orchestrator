@@ -357,7 +357,6 @@ const REFUSED_BEFORE_RUN = /* @__PURE__ */ new Set([
 ]);
 const NOT_SENT_KINDS = /* @__PURE__ */ new Set(["not_connected", "unreachable"]);
 const NOT_SENT_TEXT = [
-  /\bTimed out connecting to Hermes backend\b/,
   /\bCould not connect to Hermes gateway\b/,
   /\bconnection closed before protocol readiness\b/,
   /\bprotocol readiness timed out\b/,
