@@ -71,7 +71,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (5 Python files, the RPC methods in `test_hermes_rpc.py`, the owner lock in `test_hermes_owner_lock.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
 | 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json`, `plugin-data/cao-shelf/owner.lock` | `relays.json` follows relay work. `owner.lock` (Hermes only): the one process that runs the CAO Shelf (#2035). |
-| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx` `ShelfPage()` and `MachinesPage()` (`live-region`). | Parity (phase 2b). |
+| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx` `ShelfPage()` and `ui/src/components/MachinesPage.tsx` `MachinesPage()` (`live-region`). | Parity (phase 2b). |
 
 ---
 
