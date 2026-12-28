@@ -110,6 +110,8 @@ const MACHINE_TEXT = {
   chooseMachine: "The default machine cannot start a session now. Choose a machine.",
   // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
   startProfileMoved: "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
+  // the focus cannot be read: the page cannot tell which profile of a machine Start is for
+  startFocusUnknown: "The desktop app does not tell which agent is focused, so the page cannot tell which profile of a machine to start on, and nothing is sent. Focus an agent, then open Start again.",
   notOnMachine: "This is not available for a machine in the list yet.",
   // The expiry of a write bounds the Shelf's own request, not what CAO does with a request it got
   // in time: CAO types an accepted answer, and delivers a stored inbox message, after it answers
@@ -798,19 +800,27 @@ const CONNECT_ON_DEMAND = "connect-on-demand";
 function getHost() {
   return host;
 }
-function focusedOwner(host2) {
+const FOCUS_UNKNOWN = "unknown";
+function readFocus(host2) {
+  const door = host2?.state?.focusedSessionOwner;
+  if (typeof door?.get !== "function") return null;
+  let owner;
   try {
-    return host2?.state?.focusedSessionOwner?.get() ?? null;
+    owner = door.get();
   } catch {
-    return null;
+    return FOCUS_UNKNOWN;
   }
+  if (owner === null) return null;
+  const { connectionId, profile } = owner ?? {};
+  return connectionId && profile ? owner : FOCUS_UNKNOWN;
 }
 function preferredMachines(host2) {
   const at = restTarget(host2).connectionId;
   return at ? [at] : [];
 }
 function restTargets(host2, route) {
-  return ownsRoute(focusedOwner(host2), route);
+  const focus = readFocus(host2);
+  return focus !== FOCUS_UNKNOWN && ownsRoute(focus, route);
 }
 function ambientConnection(host2) {
   if (typeof host2?.activeConnectionId !== "function") return null;
@@ -821,19 +831,10 @@ function ambientConnection(host2) {
   }
 }
 function restTarget(host2) {
-  const none = { connectionId: null, profile: null };
-  const door = host2?.state?.focusedSessionOwner;
-  let owner = null;
-  if (typeof door?.get === "function") {
-    try {
-      owner = door.get();
-    } catch {
-      return none;
-    }
-  }
-  if (owner === null) return { connectionId: ambientConnection(host2), profile: null };
-  const { connectionId, profile } = owner ?? {};
-  return connectionId && profile ? { connectionId, profile } : none;
+  const focus = readFocus(host2);
+  if (focus === FOCUS_UNKNOWN) return { connectionId: null, profile: null };
+  if (focus === null) return { connectionId: ambientConnection(host2), profile: null };
+  return { connectionId: focus.connectionId, profile: focus.profile };
 }
 function restStillAt(host2, target) {
   const now = restTarget(host2);
@@ -847,13 +848,14 @@ function ownsRoute(owner, route) {
   return Boolean(route && owner?.connectionId && owner.profile && owner.connectionId === route.connectionId && owner.profile === route.profile);
 }
 function pickRoute(routes, connectionId, owner) {
+  if (owner === FOCUS_UNKNOWN) return null;
   const mine = routes.filter((r) => r.connectionId === connectionId).sort((a, b) => a.profile.localeCompare(b.profile));
   if (owner?.profile && owner.connectionId === connectionId) return mine.find((r) => r.profile === owner.profile) ?? null;
   return mine.find((r) => r.targetProfile === "default" || r.profile === "default") ?? mine[0] ?? null;
 }
 function routeCurrent(host2, machine) {
   if (!machine.route) return true;
-  const now = pickRoute(machine.routes ?? [], machine.id, focusedOwner(host2));
+  const now = pickRoute(machine.routes ?? [], machine.id, readFocus(host2));
   return routeKey({ id: machine.id, route: now }) === routeKey(machine);
 }
 function runsAsOtherProfile(source, route) {
@@ -902,7 +904,11 @@ async function readMachines(host2, cache = newRouteCache(), onLate) {
   const reads = sources.filter((s) => s.reachable && s.error !== CONNECT_ON_DEMAND && !s.needsSignIn).map((s) => ({ id: s.connectionId, done: readRoutes(host2, s, cache, read) }));
   const pending = new Set(reads.map((r) => r.id));
   for (const r of reads) void r.done.then(() => pending.delete(r.id));
-  const machines = () => toMachines(sources, sources.flatMap((s) => cache.routes.get(s.connectionId) ?? []), focusedOwner(host2)).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
+  const owner = () => {
+    const focus = readFocus(host2);
+    return focus === FOCUS_UNKNOWN ? null : focus;
+  };
+  const machines = () => toMachines(sources, sources.flatMap((s) => cache.routes.get(s.connectionId) ?? []), owner()).map((m) => m.reach === "unreachable" && !m.error && pending.has(m.id) ? { ...m, reach: "ready" } : m);
   let timer;
   const late = await Promise.race([
     Promise.all(reads.map((r) => r.done)).then(() => false),
@@ -1826,13 +1832,13 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
     ] }) }) }) }) : null
   ] });
 }
-function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2, onRouteMoved }) {
+function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2, onRouteMoved, focusUnknown }) {
   useHoldPage();
   const ctx = useContext(ShelfContext);
   const [machineId, setMachineId] = useState(defaultMachine2 ?? "");
   const chosen = machines ? machines.find((m) => m.id === machineId) ?? null : null;
   const machine = chosen?.ready ? chosen : null;
-  const [moved, setMoved] = useState(false);
+  const [moved, setMoved] = useState(null);
   const api = moved ? void 0 : machines ? machine?.api : ctx?.api;
   const routeKey2 = chosen?.key ?? "";
   const [formFor, setFormFor] = useState(routeKey2);
@@ -1909,7 +1915,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
     } : null;
     if (!request || sent || !listed) return;
     if (machine?.current && !machine.current()) {
-      setMoved(true);
+      setMoved(focusUnknown?.() ? MACHINE_TEXT.startFocusUnknown : MACHINE_TEXT.startProfileMoved);
       onRouteMoved?.();
       return;
     }
@@ -2044,7 +2050,8 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
         ),
         modelBad ? /* @__PURE__ */ jsx("div", { id: `${id}-model-err`, className: "text-destructive", role: "alert", children: modelBad }) : null,
         error ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error }) : null,
-        moved ? /* @__PURE__ */ jsx("div", { className: "text-destructive", role: "alert", children: MACHINE_TEXT.startProfileMoved }) : null,
+        moved ? /* @__PURE__ */ jsx("div", { className: "text-destructive", role: "alert", children: moved }) : null,
+        !moved && focusUnknown?.() ? /* @__PURE__ */ jsx("div", { className: "text-destructive", role: "alert", children: MACHINE_TEXT.startFocusUnknown }) : null,
         /* @__PURE__ */ jsxs(DialogFooter, { children: [
           /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: busy, onClick: onClose, children: "Cancel" }),
           /* @__PURE__ */ jsx(Button, { disabled: busy || !canStart, onClick: start, children: "Start" })
@@ -2166,7 +2173,8 @@ ${m.door ?? "gateway"}`;
         defaultMachine: start.default,
         onClose: () => setStart(null),
         onNotice: announce,
-        onRouteMoved: readAgain
+        onRouteMoved: readAgain,
+        focusUnknown: () => readFocus(getHost()) === FOCUS_UNKNOWN
       }
     ) : null
   ] });
