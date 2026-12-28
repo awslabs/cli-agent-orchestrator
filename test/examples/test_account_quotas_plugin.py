@@ -11,16 +11,30 @@ from pathlib import Path
 
 import pytest
 from fastmcp import Client, FastMCP
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 
 PLUGIN = Path(__file__).parents[2] / "examples/integrations/plugins/cao-account-quotas"
-PROVIDERS = {"claude": "claude_code", "codex": "codex", "agy": "antigravity_cli"}
+PROVIDERS = {
+    "claude": "claude_code",
+    "codex": "codex",
+    "agy": "antigravity_cli",
+    "copilot": "copilot_cli",
+}
 LIMIT = "unknown form of the answer: ClaudeUsage.rate_limits.limits.0"
 USED = "unknown form of the answer: CodexLimit.primary.usedPercent"
 BUCKET = "unknown form of the answer: AntigravityUsage.command.data.groups.0.buckets.0"
 SESSION = {"group": "session", "percent": 40}
 WINDOW = {"usedPercent": 30, "windowDurationMins": 300, "resetsAt": 1893474000}
+PREMIUM = {"id": "premium_interactions", "unlimited": False, "percentRemaining": 0}
+UNKNOWN = PREMIUM | {"percentRemaining": None}
+UNLIMITED = UNKNOWN | {"unlimited": True}
+NOTICE = "Copilot CLI reported an unlimited premium allowance"
+UNKNOWN_PERCENT = "Copilot CLI reported an unknown premium percentage"
+INVALID_REPLY = "invalid response from Copilot CLI"
+SNAPSHOT = {"isUnlimitedEntitlement": False, "remainingPercentage": 78.25}
 
 
 @pytest.fixture
@@ -101,6 +115,36 @@ def agy(*buckets, status="SUCCESS"):
     return [reply({"status": status, "command": {"data": {"groups": groups}}})]
 
 
+def monthly_snapshot(**changes):
+    """Make the older Copilot response.
+
+    :param changes: Overrides for the premium allowance.
+    :returns: The monthly premium and chat snapshots.
+    """
+    return {"quotaSnapshots": {"premium_interactions": SNAPSHOT | changes, "chat": SNAPSHOT}}
+
+
+def copilot(result, *before):
+    """Simulate one framed Copilot request.
+
+    :param result: The quota result.
+    :param before: Messages to send before the reply.
+    :returns: Shell steps to record the request and send the messages.
+    """
+    steps = [
+        'printf "%s\\n" "$@" > "$0.args"',
+        "IFS= read -r header && IFS= read -r end || exit 1",
+        'printf "%s\\n%s\\n" "$header" "$end" >> "$0.log"',
+        # Strip the header name and trailing CR. The body has no final newline.
+        'size=${header#*: }; /usr/bin/head -c "${size%?}" >> "$0.log" || exit 1',
+    ]
+    for message in (*before, {"id": "quota", "result": result}):
+        body = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False)
+        header = f"Content-Length: {len(body.encode())}\r\n\r\n"
+        steps.append(f"printf '%s' {shlex.quote(header + body)}")
+    return steps
+
+
 @pytest.mark.asyncio
 async def test_claude_code(server, fake):
     answers = claude(
@@ -179,17 +223,150 @@ async def test_antigravity_cli(server, fake):
 
 
 @pytest.mark.asyncio
+async def test_copilot_cli(server, fake):
+    """One default-account request keeps finite limits, even zero, alongside an uncapped one."""
+    weekly = PREMIUM | {"windowDuration": "P1W", "resetsAt": "2030-01-01T05:00:00.123Z"}
+    monthly = PREMIUM | {"windowDuration": "P1M", "percentRemaining": 42.76}
+    meters = [UNLIMITED, weekly, PREMIUM | {"id": "chat"}, monthly]
+    notice = {"method": "notification", "params": {"text": "café"}}
+    other = {"id": "other", "result": monthly_snapshot()}
+    result = monthly_snapshot() | {"meters": meters}
+    program = fake("copilot", *copilot(result, notice, other))
+    account = (await call(server))["copilot_cli"]
+    assert account["quotas"] == [
+        quota("week", "premium_interactions", 0, "2030-01-01T05:00:00.123000Z"),
+        quota("monthly", "premium_interactions", 42.8),
+    ]
+    assert (account["error"], account["held_resets"]) == (None, None)
+    args = Path(f"{program}.args").read_text().splitlines()
+    assert args == ["--headless", "--no-auto-update", "--stdio"]
+    header, body = Path(f"{program}.log").read_bytes().split(b"\r\n\r\n", 1)
+    assert header == f"Content-Length: {len(body)}".encode()
+    assert json.loads(body) == {
+        "jsonrpc": "2.0",
+        "id": "quota",
+        "method": "account.getQuota",
+        "params": {},
+    }
+
+
+@pytest.mark.asyncio
+async def test_copilot_monthly_snapshot(server, fake):
+    """Older CLIs can report zero, a reset and token billing in the same snapshot."""
+    result = monthly_snapshot(
+        remainingPercentage=0, tokenBasedBilling=True, resetDate="2030-01-01T00:00:00.000Z"
+    )
+    fake("copilot", *copilot(result))
+    account = (await call(server))["copilot_cli"]
+    assert account["quotas"] == [
+        quota("monthly", "premium_interactions", 0, "2030-01-01T00:00:00Z")
+    ]
+    assert account["error"] is None
+
+
+@pytest.mark.asyncio
+async def test_copilot_optional_windows(server, fake):
+    """Prefer duration, then a known display label, and never assume monthly."""
+    meters = [
+        PREMIUM | {"windowDuration": "P7D", "windowDisplayName": "Monthly"},
+        PREMIUM | {"windowDisplayName": "Monthly"},
+        PREMIUM,
+    ]
+    fake("copilot", *copilot({"meters": meters}))
+    assert (await call(server))["copilot_cli"]["quotas"] == [
+        quota("week", "premium_interactions", 0),
+        quota("monthly", "premium_interactions", 0),
+        quota("unknown", "premium_interactions", 0),
+    ]
+
+
+@given(field=st.sampled_from(["windowDisplayName", "windowDuration"]), text=st.text())
+def test_copilot_unknown_window(field, text):
+    """An unrecognized window never exposes account text or implies a reset."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(PLUGIN))
+        from cao_account_quotas.readers import _copilot_quotas
+
+    meter = PREMIUM | {field: "?" + text}
+    (reading,) = _copilot_quotas({"meters": [meter]})
+    assert reading.model_dump() == quota("unknown", "premium_interactions", 0)
+
+
+@pytest.mark.parametrize(
+    "meters, reason",
+    [
+        ([], "no premium"),
+        (None, "invalid meters"),
+        ([PREMIUM | {"id": "completions"}], "no premium"),
+        ([PREMIUM | {"unlimited": True}], NOTICE),
+        ([UNKNOWN], "unknown"),
+        ([{"id": "premium_interactions", "unlimited": False}], "unknown"),
+        ([PREMIUM | {"percentRemaining": False}], "percentRemaining"),
+        ([PREMIUM | {"percentRemaining": 100.1}], "percentRemaining"),
+        ([PREMIUM | {"percentRemaining": -0.1}], "percentRemaining"),
+        ([PREMIUM | {"unlimited": "private"}], "CopilotMeter.unlimited"),
+        ([{"id": "premium_interactions", "percentRemaining": None}], "CopilotMeter.unlimited"),
+        ([PREMIUM | {"resetsAt": "1893474000"}], "reset"),
+        ([PREMIUM | {"resetsAt": "2030-01-01T00:00:00"}], "reset"),
+        ([PREMIUM | {"resetsAt": "private"}], "reset"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_copilot_never_replaces_meters_with_a_snapshot(server, fake, meters, reason):
+    """A legacy percentage must not hide an unavailable modern allowance."""
+    fake("copilot", *copilot(monthly_snapshot() | {"meters": meters}))
+    account = (await call(server))["copilot_cli"]
+    assert account["quotas"] == []
+    assert reason in account["error"]
+    assert "private" not in str(account)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Content-Length: 900",
+        "Content-Length: -1",
+        "Content-Length: {size}\r\nContent-Length: {size}",
+        "Other: {size}",
+    ],
+)
+@pytest.mark.asyncio
+async def test_copilot_bad_frame(server, fake, header):
+    """Reject truncated or ambiguous frames even if their contents look valid."""
+    body = json.dumps({"jsonrpc": "2.0", "id": "quota", "result": monthly_snapshot()})
+    response = header.format(size=len(body)) + "\r\n\r\n" + body
+    fake("copilot", f"printf '%s' {shlex.quote(response)}", "exit")
+    account = (await call(server))["copilot_cli"]
+    assert (account["quotas"], account["error"]) == ([], INVALID_REPLY)
+
+
+@pytest.mark.asyncio
+async def test_copilot_frame_limit(server, fake, monkeypatch):
+    """Reject an oversized frame before waiting for its body."""
+    monkeypatch.setattr("cao_account_quotas.readers.TIMEOUT", 1)
+    fake("copilot", "printf 'Content-Length: 4194305\\r\\n\\r\\n'")
+    assert (await call(server))["copilot_cli"]["error"] == INVALID_REPLY
+
+
+@pytest.mark.asyncio
 async def test_broken_account_does_not_stop_the_others(server, fake):
     # The programs run at the same time: each one waits until all of them have started.
-    meet = ': > "$0.on"; until set -- "${0%/*}"/*.on; [ $# = 3 ]; do /bin/sleep 0.01; done'
+    meet = ': > "$0.on"; until set -- "${0%/*}"/*.on; [ $# = 4 ]; do /bin/sleep 0.01; done'
     fake("claude", meet, "echo me")
     fake("codex", meet, *codex(rateLimits={"primary": WINDOW}))
     fake("agy", meet, *agy({"window": "5h", "remaining_fraction": 1}))
+    refused = {"id": "quota", "error": {"code": -32603, "message": "private"}}
+    fake("copilot", meet, *copilot(monthly_snapshot(), refused))
     accounts = await call(server)
-    assert list(accounts) == ["claude_code", "codex", "antigravity_cli"]
+    assert list(accounts) == ["claude_code", "codex", "antigravity_cli", "copilot_cli"]
     assert accounts["claude_code"]["error"] == "unexpected JSONDecodeError"
     assert accounts["codex"]["quotas"] == [quota("5h", "all", 70, "2030-01-01T05:00:00Z")]
     assert accounts["antigravity_cli"]["quotas"] == [quota("5h", "Group A", 100)]
+    assert accounts["copilot_cli"]["quotas"] == []
+    assert (
+        accounts["copilot_cli"]["error"]
+        == "Copilot CLI refused account.getQuota. Check your login and CLI version"
+    )
 
 
 @pytest.mark.parametrize(
@@ -220,6 +397,29 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         ("agy", ["echo me"], "unknown form of the answer: AntigravityUsage"),
         ("agy", ["exit 1"], "agy ended with an error, for example because it is not logged in"),
         ("agy", agy(status="ERROR"), "agy refused the request"),
+        ("copilot", ["exit"], "the program ended without an answer"),
+        ("copilot", ["printf private", "exit"], INVALID_REPLY),
+        ("copilot", ["printf 'Content-Length: 8\\r\\n\\r\\n'", "exit"], INVALID_REPLY),
+        ("copilot", copilot(["private"]), INVALID_REPLY),
+        (
+            "copilot",
+            copilot({}, {"jsonrpc": "1.0", "id": "quota", "result": monthly_snapshot()}),
+            INVALID_REPLY,
+        ),
+        (
+            "copilot",
+            copilot({"quotaSnapshots": {"chat": SNAPSHOT}}),
+            "Copilot CLI reported no premium allowance",
+        ),
+        ("copilot", copilot(monthly_snapshot(isUnlimitedEntitlement=True)), NOTICE),
+        ("copilot", copilot({"meters": [UNLIMITED]}), NOTICE),
+        ("copilot", copilot({"meters": [PREMIUM, UNKNOWN]}), UNKNOWN_PERCENT),
+        ("copilot", copilot({"meters": [UNLIMITED, UNKNOWN]}), UNKNOWN_PERCENT),
+        (
+            "copilot",
+            copilot(monthly_snapshot(remainingPercentage="private")),
+            "unknown form of the answer: CopilotMeter.percentRemaining",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -230,34 +430,38 @@ async def test_problem(server, fake, program, steps, error):
     assert (account["quotas"], account["error"]) == ([], error)
 
 
+@pytest.mark.parametrize(
+    "name, steps", [("claude", claude(SESSION)), ("copilot", copilot(monthly_snapshot()))]
+)
 @pytest.mark.asyncio
-async def test_only_a_good_reading_is_kept(server, fake, monkeypatch):
-    not_installed = "claude is not installed, or not on the PATH of the MCP server"
-    assert (await call(server))["claude_code"]["error"] == not_installed
-    program = fake("claude", *claude(SESSION))
+async def test_only_a_good_reading_is_kept(server, fake, monkeypatch, name, steps):
+    provider = PROVIDERS[name]
+    not_installed = f"{name} is not installed, or not on the PATH of the MCP server"
+    assert (await call(server))[provider]["error"] == not_installed
+    program = fake(name, *steps)
     # Two calls at the same time share one reading.
     calls = await asyncio.gather(call(server), call(server))
-    first = calls[0]["claude_code"]
+    first = calls[0][provider]
     assert first["error"] is None
-    assert calls[1]["claude_code"] == first
+    assert calls[1][provider] == first
     program.unlink()
-    assert (await call(server))["claude_code"] == first
+    assert (await call(server))[provider] == first
     monkeypatch.setattr("cao_account_quotas.plugin.MAX_AGE", timedelta(0))
-    assert (await call(server))["claude_code"]["error"] == not_installed
+    assert (await call(server))[provider]["error"] == not_installed
 
 
-@pytest.fixture
-def stubborn(server, fake, monkeypatch):
+@pytest.fixture(params=["claude", "copilot"])
+def stubborn(server, fake, monkeypatch, request):
     """A program that never answers. It and its child ignore SIGTERM."""
     monkeypatch.setattr("cao_account_quotas.readers.STOP_TIME", 0.2)
-    program = fake("claude", "trap '' TERM", "/bin/sleep 60 &", ': > "$0.started"')
+    program = fake(request.param, "trap '' TERM", "/bin/sleep 60 &", ': > "$0.started"')
     return Path(f"{program}.started")
 
 
 @pytest.mark.asyncio
 async def test_time_limit(server, stubborn, monkeypatch):
     monkeypatch.setattr("cao_account_quotas.readers.TIMEOUT", 1)
-    assert (await call(server))["claude_code"]["error"] == "no answer in 1 seconds"
+    assert (await call(server))[PROVIDERS[stubborn.stem]]["error"] == "no answer in 1 seconds"
     assert stubborn.exists()
 
 
@@ -272,17 +476,19 @@ async def test_cancelled_call(server, stubborn):
             assert task.cancel()
             await asyncio.wait([task])
             # The program is gone, so the next call ends at once if the lock is free.
-            stubborn.with_name("claude").unlink()
+            stubborn.with_suffix("").unlink()
             result = await client.call_tool("get_account_quotas")
-    assert "claude is not installed" in str(result.structured_content)
+    assert f"{stubborn.stem} is not installed" in str(result.structured_content)
 
 
+@pytest.mark.parametrize("cli", ["claude", "copilot"])
 @pytest.mark.asyncio
-async def test_program_gets_no_session_variable(server, fake, monkeypatch):
-    for name in ("CAO_TERMINAL_ID", "CLAUDECODE", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+async def test_program_gets_no_session_variable(server, fake, monkeypatch, cli):
+    account_dirs = {"CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"}
+    for name in ("CAO_TERMINAL_ID", "CLAUDECODE", *account_dirs):
         monkeypatch.setenv(name, "x")
-    program = fake("claude", '/usr/bin/env > "$0.env"', "exit")
+    program = fake(cli, '/usr/bin/env | /usr/bin/cut -d= -f1 > "$0.names"', "exit")
     await call(server)
-    names = [line.split("=")[0] for line in Path(f"{program}.env").read_text().splitlines()]
-    assert {"CLAUDE_CONFIG_DIR", "CODEX_HOME"} <= set(names)
+    names = Path(f"{program}.names").read_text().splitlines()
+    assert account_dirs <= set(names)
     assert not [name for name in names if name == "CLAUDECODE" or name.startswith("CAO_")]
