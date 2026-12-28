@@ -30,7 +30,7 @@ def read_kind(topic: str) -> str | None:
     lines, index = _preamble_id_index(topic)
     if index is None or index + 1 >= len(lines):
         return None
-    match = _KIND_LINE.fullmatch(lines[index + 1])
+    match = _KIND_LINE.fullmatch(lines[index + 1].strip())
     return match.group(1) if match else None
 
 
