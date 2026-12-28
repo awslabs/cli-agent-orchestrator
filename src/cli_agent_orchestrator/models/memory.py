@@ -123,6 +123,13 @@ class SupersededMemory(BaseModel):
     undo: str
 
 
+class SimilarMemory(BaseModel):
+    """An existing note, in the same scope, that says nearly what a new note says (#1335)."""
+
+    key: str
+    hook: str
+
+
 class Memory(BaseModel):
     """Memory model — represents a stored memory entry."""
 
@@ -216,6 +223,14 @@ class Memory(BaseModel):
         exclude=True,
         description=(
             "Transient store-result list of the versions this store superseded; "
+            "never persisted or serialized by model_dump."
+        ),
+    )
+    similar: list[SimilarMemory] = Field(
+        default_factory=list,
+        exclude=True,
+        description=(
+            "Transient store-result list of similar existing notes; "
             "never persisted or serialized by model_dump."
         ),
     )

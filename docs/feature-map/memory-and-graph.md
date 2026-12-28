@@ -49,6 +49,9 @@ Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-
 store replies showing the note's audience and a non-blocking project-scope hint.
 Use `project` for facts about one repository; `global` for facts true in every
 project. The existing MCP reply is unchanged when the setting is off.
+With `memory.store_similar.enabled` (default `false`), the reply to a new note
+lists up to three similar notes of its scope (`find_similar` in
+`src/cli_agent_orchestrator/services/memory_similar.py`).
 
 To keep notes in an Obsidian vault, run `cao memory vault init ROOT
 --map 'Folder:scope' --managed FOLDER`. It builds and saves the
