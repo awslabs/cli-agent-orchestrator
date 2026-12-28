@@ -613,24 +613,32 @@ restart every Hermes process that loads it on that machine: `hermes gateway rest
 and start again any standalone `hermes dashboard` or `hermes serve`. From then on, the lock
 keeps one process per data folder.
 
-**Limit: a write that waits in Hermes before it runs.** A Hermes gateway runs the calls of one
-connection one after another, so an Ask, an Answer, a Start or a Stop sent while a long call of
-the page runs on that machine (a Stop of many sessions) waits for it, maybe until the page has
-said "No answer from this machine in time". Hermes tells the plugin neither when the call
-arrived nor the page's deadline, so the page sends one: every answer of the plugin carries that
-machine's clock (`served_at`), and every write carries the time, in that clock, when the page
-stops waiting for it (`expires_at`, set from the latest answer of that route, less half the
-round trip and one second). The plugin sends nothing to CAO for a write whose time has passed
-("This request reached this machine too late …, so nothing was sent to CAO"), and before each
-CAO call of a write it checks that the call can end in the time left, and checks the time again
-after it has connected to CAO, before each part of the request it sends (a Stop marks the
-sessions it has not stopped yet "not stopped"; when the time ran out after the headers went out,
-the rest is not sent and the write is "not known"). So the plugin sends nothing for a write the page gave up on, and the
-machines' clocks do not need to agree. This bounds the plugin's own request only: a request CAO
-got in time can still take effect after the page said "not known" (CAO types an accepted answer,
-and delivers a stored Ask message when the conductor is ready). The page sends no write to a machine before it has read
-that machine's clock once. One case is left: a jump of that machine's clock (set by hand, or a
-large NTP step) between the page's read and the write moves that time by the same amount.
+**Limit: a write that waits in Hermes before it runs.**
+
+*What you see.* A Hermes gateway runs the calls of one connection one after another. So an Ask,
+an Answer, a Start or a Stop can wait there behind a long call of the page on that machine, such
+as a Stop of many sessions. The page may say "No answer from this machine in time" first. A
+write that runs after the page stopped waiting does nothing: the plugin refuses it with "This
+request reached this machine too late …, so nothing was sent to CAO".
+
+*What the plugin guarantees.* Every write carries the time, in that machine's clock, when the
+page stops waiting for it (`expires_at`). The page learns that clock from the plugin's answers
+(`served_at`), so the machines' clocks do not need to agree. The page sends no write to a
+machine before it has read that machine's clock once. After that time, the plugin sends nothing
+of the write to CAO:
+
+- Before each CAO call, it checks that the call can end in the time left.
+- After it connects to CAO, it checks the time again before each part of the request.
+- When the time runs out after part of a request went out, the rest is not sent and the write
+  is "not known". A Stop marks the sessions it has not stopped yet "not stopped".
+
+This bounds the plugin's own request only. CAO finishes a request it got in time: it types an
+accepted answer, and delivers a stored Ask message when the conductor is ready. So a write can
+still take effect after the page said "not known". How the page sets the time is in
+[api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#the-write-expiry-served_at-expires_at).
+
+*The one remaining limit.* A jump of that machine's clock (set by hand, or a large NTP step)
+between the page's read and the write moves that time by the same amount.
 
 **Limit: an Answer the machine did not answer.** While an Answer waits for its machine's reply,
 or after the machine did not answer it (the text starts "No answer from this machine in time"),

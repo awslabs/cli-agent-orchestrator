@@ -342,7 +342,10 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   session, so nothing was sent. Try again."), so a host's deadline bounds when the post starts. The
   24 s run on the monotonic clock; they are checked before each read (the session read and each
   helper read), and each read ends within the time left, its headers and body included, even when
-  CAO sends them slowly.
+  CAO sends them slowly. The post itself must start by them too (Copilot 5071032123): it is not
+  made, and its connection sends no byte, after the 24 s or after the write's expiry, whichever
+  comes first (`CaoClient.send_by`). Past the 24 s it gets the same refusal; past an earlier expiry,
+  `request_expired`. The post's answer keeps its own time: the expiry's room on RPC, none on REST.
 * **The `answer` RPC method's budget** (its door's deadline, not an option). Its checks end within
   24 s (`ANSWER_CHECK_SECONDS`, monotonic): the wait for another answer to the same terminal, the
   terminal read and the output read, each read within the time left, and the budget is checked once
