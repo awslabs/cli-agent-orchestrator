@@ -9,6 +9,8 @@
 * 5063708395 (round 5): each read before the post (the session too) ends by the budget's end: an
   absolute deadline across the connect, the headers and the whole body, not only a bound on each
   socket wait. A CAO that trickles its answer cannot hold the call past it; nothing is sent.
+* 5071032123, 5071389570 (rounds 24, 25): the post of an ask, and an answer's input, must start
+  its send by the check deadline (``CaoClient.send_by``); only the send, its answer keeps its time.
 
 These are shelf-core rules, so Kiro Crew's server and both Hermes doors get them.
 """
@@ -771,3 +773,142 @@ def test_an_answer_without_a_budget_waits_for_another_answer_as_before(tmp_path:
 def test_the_answer_budget_fits_in_the_pages_deadline() -> None:
     """The page's answer deadline (ui/src/rpc.ts) is this budget, the input and a margin."""
     assert actions.ANSWER_CHECK_SECONDS == 24.0
+
+
+# ------------------------------------ Copilot 5071389570: the answer's deadline goes to the input
+def _paused_input(rig: ActionsRig, seconds: float) -> List[Any]:
+    """The answer's input waits ``seconds`` after its last check, before its send (a thread
+    descheduled there). Returns each input's ``within``."""
+    real = rig.actions._writer
+    withins: List[Any] = []
+
+    def writer() -> Any:
+        w = real()
+        post = w.post_input
+
+        def paused(*a: Any, **kw: Any) -> Any:
+            withins.append(kw.get("within"))
+            rig.mono += seconds
+            return post(*a, **kw)
+
+        w.post_input = paused  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    return withins
+
+
+def test_a_pause_past_the_answer_deadline_before_the_input_types_nothing(tmp_path: Path) -> None:
+    """A deadline and no expiry: the checks end in time, and a pause after the last check takes
+    the answer past the deadline: nothing is typed, the refusal is the answer's late text (not
+    sent), and the prompt is not counted as answered."""
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    body = answer_body(rig)
+    _paused_input(rig, actions.ANSWER_CHECK_SECONDS + 1)
+    e = err(lambda: rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS))
+    assert (e.code, e.message, e.not_sent) == ("cao_timeout", actions.ANSWER_LATE_MESSAGE, True)
+    assert rig.cao.writes() == [], "the answer was typed after its check deadline"
+    assert not rig.actions._recently_answered(WAITING, body["prompt_token"], rig.actions._clock())
+
+
+def test_an_input_in_time_keeps_its_answer_wait(tmp_path: Path) -> None:
+    """The deadline bounds only the start of the input: CAO's answer may come after it (no
+    expiry: no bound, the socket's own wait), and the cutoff is cleared after the input."""
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    body = answer_body(rig)
+    withins = _paused_input(rig, actions.ANSWER_CHECK_SECONDS - 1)
+    rig.opener.timeouts.clear()
+    real = rig.actions._writer
+    used: List[Any] = []
+
+    def writer() -> Any:
+        w = real()
+        used.append(w)
+        post = w.post_input
+
+        def slow(*a: Any, **kw: Any) -> Any:
+            got = post(*a, **kw)
+            rig.mono += 5  # CAO answered the input 5 s later: past the check deadline
+            return got
+
+        w.post_input = slow  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    got = rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS)
+    assert got["delivered"] is True
+    assert withins == [None], "the input was given a budget without an expiry"
+    assert rig.opener.timeouts[-1] == cao.READ_TIMEOUT
+    assert len(rig.cao.writes()) == 1
+    assert [w.send_by for w in used] == [None], "the cutoff was left on the writer"
+
+
+@pytest.mark.parametrize("earlier", ["deadline", "expiry", "expiry, both passed"])
+def test_the_input_starts_by_the_earlier_of_the_deadline_and_the_expiry(
+    tmp_path: Path, earlier: str
+) -> None:
+    """RPC (both bounds): the input's send is cut at the earlier of the two, and the refusal is
+    that one's (the late text, or ``request_expired``); its answer budget is the expiry's room."""
+    from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
+
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    body = answer_body(rig)
+    expired = ("request_expired", REQUEST_EXPIRED_MESSAGE)
+    if earlier == "deadline":
+        expiry = rig.mono + actions.ANSWER_CHECK_SECONDS + 3 * actions.CALL_SECONDS
+        pause, want = actions.ANSWER_CHECK_SECONDS + 1, ("cao_timeout", actions.ANSWER_LATE_MESSAGE)
+    elif earlier == "expiry":
+        expiry = rig.mono + actions.CALL_SECONDS + 1
+        pause, want = actions.CALL_SECONDS + 2, expired
+    else:
+        expiry = rig.mono + actions.CALL_SECONDS + 1
+        pause, want = actions.ANSWER_CHECK_SECONDS + 1, expired
+    withins = _paused_input(rig, pause)
+    within = actions.ANSWER_CHECK_SECONDS
+    e = err(lambda: rig.actions.answer(WAITING, body, within=within, expiry=expiry))
+    assert (e.code, e.message, e.not_sent) == (*want, True)
+    assert rig.cao.writes() == [], f"the answer was typed after its {earlier}"
+    assert withins[0] == pytest.approx(expiry - rig.mono + pause), "the answer budget changed"
+
+
+def test_a_timeout_after_part_of_the_input_is_not_known(tmp_path: Path) -> None:
+    """Past the deadline after the send began (CAO may have part of it): not the late text but
+    ``result_unknown``, and the prompt counts as answered."""
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    body = answer_body(rig)
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+
+        def partly(*a: Any, **kw: Any) -> Any:
+            rig.mono += actions.ANSWER_CHECK_SECONDS + 1
+            raise ShelfError("cao_timeout", "CAO did not answer in time")
+
+        w.post_input = partly  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    e = err(lambda: rig.actions.answer(WAITING, body, within=actions.ANSWER_CHECK_SECONDS))
+    assert (e.code, e.message) == ("result_unknown", actions.ANSWER_UNKNOWN_MESSAGE)
+    assert rig.actions._recently_answered(WAITING, body["prompt_token"], rig.actions._clock())
+
+
+def test_without_a_deadline_the_input_has_no_cutoff(tmp_path: Path) -> None:
+    """REST and Kiro Crew (default ``HostOptions``): no deadline, no cutoff: the paused answer is
+    typed, as on ``main``."""
+    rig = ActionsRig(tmp_path, "busy").warm()
+    body = answer_body(rig)
+    used: List[Any] = []
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        used.append(w)
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    _paused_input(rig, actions.ANSWER_CHECK_SECONDS + 60)
+    assert rig.actions.answer(WAITING, body)["delivered"] is True
+    assert len(rig.cao.writes()) == 1
+    assert all(w.send_by is None and w.end is None for w in used)

@@ -146,8 +146,9 @@ class _Within(TypedDict, total=False):
 def _past_checks(
     err: ShelfError, deadline: Optional[float], expiry: Optional[float], now: float
 ) -> bool:
-    """True when an ask's post was not sent because its check ``deadline`` had passed, and the
-    deadline is the earlier bound (else the refusal is the expiry's own)."""
+    """True when a write's post (an ask's, an answer's input) was not sent because its check
+    ``deadline`` had passed, and the deadline is the earlier bound (else the refusal is the
+    expiry's own)."""
     if deadline is None or err.code != "request_expired" or now < deadline:
         return False
     return expiry is None or deadline <= expiry
@@ -181,7 +182,8 @@ START_READ_TIMEOUT = 30.0
 ASK_CHECK_SECONDS = 24.0
 # The checks an answer with a deadline makes before it types (RPC: the page's deadline): the wait
 # for another answer to that terminal (``Actions._answer_lock``), the terminal and its whole output
-# end within this time, or nothing is typed (``ANSWER_LATE_MESSAGE``). A host's deadline for such an
+# end within this time, and the input's send starts by it, or nothing is typed
+# (``ANSWER_LATE_MESSAGE``). A host's deadline for such an
 # answer counts this time, the input and a margin. Without a deadline (REST, Kiro Crew) the answer
 # waits as long as it takes, as it always has.
 ANSWER_CHECK_SECONDS = 24.0
@@ -447,23 +449,16 @@ class Actions:
             )
         if deadline is not None:
             self._time_left(deadline)
-            # the post's send must start by the deadline too (Copilot 5071032123): a pause after
-            # the check above sends nothing. Only the send: its answer keeps its own time.
-            writer.monotonic, writer.send_by = self._monotonic, deadline
         try:
-            message_id = writer.post_inbox_message(
-                conductor, SENDER_ID, req["message"], **_bound(self._room(expiry))
-            )
+            with self._sent_by(writer, deadline, expiry, ASK_LATE_MESSAGE):
+                message_id = writer.post_inbox_message(
+                    conductor, SENDER_ID, req["message"], **_bound(self._room(expiry))
+                )
         except ShelfError as err:
-            if _past_checks(err, deadline, expiry, self._monotonic()):
-                raise _late(ASK_LATE_MESSAGE) from None
             if not (self._options.result_unknown and _no_answer(err)):
                 raise
             self._poller.invalidate(name)
             raise ShelfError("result_unknown", ASK_UNKNOWN_MESSAGE) from None
-        finally:
-            if deadline is not None:
-                writer.send_by = None  # the delivery read after the post is not cut by it
         self._poller.invalidate(name)
         return {
             "accepted": True,
@@ -501,6 +496,28 @@ class Actions:
         if not rows:
             raise ShelfError("not_found", "that session has no terminals")
         return self._conductor_of(writer, rows)
+
+    @contextlib.contextmanager
+    def _sent_by(
+        self, writer: CaoWriter, deadline: Optional[float], expiry: Optional[float], late_text: str
+    ) -> Iterator[None]:
+        """The post of a write with a check ``deadline`` (an ask's, an answer's input) must start
+        its send by it (Copilot 5071032123, 5071389570): a pause after the last check, or a
+        connect that ends after it, sends nothing, refused with ``late_text`` (an earlier expiry
+        keeps its own refusal). Only the send: the answer keeps its own time, and the cutoff is
+        cleared after the post. No deadline (default ``HostOptions``): nothing is set."""
+        if deadline is None:
+            yield
+            return
+        writer.monotonic, writer.send_by = self._monotonic, deadline
+        try:
+            yield
+        except ShelfError as err:
+            if _past_checks(err, deadline, expiry, self._monotonic()):
+                raise _late(late_text) from None
+            raise
+        finally:
+            writer.send_by = None  # a read after the post is not cut by it
 
     def _room(self, expiry: Optional[float], seconds: float = CALL_SECONDS) -> Optional[float]:
         """The seconds a CAO call of a write with an ``expiry`` (monotonic: a host door's write,
@@ -684,8 +701,8 @@ class Actions:
 
         ``within``: the seconds the checks before the input may take, from now (a host door with a
         deadline: ``ANSWER_CHECK_SECONDS``): the wait for another answer to the terminal and each
-        read end by then, or the answer is refused with ``ANSWER_LATE_MESSAGE`` and nothing typed.
-        ``expiry``: see ``_room``; each CAO call of the answer, the input too, ends by it.
+        read end by then, and the input's send starts by then, or the answer is refused with
+        ``ANSWER_LATE_MESSAGE`` and nothing typed. ``expiry``: see ``_room``; each CAO call of the answer, the input too, ends by it.
         """
         tid = check_terminal_id(terminal_id)
         req = validate_object(body, ANSWER)
@@ -722,8 +739,9 @@ class Actions:
             left()  # the checks ended by the budget's end, or nothing is typed
             typing = self._room(expiry)  # the input ends by the expiry, or is not sent
             try:
-                # typed input; never the inbox route
-                writer.post_input(tid, req["answer"], **_bound(typing))
+                with self._sent_by(writer, deadline, expiry, ANSWER_LATE_MESSAGE):
+                    # typed input; never the inbox route
+                    writer.post_input(tid, req["answer"], **_bound(typing))
             except ShelfError as err:
                 if not _certainly_not_sent(err):
                     self._record_answer(tid, token, now)

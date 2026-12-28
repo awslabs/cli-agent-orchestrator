@@ -349,9 +349,12 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 * **The `answer` RPC method's budget** (its door's deadline, not an option). Its checks end within
   24 s (`ANSWER_CHECK_SECONDS`, monotonic): the wait for another answer to the same terminal, the
   terminal read and the output read, each read within the time left, and the budget is checked once
-  more before the input. When it runs out, nothing is typed and the prompt is not counted as
-  answered: `504 cao_timeout`, "Another answer to this terminal, or CAO, took too long, so nothing
-  was typed. …". The REST route has no budget, as in Kiro Crew.
+  more before the input. The input itself must start by them too (Copilot 5071389570), as the
+  ask's post does: it is not made, and its connection sends no byte, after the 24 s or after the
+  write's expiry, whichever comes first; its answer keeps the expiry's room. When the budget runs
+  out, nothing is typed and the prompt is not counted as answered: `504 cao_timeout`, "Another
+  answer to this terminal, or CAO, took too long, so nothing was typed. …" (past an earlier
+  expiry, `request_expired`). The REST route has no budget, as in Kiro Crew.
 * **The stop lock wait** (option `write_bounds`). One stop runs at a time per backend. A stop waits
   at most 30 s (`STOP_LOCK_WAIT_SECONDS`) for the one before it; when that wait runs out it stops
   nothing and each session gets `failed` with a message that starts "not stopped" (nothing of the

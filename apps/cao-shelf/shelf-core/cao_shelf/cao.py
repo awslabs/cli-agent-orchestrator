@@ -323,8 +323,8 @@ class CaoClient:
     end: Optional[float] = None
     #: A cutoff (on ``monotonic``) for the start of a call's send only: past it before any byte
     #: went out (also when the connect ended after it), nothing is sent (``RequestExpired``),
-    #: while the answer keeps its own time (``end``, or none). Set by ``Actions`` for an ask's
-    #: post (its check deadline, Copilot 5071032123); None otherwise.
+    #: while the answer keeps its own time (``end``, or none). Set by ``Actions`` for the post of
+    #: an ask or an answer with a check deadline (Copilot 5071032123, 5071389570); None otherwise.
     send_by: Optional[float] = None
     monotonic: Callable[[], float] = staticmethod(time.monotonic)
 
