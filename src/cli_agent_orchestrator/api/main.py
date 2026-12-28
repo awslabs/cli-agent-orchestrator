@@ -2285,7 +2285,10 @@ async def lifespan(app: FastAPI):
     if isinstance(backend, HerdrBackend):
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            return inbox_service.deliver_pending(terminal_id, registry=registry, source=source)
+            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            return inbox_service.deliver_pending(
+                terminal_id, registry=registry, source=source, wait_for_lock=False
+            )
 
         svc = HerdrInboxService(
             herdr_session=backend.herdr_session,

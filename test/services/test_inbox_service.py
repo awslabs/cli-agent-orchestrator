@@ -4,6 +4,7 @@ import asyncio
 import textwrap
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from operator import attrgetter
@@ -2532,6 +2533,28 @@ class TestDeliveryIsolation:
             with pytest.raises(RuntimeError):
                 InboxService().deliver_pending("term-1", after_dispatch=lambda: fired.append(1))
         assert fired == [1]
+
+    def test_a_caller_that_must_not_wait_gives_up_on_a_busy_lock(self):
+        """It cannot tell whether a message waits, because it reads nothing."""
+        service = InboxService()
+        after_dispatch, on_outcome = MagicMock(), MagicMock()
+        with (
+            patch("cli_agent_orchestrator.services.inbox_service.get_pending_messages") as pending,
+            ThreadPoolExecutor() as pool,
+            service.hold_delivery_if_idle("term-1"),
+        ):
+            attempt = pool.submit(
+                service.deliver_pending,
+                "term-1",
+                after_dispatch=after_dispatch,
+                on_outcome=on_outcome,
+                wait_for_lock=False,
+            )
+            assert attempt.result(timeout=5) == DELIVERY_DEFERRED
+
+        pending.assert_not_called()
+        after_dispatch.assert_called_once_with()
+        on_outcome.assert_not_called()
 
     @pytest.mark.parametrize(
         "sweep, lister",

@@ -68,6 +68,7 @@ from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 logger = logging.getLogger(__name__)
 
 # Pending messages exist, but the readiness gate is still closed, or a person types there.
+# Also, with or without a message: the delivery lock is not free, and the caller does not wait.
 DELIVERY_DEFERRED = -1
 
 # Poll interval for the submit-confirmation wait. Short because the common case
@@ -366,6 +367,7 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        wait_for_lock: bool = True,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -377,6 +379,9 @@ class InboxService:
         or a refused send, or a failure before typing with attempts left
         (INBOX_MAX_DELIVERY_ATTEMPTS), re-queues a message to PENDING with none
         delivered. A final failure leaves nothing queued, so it returns 0.
+        With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
+        that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
+        so this result does not say that a message waits.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -426,8 +431,11 @@ class InboxService:
             notified = True
             after_dispatch()
 
+        lock = self._delivery_lock(terminal_id)
         try:
-            with self._delivery_lock(terminal_id):
+            if not lock.acquire(blocking=wait_for_lock):
+                return DELIVERY_DEFERRED
+            try:
                 return self._deliver_pending_locked(
                     terminal_id,
                     registry,
@@ -437,6 +445,8 @@ class InboxService:
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
                 )
+            finally:
+                lock.release()
         finally:
             notify()
 
