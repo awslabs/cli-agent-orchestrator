@@ -102,6 +102,21 @@ class TestTuiComposer:
     def test_no_box_means_no_composer(self):
         assert _provider(1).extract_current_composer("PONG\n") is None
 
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            pytest.param(["", "  PONG", "", "  Build"], "PONG", id="known-shape"),
+            pytest.param(["  PONG", "  PONG", "", "  Build"], None, id="text-in-top-row"),
+            pytest.param(["", "  PONG", "  PONG", "  Build"], None, id="text-above-agent-row"),
+            pytest.param(["", "", "  Build"], None, id="three-rows"),
+        ],
+    )
+    def test_box_of_another_shape_is_unknown(self, body, expected):
+        """Hand-written boxes, not captures: no captured version draws the last
+        three. Another shape reads as None, never as a draft or an empty composer."""
+        pane = "\n".join([*("┃" + row for row in body), "╹" + "▀" * 40])
+        assert _provider(1).extract_current_composer(pane) == expected
+
 
 @pytest.mark.parametrize("name", ["empty", "draft", "transcript_and_draft"])
 def test_each_reader_rejects_the_other_generation(name):
