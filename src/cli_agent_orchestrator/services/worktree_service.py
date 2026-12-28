@@ -94,6 +94,15 @@ def worktree_path_for(repo_root: str, terminal_id: str) -> str:
     return os.path.join(repo_root, WORKTREE_SUBDIR, terminal_id)
 
 
+def _main_checkout(repo_root: str) -> str:
+    """``repo_root``, or the checkout that holds it when it is a CAO worktree."""
+    parsed = parse_worktree_path(repo_root)
+    while parsed is not None and repo_root == worktree_path_for(*parsed):
+        repo_root = parsed[0]
+        parsed = parse_worktree_path(repo_root)
+    return repo_root
+
+
 def branch_for(terminal_id: str) -> str:
     return f"{BRANCH_PREFIX}{terminal_id}"
 
@@ -101,6 +110,12 @@ def branch_for(terminal_id: str) -> str:
 def create_worktree(repo_root: str, terminal_id: str) -> str:
     """``git worktree add`` a fresh checkout on its own branch, based on the
     repo's current HEAD. Returns the new worktree's absolute path.
+
+    ``repo_root`` is itself a CAO worktree when a worktree-backed worker
+    delegates. The new worktree starts from that worker's HEAD, but goes beside
+    its checkout, not inside it: ``git worktree remove --force`` deletes the
+    whole directory tree, so ending the first worker would delete the checkout
+    and the uncommitted work of the second one while it is still running.
 
     ``terminal_id`` is server-generated (never user-supplied), so the
     derived path/branch need no additional sanitization beyond what CAO's
@@ -113,18 +128,18 @@ def create_worktree(repo_root: str, terminal_id: str) -> str:
             unreachable in practice since terminal_id is always fresh, but
             surfaced as a clear error rather than a confusing git failure).
     """
-    path = worktree_path_for(repo_root, terminal_id)
+    path = worktree_path_for(_main_checkout(repo_root), terminal_id)
     branch = branch_for(terminal_id)
     result = _run_git(["worktree", "add", "-b", branch, path], cwd=repo_root)
     if result.returncode != 0:
         raise WorktreeError(
             f"'git worktree add' failed for terminal {terminal_id}: {result.stderr.strip()}"
         )
-    _ensure_worktree_subdir_gitignored(repo_root)
+    _ensure_worktree_subdir_gitignored(os.path.dirname(path))
     return path
 
 
-def _ensure_worktree_subdir_gitignored(repo_root: str) -> None:
+def _ensure_worktree_subdir_gitignored(worktrees_dir: str) -> None:
     """Best-effort: write ``<repo_root>/.cao/worktrees/.gitignore`` (``*``) the
     first time a worktree is created there, so the main checkout's own
     ``git status``/``git add -A`` never sees -- and never stages as an
@@ -137,7 +152,7 @@ def _ensure_worktree_subdir_gitignored(repo_root: str) -> None:
     Never raises: a failure here (e.g. read-only filesystem) must not fail
     the worktree creation that already succeeded.
     """
-    gitignore_path = os.path.join(repo_root, WORKTREE_SUBDIR, ".gitignore")
+    gitignore_path = os.path.join(worktrees_dir, ".gitignore")
     try:
         if not os.path.exists(gitignore_path):
             with open(gitignore_path, "w", encoding="utf-8") as f:
@@ -169,6 +184,10 @@ def remove_worktree(repo_root: str, terminal_id: str) -> None:
     Failures are logged, not swallowed silently.
     """
     path = worktree_path_for(repo_root, terminal_id)
+    if not os.path.isdir(path):
+        # ``repo_root`` may be the worktree this one was requested from (see
+        # ``create_worktree``). Older versions did nest it there, so look there first.
+        path = worktree_path_for(_main_checkout(repo_root), terminal_id)
     branch = branch_for(terminal_id)
     result = _run_git(["worktree", "remove", "--force", path], cwd=repo_root)
     if result.returncode != 0:

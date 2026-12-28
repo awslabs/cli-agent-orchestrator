@@ -234,6 +234,106 @@ class TestCreateAndRemoveWorktree:
         remove_worktree("/definitely/not/a/real/repo/root/anywhere", "term_x")  # must not raise
 
 
+class TestWorktreeRequestedFromAWorktree:
+    """A worktree-backed worker (A) that gives its own worker (B) a worktree."""
+
+    @staticmethod
+    def _commit(checkout: str, name: str) -> str:
+        (Path(checkout) / name).write_text("committed\n")
+        subprocess.run(["git", "add", name], cwd=checkout, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", name], cwd=checkout, check=True, capture_output=True
+        )
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=checkout, check=True, capture_output=True, text=True
+        )
+        return head.stdout.strip()
+
+    def test_removing_the_parent_keeps_the_childs_uncommitted_work(self, repo: Path) -> None:
+        # A can end first: `assign` does not block, so A's turn finishes (and a
+        # handoff tears A down) while B is still working.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        (Path(child) / "in_progress.txt").write_text("not committed yet\n")
+
+        remove_worktree(*parse_worktree_path(parent))
+
+        assert not Path(parent).exists()
+        assert (Path(child) / "in_progress.txt").read_text() == "not committed yet\n"
+        # Still a working checkout, not only leftover files.
+        assert find_repo_root(child) == child
+
+    def test_child_worktree_starts_from_the_parents_commit(self, repo: Path) -> None:
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        parent_head = self._commit(parent, "from_parent.txt")
+
+        child = create_worktree(find_repo_root(parent), "term_b")
+
+        assert (Path(child) / "from_parent.txt").exists()
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=child, check=True, capture_output=True, text=True
+        )
+        assert head.stdout.strip() == parent_head
+
+    def test_child_is_torn_down_after_its_parent_is_gone(self, repo: Path) -> None:
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        remove_worktree(*parse_worktree_path(parent))
+
+        remove_worktree(*parse_worktree_path(child))
+
+        assert not Path(child).exists()
+        assert [e["worktree"] for e in list_worktrees(str(repo))] == [str(repo.resolve())]
+        branches = subprocess.run(
+            ["git", "branch", "--list", "cao/*"], cwd=repo, capture_output=True, text=True
+        )
+        assert branches.stdout == ""
+
+    def test_every_generation_shares_one_worktrees_directory(self, repo: Path) -> None:
+        root = find_repo_root(str(repo))
+        parent = create_worktree(root, "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        grandchild = create_worktree(find_repo_root(child), "term_c")
+
+        assert child == worktree_path_for(root, "term_b")
+        assert grandchild == worktree_path_for(root, "term_c")
+
+    def test_rollback_finds_the_child_from_the_root_it_was_requested_from(self, repo: Path) -> None:
+        # A failed create rolls back with the root it resolved: the parent's.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+
+        remove_worktree(find_repo_root(parent), "term_b")
+
+        assert not Path(child).exists()
+        assert Path(parent).exists()
+
+    def test_removes_a_worktree_that_an_older_version_nested(self, repo: Path) -> None:
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        nested = worktree_path_for(parent, "term_b")
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "-b", branch_for("term_b"), nested],
+            cwd=parent,
+            check=True,
+            capture_output=True,
+        )
+
+        remove_worktree(*parse_worktree_path(nested))
+
+        assert not Path(nested).exists()
+        assert Path(parent).exists()
+
+    def test_a_clone_inside_a_worktree_keeps_its_own_directory(self, repo: Path) -> None:
+        # A clone (or submodule) below a CAO worktree is a different repository.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        clone = Path(parent) / "vendor" / "lib"
+        _init_repo(clone)
+
+        created = create_worktree(find_repo_root(str(clone)), "term_b")
+
+        assert created == worktree_path_for(find_repo_root(str(clone)), "term_b")
+
+
 class TestListWorktrees:
     def test_lists_the_main_checkout_and_every_created_worktree(self, repo: Path) -> None:
         create_worktree(str(repo), "term_one")
