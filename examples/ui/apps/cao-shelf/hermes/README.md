@@ -351,9 +351,9 @@ page showed:
 - Answered in the last 30 seconds: nothing sent.
 - No readable text: no way to answer until one is available.
 - With several machines, an Answer sent to a machine's gateway waits for another answer to the same
-  terminal, and makes these checks, for at most 24 seconds; after that nothing is typed and the page
-  says "Another answer to this terminal, or CAO, took too long, so nothing was typed. …". Read the
-  question again and answer. That time is part of the page's own deadline for the Answer, so the
+  terminal, makes these checks and starts to send the answer within 24 seconds; after that nothing
+  is typed and the page says "Another answer to this terminal, or CAO, took too long, so nothing
+  was typed. …". Read the question again and answer. That time is part of the page's own deadline for the Answer, so the
   page does not report "not known" while the Answer still waits.
 
 ### Start a session
@@ -512,7 +512,11 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
    nothing of the old profile.
 4. Type the working directory: a path on the chosen machine.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
-   The session starts on the chosen machine's CAO.
+   The session starts on the chosen machine's CAO. When the focus moved to another Hermes
+   profile on that machine since the page last read the machines, **Start** sends nothing, the
+   dialog says "This machine's Hermes profile changed since Start opened, so nothing was sent.
+   Open Start again.", and the page reads the machines again. Close the dialog and open Start
+   again.
 
 While a start is sent, the fields and the machine are off, and a change of the machine's Hermes
 profile meanwhile does not change the form. **Start session** stays off on that machine until the
@@ -658,7 +662,12 @@ refuses a second answer to the same question for 30 seconds. On a Hermes Desktop
 
 **Limit: Start after a not-known Start.** After a Start the page calls "not known", or one
 still waiting for its answer, the page keeps Start off on that whole machine, every profile of
-it, so a second start cannot go out while the plugin could still send the first. No read turns
+it, and offers **Start anyway** only after that start's time has run out (the steps below). Over
+RPC that time comes after the Start's `expires_at`, after which the plugin sends nothing of the
+Start, so a second start cannot go out while the plugin could still send the first. A Start over
+REST carries no `expires_at`: there the time bounds the page's wait, not the plugin's send, and the
+plugin may still make the session after it (see
+[When CAO does not answer](#when-cao-does-not-answer)). No read turns
 Start back on: CAO cannot say that a Start is over, and the page cannot tell which CAO a
 profile's plugin sent it to (that profile's `cao_url` can change in Settings, and `localhost` and
 `127.0.0.1` can be one CAO). A Start whose result is known (it started, or CAO refused it) ends
