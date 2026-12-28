@@ -1547,7 +1547,7 @@ class TestInboxOperations:
                     receiver_id="term-1",
                     message="m",
                     status=MessageStatus.PENDING.value,
-                    created_at=datetime.now(),
+                    created_at=datetime.now(timezone.utc),
                 )
                 for _ in range(count)
             ]
