@@ -806,15 +806,8 @@ function focusedOwner(host2) {
   }
 }
 function preferredMachines(host2) {
-  const out = [];
-  const owner = focusedOwner(host2);
-  if (owner?.connectionId) out.push(owner.connectionId);
-  try {
-    out.push(host2?.activeConnectionId?.() || "local");
-  } catch {
-    out.push("local");
-  }
-  return out;
+  const at = restTarget(host2).connectionId;
+  return at ? [at] : [];
 }
 function restTargets(host2, route) {
   return ownsRoute(focusedOwner(host2), route);
