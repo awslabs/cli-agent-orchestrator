@@ -79,6 +79,8 @@ def test_the_example_is_valid(home):
         (document({**RULE, "allow": "comment"}), '"allow" must be'),
         (document({**RULE, "allow": ["open_pr"]}), '"allow" must be'),
         (document({"allow": "open_pr"}), '"repo" must be OWNER/NAME'),
+        (document({**RULE, "repo": "ac.me/shop"}), '"repo" must be OWNER/NAME'),
+        (document({**RULE, "repo": "ann_/shop"}), '"repo" must be OWNER/NAME'),
         (document({**RULE, "repo": "acme/*"}), '"repo" must be OWNER/NAME'),
         (document({**RULE, "repo": "acme"}), '"repo" must be OWNER/NAME'),
         (document({**RULE, "repo": "acme/shop\n"}), '"repo" must be OWNER/NAME'),

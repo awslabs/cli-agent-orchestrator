@@ -46,24 +46,27 @@ Measurement incomplete · nothing was sent · exit 3
 ## What usually lies
 
 - Symptom: exit code 0, but the push must not go out. Cause: 0 says that everything was measured,
-  and a complete check can hold a blocker (`cli/commands/act.py`, `check`). Fix: read the decision.
+  and a complete check can hold a blocker (`cli/commands/act.py:248`). Fix: read the decision.
 - Symptom: a rule covers the action, but the decision is not `allow`. Cause: a refusal and a change in
   `.github` come before every rule, and a file that changed after the confirmation has no active
-  rules (`services/actions/decision.py`, `decide`). Fix: read the codes after the decision.
+  rules (`services/actions/decision.py:94-108`). Fix: read the codes after the decision.
 - Symptom: a change with an image asks although a rule covers it. Cause: CAO can't read the file, so
-  a person has to look (`services/actions/decision.py`, `FILE_GAPS`). With a blocker or another
+  a person has to look (`services/actions/decision.py:24`). With a blocker or another
   missing fact it refuses. Fix: none; look at the file.
 - Symptom: ordinary code such as `token = read()` asks as `possible_secret`, although a rule covers
-  it. Cause: `bearer_token` and `secret_assignment` are broad (`services/actions/models.py`,
-  `BROAD_PATTERNS`). Fix: none; look at each place. A pattern that is not in this list refuses.
+  it. Cause: `bearer_token` and `secret_assignment` are broad (`services/actions/models.py:70`).
+  Fix: none; look at each place. A pattern that is not in this list refuses.
 - Symptom: a push is always refused. Cause: CAO doesn't record yet who opened a branch
-  (`branch_owner_unknown`). Fix: none yet.
+  (`branch_owner_unknown`, `services/actions/decision.py:88-90`). Fix: none yet.
 - Symptom: a secret is reported in a line you didn't touch. Cause: the file is new at that path, for
-  example renamed, or a line of the same match changed (`services/actions/git_facts.py`,
-  `scan_outgoing_history`). Fix: look at the line.
+  example renamed, or a line of the same match changed (`services/actions/git_facts.py:320-347`).
+  Fix: look at the line.
 - Symptom: nothing was found, but it doesn't say `no pattern match`. Cause: not everything was
-  scanned, for example offline or in a shallow clone. Fix: fetch, and use `--online`.
+  scanned, for example offline or in a shallow clone (`services/actions/measure.py:120`). Fix: fetch,
+  and use `--online`.
 - Symptom: the outgoing commits are more than the pull request seems to hold. Cause: offline, a
-  local base that is behind GitHub leaves out too little. Fix: fetch, or use `--online`.
+  local base that is behind GitHub leaves out too little (`services/actions/measure.py:91-98`). Fix:
+  fetch, or use `--online`.
 - Symptom: a change with an image is never complete. Cause: a text scan can't read it, so it
-  reports `content_opaque` and `lines_unknown`. Fix: none; look at the file yourself.
+  reports `content_opaque` and `lines_unknown` (`services/actions/git_facts.py:108-117`,
+  `services/actions/measure.py:112-113`). Fix: none; look at the file yourself.

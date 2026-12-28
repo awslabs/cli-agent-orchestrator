@@ -8,6 +8,7 @@ import json
 import os
 import pty
 import select
+import shutil
 import subprocess
 import sys
 import time
@@ -212,6 +213,28 @@ def test_other_actions_get_a_not_supported_answer_and_read_nothing(repo, gh, arg
     assert answer["measurement"]["files"] is None
     assert answer["measurement"]["scan"] == "incomplete"
     assert gh.calls == []
+
+
+def test_an_owner_name_can_have_an_underscore(repo, gh, tmp_path):
+    # The accounts of a company that manages its users on GitHub are called name_company.
+    gh.says(repo.oid("main"), name="ann_acme/shop")
+    write_rules(tmp_path, {**RULE, "repo": "ann_acme/shop"})
+    _, answer = check("open_pr", tmp_path, "--online", "--repo", "ann_acme/shop")
+    assert answer["target"]["base_repo"] == "ann_acme/shop"
+    assert answer["decision"]["answer"] == "allow"
+
+
+@pytest.mark.parametrize(
+    "owner, valid",
+    [("acme", True), ("ann-b", True), ("ann_acme", True), ("Ann-b_ACME1", True)]
+    + [(name, False) for name in ("_", "ann_", "_ann", "ann__acme", "a_b_c", "ann_ac-me", "a.b")],
+)
+def test_the_command_and_the_rules_accept_the_same_owner_names(repo, owner, valid):
+    name = f"{owner}/shop"
+    assert action_rules.is_repository(name) is valid
+    for prefix in ("", "github.com/"):
+        result = run("push_branch", *TARGET, "--repo", prefix + name, exit_code=3 if valid else 2)
+        assert ("--repo must be OWNER/NAME" in result.output) is not valid
 
 
 def test_the_answer_names_the_base_and_the_push_repository(repo, tmp_path):
@@ -634,6 +657,45 @@ def test_local_settings_and_attributes_do_not_change_the_counts(repo, tmp_path):
     assert "-\t-" in repo.git("diff-tree", "-r", "--numstat", "origin/main", "HEAD")
     assert check("open_pr", tmp_path, *base_args()) == expected
     assert expected[1]["measurement"]["added"] == 3
+
+
+def test_a_git_that_is_too_old_for_attributes_counts_nothing_and_says_so(
+    repo, gh, tmp_path, monkeypatch
+):
+    gh.says(repo.oid("main"))
+    write_rules(tmp_path, {**RULE, "max_lines": 9000})
+    repo.commit("generated", {".gitattributes": "*.py -diff\n"})
+    real = shutil.which("git")
+    script = tmp_path / "bin" / "git"  # Before 2.41 git doesn't know the option or its variable.
+    script.write_text(
+        "#!/bin/sh\nunset GIT_ATTR_SOURCE\n"
+        'for arg; do case "$arg" in --attr-source*) echo "unknown option: $arg" >&2; exit 129;; '
+        f'esac; done\nexec "{real}" "$@"\n'
+    )
+    script.chmod(0o755)
+    _, answer = check("open_pr", tmp_path, "--online")
+    assert codes(answer) == {"git_too_old"} and effect(answer, "git_too_old") == "incomplete"
+    facts = answer["measurement"]
+    assert (facts["files"], facts["added"], facts["scan"]) == (None, None, "no_pattern_match")
+    assert answer["decision"]["answer"] == "refuse"
+
+
+def test_another_wrong_use_of_git_is_not_called_an_old_git(repo, gh, tmp_path, monkeypatch):
+    gh.says(repo.oid("main"))
+    real = shutil.which("git")
+    script = tmp_path / "bin" / "git"  # Knows --attr-source, but not one option of diff-tree.
+    script.write_text(
+        f'#!/bin/sh\ncase " $* " in *" --numstat "*) exec "{real}" "$@" --no-such-option;; esac\n'
+        f'exec "{real}" "$@"\n'
+    )
+    script.chmod(0o755)
+    _, answer = check("open_pr", tmp_path, "--online")
+    assert codes(answer) == {"git_failed"}
+    [reason] = answer["reasons"]
+    assert "git diff-tree failed with exit code 129" in reason["detail"]
+    assert answer["measurement"]["files"] is None
+    assert answer["measurement"]["scan"] == "no_pattern_match"
+    assert answer["decision"]["answer"] == "refuse"
 
 
 def test_committed_attributes_count_as_they_do_on_github(repo, tmp_path):
@@ -1133,6 +1195,29 @@ def test_a_reached_limit_is_said(repo, tmp_path, monkeypatch, limit, value, reas
         assert answer["measurement"]["commits"] is None
 
 
+@pytest.mark.parametrize("cause", ["missing", "too slow"])
+def test_a_git_that_does_not_run_is_not_called_wrong_use(repo, gh, tmp_path, monkeypatch, cause):
+    if cause == "missing":
+        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    else:
+        monkeypatch.setattr(git_facts, "GIT_TIMEOUT_SECONDS", 0.0)
+    result = run("push_branch", *TARGET, "--online", "--json", exit_code=1)
+    answer = json.loads(result.stdout)  # The whole object, as with every other answer.
+    [reason] = answer["reasons"]
+    assert (reason["code"], reason["effect"]) == ("git_failed", "incomplete")
+    assert "git did not check the branch name" in reason["detail"]
+    assert answer["decision"]["answer"] == "refuse"
+    assert "git_failed" in answer["decision"]["reasons"]
+    facts = answer["measurement"]
+    assert (facts["status"], facts["scan"], facts["files"]) == ("incomplete", "incomplete", None)
+    assert answer["target"]["destination_ref"] == "fix/login" and gh.calls == []
+    lines = run("push_branch", *TARGET, exit_code=1).output.splitlines()
+    assert lines[1].startswith("Decision: refuse") and "git_failed" in lines[1]
+    assert lines[-1] == "Measurement incomplete · nothing was sent · exit 1"
+    # Wrong use that needs no git to see is still wrong use.
+    assert "--title-file" in run("open_pr", *TARGET, exit_code=2).output
+
+
 def test_small_batches_read_the_same_content(repo, tmp_path, monkeypatch):
     repo.commit("more", {f"{n}.txt": f"{n} {SECRET}\n" for n in range(5)})
     expected = check("push_branch", tmp_path, *base_args())
@@ -1296,6 +1381,9 @@ def test_every_git_call_is_a_known_read_with_the_safe_settings(repo, tmp_path, m
     monkeypatch.setenv("GIT_DIR", "/nowhere")
     check("push_branch", tmp_path, *base_args())
     reads = {"rev-parse", "cat-file", "merge-base", "rev-list", "diff-tree", "check-ref-format"}
+    head = repo.oid("HEAD")
+    [counted] = [args for args, _, _ in calls if args[0].startswith("-")]
+    assert counted.pop(0) == f"--attr-source={head}" and counted[0] == "diff-tree"
     assert {args[0] for args, _, _ in calls} <= reads
     for args, prefix, env in calls:
         # Only names are looked up in the repository; all else runs in the borrowed folder.

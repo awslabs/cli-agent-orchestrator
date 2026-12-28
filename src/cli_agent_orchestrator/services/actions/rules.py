@@ -42,7 +42,8 @@ EXAMPLE = """{
 }"""
 
 _WORKPLACE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
-_REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+# OWNER/NAME. The accounts that a company manages on GitHub are called name_company.
+REPOSITORY = r"[A-Za-z0-9-]+(?:_[A-Za-z0-9]+)?/[A-Za-z0-9._-]+"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -91,7 +92,7 @@ def is_workplace(name: str) -> bool:
 
 def is_repository(name: str) -> bool:
     """Whether ``name`` is OWNER/NAME in plain ASCII, so that ignoring case is safe."""
-    return _REPOSITORY.fullmatch(name) is not None
+    return re.fullmatch(REPOSITORY, name) is not None
 
 
 def _folder(workplace: str) -> Path:

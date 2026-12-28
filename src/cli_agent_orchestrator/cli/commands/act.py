@@ -26,12 +26,14 @@ from cli_agent_orchestrator.services.actions.models import (
     RESERVED_KINDS,
     ActionIntent,
     Measurement,
+    Reason,
+    Unmeasured,
 )
 from cli_agent_orchestrator.services.actions.rules import Rules
 from cli_agent_orchestrator.services.actions.text import printable
 from cli_agent_orchestrator.services.config_service import ConfigService
 
-_REPOSITORY = re.compile(r"(?:([A-Za-z0-9.-]+)/)?([A-Za-z0-9-]+/[A-Za-z0-9._-]+)")
+_REPOSITORY = re.compile(rf"(?:([A-Za-z0-9.-]+)/)?({action_rules.REPOSITORY})")
 _MAX_TEXT_BYTES = 1024 * 1024
 _SHOWN_FINDINGS = 20
 _TARGET = ("workplace", "host", "base_repo", "base_ref", "push_repo", "destination_ref")
@@ -138,7 +140,9 @@ def _decision_line(result: Measurement, decision: Decision, rules: Rules) -> str
     return " · ".join([f"Decision: {decision.answer}", *why])
 
 
-def _lines(intent: ActionIntent, decision: str, answer: dict[str, Any]) -> list[str]:
+def _lines(
+    intent: ActionIntent, decision: str, answer: dict[str, Any], exit_code: int
+) -> list[str]:
     """The same answer for a person."""
     target, facts = answer["target"], answer["measurement"]
     reasons = [f"{r['effect']}: {r['code']} · {r['detail']}" for r in answer["reasons"]]
@@ -182,7 +186,7 @@ def _lines(intent: ActionIntent, decision: str, answer: dict[str, Any]) -> list[
         lines.append(f"{more} more matches; --json lists all")
     lines += [line for line in reasons if line not in blockers + look]
     ending = f" · blockers: {len(blockers)}" if blockers else ""
-    ending += "" if facts["status"] == "complete" else " · exit 3"
+    ending += f" · exit {exit_code}" if exit_code else ""
     return [*lines, f"Measurement {facts['status']} · nothing was sent{ending}"]
 
 
@@ -215,31 +219,42 @@ def check(
 
     The decision says what your rules answer: allow, ask or refuse. Exit code 0: everything was
     measured, whatever the decision is. 3: something is unknown. 2: wrong use, or switched off.
+    1: git could not check the branch names, so nothing was measured.
     """
     _start(workplace)
     if kind not in MEASURED_KINDS + RESERVED_KINDS:
         raise click.UsageError(f"not supported yet; KIND can be {' or '.join(MEASURED_KINDS)}")
     host, repo = _repository(repo)
+    unchecked: Reason | None = None
     if kind in MEASURED_KINDS:
         for option, name in (("--base", base), ("--branch", branch)):
-            if not git_facts.is_branch_name(name):
-                raise click.UsageError(f"{option} needs a branch name")
+            try:
+                if not git_facts.is_branch_name(name):
+                    raise click.UsageError(f"{option} needs a branch name")
+            except Unmeasured as error:
+                unchecked = error.reason
         if kind == "open_pr" and title_file is None:
             raise click.UsageError("open_pr needs --title-file")
         if kind == "push_branch" and (title_file or body_file):
             raise click.UsageError("push_branch sends no title or text")
     title, body = _text(title_file, "--title-file"), _text(body_file, "--body-file")
     intent = ActionIntent(workplace, kind, host, repo, base, repo, branch, head, title, body)
-    with git_facts.LocalRepository(os.getcwd()) as repository:
-        remote_reader = github_facts.read_target if online else None
-        result = measure_action(intent, repository, remote_reader, local_base=local_base)
+    if unchecked:
+        result = Measurement((unchecked,), intent=intent)
+    else:
+        with git_facts.LocalRepository(os.getcwd()) as repository:
+            remote_reader = github_facts.read_target if online else None
+            result = measure_action(intent, repository, remote_reader, local_base=local_base)
+    exit_code = 1 if unchecked else 0 if result.complete else 3
     rules = action_rules.load_rules(workplace)
     decision = decide(intent, result, rules, Context())
     answer = _document(intent, result, decision, rules)
     text = _decision_line(result, decision, rules)
-    click.echo(json.dumps(answer) if as_json else "\n".join(_lines(intent, text, answer)))
-    if not result.complete:
-        raise click.exceptions.Exit(3)
+    click.echo(
+        json.dumps(answer) if as_json else "\n".join(_lines(intent, text, answer, exit_code))
+    )
+    if exit_code:
+        raise click.exceptions.Exit(exit_code)
 
 
 def _is_terminal() -> bool:

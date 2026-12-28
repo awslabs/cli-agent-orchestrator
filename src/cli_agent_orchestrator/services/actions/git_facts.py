@@ -11,7 +11,7 @@ import re
 import shutil
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from hashlib import sha256
@@ -86,7 +86,9 @@ def is_branch_name(name: str) -> bool:
         timeout=GIT_TIMEOUT_SECONDS,
         output="bytes",
     )
-    return not isinstance(outcome, GitFailure) and outcome.returncode == 0
+    if isinstance(outcome, GitFailure):
+        raise Unmeasured("git_failed", f"git did not check the branch name: {outcome.kind}")
+    return outcome.returncode == 0
 
 
 def _is_protected(path: str) -> bool:
@@ -167,14 +169,14 @@ class LocalRepository:
         stdin: bytes | None = None,
         ok: Sequence[int] = (0,),
         here: bool = False,
-        env: Mapping[str, str] | None = None,
     ) -> tuple[int, bytes, bytes]:
         """Run git on the borrowed objects, or ``here`` in the repository itself."""
         borrowed = {} if here else self._borrowed
+        name = next(arg for arg in args if not arg.startswith("-"))
         outcome = run_git(
             args,
             prefix=("git", "-C", self._directory if here else self._scratch.name, *_OPTIONS),
-            env=scrubbed_git_environment({**_ENVIRONMENT, **borrowed, **(env or {})}),
+            env=scrubbed_git_environment({**_ENVIRONMENT, **borrowed}),
             timeout=GIT_TIMEOUT_SECONDS,
             new_session=True,
             output="bytes",
@@ -184,9 +186,9 @@ class LocalRepository:
         if isinstance(outcome, GitFailure) and outcome.kind == "too_large":
             raise Unmeasured("scan_limit", "the change is too large to list")
         if isinstance(outcome, GitFailure):
-            raise Unmeasured("git_failed", f"git {args[0]} did not finish: {outcome.kind}")
+            raise Unmeasured("git_failed", f"git {name} did not finish: {outcome.kind}")
         if outcome.returncode not in ok:
-            detail = f"git {args[0]} failed with exit code {outcome.returncode}. "
+            detail = f"git {name} failed with exit code {outcome.returncode}. "
             raise Unmeasured("git_failed", detail + "Objects may be missing from this clone.")
         return outcome.returncode, outcome.stdout, outcome.stderr
 
@@ -229,12 +231,22 @@ class LocalRepository:
         if len(found) != 1:
             detail = f"the base and the head have {len(found)} merge bases, and one is needed"
             raise Unmeasured("merge_base_unclear", detail)
-        _, output, warnings = self._git(
-            *("diff-tree", "-r", "-z", "--numstat", "--find-renames=50%", f"-l{RENAME_LIMIT}"),
-            *("--diff-algorithm=myers", "--no-ext-diff", "--no-textconv"),
-            *("--ignore-submodules=none", found[0], head),
-            env={"GIT_ATTR_SOURCE": head},  # Attributes as committed, never as checked out.
-        )
+        # Attributes as committed, never as checked out. The option and not GIT_ATTR_SOURCE, because
+        # a Git that is too old ignores the variable without a word, but stops at the option.
+        attributes = f"--attr-source={head}"
+        try:
+            _, output, warnings = self._git(
+                attributes,
+                *("diff-tree", "-r", "-z", "--numstat", "--find-renames=50%", f"-l{RENAME_LIMIT}"),
+                *("--diff-algorithm=myers", "--no-ext-diff", "--no-textconv"),
+                *("--ignore-submodules=none", found[0], head),
+            )
+        except Unmeasured:
+            # 129 is any wrong use. Only if the option alone gives it, too, Git doesn't know it.
+            if self._git(attributes, "version", ok=(0, 129))[0] == 129:
+                detail = "files and lines were not counted: that needs Git 2.41 or newer"
+                raise Unmeasured("git_too_old", detail) from None
+            raise
         fields = iter(_fields(output))
         files, added, deleted = 0, 0, 0
         uncounted: list[str] = []

@@ -48,11 +48,11 @@ title or text, and also says whether the push is a fast-forward.
 |---|---|
 | `--workplace` | A short name for your workplace: lower-case letters, digits, `-` and `_`. Required |
 | `--repo` | The GitHub repository, `OWNER/NAME`. Required |
-| `--base` | The branch the change is compared with |
-| `--branch` | The name of the branch on GitHub |
+| `--base` | The branch the change is compared with. Required |
+| `--branch` | The name of the branch on GitHub. Required |
 | `--head` | The local commit to send. Default `HEAD` |
 | `--local-base` | A local revision to compare with when GitHub's base can't be used |
-| `--title-file`, `--body-file` | UTF-8 files with the exact title and text. They are read as they are, so a last newline counts |
+| `--title-file`, `--body-file` | UTF-8 files with the exact title and text. They are read as they are, so a last newline counts. `open_pr` needs `--title-file` |
 | `--online` | Ask GitHub once |
 | `--json` | Print one JSON object |
 
@@ -159,13 +159,15 @@ to read `decision`.
 | Code | Meaning |
 |---|---|
 | 0 | Everything was measured, whatever the decision is |
+| 1 | Git could not check the branch names, for example because it is not installed or took too long. Nothing was measured, and the answer is `refuse` with `git_failed` |
 | 2 | Wrong use, or `act.enabled` is off |
 | 3 | Something is unknown. The reasons say what |
 
 ## JSON
 
 `--json` prints one object with `schema_version`, `mode`, `kind`, `target`, `measurement`,
-`decision` and `reasons`.
+`decision` and `reasons`. That is so for the exit codes 0, 1 and 3. With 2 there is no object, only
+an error message.
 
 In `decision`, `answer` is `allow`, `ask` or `refuse`, and `reasons` lists the codes that led to it.
 `rule` is the rule that covers the action, or `null`; an `over_limit` answer names its rule too.
@@ -205,12 +207,13 @@ the check refuses, keys first.
 | `notice`: good to know | `possible_secret`, `protected_path` |
 | `incomplete`: not supported | `kind_not_supported`, `host_not_supported` |
 | `incomplete`: GitHub | `offline`, `github_unavailable`, `github_read_failed`, `github_reply_invalid`, `github_truncated`, `repository_mismatch`, `target_not_checked`, `base_absent` |
-| `incomplete`: this clone | `repository_unreadable`, `revision_not_found`, `revision_ambiguous`, `history_shallow`, `base_unknown`, `base_assumed`, `base_not_local`, `destination_not_local`, `merge_base_unclear`, `objects_missing`, `git_failed` |
+| `incomplete`: this clone | `repository_unreadable`, `revision_not_found`, `revision_ambiguous`, `history_shallow`, `base_unknown`, `base_assumed`, `base_not_local`, `destination_not_local`, `merge_base_unclear`, `objects_missing`, `git_failed`, `git_too_old` |
 | `incomplete`: the content | `lines_unknown`, `rename_limit`, `content_opaque`, `lfs_pointer`, `commit_opaque`, `scan_limit` |
 
 `content_opaque` means that a file is not plain UTF-8 text, for example an image. `lfs_pointer` is a
 file that only points to the real one in Git LFS. `commit_opaque` means that the message or other
-data of a commit is not UTF-8. `scan_limit` means that there was more than one check reads: 2,000
-commits, 4 MiB per file, 64 MiB of files together or a 32 MiB list of changes. `rename_limit` means
-that there were too many changed files to find every rename, so a renamed file can count as one
-removed and one added.
+data of a commit is not UTF-8. `scan_limit` means that the change is larger than what a check
+reads: 2,000 commits, 4 MiB per file, 64 MiB of files together or a 32 MiB list of changes.
+`git_too_old` means that files and lines were not counted, because Git before 2.41 can't read the
+committed attributes this way. `rename_limit` means that there were too many changed files to find
+every rename, so a renamed file can count as one removed and one added.
