@@ -459,6 +459,31 @@ def test_kiro_crews_server_turns_no_host_option_on(tmp_path):
     assert "_LoopbackHandler" in handlers and "_NumberedHandler" not in handlers
 
 
+def test_the_hermes_host_times_a_writes_deadlines_on_a_clock_that_counts_a_suspend(client):
+    """Copilot 5071889853: the Hermes runtime's actions and CAO writers check a write's deadline on
+    the clock of its expiry (``served.monotonic``), which on this platform counts a suspend."""
+    from cao_shelf import served
+
+    _, _, _, actions = plugin_api.runtime()
+    assert actions._monotonic is served.monotonic
+    assert actions._writer().monotonic is served.monotonic
+    clock = {"linux": "CLOCK_BOOTTIME", "darwin": "CLOCK_MONOTONIC"}.get(sys.platform)
+    if clock is None:
+        assert served._CLOCK is time.monotonic
+    else:
+        assert served._CLOCK.func is time.clock_gettime
+        assert served._CLOCK.args == (getattr(time, clock),)
+
+
+def test_kiro_crews_server_keeps_time_monotonic_for_its_deadlines(tmp_path):
+    """The other host keeps ``time.monotonic`` exactly, as on ``main``."""
+    from cao_shelf.http import App
+
+    app = App(tmp_path / "data", "s" * 32, environ={})
+    assert app.actions._monotonic is time.monotonic
+    assert app.actions._writer().monotonic is time.monotonic
+
+
 def test_a_localhost_override_is_resolved_once_by_the_hermes_settings(
     tmp_path, monkeypatch, closed_cao_url
 ):

@@ -932,6 +932,12 @@ Hermes README has the user's view of it.
   each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so nothing a
   queued write sends reaches CAO after the page gave up. Only a jump of the backend's wall clock
   can move it.
+- The deadline and its checks run on one clock that counts a system suspend (`served.monotonic`:
+  `CLOCK_BOOTTIME` on Linux, `CLOCK_MONOTONIC` on macOS, else `time.monotonic`; Python's
+  `time.monotonic` stops while the machine sleeps). The Hermes host gives it to `Actions` and to
+  its CAO writers, so a deadline that passed in a suspend refuses the send after the resume. Kiro
+  Crew keeps `time.monotonic`. A socket's own waits do not count a suspend: a request already on
+  the wire when the machine sleeps is not known, as any request CAO does not answer in time.
 - A stop or a stop plan with no room for its first CAO call is refused (`409 request_expired`,
   no results), also when its wait for another stop used up that room. Only a stop that has
   started marks the sessions it has not stopped yet `not stopped`.

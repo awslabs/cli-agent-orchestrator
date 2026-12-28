@@ -107,8 +107,13 @@ for the Start anyway mark only (below); other REST answers do not.
   take none either: they are not queued behind other calls.
 
 **What the backend refuses.** `served.expiry_of` checks `expires_at` before any CAO call, and then
-turns the time left into a deadline on the backend's monotonic clock, which `Actions` checks before
-each CAO call of the write.
+turns the time left into a deadline on the backend's deadline clock (`served.monotonic`), which
+`Actions` checks before each CAO call of the write. That clock counts a system suspend, as the wall
+clock does: `CLOCK_BOOTTIME` on Linux, `CLOCK_MONOTONIC` on macOS, else `time.monotonic`. Python's
+`time.monotonic` stops while the machine sleeps on Linux and macOS, so a deadline that passed in a
+suspend would still be ahead after the resume. The Hermes host gives this one clock to `Actions`
+and to its CAO writers (`hermes/dashboard/plugin_api.py`), so every check of the deadline, and of
+the 24 s check budgets below, counts the suspend. Kiro Crew's server keeps `time.monotonic`.
 
 | When | Answer | Sent to CAO |
 |---|---|---|
@@ -138,6 +143,9 @@ So nothing a write sends to CAO is sent after `expires_at`.
 **The limits.**
 
 * Only a jump of the backend's wall clock between its answers can move this time.
+* A socket's own waits (a connect, a send, a receive) are the kernel's, and do not count a
+  suspend. A request already on the wire when the machine sleeps ends as any request CAO does not
+  answer in time: its result is not known (`result_unknown`).
 * It bounds the backend's request only. CAO finishes a request it got in time (it types an
   accepted answer, and delivers a stored inbox message when the conductor is ready), so the "not
   known" texts give no time after which nothing happens.

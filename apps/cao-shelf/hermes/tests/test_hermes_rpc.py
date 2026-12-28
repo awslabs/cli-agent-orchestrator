@@ -1120,6 +1120,112 @@ def test_a_write_queued_past_its_expiry_sends_nothing_to_cao(
     assert cao.writes() == []
 
 
+class _Suspend:
+    """A system suspend of ``SECONDS`` at a moment the test picks. The clocks that count it jump
+    by it: this backend's wall clock (``served.wall``) and its deadline clock (``served.monotonic``,
+    ``CLOCK_BOOTTIME`` on Linux). ``time.monotonic`` (Linux ``CLOCK_MONOTONIC``) does not."""
+
+    SECONDS = 600.0
+
+    def __init__(self, monkeypatch):
+        import threading
+
+        from cao_shelf import cao as cao_module
+        from cao_shelf import served
+
+        self.slept = 0.0
+        self.caller = threading.get_ident()  # the write's thread: not the poller's reads
+        self.done = False
+        monkeypatch.setattr(served, "wall", lambda: time.time() + self.slept)
+        monkeypatch.setattr(served, "monotonic", lambda: time.monotonic() + self.slept)
+        converted, connect = served.expiry_of, cao_module.socket.create_connection
+
+        def expiry_of(expires_at):
+            deadline = converted(expires_at)
+            if self.at == "converted":
+                self.sleep()
+            return deadline
+
+        def create_connection(*a, **kw):  # a CAO call has connected, and sent nothing yet
+            sock = connect(*a, **kw)
+            if self.at == "connected" and threading.get_ident() == self.caller:
+                self.sleep()
+            return sock
+
+        monkeypatch.setattr(served, "expiry_of", expiry_of)
+        monkeypatch.setattr(cao_module.socket, "create_connection", create_connection)
+        self.at = None
+
+    def sleep(self):
+        if not self.done:
+            self.done, self.slept = True, self.slept + self.SECONDS
+
+
+@pytest.mark.parametrize("at", ["converted", "connected"])
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [("start", {"body": START_BODY}), ("ask", {"name": "payments-fix", "body": ASK_BODY})],
+)
+def test_a_write_whose_deadline_passed_in_a_system_suspend_sends_nothing(
+    raw, cao, monkeypatch, at, method, params
+):
+    """Copilot 5071889853: the machine sleeps after the write's ``expires_at`` became a deadline
+    (``converted``), or once its first CAO call has connected, before it sends (``connected``),
+    for longer than the time it had left. ``time.monotonic`` does not count a suspend on Linux
+    (nor on macOS), so on it the deadline would still be ahead after the resume. Every check of the write is on this host's one
+    deadline clock, which counts it: nothing is sent."""
+    from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
+
+    suspend = _Suspend(monkeypatch)
+    suspend.at = at
+    sent = {"expect_profile": "default", "expires_at": in_time(), **params}
+    got = raw[method](sent, session_id=None)
+    assert suspend.done, "no suspend happened"
+    assert "error" in got, f"the write ran after the suspend: {got}"
+    assert got["error"] == {
+        "code": "request_expired",
+        "message": REQUEST_EXPIRED_MESSAGE,
+        "retryable": False,
+    }
+    assert cao.writes() == []
+    assert [c for c in cao.calls if c[0] == "GET" and not c[1].startswith("/sessions?")] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [("start", {"body": START_BODY}), ("ask", {"name": "payments-fix", "body": ASK_BODY})],
+)
+def test_a_write_in_time_runs_on_a_machine_that_slept_before(raw, cao, monkeypatch, method, params):
+    """The machine slept for an hour before the write came: the deadline clock is that hour ahead of
+    ``time.monotonic``. The expiry and every check of it are on the one clock, so a write in time
+    runs."""
+    from cao_shelf import served
+
+    suspend = _Suspend(monkeypatch)
+    suspend.slept = 3600.0
+    # the page sends the time in this backend's clock (``served_at``)
+    expires_at = int((served.wall() + 60) * 1000)
+    sent = {"expect_profile": "default", "expires_at": expires_at, **params}
+    got = raw[method](sent, session_id=None)
+    assert "error" not in got, got
+    assert len(cao.writes()) == 1
+
+
+def test_a_rest_ask_whose_checks_end_in_a_system_suspend_posts_nothing(raw, cao, monkeypatch):
+    """The REST ask has no expiry, but its checks have a 24 s budget (``write_bounds``) on the
+    same deadline clock. The machine sleeps once its first read has connected: that read ends at
+    the budget, and the post is not made."""
+    from cao_shelf.actions import ASK_LATE_MESSAGE
+
+    suspend = _Suspend(monkeypatch)
+    suspend.at = "connected"
+    with pytest.raises(plugin_api.ShelfError) as exc:
+        plugin_api.runtime()[3].ask("payments-fix", ASK_BODY)  # the REST route's call
+    assert suspend.done, "no suspend happened"
+    assert exc.value.message == ASK_LATE_MESSAGE
+    assert cao.writes() == []
+
+
 # 10**400: a JSON integer no float can hold is 400, not 500 internal (Copilot 5065564122)
 @pytest.mark.parametrize("value", [None, "soon", True, 10**400])
 @pytest.mark.parametrize("method", sorted(WRITES))

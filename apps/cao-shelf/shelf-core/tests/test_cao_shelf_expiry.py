@@ -17,6 +17,7 @@ backend's clock (``served_at``); every write the time its page stops waiting, in
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -102,11 +103,35 @@ def clocks(monkeypatch: pytest.MonkeyPatch) -> Any:
     return Clocks
 
 
-def test_the_clocks_are_the_wall_clock_and_the_monotonic_one_of_actions() -> None:
-    import time
-
+def test_the_clocks_are_the_wall_clock_and_one_that_counts_a_suspend() -> None:
     assert abs(served.wall() - time.time()) < 5
-    assert abs(served.monotonic() - time.monotonic()) < 5
+    # Copilot 5071889853: on Linux CLOCK_BOOTTIME, on macOS CLOCK_MONOTONIC (both count a suspend,
+    # unlike ``time.monotonic``), else ``time.monotonic``; it counts from the same boot here
+    suspend = {"linux": "CLOCK_BOOTTIME", "darwin": "CLOCK_MONOTONIC"}.get(sys.platform)
+    now = time.monotonic() if suspend is None else time.clock_gettime(getattr(time, suspend))
+    assert 0 <= served.monotonic() - now < 5
+
+
+@pytest.mark.parametrize(
+    ("platform", "clock"), [("linux", "CLOCK_BOOTTIME"), ("darwin", "CLOCK_MONOTONIC")]
+)
+def test_the_deadline_clock_of_each_platform_counts_a_suspend(platform: str, clock: str) -> None:
+    if not hasattr(time, clock):
+        pytest.skip(f"{clock} is not on this system")
+    picked: Any = served.suspend_aware(platform)
+    assert picked.func is time.clock_gettime and picked.args == (getattr(time, clock),)
+
+
+def test_another_platform_or_a_missing_clock_keeps_time_monotonic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert served.suspend_aware("win32") is time.monotonic
+
+    def refused(number: int) -> float:
+        raise OSError("not on this kernel")
+
+    monkeypatch.setattr(time, "clock_gettime", refused)
+    assert served.suspend_aware("linux") is time.monotonic
 
 
 def test_every_answer_names_the_backends_clock_in_ms(clocks: Any) -> None:

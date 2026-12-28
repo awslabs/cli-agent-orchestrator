@@ -110,6 +110,13 @@ def _data_dir() -> Path:
     return get_hermes_home() / "plugin-data" / "cao-shelf"
 
 
+def _writer(url: str, observer: Any) -> CaoWriter:
+    """A CAO writer whose checks of a deadline are on this host's deadline clock."""
+    writer = CaoWriter(url, observer=observer, loopback_numbers=OPTIONS.loopback_numbers)
+    writer.monotonic = served.monotonic
+    return writer
+
+
 def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     numbers = OPTIONS.loopback_numbers
@@ -121,12 +128,9 @@ def _build(data: Path) -> tuple:
         ledger,
         options=OPTIONS,
     )
-    actions = Actions(
-        poller,
-        config.get,
-        lambda url, obs: CaoWriter(url, observer=obs, loopback_numbers=numbers),
-        options=OPTIONS,
-    )
+    # a write's deadlines are on one clock that counts a system suspend, the one of its expiry
+    # (``served.monotonic``): the actions' checks, and the CAO writer's connect and send checks
+    actions = Actions(poller, config.get, _writer, monotonic=served.monotonic, options=OPTIONS)
     poller.start()
     return config, ledger, poller, actions
 
