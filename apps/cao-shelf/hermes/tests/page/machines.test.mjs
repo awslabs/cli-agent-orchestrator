@@ -49,6 +49,7 @@ let lastPage = null
 let lastMount = null
 
 const RPC = 'plugin.cao-shelf.'
+const START_PROFILE_MOVED = "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again."
 const route = id => ({ connectionId: id, mode: id === 'local' ? 'local' : 'remote', profile: 'default', targetProfile: 'default' })
 
 async function flush() {
@@ -568,6 +569,36 @@ test('5070708131: the focus moves to another profile on the same machine, then S
     [['ops', `${RPC}profiles`], ['ops', `${RPC}start`]]
   )
   assert.ok(text().includes('MacBook: Started cao-otter'), text())
+})
+
+test('5071389505: the focus moves to another profile while Start is open, then Start is pressed before the machines are read again: nothing is sent on either route', async () => {
+  const machines = twoMachines({ start: () => assert.fail('the start went to the old route') })
+  machines.local.routes = [route('local'), opsRoute('local')]
+  machines.local.byProfile = {
+    ops: {
+      shelf: () => shelf(up('2.o'), [session('ops-only')]),
+      profiles: () => assert.fail('the dialog read the new route after the route moved'),
+      start: () => assert.fail('the start went to the new route')
+    }
+  }
+  await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+  await click(button('Start session'))
+  assert.equal(machineSelect().value, 'local')
+  await type(dirInput(), '/w')
+  assert.equal(button('Start').disabled, false)
+  const before = calls.length
+  const reads = routeReads.filter(id => id === 'local').length
+  // no read of the machines between the focus change and the press: the dialog's adapter is default's
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await click(button('Start'))
+  assert.deepEqual(calls.slice(before).filter(c => c.method !== `${RPC}shelf`), [], 'a request was sent')
+  assert.ok(dialog().textContent.includes(START_PROFILE_MOVED), dialog().textContent)
+  assert.ok(routeReads.filter(id => id === 'local').length > reads, 'the machine\'s routes were not read again')
+  assert.equal(button('Start').disabled, true, 'Start is on again in the same dialog')
+  await tick(30000)
+  assert.deepEqual(calls.slice(before).filter(c => c.method !== `${RPC}shelf`), [], 'a request was sent later')
+  assert.equal(button('Start').disabled, true)
+  assert.equal(rest.filter(r => r.method !== 'GET').length, 0, 'a write went over REST')
 })
 
 test('start: the chosen machine\'s route changes while the dialog is open: the form starts again for the new route', async () => {

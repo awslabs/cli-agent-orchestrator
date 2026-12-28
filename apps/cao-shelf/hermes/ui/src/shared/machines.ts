@@ -34,6 +34,9 @@ export const MACHINE_TEXT = {
   lastRead: 'Showing the last read. CAO is not answering, so actions are off.',
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
+  // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
+  startProfileMoved:
+    "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
   notOnMachine: 'This is not available for a machine in the list yet.',
   // The expiry of a write bounds the Shelf's own request, not what CAO does with a request it got
   // in time: CAO types an accepted answer, and delivers a stored inbox message, after it answers

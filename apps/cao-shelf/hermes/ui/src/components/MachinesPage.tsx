@@ -102,9 +102,11 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
   // adapter is the old profile's. Such a machine stays the default, but its Start is off in the
   // form, and no call goes to its old route. Its route is read again when the dialog opens; the
   // new route's adapter then reads its own profiles before Start is on (`StartDialog`, `listed`).
+  // The press of Start asks again (Copilot 5071389505): the focus can move with no render here.
   const formChoices = choices.map(c => {
     const m = machines.find(x => x.id === c.id)
-    return c.ready && m && !routeCurrent(getHost(), m) ? { ...c, ready: false } : c
+    const current = () => !m || routeCurrent(getHost(), m)
+    return { ...c, ready: c.ready && current(), current }
   })
 
   const openStart = () => {
@@ -165,6 +167,7 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
           defaultMachine={start.default}
           onClose={() => setStart(null)}
           onNotice={announce}
+          onRouteMoved={readAgain}
         />
       ) : null}
     </div>

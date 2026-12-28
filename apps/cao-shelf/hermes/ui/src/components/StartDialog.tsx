@@ -11,7 +11,8 @@ import { resultUnknown } from '../rpc'
 
 /** A machine of the page, with the route its calls go to (`key`) and that route's adapter. `ready`
  *  is false while the route cannot start a session (its CAO is not read yet, or not answering).
- *  `refresh` reads that route's shelf again now. */
+ *  `refresh` reads that route's shelf again now. `current` says, when Start is pressed, whether
+ *  `key` is still the machine's route (the focus may have moved since the page last rendered). */
 export interface StartMachine {
   id: string
   key: string
@@ -19,6 +20,7 @@ export interface StartMachine {
   api: ShelfApi
   ready: boolean
   refresh?: () => void
+  current?: () => boolean
 }
 
 /** A start in flight: its request, and the route it went to (its adapter and refresh). */
@@ -46,11 +48,12 @@ interface SentStart {
  *  failure the form stays, with its key and what was typed, and the page notice says it too (if the
  *  route changed meanwhile, the form starts again for the new route, so only the notice keeps it);
  *  an edit after a known outcome gets a new key. */
-export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
+export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRouteMoved }: {
   onClose: () => void
   onNotice: (msg: string) => void
   machines?: StartMachine[]
   defaultMachine?: string
+  onRouteMoved?: () => void
 }) {
   useHoldPage()
   const ctx = useContext(ShelfContext)
@@ -58,9 +61,12 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
   // never another machine in its place: a chosen machine that can no longer start turns Start off
   const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
   const machine = chosen?.ready ? chosen : null
+  // Start was pressed after the chosen machine's route moved (Copilot 5071389505): this dialog
+  // sends and reads nothing more; the user opens Start again
+  const [moved, setMoved] = useState(false)
   // only a ready choice is called: a route that cannot start now (not read yet, refused, another
   // profile than its own, or gone) gets no profile request either
-  const api = machines ? machine?.api : ctx?.api
+  const api = moved ? undefined : machines ? machine?.api : ctx?.api
   // the route the form was filled for: the profiles, the profile and the path belong to it
   const routeKey = chosen?.key ?? ''
   const [formFor, setFormFor] = useState(routeKey)
@@ -151,6 +157,14 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       },
     } : null
     if (!request || sent || !listed) return
+    // the route is checked again at the press: the focus can move to another profile on the
+    // machine with no read of the machines since this dialog's adapter was given (no render of
+    // the page). Nothing is sent on either route; the machines are read again.
+    if (machine?.current && !machine.current()) {
+      setMoved(true)
+      onRouteMoved?.()
+      return
+    }
     setBusy(true)
     setError('')
     setSent(request)
@@ -187,7 +201,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
       })
       .finally(() => setBusy(false))
   }
-  const canStart = !sent && listed && Boolean(api && profile && directory.trim() && !modelBad)
+  const canStart = !moved && !sent && listed && Boolean(api && profile && directory.trim() && !modelBad)
 
   if (notApplied) {
     return (
@@ -277,6 +291,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine }: {
           <div id={`${id}-model-err`} className="text-destructive" role="alert">{modelBad}</div>
         ) : null}
         {error ? <div className="text-destructive">{error}</div> : null}
+        {moved ? <div className="text-destructive" role="alert">{MACHINE_TEXT.startProfileMoved}</div> : null}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={busy || !canStart} onClick={start}>
