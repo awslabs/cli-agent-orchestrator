@@ -90,7 +90,7 @@ it, and the profile tells the agent not to use them unless the user asks.
 
 ## If the key is missing or wrong
 
-CAO resolves `${VAR}` with `Template.safe_substitute`, so an unset
+CAO only replaces a `${VAR}` that has a value, so an unset
 `TINYFISH_API_KEY` leaves the placeholder text in place rather than failing at
 load time, and the server receives that text as the key. If the agent reports
 authentication errors from TinyFish, check `cao env list` first (it prints

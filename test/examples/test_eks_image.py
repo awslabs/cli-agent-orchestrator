@@ -74,9 +74,7 @@ def test_the_entrypoint_refuses_the_removed_bridge_mode():
     import os
     import subprocess
 
-    entrypoint = (
-        Path(__file__).resolve().parents[2] / "examples/deploy/eks/entrypoint.sh"
-    )
+    entrypoint = Path(__file__).resolve().parents[2] / "examples/deploy/eks/entrypoint.sh"
     env = {**os.environ, "CAO_NODE_MODE": "bridge", "PATH": "/nonexistent"}
     result = subprocess.run(
         ["/bin/bash", str(entrypoint)], env=env, capture_output=True, text=True, timeout=30

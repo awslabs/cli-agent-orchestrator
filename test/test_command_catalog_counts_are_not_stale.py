@@ -57,6 +57,8 @@ _HISTORICAL = {
     "24/18/112 = 154",
     "24/18/113 = 155",
     "24/18/115 = 157",
+    "24/18/116 = 158",
+    "24/18/117 = 159",
     "33/5/22",
     "33 IN-APP / 5 HANDOFF / 23 HIDE = 61",
     "22/16/23",
@@ -185,8 +187,7 @@ def test_the_distribution_test_name_matches_its_assertions():
         "seventyfive": 75,
         "seventysix": 76,
         "seventyseven": 77,
-        # Before "onehundredseven": the alternation takes the first name that matches.
-        "onehundredseventeen": 117,
+        "onehundrednineteen": 119,
         "onehundredeight": 108,
         "onehundredseven": 107,
         "onehundrednine": 109,
@@ -195,6 +196,8 @@ def test_the_distribution_test_name_matches_its_assertions():
         "onehundredthirteen": 113,
         "onehundredfourteen": 114,
         "onehundredfifteen": 115,
+        "onehundredsixteen": 116,
+        "onehundredseventeen": 117,
         "eightyfive": 85,
         "seventynine": 79,
         "eighty": 80,
@@ -202,7 +205,9 @@ def test_the_distribution_test_name_matches_its_assertions():
         "five": 5,
         "sixteen": 16,
     }
-    parts = [words[w] for w in re.findall("|".join(words), spelled)]
+    # The longest word first, or "onehundredseven" is found in "onehundredseventeen".
+    longest_first = sorted(words, key=len, reverse=True)
+    parts = [words[w] for w in re.findall("|".join(longest_first), spelled)]
     assert len(parts) == 3, f"expected three numbers in {spelled!r}, parsed {parts}"
 
     asserted = [

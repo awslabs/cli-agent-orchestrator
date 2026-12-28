@@ -47,6 +47,7 @@ from cli_agent_orchestrator.runner.protocol import (
     PING_TIMEOUT,
     PROTOCOL_VERSION,
     RUNNER_ID_PATTERN,
+    RUNNER_RESTORED_SESSION_ENV_KEY,
     STAGED_FILE_PATTERN,
     TERMINAL_ID_PATTERN,
     TOKEN_HEADER,
@@ -537,6 +538,26 @@ class Runner:
             f"{self.runner_id} ({failed}); {outcome}"
         )
 
+    def _undo_failed_session(self, session: str, window: str) -> None:
+        """Remove a session whose create failed after tmux made it.
+
+        Forgotten only once the kill is confirmed. Otherwise it stays recorded,
+        so it keeps being reported: the server holds no row for it and reaps
+        it as unowned, as for a window whose owner tag failed (_tag_owner).
+        """
+        try:
+            removed = self.backend.kill_session(session)
+        except Exception as exc:  # noqa: BLE001 - the create is failing either way
+            logger.error(f"could not remove {session} after its create failed: {exc}")
+            removed = False
+        if removed:
+            self._forget((session, window))
+        else:
+            logger.error(
+                f"removing {session} after its create failed was not confirmed; "
+                "it stays reported for reaping"
+            )
+
     def _hello(self) -> Dict[str, Any]:
         with self._lock:
             terminals = [
@@ -847,8 +868,22 @@ class Runner:
                 self._validate_working_directory(args.get("working_directory")),
                 extra_env=args.get("extra_env") or None,
             )
+            # Recorded and tagged before the restore: a session that fails
+            # below and cannot be removed keeps being reported, and a
+            # restarted runner re-adopts it, so the hub still reaps it.
             self._record(session, name, args["terminal_id"])
             self._tag_owner(session, name, created_session=True)
+            try:
+                # tmux makes the first window's env the session's own: later
+                # windows would inherit this terminal's id (#2058). Put the
+                # session's value back here, where the session lives, before
+                # the create returns.
+                backend.restore_session_env(
+                    session, RUNNER_RESTORED_SESSION_ENV_KEY, args["terminal_id"]
+                )
+            except Exception:
+                self._undo_failed_session(session, name)
+                raise  # the restore's own error, whatever the undo did
             return name
         name = backend.create_window(
             session,
@@ -1178,8 +1213,7 @@ async def _serve(runner: Runner) -> None:
     def on_stop(name: str) -> None:
         # On the loop, once it runs again: the asyncio side of the stop.
         logger.info(
-            f"runner {runner.runner_id}: {name} received, stopping "
-            f"(at most {SHUTDOWN_DEADLINE:g}s)"
+            f"runner {runner.runner_id}: {name} received, stopping (at most {SHUTDOWN_DEADLINE:g}s)"
         )
         runner.wake_for_stop()
         stop.set()

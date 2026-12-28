@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    branches: [main, "3.*"]
+  pull_request: # every pull request, whatever its base branch
   merge_group:
 
 permissions:

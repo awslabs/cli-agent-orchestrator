@@ -106,8 +106,8 @@ WAKE_INTEGERS = {
     "late_ready_hours": (6, (1, 168)),
 }
 WAKE_BOOLEANS = ("message", "needs_you_feed")
-# The delivery paths this binary contains: none in 3a-1 and 3a-2, `hook` from 3c, `message` from 3b.
-BUILT_PATHS: frozenset[str] = frozenset()
+# The delivery paths this binary contains: `hook` from 3c, `message` from 3b.
+BUILT_PATHS: frozenset[str] = frozenset({"hook"})
 
 
 def _wake_block(settings: object) -> dict | None:

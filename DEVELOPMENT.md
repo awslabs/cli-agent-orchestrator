@@ -7,7 +7,7 @@ This guide covers setting up your development environment and running tests for 
 - Python 3.11 or higher
 - [uv](https://docs.astral.sh/uv/) - Fast Python package installer and resolver
 - Git
-- tmux 3.2+ (for running the orchestrator and integration tests)
+- tmux 3.3 or later (for running the orchestrator and integration tests)
 
 ## Getting Started
 
@@ -28,13 +28,18 @@ git remote add upstream https://github.com/awslabs/cli-agent-orchestrator.git
 The project uses `uv` for package management. Install all dependencies including development packages:
 
 ```bash
-uv sync
+uv sync --locked --all-extras --dev
 ```
 
 This command:
 - Creates a virtual environment (if one doesn't exist)
-- Installs all project dependencies
+- Installs all project dependencies, including optional extras such as `agui`
 - Installs development dependencies (pytest, coverage tools, linters, etc.)
+
+CI installs with the same flags. Plain `uv sync` leaves out the optional extras, and the
+default test suite then fails to import tests that need them (for example, `ag_ui`).
+`--locked` makes the install fail if `uv.lock` is out of date with `pyproject.toml`,
+as it does in CI, instead of quietly re-resolving.
 
 ### 3. Verify Installation
 
@@ -267,6 +272,10 @@ uv run pytest -n auto
 
 ### What CI runs on your pull request
 
+CI (`ci.yml`, `cargo-deny.yml`, `secret-scan.yml`, `zizmor.yml`) runs on every pull request,
+whatever its base branch (`main` or a release branch such as `3.0-beta1`). `ci.yml` and
+`zizmor.yml` also run on pushes to `main` and `3.*` branches.
+
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
 not a superset of it: it additionally `--ignore`s the authenticated Kiro provider
@@ -469,7 +478,7 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 
 ### Comprehensive Workflow (`ci.yml`)
 
-Runs on pushes to `main`, PRs targeting `main`, and merge queue groups:
+Runs on every pull request, on pushes to `main` and `3.*` branches, and on merge queue groups:
 - **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
 - **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
@@ -544,12 +553,12 @@ uv tool install --reinstall .
 If you encounter import errors when running tests:
 
 ```bash
-# Re-sync dependencies
-uv sync
+# Re-sync dependencies, including optional extras
+uv sync --locked --all-extras --dev
 
 # If that doesn't work, remove the virtual environment and start fresh
 rm -rf .venv
-uv sync
+uv sync --locked --all-extras --dev
 ```
 
 ### Test Failures

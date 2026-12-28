@@ -223,6 +223,9 @@ ALLOWED: Dict[str, str] = {
         "advisory task writes from agents; it never forwards or exports the identity"
     ),
     "cli/commands/workflow.py::_attach_terminal_caller": READS_OWN_IDENTITY,
+    "cli/commands/workplace.py::_require_person": (
+        "refuses to ask for a person's yes when the variable exists, even empty; never writes it"
+    ),
     # Data Foundation P0: sent as lineage-only ``launched_from_terminal_id``,
     # never as a caller identity or an MCP server entry.
     # (``cao launch`` and ops ``launch_session`` read it through this helper.)
@@ -238,6 +241,7 @@ ALLOWED: Dict[str, str] = {
     "security/mcp_tool_gate.py::caller_is_bound": READS_OWN_IDENTITY,
     "services/vault/reader.py::_resolve_injection_policy": READS_OWN_IDENTITY,
     "utils/orchestration.py::_current_terminal_id": READS_OWN_IDENTITY,
+    "hooks/stop_hook.py::run": READS_OWN_IDENTITY,
     # -- removal of an identity from a session's inherited env --------------
     "clients/tmux.py::_forwarded_server_env": (
         "names the key only to keep the server's own id out of the env every new "
@@ -246,6 +250,19 @@ ALLOWED: Dict[str, str] = {
     "services/terminal_service.py::_keep_terminal_id_out_of_session": (
         "names the key only to take the first terminal's id back out of the new "
         "session's env, so a window opened later does not inherit it; writes no id"
+    ),
+    "runner/protocol.py::<module>": (
+        "defines RUNNER_RESTORED_SESSION_ENV_KEY, the session env key a runner "
+        "takes back out after create_session (#2058); names it, writes no id"
+    ),
+    "runner/agent.py::_create": (
+        "passes the key to restore_session_env so the first terminal's id leaves "
+        "the runner's tmux session env, as _keep_terminal_id_out_of_session does "
+        "on the server; writes no id"
+    ),
+    "backends/remote_backend.py::restore_session_env": (
+        "compares the key with the one the runner already restored, to skip a "
+        "second round trip; writes no id"
     ),
     # -- reads of another process's identity -------------------------------
     "utils/private_home.py::<module>": (
@@ -269,9 +286,14 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "backends/herdr_backend.py::_build_env_args": 1,
     "cli/commands/backlog.py::guarded": 1,
     "cli/commands/task.py::_user_actor": 1,
+    "hooks/stop_hook.py::run": 1,
     "services/terminal_service.py::_keep_terminal_id_out_of_session": 1,
+    "runner/protocol.py::<module>": 2,
+    "runner/agent.py::_create": 1,
+    "backends/remote_backend.py::restore_session_env": 1,
     "clients/tmux.py::_forwarded_server_env": 1,
     "cli/commands/workflow.py::_attach_terminal_caller": 1,
+    "cli/commands/workplace.py::_require_person": 1,
     "utils/terminal.py::lineage_terminal_id_from_env": 1,
     "clients/tmux.py::create_pane": 1,
     "clients/tmux.py::create_session": 1,

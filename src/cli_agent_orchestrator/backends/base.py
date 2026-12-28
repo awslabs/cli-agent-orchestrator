@@ -28,6 +28,10 @@ class InputNotSentError(TerminalBackendError):
     """
 
 
+class TerminalReplyTimeoutError(TerminalBackendError):
+    """The backend request was sent, but its reply did not arrive in time."""
+
+
 class TerminalNotFoundError(TerminalBackendError):
     """Raised when a terminal/pane cannot be found or resolved."""
 
@@ -571,6 +575,10 @@ class TerminalBackend(ABC):
 
         Default is False (pipe-pane based delivery).
         """
+        return False
+
+    def batches_inbox_messages(self) -> bool:
+        """Whether several inbox messages may share one paste here (issue #1904)."""
         return False
 
     def event_inbox_confirms_submit(self) -> bool:

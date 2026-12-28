@@ -2059,6 +2059,7 @@ class CodexProvider(BaseProvider):
         # deliberately unquoted by shlex, after the shlex.join() of everything else at the very
         # end of this method. See the long comment at its assignment site for why.
         developer_instructions_fragment: Optional[str] = None
+        codex_config: Dict[str, Any] = {}
 
         if profile is not None:
             system_prompt = profile.system_prompt if profile.system_prompt is not None else ""
@@ -2264,21 +2265,21 @@ class CodexProvider(BaseProvider):
                     if is_cao_server:
                         command_parts.extend(["-c", f'{prefix}.omit_tools_from=["deferred"]'])
 
-            # Inline Codex config overrides (-c key=value). Lets a profile set
-            # per-agent Codex knobs — reasoning effort, service tier, fast mode,
-            # etc. — without editing the global ~/.codex/config.toml or
-            # maintaining named profile files. Keys may be dotted config paths
-            # (e.g. "features.fast_mode"); values are serialized to TOML
-            # scalars. Emitted last so they take precedence over CAO's own
-            # overrides and the profile/config defaults on key conflicts.
-            # self._effort is a decided value for this launch only (#1068 C, #1083): merged
-            # into a copy of codexConfig, so it wins on a key conflict and is emitted even
-            # when codexConfig is empty, giving exactly one model_reasoning_effort override.
-            # It is never written back to the profile.
-            if self._effort:
-                codex_config["model_reasoning_effort"] = self._effort
-            for key, value in codex_config.items():
-                command_parts.extend(["-c", _toml_override(key, value)])
+        # Inline Codex config overrides (-c key=value). Lets a profile set
+        # per-agent Codex knobs — reasoning effort, service tier, fast mode,
+        # etc. — without editing the global ~/.codex/config.toml or
+        # maintaining named profile files. Keys may be dotted config paths
+        # (e.g. "features.fast_mode"); values are serialized to TOML
+        # scalars. Emitted last so they take precedence over CAO's own
+        # overrides and the profile/config defaults on key conflicts.
+        # self._effort is a decided value for this launch only (#1068 C, #1083): merged
+        # into a copy of codexConfig, so it wins on a key conflict and is emitted even
+        # when codexConfig is empty or no profile is used (matching honors_effort(None, None)),
+        # giving exactly one model_reasoning_effort override. Never written back to the profile.
+        if self._effort:
+            codex_config["model_reasoning_effort"] = self._effort
+        for key, value in codex_config.items():
+            command_parts.extend(["-c", _toml_override(key, value)])
 
         # Suppress the startup update dialog at the source. Placed last so it
         # wins even if a profile sets check_for_update_on_startup=true.

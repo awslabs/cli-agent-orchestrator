@@ -99,6 +99,22 @@ def test_repair_failure_also_renders_skipped_actionable_findings() -> None:
     assert "retry the repair" in result.output
 
 
+def test_repair_top_level_oserror_reports_errno() -> None:
+    import errno
+    import os
+
+    service = MagicMock()
+    service.reconcile.side_effect = OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+    with patch(
+        "cli_agent_orchestrator.services.memory_reconciliation.MemoryReconciliationService",
+        return_value=service,
+    ):
+        result = CliRunner().invoke(repair_cmd, ["--apply"])
+
+    assert result.exit_code != 0
+    assert f"OSError (errno {errno.EMFILE}: {os.strerror(errno.EMFILE)})" in result.output
+
+
 def test_repair_forwards_exact_receipt_in_dry_run_and_apply() -> None:
     service = MagicMock()
     service.reconcile.return_value = RepairReport(records=(), applied=False)

@@ -32,7 +32,7 @@ import logging
 import os
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
@@ -43,6 +43,7 @@ from cli_agent_orchestrator.backends.base import (
 from cli_agent_orchestrator.constants import CAO_HOME_DIR, TMUX_HISTORY_LIMIT
 from cli_agent_orchestrator.runner.protocol import (
     MAX_STAGED_FILE_BYTES,
+    RUNNER_RESTORED_SESSION_ENV_KEY,
     RunnerError,
     RunnerOutcomeUnknown,
     RunnerUnavailable,
@@ -304,7 +305,10 @@ class RemoteBackend(TerminalBackend):
         terminal_id: str,
         working_directory: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        *,
+        extra_labels: Optional[Mapping[str, str]] = None,
     ) -> str:
+        # extra_labels: terminals on a runner have no labels; accepted and ignored.
         return self._create(
             "create_session",
             session_name,
@@ -314,6 +318,18 @@ class RemoteBackend(TerminalBackend):
             extra_env,
             new_session=True,
         )
+
+    def restore_session_env(self, session_name: str, key: str, launch_value: str) -> None:
+        """The runner already did this for ``CAO_TERMINAL_ID`` (runner protocol 2).
+
+        A runner's ``create_session`` puts the session's ``CAO_TERMINAL_ID``
+        back before it answers, on the host whose tmux holds the session (#2058).
+        Any other key fails closed, as the base contract does: no remote
+        provider launches with one.
+        """
+        if key == RUNNER_RESTORED_SESSION_ENV_KEY:
+            return
+        super().restore_session_env(session_name, key, launch_value)
 
     def session_exists(self, session_name: str) -> bool:
         try:
@@ -401,6 +417,8 @@ class RemoteBackend(TerminalBackend):
         working_directory: Optional[str] = None,
         window_shell: Optional[str] = None,
         extra_env: Optional[Dict[str, str]] = None,
+        *,
+        extra_labels: Optional[Mapping[str, str]] = None,
     ) -> str:
         return self._create(
             "create_window",
@@ -516,9 +534,14 @@ class RemoteBackend(TerminalBackend):
         enter_count: int = 1,
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
+        pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
         runner_id, terminal_id = self._routed(session_name, window_name)
         self._stage_files(runner_id, terminal_id)
+        # The write happens on the runner; the call is this side's last point
+        # before it, so the hook runs just before the call (base contract).
+        if pre_write_hook is not None:
+            pre_write_hook()
         self.hub.call(
             runner_id,
             "send_keys",

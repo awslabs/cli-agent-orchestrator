@@ -1514,7 +1514,7 @@ class TestRealTmuxExitEmpty:
     CI/build-and-test; the documented fast inner dev loop explicitly adds
     ``-m 'not integration'`` on top (DEVELOPMENT.md) to skip it. tmux itself
     is a project prerequisite, not an optional provider CLI (DEVELOPMENT.md:
-    "tmux 3.2+ (for running the orchestrator and integration tests)"), so
+    "tmux 3.3 or later (for running the orchestrator and integration tests)"), so
     this is the correct tier — lighter than ``e2e`` (no CAO server, no
     provider CLI, no auth), but still a real subprocess/real-tmux test that
     the fast unit loop is allowed to skip.
@@ -1693,7 +1693,7 @@ class TestRealTmuxHistoryLimit:
     come back when the option is raised later.
 
     tmux versions. Every assertion about a pane CAO creates holds on every
-    tmux this project supports (3.2+; CI runs Ubuntu 24.04's 3.4, developers
+    tmux this project supports (3.3+; CI runs Ubuntu 24.04's 3.4, developers
     tend to run 3.8). What happens to a pane that ALREADY existed when CAO
     raised the global changed in tmux 3.7 ("When history-limit is changed,
     apply to existing panes, not just new ones", CHANGES, issue 4705): before
@@ -1780,7 +1780,7 @@ class TestRealTmuxHistoryLimit:
         extraction rung could not reach further than the middle rungs and a
         long reply was silently lost from scrollback (#728).
 
-        Holds on every supported tmux (3.2+): only a pane CAO created is in view.
+        Holds on every supported tmux (3.3+): only a pane CAO created is in view.
         """
         self._require_tmux()
         socket_name = f"cao-test-history-limit-{uuid.uuid4().hex[:12]}"
@@ -1801,7 +1801,7 @@ class TestRealTmuxHistoryLimit:
         On a session whose global is still 2000 (asserted first), the new
         window must get the floor (#728).
 
-        Holds on every supported tmux (3.2+): only the new window's pane is
+        Holds on every supported tmux (3.3+): only the new window's pane is
         asserted after the raise. The pre-existing window's pane is not, since
         what it reports is version-dependent (class docstring).
         """
@@ -1873,7 +1873,7 @@ class TestRealTmuxHistoryLimit:
         first pane-mode terminal opens it and takes its first pane. That pane
         is an agent terminal too (#728).
 
-        Holds on every supported tmux (3.2+): only the new window's pane is
+        Holds on every supported tmux (3.3+): only the new window's pane is
         asserted.
         """
         self._require_tmux()
@@ -1898,7 +1898,7 @@ class TestRealTmuxHistoryLimit:
         printed 3000 (measured, tmux 3.2a) and the earliest ~1000 lines are
         gone. With CAO's limit in force the deepest rung sees all of them.
 
-        Holds on every supported tmux (3.2+): the pane is created by CAO after
+        Holds on every supported tmux (3.3+): the pane is created by CAO after
         the raise, so its limit does not depend on the 3.7 change.
         """
         self._require_tmux()

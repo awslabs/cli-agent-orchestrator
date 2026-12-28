@@ -34,6 +34,7 @@ from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
+from cli_agent_orchestrator.utils import workplace_plan
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_rewrite, locked_atomic_write
 
 logger = logging.getLogger(__name__)
@@ -167,6 +168,12 @@ class AppsConfig(BaseModel):
     static_dir: Optional[str] = None
 
 
+class ActConfig(BaseModel):
+    """``act``: checks of outward actions (``cao act``)."""
+
+    enabled: bool = False
+
+
 class DataFoundationSpawnEdgesConfig(BaseModel):
     """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
 
@@ -227,6 +234,7 @@ class CAOConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
+    act: ActConfig = Field(default_factory=ActConfig)
     data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -270,6 +278,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.idle_timeout.idle_minutes": 60,
     "apps.enabled": False,
     "apps.static_dir": None,
+    "act.enabled": False,
     "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
@@ -527,6 +536,25 @@ def _mutate_raw(update: Callable[[Dict[str, Any]], None]) -> None:
         raise settings_service.SettingsUnreadableError(settings_file, e) from e
 
 
+def apply_plan(before: Dict[str, Optional[str]], changes: Dict[str, Any]) -> None:
+    """Write a confirmed setup plan (#1648) in one publish, or refuse and leave the file alone.
+
+    Under the lock, the plan's keys must still read as the person saw them. Others are kept.
+    """
+    settings_file = _settings_file()
+
+    def compute(_existing: str) -> str:
+        settings = workplace_plan.read_settings(settings_file)
+        if workplace_plan.values(settings) != before:
+            raise workplace_plan.SettingsRefused("the settings changed after the plan was shown")
+        return json.dumps(workplace_plan.with_changes(settings, changes), indent=2)
+
+    if changes:
+        locked_atomic_rewrite(settings_file, compute, mode=0o600)
+    else:
+        compute("")
+
+
 def _get_from_file(path: str) -> Any:
     """Resolve a dotted path from the unified file, honoring legacy flat keys."""
     data = _load_raw()
@@ -747,6 +775,8 @@ def _set_value(path: str, value: Any) -> Any:
         return _set_validated_terminal_value(path, value)
     if path.startswith("data_foundation"):
         _check_data_foundation_value(path, value)
+    if path.split(".")[0] == "act" and (path != "act.enabled" or not isinstance(value, bool)):
+        raise ValueError("act has one setting: act.enabled, true or false")
 
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
@@ -839,6 +869,7 @@ _ALL_PATHS = sorted(
         "terminal.keep_finished.on_cap",
         "terminal.idle_timeout.enabled",
         "terminal.idle_timeout.idle_minutes",
+        "act.enabled",
     }
 )
 
@@ -987,6 +1018,7 @@ class ConfigService:
                 enabled=_get_value("apps.enabled", default=False),
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
+            act=ActConfig(enabled=_get_value("act.enabled") is True),
             data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),

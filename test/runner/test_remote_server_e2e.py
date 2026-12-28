@@ -90,17 +90,19 @@ class Stack:
         self._logs = []
 
     def _write_tmux_shim(self) -> None:
-        """A ``tmux`` whose listings are garbage while the flag file exists (runner only)."""
+        """A ``tmux`` whose ``send-keys`` fails while the flag file exists (runner only).
+
+        A failing command, not a garbled listing: libtmux 0.70 reads an unparsable
+        ``list-sessions`` as no sessions, which is a "not found", not a failure.
+        """
         self._shim_dir.mkdir()
         real = shutil.which("tmux")
         shim = self._shim_dir / "tmux"
-        # An unparsable listing: TmuxClient reports it as TmuxLookupError
-        # ("cannot tell"), never as "not found" — a runner-side failure.
         shim.write_text(
             "#!/bin/sh\n"
             f'if [ -e "{self.tmux_fail_flag}" ]; then\n'
-            '  case "$*" in *list-sessions*|*list-windows*) '
-            'echo "injected-unparsable-listing"; exit 0;; esac\n'
+            '  case "$*" in *send-keys*) '
+            'echo "injected tmux failure" >&2; exit 1;; esac\n'
             "fi\n"
             f'exec "{real}" "$@"\n'
         )
@@ -407,6 +409,24 @@ def test_the_runner_token_never_reaches_the_agent(stack, terminal):
     pane = stack.tmux("capture-pane", "-p", "-S", "-", "-t", f"={name.replace(':', ':=')}")
     assert token not in pane.stdout
     assert json.dumps(token) not in (stack.root / "runner.log").read_text(errors="replace")
+
+
+def test_the_session_env_does_not_carry_the_first_terminals_id(stack, terminal):
+    """#2058 on real tmux: the id stays in its pane, not in the session's env.
+
+    tmux makes a new session's first window env the session's own, so a window
+    opened later in that session would start as this terminal.
+    """
+    session = stack.runner_windows()[terminal].split(":", 1)[0]
+    env = stack.tmux("show-environment", "-t", f"={session}", "CAO_TERMINAL_ID")
+    assert f"CAO_TERMINAL_ID={terminal}" not in env.stdout + env.stderr
+    seen = stack.root / "by-hand-window-env.txt"
+    opened = stack.tmux(
+        "new-window", "-d", "-t", f"={session}", f'echo "[$CAO_TERMINAL_ID]" > {seen}'
+    )
+    assert opened.returncode == 0, opened.stderr
+    _wait(lambda: seen.exists() and seen.read_text().strip(), 10, what="the window's env")
+    assert seen.read_text().strip() == "[]"
 
 
 def test_a_restarted_server_restores_status_streams_and_inbox_delivery(stack, terminal):

@@ -3,15 +3,16 @@
 Everything is a JSON text frame. Direction and shape:
 
 ``hello`` (runner -> server, first frame)
-    ``{"type": "hello", "protocol": 1, "runner_id", "claims", "accepts_unclaimed",
+    ``{"type": "hello", "protocol": 2, "runner_id", "claims", "accepts_unclaimed",
     "max_terminals", "tmp_dir", "terminals": [{"session", "window", "terminal_id"}]}``.
     ``terminals`` is what the runner is already hosting, so a restarted server
     (or a reconnecting runner) rebuilds its routing from the runner's truth
     instead of guessing.
 
 ``welcome`` (server -> runner)
-    ``{"type": "welcome", "protocol": 1}``. A protocol mismatch is refused with
-    a close code before any work is accepted, never reinterpreted.
+    ``{"type": "welcome", "protocol": 2}`` (:data:`PROTOCOL_VERSION`). A protocol
+    mismatch is refused with a close code before any work is accepted, never
+    reinterpreted.
 
 ``call`` (server -> runner)
     ``{"type": "call", "id", "op", "args"}``. ``op`` must be in :data:`OPS`; the
@@ -54,7 +55,12 @@ from cli_agent_orchestrator.backends.base import (
     TerminalNotFoundError,
 )
 
-PROTOCOL_VERSION = 1
+# 2: a runner's create_session keeps the first terminal's CAO_TERMINAL_ID out of
+# the session's own environment before it answers (#2058).
+PROTOCOL_VERSION = 2
+
+# The session env key a runner puts back itself after create_session.
+RUNNER_RESTORED_SESSION_ENV_KEY = "CAO_TERMINAL_ID"
 
 
 def quiet_websockets_logging() -> None:

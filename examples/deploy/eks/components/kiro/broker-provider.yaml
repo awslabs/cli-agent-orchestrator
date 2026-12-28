@@ -25,3 +25,5 @@ spec:
               $patch: delete
             - name: ANTHROPIC_DEFAULT_HAIKU_MODEL
               $patch: delete
+            - name: MCP_TIMEOUT
+              $patch: delete

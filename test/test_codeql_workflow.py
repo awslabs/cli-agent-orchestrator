@@ -36,7 +36,12 @@ def scan_action():
 def test_main_changes_are_scanned_without_path_filters(ci_workflow, event):
     # PyYAML uses YAML 1.1, where the unquoted Actions key `on` is a boolean.
     events = ci_workflow.get("on", ci_workflow.get(True))
-    assert events[event] == {"branches": ["main"]}
+    trigger = events[event] or {}
+    assert not {"paths", "paths-ignore", "branches-ignore"} & set(trigger)
+    if event == "pull_request":
+        assert trigger == {}  # every pull request, whatever its base branch
+    else:
+        assert "main" in trigger["branches"]
     assert "pull_request_target" not in events
 
 

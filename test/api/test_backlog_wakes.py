@@ -1,7 +1,7 @@
 """Backlog wakes, part 3a-1: activation, the ledger, the dry-run pass and the preview (#1648).
 
 The wake rule's gates, its episodes and its ledger, simulated with ``backlog.wake.mode: dry_run``.
-3a-1 never delivers: no inbox row, no claim route and no hook. With the mode absent or ``off``
+A pass never delivers: no inbox row in any mode. With the mode absent or ``off``
 every surface is byte-identical to the fixtures captured at the 2c merge
 (``test/fixtures/backlog_wakes_off``).
 """
@@ -385,17 +385,6 @@ def test_unavailable_and_invalid_differ_from_off_only_in_status(
     assert wake_events(database) == []
 
 
-def test_on_in_a_3a1_binary_is_unavailable_with_no_delivery_path(cao, tmp_path, clock):
-    database, settings, _ = cao
-    configure(settings, {"mode": "on"}, mcp=True)
-    with client() as api:
-        build_world(api, tmp_path, clock)
-        body = api.get("/backlog/status").json()
-        assert (body["wake"], body["wake_reason"]) == ("unavailable", "no_delivery_path")
-        assert backlog_paths(api).isdisjoint(WAKE_ROUTES)
-    assert not tables(database) & WAKE_TABLES
-
-
 def test_wakes_need_effective_attempts(isolated, tmp_path):
     _, settings = isolated
     settings.write_text(
@@ -460,11 +449,11 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
 @pytest.mark.parametrize(
     ("wake", "count"),
     [
-        (None, 157),
-        ({"mode": "off"}, 157),
-        ({"mode": "bogus"}, 157),
-        ({"mode": "on"}, 157),
-        (DRY, 159),
+        (None, 159),
+        ({"mode": "off"}, 159),
+        ({"mode": "bogus"}, 159),
+        ({"mode": "on"}, 159),
+        (DRY, 161),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):

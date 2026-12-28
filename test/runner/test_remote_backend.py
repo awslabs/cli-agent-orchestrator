@@ -36,6 +36,7 @@ class FakeLocalBackend:
         self.keys: List[tuple] = []
         self.piped: Dict[tuple, str] = {}
         self.block_send_keys = threading.Event()
+        self.restored_env: List[tuple] = []  # (session, key, launch_value)
 
     def create_session(self, session, window, terminal_id, working_directory=None, extra_env=None):
         if session in self.windows:
@@ -56,6 +57,11 @@ class FakeLocalBackend:
             raise ValueError(f"Session '{session}' not found")
         self.windows[session][window] = terminal_id
         return window
+
+    def restore_session_env(self, session, key, launch_value):
+        if session not in self.windows:
+            raise ValueError(f"Session '{session}' not found")
+        self.restored_env.append((session, key, launch_value))
 
     def session_exists(self, session):
         return session in self.windows
@@ -243,6 +249,53 @@ class TestPlacement:
             backend.create_session("s1", "w", "aaaaaaaa", working_directory="rel/path")
 
 
+class TestTheBackendContractMergedFromMain:
+    """Calls main's terminal_service makes on every backend (#2058)."""
+
+    def test_the_runner_keeps_the_first_terminals_id_out_of_the_session(
+        self, backend, start_runner
+    ):
+        a, b = start_runner("a"), start_runner("b")  # one terminal per runner
+        backend.create_session("s1", "w", "aaaaaaaa", extra_labels={"cao.profile": "dev"})
+        backend.create_window("s1", "w2", "bbbbbbbb", extra_labels={"cao.profile": "dev"})
+        # Each runner's local tmux session gets it back for the terminal that
+        # created it there: the window spilled over and started its own session.
+        restored = sorted(a.local.restored_env + b.local.restored_env)
+        assert restored == [
+            ("s1", "CAO_TERMINAL_ID", "aaaaaaaa"),
+            ("s1", "CAO_TERMINAL_ID", "bbbbbbbb"),
+        ]
+        # The server's own restore step is then already done.
+        backend.restore_session_env("s1", "CAO_TERMINAL_ID", "aaaaaaaa")
+
+    def test_a_failed_restore_on_the_runner_fails_the_create_and_removes_the_session(
+        self, backend, start_runner
+    ):
+        r = start_runner("only")
+
+        def refuse(session, key, launch_value):
+            raise ValueError("tmux reports another value")
+
+        r.local.restore_session_env = refuse
+        with pytest.raises(Exception, match="another value"):
+            backend.create_session("s1", "w", "aaaaaaaa")
+        assert "s1" not in r.local.windows
+
+    def test_any_other_session_env_key_fails_closed(self, backend):
+        with pytest.raises(TerminalBackendError):
+            backend.restore_session_env("s1", "KIRO_HOME", "/tmp/kiro-home")
+
+    def test_send_keys_runs_the_pre_write_hook_once_before_the_runner_writes(
+        self, backend, start_runner
+    ):
+        r = start_runner("only")
+        backend.create_session("s1", "w", "aaaaaaaa")
+        seen = []
+        backend.send_keys("s1", "w", "hi", pre_write_hook=lambda: seen.append(list(r.local.keys)))
+        assert seen == [[]]
+        assert r.local.keys == [("s1", "w", "hi")]
+
+
 class TestRouting:
     def test_calls_reach_the_runner_hosting_the_window(self, backend, start_runner):
         a = start_runner("a")
@@ -374,9 +427,15 @@ class TestFailureSemantics:
             assert h.route("s1", "w") is None
             assert h.is_reaping("aaaaaaaa")
             # It comes back still running the pane: the pane is killed on sight.
-            back = RunnerThread(f"ws://127.0.0.1:{h.port}", "a", str(tmp_path / "a2"))
-            back.runner._terminals = dict(r.runner._terminals)
-            back.local.windows = r.local.windows
+            # Handed over before the runner's thread starts, so its first hello
+            # reports the pane. Set after the start, a hello sent first (a busy
+            # CI machine) reported nothing, which settles the reap as gone.
+            back = RunnerThread(
+                f"ws://127.0.0.1:{h.port}",
+                "a",
+                str(tmp_path / "a2"),
+                hosting=dict(r.runner._terminals),
+            )
             try:
                 wait_for(lambda: not h.is_reaping("aaaaaaaa"))
                 assert back.local.windows == {}

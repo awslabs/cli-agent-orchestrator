@@ -4,7 +4,8 @@ A backend is where CAO's agent terminals actually run. Status detection and inbo
 delivery work differently on each one, so a check that passes on tmux can fail on herdr.
 Know which backend you're on before you trust a status.
 
-Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`;
+the `remote` notes against `b1d3f2b0f6b7e5686c179f5b8f156e95d2b743d2`.
 
 ## What exists
 
@@ -17,13 +18,17 @@ Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc02
 - **`herdr-app`** (experimental): `backends/herdr_app_backend.py`. Terminals run in a
   herdr-core (`hc`) session that the Herdr desktop app can show. See
   [herdr-app.md](../herdr-app.md).
+- **`remote`** (experimental): `backends/remote_backend.py`. The server runs no terminal.
+  Each one is placed on a `cao-runner` that dials the server's runner hub
+  (`runner/hub.py`, port 9891) and drives tmux on its own host. Only `claude_code` and
+  `mock_cli` launch there. See [remote-runners.md](../remote-runners.md).
 - **`BackendFactory`** picks one at startup (`backends/factory.py:27-107`).
 
 ## How a user reaches it
 
 Precedence, highest first (`backends/factory.py:3-4`, `services/config_service.py:230-233`):
 
-1. `cao-server --terminal tmux|herdr|herdr-app`
+1. `cao-server --terminal tmux|herdr|herdr-app|remote`
 2. `CAO_TERMINAL_BACKEND`
 3. `terminal.backend` in `settings.json` (or `cao config set terminal.backend <name>`)
 4. `tmux`
@@ -31,6 +36,10 @@ Precedence, highest first (`backends/factory.py:3-4`, `services/config_service.p
 Session names: `terminal.herdr_session` / `CAO_HERDR_SESSION` (default `cao`) for herdr,
 and `terminal.herdr_app_session` / `CAO_HERDR_APP_SESSION` (default `cao`, never
 `default`) for herdr-app.
+
+For `remote`, the server also needs `CAO_RUNNER_TOKEN_FILE` (or `CAO_RUNNER_TOKEN`), and
+each runner needs `CAO_RUNNER_SERVER_URL` and the same token
+([remote-runners.md](../remote-runners.md#configuration)).
 
 ## How to drive it
 
@@ -123,8 +132,55 @@ Stop only the scratch core with `HC_SESSION=<scratch-session> hc server stop`.
 See [herdr-app.md](../herdr-app.md#enable-it) and its
 [dedicated CAO window](../herdr-app.md#a-dedicated-cao-window).
 
+**remote** (captured on 3.0-beta1 with tmux 3.5a), with one scratch `HOME` and
+`CAO_HOME_DIR` for the server, another for the runner (it stands in for a second
+host), and a private `TMUX_TMPDIR` (first trap below). The token is any random string
+in a file with mode 600:
+
+```bash
+export CAO_API_PORT=19889 CAO_RUNNER_PORT=19891 CAO_RUNNER_TOKEN_FILE=<scratch>/token
+cao-server --port 19889 --terminal remote
+```
+
+In a second shell, with the runner's `HOME` and `CAO_HOME_DIR` and the same token file:
+
+```bash
+CAO_RUNNER_SERVER_URL=ws://127.0.0.1:19891 CAO_RUNNER_ID=local-a CAO_RUNNER_MAX_TERMINALS=2 cao-runner
+curl -s http://localhost:19889/runners | python3 -m json.tool | grep -E 'runner_id|terminals'
+```
+```
+… INFO cli_agent_orchestrator.runner.agent: runner local-a connected to ws://127.0.0.1:19891
+        "runner_id": "local-a",
+        "terminals": [],
+```
+
+Back in the server's shell:
+
+```bash
+cao launch --agents developer --provider mock_cli "hello remote"
+cao launch --agents developer --provider mock_cli --headless "hello remote"
+tmux show-environment -t cao-<id> CAO_TERMINAL_ID   # the runner's tmux
+cao shutdown --session cao-<id>
+```
+```
+Error: This cao-server runs terminals on cao-runners (terminal backend 'remote'); interactive attach is not supported. Relaunch with --headless.
+Session created: cao-<id>
+Terminal created: developer-<suffix>
+hello remote
+unknown variable: CAO_TERMINAL_ID
+✓ Shutdown session 'cao-<id>'
+```
+
+The `unknown variable` line is the #2058 check. The tmux session's own env must not hold
+the first terminal's id: if it did, every window opened later in that session would
+start as that terminal. The runner takes the id back out right after it creates the
+session (`runner/agent.py:871-886`). A second terminal in the session
+(`POST /sessions/cao-<id>/terminals?provider=mock_cli&agent_profile=developer`) answers
+201 and leaves it unknown too. Afterwards `/runners` shows `"terminals": []` again.
+
 Tests: `test/backends/` (for example `test_herdr_backend.py`,
-`test_herdr_inbox_service.py`).
+`test_herdr_inbox_service.py`, and `test_backend_signatures.py` for every backend) and
+`test/runner/` for `remote`.
 
 ## What usually lies
 
@@ -177,3 +233,26 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
 - **On herdr-app, a native `error` status is ignored.** Inbox delivery also waits about
   10 s after a turn ends, so "delivered at once" isn't what to expect
   ([herdr-app.md](../herdr-app.md#behavior-to-know-about)).
+- **The fast inner loop skips every remote-runner end-to-end test.**
+  `-m "not e2e and not integration"` from AGENTS.md deselects
+  `test/runner/test_remote_server_e2e.py` and `test_remote_assign_e2e.py`, because both
+  are `integration`-marked (`test_remote_server_e2e.py:34-35`). That is how #2058, a 500
+  on every remote launch, got through. After touching the `TerminalBackend` contract or
+  the runner, run `uv run pytest test/runner/ -m "not e2e"`.
+  `test/backends/test_backend_signatures.py` is not integration-marked; it fails when a
+  backend misses a parameter that `TerminalBackend` gained.
+- **An old runner against a new server is not a reconnect loop.** The hub closes with
+  code 4400 (`runner/hub.py:536-541`), and the runner exits 1 with
+  `runner hub rejected this runner: received 4400 (private use) server speaks runner
+  protocol 2` (`runner/agent.py:286-290`). On Kubernetes this shows up as the runner pods
+  crash-looping while the server stays healthy. Roll out server and runner images
+  together ([remote-runners.md](../remote-runners.md#restart-and-reconnect)).
+- **`terminal.remote_providers` can only narrow `claude_code,mock_cli`.** A provider
+  outside that default is logged as an error and ignored, not enabled
+  (`backends/factory.py:111-122`).
+- **On `remote`, a workplace conductor gets no Stop hook.** The hook runs beside the
+  agent and claims work over loopback only, which an agent on a runner never is. So
+  `cao launch --workplace` says waking is manual and passes no hook
+  (`cli/commands/workplace.py:391-394`), and `POST /sessions` refuses
+  `stop_hook_workplace` with 400 (`api/main.py:661-669`). Ask the conductor to check
+  `backlog_list`.

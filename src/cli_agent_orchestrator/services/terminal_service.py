@@ -43,6 +43,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
@@ -1915,6 +1916,7 @@ def _request_fingerprint(
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
     memory_pack: Optional[dict[str, Any]] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> str:
     """Fingerprint the create-terminal request an idempotency key stands for.
 
@@ -2084,7 +2086,7 @@ def _request_fingerprint(
     # `engine` is: the enum member's repr is not stable across versions.
     #
     # Note this does NOT change the handoff CLI path, where the message is sent
-    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result`
+    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result_sync`
     # rather than passed here -- `initial_message` is None on both attempts, so
     # a handoff retry still reuses its worker. That asymmetry is the honest one:
     # these endpoints own delivery and can therefore distinguish on it; the handoff
@@ -2126,6 +2128,8 @@ def _request_fingerprint(
         parts.extend(["inject_memory_at_start", "1"])
     if memory_pack is not None:
         parts.extend(["memory_pack", json.dumps(memory_pack, sort_keys=True)])
+    if stop_hook_workplace is not None:
+        parts.extend(["stop_hook_workplace", stop_hook_workplace])
     return hashlib.sha256(
         "\x00".join(_fingerprint_component(part) for part in parts).encode("utf-8")
     ).hexdigest()
@@ -2493,6 +2497,7 @@ async def create_terminal(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2798,6 +2803,7 @@ async def create_terminal(
             spawn_primitive=spawn_primitive,
             launched_from_terminal_id=launched_from_terminal_id,
             lineage_run_id=lineage_run_id,
+            stop_hook_workplace=stop_hook_workplace,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2847,6 +2853,7 @@ async def _create_terminal_unguarded(
     spawn_primitive: str = "unknown",
     launched_from_terminal_id: Optional[str] = None,
     lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -2885,6 +2892,7 @@ async def _create_terminal_unguarded(
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
             memory_pack=memory_pack,
+            stop_hook_workplace=stop_hook_workplace,
         )
         # Issue #944: look up, store and delete under the fingerprint-scoped
         # key, never the bare one. A different request under the same key
@@ -3726,6 +3734,8 @@ async def _create_terminal_unguarded(
             and ephemeral_state.bound_terminal_id == terminal_id
         ):
             provider_launch_options["ephemeral"] = True
+        if stop_hook_workplace is not None:
+            provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This
@@ -3827,6 +3837,8 @@ async def _create_terminal_unguarded(
                         # Point of use (#724): every check that can refuse this
                         # request has passed, so creating the operator's
                         # directory now cannot leave an orphan behind.
+                        # Resolved on this host above, so never None here.
+                        assert resolved_working_directory is not None
                         ensure_working_directory(resolved_working_directory)
 
                     # Create new tmux session with initial window
@@ -3864,6 +3876,7 @@ async def _create_terminal_unguarded(
                     _add_kiro_home_to_window_env(effective_env, kiro_launch)
                     if create_working_directory and _backend_resolves_paths_locally():
                         # Point of use, as in the new-session branch above.
+                        assert resolved_working_directory is not None
                         ensure_working_directory(resolved_working_directory)
                     created_window_name = get_backend().create_window(
                         session_name,
@@ -6017,6 +6030,11 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
         return None
 
 
+def input_box_is_empty(terminal_id: str) -> bool:
+    """True only when the CLI's input box is on screen and holds nothing."""
+    return _capture_current_composer_region(terminal_id) == ""
+
+
 def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
@@ -6169,7 +6187,9 @@ def redeliver_dropped_message_with_boundary(
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
     boundary_samples: "DispatchBoundarySamples | None" = None,
+    typed_text: Optional[str] = None,
     enter_on_paste_token: bool = False,
+    exact_paste_token: bool = False,
     watch: Optional[_PasteWatch] = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
@@ -6252,14 +6272,19 @@ def redeliver_dropped_message_with_boundary(
     sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
     nothing is sent.
 
+    ``typed_text`` is what the first dispatch typed when that was not ``message``
+    (see ``dispatch_input``); the composer and a paste token are compared with it.
+
     A full re-send never lands on a box read as holding anything (a collapsed
     paste, ``ComposerPasteToken``, content unknown; other text; an ambiguous
     tail), nor on one a delivery's ``watch`` saw holding something before. A box
     that cannot be read keeps the paths above. ``enter_on_paste_token`` (new
     worker only) allows one bare Enter, on attempt 1, for a box holding just one
-    paste token at least as large as *message*: CAO's own paste into a box it
-    started empty.
+    paste token at least as large as the typed text: CAO's own paste into a box
+    it started empty. With ``exact_paste_token`` (inbox messages typed together)
+    it must have exactly that size: a person may have put a draft there.
     """
+    in_box_text = message if typed_text is None else typed_text
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
@@ -6280,15 +6305,18 @@ def redeliver_dropped_message_with_boundary(
         full_resend_requires_composer_evidence
         and getattr(provider, "requires_whole_draft_for_inbox", False) is True
     ):
-        in_composer = _message_in_composer(terminal_id, message, seen, require_whole_draft=True)
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen, require_whole_draft=True)
     else:
-        in_composer = _message_in_composer(terminal_id, message, seen)
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen)
     composer = seen[0] if seen and isinstance(seen[0], str) else None
     token = composer if isinstance(composer, ComposerPasteToken) else None
     if watch is not None and (composer or "").strip():
         watch.seen = True
     submit_token = (
-        token is not None and enter_on_paste_token and attempt == 1 and token.covers(message)
+        token is not None
+        and enter_on_paste_token
+        and attempt == 1
+        and token.covers(in_box_text, exactly=exact_paste_token)
     )
     if in_composer is True or submit_token:
         # The bare Enter is machine-originated input too, and it is the ONE
@@ -6400,6 +6428,7 @@ def redeliver_dropped_message_with_boundary(
         orchestration_type=orchestration_type,
         redelivery=True,
         boundary_samples=boundary_samples,
+        typed_text=typed_text,
     )
     return False, boundary
 
@@ -6531,6 +6560,8 @@ async def _confirm_worker_started_or_resubmit(
     (see ``_wait_for_post_dispatch_start``), False if it never does after all
     resubmit attempts. Blocking tmux/DB I/O runs off the loop via to_thread so
     concurrent deferred inits aren't frozen.
+
+    Raises ``_ProviderTaskRefused`` if the provider reports a refusal for this task.
 
     ``earlier_dispatch_generation`` is ``dispatch_input``'s first boundary
     sample (``DispatchBoundarySamples.before_preparation``), given when the
@@ -7756,6 +7787,8 @@ def dispatch_input(
     frozen_memory: str | None = None,
     boundary_samples: DispatchBoundarySamples | None = None,
     refuse_if_waiting: bool = False,
+    typed_text: str | None = None,
+    published: Sequence[tuple[str, str]] | None = None,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -7794,6 +7827,12 @@ def dispatch_input(
     not logged. It is last and defaulted so existing positional callers (notably
     ``agent_step.run_agent_step``, which passes exactly two arguments) are
     unaffected.
+
+    ``typed_text``, when given, is typed instead of ``message``, below any memory
+    block. ``message`` stays what the memory lookup and the plugins see. The
+    inbox uses it for a late message, which it types with a note in front, and
+    for messages typed together. For those, ``published`` lists the (sender,
+    stored text) of each, and each gets its own plugin event.
 
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
@@ -7913,6 +7952,9 @@ def dispatch_input(
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
         message = inject_memory_context(message, terminal_id, frozen_memory)
+        if typed_text is not None:
+            # The injection only prepends, so what it added is all but the message.
+            message = message[: len(message) - len(original_message)] + typed_text
 
         # THE LAST CHECK BEFORE TYPING (#1018). The status read above is now
         # one memory-service call old, and it was only ever the monitor's
@@ -8070,18 +8112,19 @@ def dispatch_input(
                 conversation_id=metadata["tmux_session"],
             ):
                 record_orchestration_dispatch(orchestration_value)
-                dispatch_plugin_event(
-                    registry,
-                    "post_send_message",
-                    PostSendMessageEvent(
-                        session_id=metadata["tmux_session"],
-                        sender=sender_id,
-                        receiver=terminal_id,
-                        message=original_message,
-                        orchestration_type=orchestration_type,
-                        traceparent=inject_traceparent(),
-                    ),
-                )
+                for event_sender, event_text in published or [(sender_id, original_message)]:
+                    dispatch_plugin_event(
+                        registry,
+                        "post_send_message",
+                        PostSendMessageEvent(
+                            session_id=metadata["tmux_session"],
+                            sender=event_sender,
+                            receiver=terminal_id,
+                            message=event_text,
+                            orchestration_type=orchestration_type,
+                            traceparent=inject_traceparent(),
+                        ),
+                    )
         return dispatch_boundary
 
     except Exception as e:

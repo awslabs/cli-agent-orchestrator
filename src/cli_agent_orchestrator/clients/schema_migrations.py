@@ -410,6 +410,8 @@ def connect_checked(
     creates the file); other keyword arguments go to ``sqlite3.connect``.
     """
     path = Path(path if path is not None else constants.DATABASE_FILE)
+    # Annotated: with **kwargs, mypy cannot pick a sqlite3.connect overload.
+    connection: sqlite3.Connection
     if mode is not None:
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, **kwargs)
     else:
