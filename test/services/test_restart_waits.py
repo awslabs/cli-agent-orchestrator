@@ -824,24 +824,70 @@ class TestTheFirstTask:
         assert "typed" not in notice.message
         assert _all_waits_closed()
 
-    @pytest.mark.parametrize(
-        "value", ['"failed"', "[1, 2]", "42"], ids=["a string", "a list", "a number"]
-    )
-    def test_a_first_task_record_that_is_not_an_object(self, busy, value, caplog):  # noqa: F811
-        """A damaged record reads as no first-task state, as in handle_task_never_delivered.
-
-        It used to raise in ``_first_task_state``, so the recovery skipped the
-        wait with an AttributeError instead of deciding about it.
-        """
-        svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+    @staticmethod
+    def _damage_first_task_record(value):
         with database.SessionLocal() as db:
             row = db.query(database.TerminalModel).filter_by(id=W).one()
             row.initial_delivery_json = value
             db.commit()
-        assert svc._first_task_state(svc.list_open_edges()[0]) is None
+
+    @pytest.mark.parametrize(
+        "value", ['"failed"', "[1, 2]", "42"], ids=["a string", "a list", "a number"]
+    )
+    def test_a_first_task_record_that_is_not_an_object(self, busy, value, caplog):  # noqa: F811
+        """A damaged record of an accepted first task cannot say whether it was typed.
+
+        So the wait is closed with the notice that says to check the worker's
+        terminal before sending again, not the one that says it may never have
+        arrived (#882). It used to raise in ``_first_task_state``, and the
+        recovery skipped the wait with an AttributeError.
+        """
+        svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+        self._damage_first_task_record(value)
         with caplog.at_level("WARNING"):
-            _restart(busy)
+            for _ in range(2):
+                _restart(busy)
         assert "restart recovery skipped" not in caplog.text
+        (notice,) = _failure_notices(S)
+        assert "may have been typed" in notice.message
+        assert "into the worker's pane at least once" in notice.message
+        assert "Check the worker's terminal before you send the task again" in notice.message
+        assert "may never have received" not in notice.message
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize(
+        "value", ['"failed"', "[1, 2]", "42"], ids=["a string", "a list", "a number"]
+    )
+    def test_a_damaged_record_does_not_break_the_follow_up_check(self, busy, value):  # noqa: F811
+        """``hides_a_cut_off_task`` reads the same record (#2015) and must not raise on it.
+
+        A raise there fails the repeated create. A damaged record is not a cut-off
+        first task, so a follow-up's wait does not hide one.
+        """
+        edge = svc.create_delegation_edge(S, W, EdgeSource.SEND_MESSAGE)
+        self._damage_first_task_record(value)
+        assert svc.hides_a_cut_off_task(edge) is False
+
+    @pytest.mark.parametrize("started", ["delivered_at", "message_id"])
+    def test_a_damaged_record_leaves_a_wait_that_started_alone(self, busy, started):  # noqa: F811
+        """Only a first task that is still unconfirmed is reported."""
+        if started == "delivered_at":
+            svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+            database.mark_assign_edges_delivered(W)
+        else:
+            _send(S, W, "follow-up", expect_reply=True)
+        self._damage_first_task_record("[1, 2]")
+        (edge,) = list_open_edges_out_of(S)
+        assert svc._first_task_state(edge) is None
+        _restart(busy)
+        assert _failure_notices(S) == []
+        assert len(list_open_edges_out_of(S)) == 1
+
+    def test_no_first_task_record_is_not_reported(self, busy):  # noqa: F811
+        """None is no first task: nothing to report, as before."""
+        svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+        self._damage_first_task_record(None)
+        _restart(busy)
         assert _failure_notices(S) == []
         assert len(list_open_edges_out_of(S)) == 1
 

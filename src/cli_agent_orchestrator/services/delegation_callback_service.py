@@ -975,6 +975,11 @@ def settle_stale_reply_marks(registry: PluginRegistry | None = None) -> None:
             logger.debug("delegation: could not settle reply mark of edge %d: %s", edge.id, exc)
 
 
+# The ``initial_delivery`` kinds that the restart sweeps store for a first task
+# whose delivery was still pending when cao-server stopped.
+_CUT_OFF_KINDS = frozenset({"interrupted", "interrupted_init"})
+
+
 def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | None = None) -> int:
     """Close the unarmed assign edges of a worker whose task can no longer be delivered.
 
@@ -994,9 +999,16 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
         return 0
     worker = get_terminal_metadata(worker_id) or {}
     delivery = worker.get("initial_delivery")
-    # Only an explicit marker counts: a row written before it existed, or by a
-    # failure that typed nothing, keeps the "may never have received" notice.
-    typed = isinstance(delivery, dict) and delivery.get("typed") is True
+    # A failure counts as typed only with the explicit marker: a row written
+    # before it existed, or by a failure that typed nothing, keeps the "may never
+    # have received" notice. A delivery that a restart cut off may have been typed
+    # at any point, also in a row stored without the marker. A record that is
+    # present but not an object cannot say the task was not typed either. Both get
+    # the notice that says to check first (#882).
+    if isinstance(delivery, dict):
+        typed = delivery.get("typed") is True or delivery.get("kind") in _CUT_OFF_KINDS
+    else:
+        typed = delivery is not None
     text = build_task_not_delivered_message(worker_id, worker.get("agent_profile"), typed=typed)
     told = [e for e in edges if _close_and_notify(e, EdgeState.WORKER_ENDED, worker_id, text)]
     refresh_waiting_labels(edge.caller_id for edge in told)
@@ -1016,7 +1028,12 @@ def hides_a_cut_off_task(edge: DelegationEdge) -> bool:
     if edge.source != EdgeSource.SEND_MESSAGE:
         return False
     worker = get_terminal_metadata(edge.worker_id) or {}
-    delivery = worker.get("initial_delivery") or {}
+    delivery = worker.get("initial_delivery")
+    # The repeated create that asks has replaced a damaged record by now
+    # (terminal_service._repair_damaged_initial_delivery). One that is damaged
+    # since says nothing about the first task; raising here would fail that create.
+    if not isinstance(delivery, dict):
+        return False
     if (delivery.get("state"), delivery.get("kind")) != ("failed", "interrupted"):
         return False
     if find_any_edge(edge.caller_id, edge.worker_id, EdgeSource.ASSIGN):
@@ -1045,15 +1062,28 @@ def _keep_going(what: str) -> Iterator[None]:
         logger.warning("delegation: restart recovery skipped %s: %s", what, type(exc).__name__)
 
 
+# What ``_first_task_state`` returns for a first-task record that is present but
+# not an object. Restart recovery reports it like a failed one, with the notice
+# for a task that may have been typed.
+_UNREADABLE_FIRST_TASK = "unreadable"
+
+
 def _first_task_state(edge: DelegationEdge) -> Optional[str]:
-    """The state of the task that ``edge`` still waits to see delivered; None if there is none."""
+    """The state of the task that ``edge`` still waits to see delivered; None if there is none.
+
+    A record that is present but not an object reads as ``_UNREADABLE_FIRST_TASK``:
+    the worker was created with a first task, and nothing tells whether it was
+    typed. Raising here made the recovery skip the wait instead of deciding.
+    """
     if edge.message_id or edge.delivered_at:
         return None
     worker = get_terminal_metadata(edge.worker_id) or {}
     delivery = worker.get("initial_delivery")
-    # A damaged record is no state, as in handle_task_never_delivered: raising
-    # here made the recovery skip the wait instead of deciding about it.
-    return delivery.get("state") if isinstance(delivery, dict) else None
+    if delivery is None:
+        return None
+    if not isinstance(delivery, dict):
+        return _UNREADABLE_FIRST_TASK
+    return delivery.get("state")
 
 
 def _resume_waits(_registry: PluginRegistry | None) -> None:
@@ -1124,7 +1154,7 @@ def _end_lost_waits(registry: PluginRegistry | None) -> None:
         with _keep_going(f"wait {edge.id}"):
             if edge.caller_id in gone:
                 close_delegation_edge(edge.id, ended)
-            elif _first_task_state(edge) == "failed":
+            elif _first_task_state(edge) in ("failed", _UNREADABLE_FIRST_TASK):
                 # Only the notice about a first task has no "[CAO ...]" in front.
                 if has_system_notice(edge.worker_id, edge.caller_id, "[CAO ", other_than=True):
                     close_delegation_edge(edge.id, ended)

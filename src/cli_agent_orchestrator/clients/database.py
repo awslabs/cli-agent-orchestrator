@@ -3978,6 +3978,27 @@ def update_terminal_initial_delivery(
         return True
 
 
+def repair_damaged_initial_delivery(terminal_id: str, delivery: Dict[str, Any]) -> bool:
+    """Replace an initial-delivery outcome that is stored but is not an object.
+
+    Every other row is left alone: None is no initial message, and an object is
+    a real outcome, which another writer may have stored since the caller read
+    the damaged one. Returns True when the row was replaced.
+    """
+
+    import json as _json
+
+    with SessionLocal() as db:
+        terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
+        raw = getattr(terminal, "initial_delivery_json", None)
+        current = _json.loads(raw) if isinstance(raw, str) else None
+        if terminal is None or current is None or isinstance(current, dict):
+            return False
+        terminal.initial_delivery_json = _json.dumps(delivery)
+        db.commit()
+        return True
+
+
 def list_pending_initial_delivery_terminal_ids() -> List[str]:
     """Terminals whose initial message was accepted but never settled.
 

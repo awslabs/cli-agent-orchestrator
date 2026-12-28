@@ -94,6 +94,7 @@ from cli_agent_orchestrator.clients.database import (
     list_terminals_by_session,
     mark_assign_edges_delivered,
     mark_terminal_identity_verified,
+    repair_damaged_initial_delivery,
     terminal_id_in_use,
     update_last_active,
     update_terminal_deferred_init_external_owner,
@@ -2925,6 +2926,13 @@ async def _create_terminal_unguarded(
                             existing_terminal_id, idempotency_key, waiter.error
                         ) from waiter.error
                     row = get_terminal(existing_terminal_id)
+                # A damaged first-task record would fail the model below, and the
+                # caller would never hear about that task (#882).
+                if row.get("initial_delivery") is not None and not isinstance(
+                    row["initial_delivery"], dict
+                ):
+                    _repair_damaged_initial_delivery(existing_terminal_id)
+                    row = get_terminal(existing_terminal_id)
                 try:
                     _bind_decision_launch(launch_plan, launch_status="not_launched")
                     terminal = Terminal(**row)
@@ -5095,7 +5103,8 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
         # recover_interrupted_initial_deliveries does. Say what that sweep
         # says, not "Re-assign the task." (#882).
         delivery = metadata.get("initial_delivery")
-        if isinstance(delivery, dict) and delivery.get("state") == "pending":
+        may_be_typed = isinstance(delivery, dict) and delivery.get("state") == "pending"
+        if may_be_typed:
             interrupted_message = (
                 f"Worker {terminal_id} deferred initialization was interrupted by "
                 "cao-server restart before its initial message was confirmed delivered. "
@@ -5115,6 +5124,7 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
             message=interrupted_message,
             exception_type="ServerRestart",
             registry=None,
+            typed=may_be_typed,
             delete_on_failure=False,
             provider_hint=metadata.get("provider"),
         )
@@ -5171,7 +5181,8 @@ def _persist_initial_delivery(
     ``typed=True`` stores ``"typed": true``: the task was, or may have been,
     typed into the pane at least once before the failure -- the first
     ``dispatch_input()`` returned, or raised in or after its write
-    (``_dispatch_may_have_written``). Restart recovery reads it to tell the
+    (``_dispatch_may_have_written``), or a restart cut the delivery off, which
+    leaves no record of how far it got. Restart recovery reads it to tell the
     caller not to send the task again without checking (#882). Absent means
     nothing is known to have been typed, which is how rows written before the
     marker existed read too.
@@ -5190,6 +5201,36 @@ def _persist_initial_delivery(
     except Exception as exc:  # noqa: BLE001 — the delivery itself must not fail on bookkeeping
         logger.warning("Could not persist initial_delivery=%s for %s: %s", state, terminal_id, exc)
         return False
+
+
+def _repair_damaged_initial_delivery(terminal_id: str) -> None:
+    """Replace a stored ``initial_delivery`` that is not an object with a usable one.
+
+    The damaged record shows that the terminal was created with a first task and
+    nothing about what became of it. While this process still delivers the task,
+    the record is ``pending`` again and that delivery settles it. Otherwise it
+    becomes an ``interrupted`` one that may have been typed, so a caller who was
+    not told about the task yet is told to check the terminal first (#882).
+    Blocking DB I/O.
+    """
+    delivery: dict[str, Any] = {"state": "pending"}
+    if not initial_delivery_pending(terminal_id):
+        delivery = {
+            "state": "failed",
+            "kind": "interrupted",
+            "typed": True,
+            "message": (
+                f"The stored outcome of worker {terminal_id}'s initial message is damaged. The "
+                "message may already have reached the worker, so check the terminal before you "
+                "re-send the task or re-launch."
+            ),
+        }
+    if repair_damaged_initial_delivery(terminal_id, delivery):
+        logger.warning(
+            "Replaced the damaged initial_delivery of %s with state %s",
+            terminal_id,
+            delivery["state"],
+        )
 
 
 async def recover_interrupted_initial_deliveries() -> bool:
@@ -5231,6 +5272,10 @@ async def recover_interrupted_initial_deliveries() -> bool:
                 "failed",
                 kind="interrupted",
                 message=message,
+                # The row stays ``pending`` from the create until the worker is
+                # seen to start, so it does not show whether the task was typed
+                # before the restart. Count it as possibly typed (#882).
+                typed=True,
             )
             if not settled:
                 continue

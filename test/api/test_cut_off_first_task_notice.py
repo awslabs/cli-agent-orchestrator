@@ -7,6 +7,7 @@ database, edge rules, delivery and completion check run here. Only the pane is s
 
 import asyncio
 from test.services.test_two_callers_one_answer import C, pane  # noqa: F401
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy.exc import OperationalError
@@ -14,13 +15,14 @@ from sqlalchemy.exc import OperationalError
 from cli_agent_orchestrator.clients import database as db
 from cli_agent_orchestrator.models.delegation import EdgeSource
 from cli_agent_orchestrator.models.inbox import MessageStatus, OrchestrationType
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import delegation_callback_service as svc
 from cli_agent_orchestrator.services import terminal_service as ts
 
 WORKER, KEY, TASK = "eeee0006", "retry-key", "do the task"
 
 
-def _stored_worker(pane, state):  # noqa: F811
+def _stored_worker(pane, state, before_the_stop=lambda: None):  # noqa: F811
     """What the first create left behind, after the next start."""
     fingerprint = ts._request_fingerprint(
         provider="claude_code",
@@ -48,6 +50,7 @@ def _stored_worker(pane, state):  # noqa: F811
         request_fingerprint=fingerprint,
         idempotency_key=ts._scoped_idempotency_key(KEY, fingerprint),
     )
+    before_the_stop()
     _restart()
     pane.monitor.notify_input_sent(WORKER)
     pane.answers("the prompt", WORKER)
@@ -217,3 +220,141 @@ def test_a_database_that_is_locked_once_does_not_leave_a_wait_open(client, cut_o
     assert _told() == [CUT_OFF]
     (wait,) = db.list_open_edges_into(WORKER)
     assert wait.source == EdgeSource.SEND_MESSAGE
+
+
+def _damage(value):
+    with db.SessionLocal() as session:
+        row = session.query(db.TerminalModel).filter_by(id=WORKER).one()
+        row.initial_delivery_json = value
+        session.commit()
+
+
+def _the_check_first_notice():
+    """The one notice about the first task, which says that it may have been typed."""
+    (text,) = [m.message for m in db.get_inbox_messages(C, limit=50) if CUT_OFF in m.message]
+    assert "typed, or may have been typed, into the worker's pane at least once" in text
+    assert "Check the worker's terminal before you send the task again" in text
+    assert "may never have received" not in text
+    return text
+
+
+@pytest.mark.parametrize("value", ['"damaged"', "[1, 2]", "42", '""'])
+@pytest.mark.parametrize("first", ["follow-up", "create"])
+def test_a_damaged_record_of_the_first_task_is_reported_once(client, cut_off, first, value):
+    """The replay used to answer 500, because the record did not fit the Terminal model."""
+    _damage(value)
+    if first == "follow-up":
+        _follow_up(cut_off)
+        _repeat_create(client)
+    else:
+        _repeat_create(client)
+        _follow_up(cut_off)
+    _the_check_first_notice()
+    _repeat_create(client)
+    _restart()
+    _repeat_create(client)
+    assert _told() == [CUT_OFF]
+
+    # The follow-up keeps its own wait, and that still ends.
+    (wait,) = db.list_open_edges_into(WORKER)
+    assert wait.source == EdgeSource.SEND_MESSAGE
+    _answers_in_plain_text(cut_off)
+    assert _told() == [CUT_OFF, FORWARD]
+    assert db.list_open_edges_into(WORKER) == []
+
+
+def test_a_damaged_record_of_a_task_still_being_delivered_is_not_reported(
+    client, cut_off, monkeypatch
+):
+    """The delivery that runs in this process settles the record and starts the wait."""
+    _damage('"damaged"')
+    monkeypatch.setattr(ts, "_pending_initial_delivery", {WORKER})
+    _repeat_create(client)
+    assert _told() == []
+    assert db.get_terminal_metadata(WORKER)["initial_delivery"] == {"state": "pending"}
+    (wait,) = db.list_open_edges_into(WORKER)
+    assert wait.source == EdgeSource.ASSIGN and wait.delivered_at is None
+
+
+def _stop_between_the_pane_write_and_the_confirmation():
+    """Run the real start and ``dispatch_input``, and stop while it waits for the worker to start.
+
+    Only the pane, the status monitor, the provider and the memory service are replaced.
+    """
+    provider = MagicMock(
+        initialize=AsyncMock(),
+        shell_baseline="bash",
+        runtime_variant=None,
+        paste_enter_count=1,
+        paste_submit_delay=0.0,
+        assume_processing_on_dispatch=False,
+    )
+    backend, monitor = MagicMock(), MagicMock()
+    backend.supports_event_inbox.return_value = False
+    backend.get_pane_current_command.return_value = "claude"
+    backend.get_history.return_value = ""
+    monitor.get_status.return_value = TerminalStatus.IDLE
+    monitor.output_generation.return_value = 0
+    manager, memory = MagicMock(), MagicMock()
+    manager.get_provider.return_value = provider
+    memory.return_value.get_curated_memory_context.return_value = ""
+
+    async def start_then_stop():
+        waiting = asyncio.Event()
+
+        async def confirm(*_args, **_kwargs):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        patch.setattr(ts, "_confirm_worker_started_or_resubmit", confirm)
+        start = ts._schedule_deferred_init(provider, WORKER, TASK, None, None)
+        await asyncio.wait_for(waiting.wait(), 20)
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("cli_agent_orchestrator.backends.registry._backend", backend)
+        patch.setattr(ts, "status_monitor", monitor)
+        patch.setattr(ts, "provider_manager", manager)
+        patch.setattr(ts, "MemoryService", memory)
+        asyncio.run(start_then_stop())
+    backend.send_keys.assert_called_once()
+    assert TASK in str(backend.send_keys.call_args)
+    assert db.get_terminal_metadata(WORKER)["initial_delivery"] == {"state": "pending"}
+
+
+@pytest.mark.parametrize("follow_up", [True, False], ids=["follow-up", "no follow-up"])
+def test_a_task_typed_before_the_stop_is_not_called_undelivered(
+    client, pane, follow_up
+):  # noqa: F811
+    """The record is pending until the worker is seen to start, so it cannot say "not typed"."""
+    _stored_worker(pane, "pending", _stop_between_the_pane_write_and_the_confirmation)
+    if follow_up:
+        _follow_up(pane)
+    for _ in range(2):
+        _repeat_create(client)
+        _the_check_first_notice()
+        assert _told() == [CUT_OFF]
+    assert db.get_terminal_metadata(WORKER)["initial_delivery"]["typed"] is True
+
+
+@pytest.mark.parametrize("kind", ["interrupted", "interrupted_init"])
+def test_a_cut_off_task_stored_without_the_marker_may_have_been_typed(pane, kind):  # noqa: F811
+    """Rows that an older version settled do not say that the task may have been typed."""
+    _stored_worker(pane, "pending")
+    db.update_terminal_initial_delivery(WORKER, {"state": "failed", "kind": kind})
+    db.create_delegation_edge(C, WORKER, EdgeSource.ASSIGN)
+    _restart()
+    _the_check_first_notice()
+
+
+def test_the_sweep_for_external_owners_marks_a_cut_off_task_too(pane):  # noqa: F811
+    """It runs before the sweep for first tasks, and settles the record itself."""
+
+    def swept():
+        db.update_terminal_deferred_init_external_owner(WORKER, True)
+        assert asyncio.run(ts.recover_interrupted_deferred_init_external_owners())
+
+    _stored_worker(pane, "pending", swept)
+    delivery = db.get_terminal_metadata(WORKER)["initial_delivery"]
+    assert (delivery["kind"], delivery["typed"]) == ("interrupted_init", True)
