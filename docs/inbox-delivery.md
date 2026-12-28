@@ -98,7 +98,7 @@ Before CAO types, it asks tmux whether a client that shows the receiver's pane s
 
 The next status event, OpenCode poll or sweep tries again. If the receiver is ready and has no older message in front, CAO types the message at most about 90 seconds after the last activity, or 60 seconds after the message was sent if that is later. New work, older messages or a late sweep can make it longer. [Eager delivery](#eager-delivery) waits in the same way.
 
-If CAO can't read tmux or the terminal's record, it logs a warning and goes on as if nobody typed. A later step can still refuse the send.
+If CAO can't look up the terminal's record, or can't read from tmux when somebody was last active, it logs a warning and goes on as if nobody typed. A later step can still refuse the send. If CAO can't read the box, for whatever reason, the message waits. This hold ends 60 seconds after the last activity. The next retry then types the message if the receiver is ready.
 
 To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` to a whole number before you start `cao-server`. `0` or a negative value turns the check off.
 
