@@ -942,7 +942,7 @@ MEMORY_ARCHIVE_MAX_GZIP_RATIO = 100  # reject > 100x expansion
 # Tool Restriction Configuration
 # =============================================================================
 # Built-in role defaults. A role is a named bundle of allowedTools.
-# Users can define custom roles in settings.json under "roles".
+# Users can define custom roles in settings.json under "agents.roles".
 # CAO vocabulary: execute_bash, fs_read, fs_write, fs_list, fs_*, web_fetch,
 # @builtin, @cao-mcp-server, discovery.
 # web_fetch is granted only to developer: supervisor/reviewer/workflow_scout
