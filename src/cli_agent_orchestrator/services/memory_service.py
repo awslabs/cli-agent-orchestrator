@@ -1840,7 +1840,7 @@ class MemoryService:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
             except Exception:  # noqa: BLE001 — derived edges are repairable
                 logger.warning(
-                    "Memory content-link sync deferred after durable write (scope=%s failed=1)",
+                    "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
                     scope,
                 )
             try:
@@ -3796,7 +3796,7 @@ class MemoryService:
     # Recall
     # -------------------------------------------------------------------------
 
-    def _exact_native_note_matches(
+    def _exact_native_note_files(
         self,
         given_key: str,
         scope: Optional[str],
@@ -3804,24 +3804,24 @@ class MemoryService:
         search_dirs: list[Path],
         vault_config: Any,
         private_scope_ids: Any,
-        *,
-        count_entries: bool = False,
-        include_history: bool = False,
-    ) -> list[Memory]:
-        """Native notes whose file name is exactly given_key, when sanitising changes it.
+    ) -> list[tuple[Path, str, Optional[str]]]:
+        """Native note files whose file name is exactly given_key, with scope and scope id.
 
-        Recall lists a hand-made note file under its file name, for example
-        Old_Note or my--key. The index lookup only knows the sanitised
-        key, so without this an exact read of that name opens the note stored
-        under the sanitised key, or nothing. The name is only compared with the
-        files in each scope directory; it is never joined into a path unless it
-        is a single safe path component.
+        The one exact-key resolver for hand-made note files, shared by the
+        exact-key read and by forget. Recall lists a hand-made note file under
+        its file name, for example Old_Note or my--key. The index lookup only
+        knows the sanitised key, so without this a read or a forget of that
+        name reaches the note stored under the sanitised key, or nothing. The
+        name is only compared with the files in each scope directory; it is
+        never joined into a path unless it is a single safe path component.
+        Symlinked note files and scope directories are skipped, and the
+        vault-mapped and private-scope visibility checks apply.
         """
         try:
             validate_path_component(given_key, "key")
         except ValueError:
             return []
-        found: list[Memory] = []
+        found: list[tuple[Path, str, Optional[str]]] = []
         for project_dir in search_dirs:
             wiki_root = project_dir / "wiki"
             if not wiki_root.is_dir():
@@ -3870,25 +3870,53 @@ class MemoryService:
                         resolved = Path(os.path.realpath(str(note)))
                         if not str(resolved).startswith(os.path.realpath(str(note_dir)) + os.sep):
                             continue
-                        content = resolved.read_text(encoding="utf-8")
-                    except (OSError, UnicodeError):
+                    except OSError:
                         continue
-                    memory = self._parse_wiki_file(
-                        resolved,
-                        content,
-                        {
-                            "key": given_key,
-                            "scope": file_scope,
-                            "scope_id": entry_scope_id,
-                            "memory_type": "",
-                            "tags": "",
-                        },
-                        count_entries=count_entries,
-                    )
-                    if memory is not None:
-                        if include_history:
-                            memory._history_source = content
-                        found.append(memory)
+                    found.append((resolved, file_scope, entry_scope_id))
+        return found
+
+    def _exact_native_note_matches(
+        self,
+        given_key: str,
+        scope: Optional[str],
+        selected_scope_id: Optional[str],
+        search_dirs: list[Path],
+        vault_config: Any,
+        private_scope_ids: Any,
+        *,
+        count_entries: bool = False,
+        include_history: bool = False,
+    ) -> list[Memory]:
+        """Read the notes that _exact_native_note_files resolves for given_key."""
+        found: list[Memory] = []
+        for resolved, file_scope, entry_scope_id in self._exact_native_note_files(
+            given_key,
+            scope,
+            selected_scope_id,
+            search_dirs,
+            vault_config,
+            private_scope_ids,
+        ):
+            try:
+                content = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            memory = self._parse_wiki_file(
+                resolved,
+                content,
+                {
+                    "key": given_key,
+                    "scope": file_scope,
+                    "scope_id": entry_scope_id,
+                    "memory_type": "",
+                    "tags": "",
+                },
+                count_entries=count_entries,
+            )
+            if memory is not None:
+                if include_history:
+                    memory._history_source = content
+                found.append(memory)
         return found
 
     async def read_exact_key(
@@ -4401,9 +4429,7 @@ class MemoryService:
             rank_reason = (
                 "related"
                 if memory.is_related
-                else "listing"
-                if not query
-                else f"{search_mode} match"
+                else "listing" if not query else f"{search_mode} match"
             )
             if (
                 terms
@@ -6648,9 +6674,7 @@ class MemoryService:
             latest_start = (
                 timestamp_matches[-1].end()
                 if timestamp_matches
-                else file_content.find(body_lines[0])
-                if body_lines
-                else len(file_content)
+                else file_content.find(body_lines[0]) if body_lines else len(file_content)
             )
         elif not use_legacy_split:
             latest_start = heading_matches[-1].end("timestamp")
@@ -6746,6 +6770,7 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
+        given_key = key
         # Never the sanitised form of a valid vault key: that names another note.
         vault_key = self._vault_keys(key)[0]
         key = self._sanitize_key(key)
@@ -6785,15 +6810,26 @@ class MemoryService:
                     )
                 return result
 
-        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
+        # A hand-made note filed under the given name wins over the note stored
+        # under the sanitised name, which is a different note.
+        native_key = (
+            self._exact_native_forget_key(
+                given_key, scope, scope_id, vault_owned_hidden=target == "binding"
+            )
+            or key
+        )
+        if native_key != key:
+            self._require_writable_key(native_key)
+
+        self.get_wiki_path(scope, scope_id, native_key)  # refuses a bad identity before the thread
 
         def forget_and_blank() -> ForgetResult:
             # One thread for both, so a cancelled caller cannot blank before the delete.
             try:
-                return self._forget_native_memory(key, scope, scope_id)
+                return self._forget_native_memory(native_key, scope, scope_id)
             finally:
                 # Also when a step after the file's removal failed.
-                self._blank_usage_receipts((key, scope, scope_id, "native"))
+                self._blank_usage_receipts((native_key, scope, scope_id, "native"))
 
         return await asyncio.to_thread(forget_and_blank)
 
@@ -6884,6 +6920,61 @@ class MemoryService:
         with _topic_lock(wiki_path):
             self._require_writable_key(key)
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _exact_native_forget_key(
+        self,
+        given_key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        vault_owned_hidden: bool = True,
+    ) -> Optional[str]:
+        """The key forget removes for given_key: the exact hand-made file name, else None.
+
+        Uses the same exact-key resolver as the exact-key read, so
+        forget("Old_Note") removes Old_Note.md whenever a read of "Old_Note"
+        opens it, and never the note stored under the sanitised key oldnote.
+        Returns None when sanitising leaves the key unchanged or no hand-made
+        note in this scope carries exactly that file name; forget then uses
+        the sanitised key as before. Like the read, a vault-mapped scope hides
+        its retained native files. The scope id is already the one this forget
+        targets, so no other private scope is searched. An explicit native
+        target (vault_owned_hidden=False) still removes the retained native
+        file, as it does for the sanitised key.
+        """
+        if given_key == self._sanitize_key(given_key):
+            return None
+        try:
+            from cli_agent_orchestrator.services.settings_service import get_vault_config
+
+            vault_config = get_vault_config() if vault_owned_hidden else None
+        except Exception as exc:
+            # Unknown vault ownership. Falling back to the sanitised key could
+            # delete a different note, so fail unless no hand-made file matches.
+            if self._exact_native_note_files(
+                given_key, scope, scope_id, [self._get_project_dir(scope, scope_id)], None, {}
+            ):
+                raise
+            logger.warning("vault config unavailable for exact-key forget: %s", exc)
+            return None
+        project_dir = self._get_project_dir(scope, scope_id)
+        if not project_dir.exists():
+            return None
+        try:
+            target = Path(os.path.realpath(str(self.get_wiki_path(scope, scope_id, given_key))))
+        except ValueError:
+            return None
+        matches = self._exact_native_note_files(
+            given_key,
+            scope,
+            scope_id,
+            [project_dir],
+            vault_config,
+            {},
+        )
+        if any(path == target for path, _scope, _scope_id in matches):
+            return given_key
+        return None
 
     def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
         """Whether an index line or a row forget removes still names the note. Reads only.
