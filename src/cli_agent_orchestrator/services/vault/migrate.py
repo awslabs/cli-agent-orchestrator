@@ -30,6 +30,7 @@ from cli_agent_orchestrator.models.relationship import (
     VALID_STATUSES,
     VALID_TYPES,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind
 from cli_agent_orchestrator.services.memory_relationship_service import (
     EdgeIdentity,
     MemoryRelationshipService,
@@ -54,6 +55,22 @@ _LOSSY_FIELDS = (
 )
 _HISTORY_LOSS = "append_only_section_history"
 _LINKS_LOSS = "cao.links"
+
+
+class StateNoteMigrationError(ValueError):
+    def __init__(self, keys: list[str], scope: str) -> None:
+        self.keys = tuple(sorted(keys))
+        if scope == "agent":
+            removal = 'use memory_forget with scope "agent" from an agent with that profile'
+        else:
+            removal = f"run `cao memory delete KEY --scope {scope}`"
+            if scope == "project":
+                removal += " from the project's folder"
+        super().__init__(
+            f"Vault migration refused: state notes cannot be migrated (keys: {', '.join(self.keys)}). "
+            f"Remove them from the native store first. After unmapping the vault, {removal}. "
+            "See docs/memory.md#removing-state-notes-before-vault-migration."
+        )
 
 
 @dataclass
@@ -106,6 +123,27 @@ def migrate_scope(
     with lock:
         rows = _native_rows(memory_service, scope, scope_id)
         report = MigrationReport(planned=len(rows), dry_run=not apply)
+        snapshots: dict[str, _NativeSnapshot] = {}
+        state_keys: list[str] = []
+        for row in rows:
+            row_key = cast(str, row.key)
+            # Reading or deleting by a sanitised key could target another note.
+            if memory_service._sanitize_key(row_key) != row_key:
+                report.failed += 1
+                report.errors[row_key] = "native key is not in its stored form; rename the file"
+                continue
+            try:
+                native = _read_native_snapshot(memory_service, row)
+            except Exception as exc:
+                report.failed += 1
+                report.errors[row_key] = str(exc)
+                continue
+            snapshots[row_key] = native
+            if read_kind(native.text) == "state":
+                state_keys.append(row_key)
+        if state_keys:
+            raise StateNoteMigrationError(state_keys, scope)
+
         relationships = relationship_service or MemoryRelationshipService()
         refresh_note: Callable[[str], None]
         if refresh is None:
@@ -121,17 +159,10 @@ def migrate_scope(
             row_key = cast(str, row.key)
             row_scope = cast(str, row.scope)
             row_scope_id = cast(Optional[str], row.scope_id)
-            # Deleting the source sanitises the key, so it would delete another note's file.
-            if memory_service._sanitize_key(row_key) != row_key:
-                report.failed += 1
-                report.errors[row_key] = "native key is not in its stored form; rename the file"
+            snapshot = snapshots.get(row_key)
+            if snapshot is None:
                 continue
-            try:
-                native = _read_native_snapshot(memory_service, row)
-            except Exception as exc:
-                report.failed += 1
-                report.errors[row_key] = str(exc)
-                continue
+            native = snapshot
 
             receipt_id = _receipt_id(vault.id, row_scope, row_scope_id, row_key)
             receipt = _receipt_for(memory_service, receipt_id)
@@ -165,6 +196,8 @@ def migrate_scope(
                 report.errors[row_key] = str(exc)
                 continue
             losses = _losses_for(row, history_loss, len(all_paired_links))
+            if read_kind(native.text) is not None:
+                losses["kind"] = 1
             if losses:
                 report.lossy_fields[row_key] = losses
             if not apply:

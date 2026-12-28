@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel, VaultNoteModel
+from cli_agent_orchestrator.services.memory_kind import set_kind
 from cli_agent_orchestrator.services.memory_relationship_service import (
     MemoryRelationshipService,
     RelationshipDTO,
@@ -146,16 +147,17 @@ def test_confirmed_delete_source_removes_native_only_after_a_successful_write(
     assert (fixture.root / "CAO" / "delete-me.md").exists()
 
 
-def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(tmp_path, svc) -> None:
+@pytest.mark.parametrize("kind", [None, "state"], ids=["ordinary", "state"])
+def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(
+    tmp_path, svc, kind, monkeypatch
+) -> None:
     fixture = build_vault_fixture(tmp_path)
     _store(svc, "my-key", "single hyphen")
     single = svc.get_wiki_path("global", None, "my-key")
     # Only a file made by hand can have this name: the store sanitises keys.
     double = single.with_name("my--key.md")
-    double.write_text(
-        single.read_text(encoding="utf-8").replace("single hyphen", "double hyphen"),
-        encoding="utf-8",
-    )
+    double_text = single.read_text(encoding="utf-8").replace("single hyphen", "double hyphen")
+    double.write_text(set_kind(double_text, kind), encoding="utf-8")
     with svc._get_db_session() as db:
         row = db.query(MemoryMetadataModel).filter_by(key="my-key").one()
         values = {
@@ -167,11 +169,18 @@ def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(tmp_pa
         db.add(MemoryMetadataModel(id="hand-made", **values))
         db.commit()
 
+    read_snapshot = migrate._read_native_snapshot
+
+    def read_only_valid_key(memory_service, row):
+        assert row.key == "my-key", "a key outside its stored form must never reach the reader"
+        return read_snapshot(memory_service, row)
+
+    monkeypatch.setattr(migrate, "_read_native_snapshot", read_only_valid_key)
     report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
 
-    assert (report.migrated, report.deleted_source, report.failed) == (1, 1, 1)
-    assert "rename the file" in report.errors["my--key"]
-    assert "double hyphen" in double.read_text(encoding="utf-8")
+    assert (report.planned, report.migrated, report.deleted_source, report.failed) == (2, 1, 1, 1)
+    assert report.errors == {"my--key": "native key is not in its stored form; rename the file"}
+    assert double.read_text(encoding="utf-8") == set_kind(double_text, kind)
     migrated = fixture.root / "CAO" / "my-key.md"
     assert "single hyphen" in migrated.read_text(encoding="utf-8")
 
@@ -245,6 +254,48 @@ def test_migration_reports_each_named_lossy_field(tmp_path, svc) -> None:
         "related_keys",
         "append_only_section_history",
     }
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_migration_refuses_all_writes_when_any_note_is_state(
+    tmp_path, svc, apply, monkeypatch
+) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "ordinary")
+    asyncio.run(svc.store("PRIVATE_STATE_CONTENT", scope="global", key="state-note", kind="state"))
+    asyncio.run(svc.store("OTHER_PRIVATE_STATE", scope="global", key="second-state", kind="state"))
+    monkeypatch.setattr(
+        migrate,
+        "write_managed_note",
+        lambda **_kwargs: pytest.fail(
+            "a state note must refuse the whole migration before writing"
+        ),
+    )
+
+    with pytest.raises(ValueError) as refused:
+        _migrate(svc, fixture, apply=apply)
+
+    assert "state-note" in str(refused.value)
+    assert "second-state" in str(refused.value)
+    assert "PRIVATE_STATE_CONTENT" not in str(refused.value)
+    assert "OTHER_PRIVATE_STATE" not in str(refused.value)
+    assert "remove" in str(refused.value).lower() or "exclude" in str(refused.value).lower()
+    assert not (fixture.root / "CAO" / "ordinary.md").exists()
+    assert not (fixture.root / "CAO" / "state-note.md").exists()
+    with svc._get_db_session() as db:
+        assert db.query(VaultNoteModel).count() == 0
+
+
+def test_migration_reports_non_state_kind_loss(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    asyncio.run(svc.store("durable fact", scope="global", key="fact-note", kind="fact"))
+
+    dry_run = _migrate(svc, fixture)
+    applied = _migrate(svc, fixture, apply=True)
+
+    assert dry_run.lossy_fields["fact-note"]["kind"] == 1
+    assert applied.lossy_fields["fact-note"]["kind"] == 1
+    assert applied.migrated == 1
 
 
 def test_typed_relationships_are_written_to_cao_links_and_round_trip(tmp_path, svc) -> None:

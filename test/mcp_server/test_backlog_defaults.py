@@ -1,4 +1,10 @@
-"""Pin disabled backlog output to the stacked base (60aefda11bffad57d238eb512e91bc3881603f59)."""
+"""Pin disabled backlog output to the stacked base (60aefda11bffad57d238eb512e91bc3881603f59).
+
+The ``cao config list`` digest includes the defaults added by the merged changes:
+``memory.injection.note_rulings = []`` and ``act.enabled = false``. Regenerate it by running the
+probe below with empty settings and hashing the stdout. Check the new output against each
+parent to verify that it contains both settings and no other changes.
+"""
 
 import hashlib
 import json
@@ -91,7 +97,7 @@ def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
     # and for issue #2056, which adds `act.enabled = false`.
     assert (
         hashlib.sha256(bytes.fromhex(output["config"])).hexdigest()
-        == "0261ebd7003288f3887a293cdaa67f55e444698fc271c2adcef4c1769d567af8"
+        == "04ece35d310b7dbd7abe1273ba759460edb82a6656fc3eedba5700eea7953958"
     )
 
 
