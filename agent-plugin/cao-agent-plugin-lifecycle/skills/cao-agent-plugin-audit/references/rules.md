@@ -17,13 +17,20 @@ validator running on unknown schema bytes has no result to report.
 
 | Condition | Effect |
 |---|---|
-| A bundled schema file under `schemas/1.0.0/` is missing | exit 2 |
+| A bundled schema file under `schemas/<version>/` is missing | exit 2 |
 | A bundled schema file does not hash to its pinned sha256 | exit 2 |
 | CAO's `PIN.json` is found above the script and records different hashes | exit 2 |
 | CAO's `PIN.json` is found but cannot be read | exit 2 |
 
 The pinned values are the `PINNED_SHA256` constant in the script. They equal the
-`sha256` entries in `src/cli_agent_orchestrator/schemas/agent_plugins/1.0.0/PIN.json`.
+`sha256` entries in `src/cli_agent_orchestrator/schemas/agent_plugins/<version>/PIN.json`.
+
+## Specification versions
+
+The manifest's `$schema` selects 1.0.0 or 1.1.0, as in CAO. A missing or
+unsupported `$schema` is FATAL, and the manifest is then checked as 1.0.0.
+`mcp.json` is checked against the version its own `$schema` declares, else the
+manifest's version, else 1.0.0.
 
 ## Manifest (`plugin.json`), package mode only
 
@@ -33,9 +40,9 @@ The pinned values are the `PINNED_SHA256` constant in the script. They equal the
 | `manifest.invalid_json` | FATAL | yes | not UTF-8, not JSON, unreadable, or nested too deeply to read |
 | `manifest.not_an_object` | FATAL | yes | the document is not a JSON object |
 | `manifest.schema_missing` | FATAL | yes | no `$schema` key |
-| `manifest.schema_unsupported` | FATAL | yes | `$schema` is not the 1.0.0 `plugin.schema.json` identifier |
+| `manifest.schema_unsupported` | FATAL | yes | `$schema` is not the 1.0.0 or 1.1.0 `plugin.schema.json` identifier |
 | `manifest.unknown_field` | WARNING | yes | a top-level key outside the schema's properties; ignored, as CAO does |
-| `manifest.extensions_not_object` | WARNING | yes | `extensions` is not an object; ignored, as CAO does |
+| `manifest.extensions_not_object` | WARNING | yes | 1.0.0 only: `extensions` is not an object; ignored, as CAO does. In 1.1.0 it is `manifest.invalid` |
 | `manifest.invalid` | FATAL | yes | any other violation of the vendored schema: a missing `name`, a `name` outside the pattern or the 1-64 bound, a wrong type, an unknown key inside `author` |
 | `manifest.description_listing` | ADVISORY | no | emitted whenever a manifest was read: the declared `description` beside the names of the skills that would load (a SKIPPED skill is left out) |
 
@@ -47,9 +54,21 @@ judgement about whether they correspond, and no input changes its severity.
 | Code | Severity | CAO | Condition |
 |---|---|---|---|
 | `mcp.invalid_json` | SKIPPED | yes | not UTF-8, not JSON, unreadable, nested too deeply to read, or holding a non-finite number anywhere in the file (`NaN`, `Infinity`, `-Infinity`, or an overflowing literal such as `1e400`; the first three are not JSON and the last reads as infinity, though Python's reader accepts them all); the message names the key path. CAO refuses the whole file, delivers none of its servers, and loads the skills |
-| `mcp.invalid` | SKIPPED | yes | violates the vendored `mcp.schema.json` |
+| `mcp.schema_version_mismatch` | SKIPPED | yes | `mcp.json` and `plugin.json` declare different supported versions |
+| `mcp.invalid` | SKIPPED | yes | violates the vendored `mcp.schema.json` of that version |
 
 An absent `mcp.json` is not a finding.
+
+**Not mirrored:** after the schema, CAO also checks each server's values, for example
+a `url` with no scheme, its headers, its command and working directory paths, and
+reserved `env` keys. The bundled validator does not repeat those checks. With
+`CAO_AGENT_PLUGINS_ENABLED` set, CAO's own findings are reported.
+
+## `hooks.json`, package mode only
+
+| Code | Severity | CAO | Condition |
+|---|---|---|---|
+| `hooks.unsupported` | ADVISORY | yes | a 1.1.0 package has a `hooks.json`. CAO does not support hooks and does not read the file |
 
 ## Skill discovery, package mode only
 
@@ -102,7 +121,7 @@ Runs only when `CAO_AGENT_PLUGINS_ENABLED` is already set to `1`, `true` or
 
 | Code | Severity | Condition |
 |---|---|---|
-| `cao.<code>` | WARNING | one per finding in CAO's JSON, whatever CAO's own severity; the message names that severity. A `LIMIT` finding reappears here as `cao.skill.<limit>` |
+| `cao.<code>` | WARNING, or ADVISORY for CAO's `info` | one per finding in CAO's JSON; the message names CAO's severity. A `LIMIT` finding reappears here as `cao.skill.<limit>` |
 | `cao.not_loadable` | FATAL | `cao plugin validate --json` printed JSON whose `loadable` is not `true` |
 
 The command runs with the package root resolved to an absolute path and a timeout
