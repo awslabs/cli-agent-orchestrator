@@ -560,6 +560,11 @@ class KiroCliProvider(BaseProvider):
         _idle_prompt_pattern: Regex pattern for detecting IDLE state
     """
 
+    # get_status() reads an open permission dialog as WAITING_USER_ANSWER from
+    # the bottom lines of the buffer (v2: Checks 2 and 3; v3: kiro_v3_dialog),
+    # so an unarmed PROCESSING after a waiting prompt means it was answered.
+    waiting_release_on_processing = True
+
     @classmethod
     def honors_model(
         cls,
@@ -1626,12 +1631,17 @@ class KiroCliProvider(BaseProvider):
             # report stays last while Kiro redraws its spinner ("Thinking...") or
             # "Kiro is working" footer. Processing text drawn after the report, with
             # no dialog text drawn after that, means the prompt has been answered.
+            # Only the last processing match after the report decides, so look for
+            # dialog text once, after that match.
             answered_prompt_resumed = False
+            last_working_end: Optional[int] = None
             for working in re.finditer(TUI_PROCESSING_PATTERN, clean_output):
                 if working.start() > last.end():
-                    answered_prompt_resumed = not re.search(
-                        TUI_PERMISSION_PATTERN, clean_output[working.end() :]
-                    )
+                    last_working_end = working.end()
+            if last_working_end is not None:
+                answered_prompt_resumed = not re.search(
+                    TUI_PERMISSION_PATTERN, clean_output[last_working_end:]
+                )
             if (
                 fields["state"] == "blocked"
                 and fields.get("kind") == "permission"
