@@ -4462,6 +4462,34 @@ class MemoryService:
             result["content_truncated"] = truncated
         return result
 
+    async def misled_by_key(
+        self, memories: Sequence[Memory], terminal_context: Optional[dict] = None
+    ) -> list[bool]:
+        """For each note: does ``get_memory(key, scope)`` open another note, or none?
+
+        Asks the look-up ``get_memory`` uses, once per key and scope, so the answer covers
+        every note this caller can see. The calls share each parsed index.
+        """
+        sources: dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]] = {}
+        indexes: dict[Path, dict[str, list[dict]]] = {}
+        opened: dict[tuple[str, str], Optional[str]] = {}
+        for name in dict.fromkeys((memory.key, memory.scope) for memory in memories):
+            try:
+                found = await self.read_exact_key(
+                    *name,
+                    terminal_context=terminal_context,
+                    record_access=False,
+                    index_cache=indexes,
+                    source_cache=sources,
+                )
+            except ValueError:  # cleaning leaves nothing of the key
+                found = None
+            opened[name] = os.path.realpath(found.file_path) if found else None
+        return [
+            opened[memory.key, memory.scope] != os.path.realpath(memory.file_path)
+            for memory in memories
+        ]
+
     def _memory_history(self, memory: Memory) -> list[dict[str, str]]:
         """Return native entries last-written first; vault rows retain recall's body."""
         if memory.source_kind != "native":

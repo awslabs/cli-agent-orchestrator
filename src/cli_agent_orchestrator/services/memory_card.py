@@ -13,7 +13,6 @@ import unicodedata
 from typing import Any, Sequence
 
 from cli_agent_orchestrator.models.memory import Memory
-from cli_agent_orchestrator.services.memory_service import MemoryService
 
 #: Goes once into every reply with cards. Its size counts towards the target. It must not send
 #: an agent to a note whose card has ``content``: ``memory_get`` may open another note there.
@@ -242,36 +241,21 @@ def _size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
-def _opens_another(memory: Memory, memories: Sequence[Memory]) -> bool:
-    """Whether ``memory_get`` may open another note, or none, for this note's key.
-
-    It takes the newest note with a key. It tries a vault note's key as it is, but it cleans
-    the key of a native note first.
-    """
-    try:
-        cleaned = MemoryService._sanitize_key(memory.key)
-    except ValueError:  # nothing is left of it
-        return True
-    return (cleaned != memory.key and memory.source_kind != "vault") or any(
-        (other.key, other.scope) == (memory.key, memory.scope)
-        and other.file_path != memory.file_path
-        and other.updated_at >= memory.updated_at
-        for other in memories
-    )
-
-
-def memory_cards(memories: Sequence[Memory]) -> list[dict[str, Any]]:
+def memory_cards(memories: Sequence[Memory], misled: Sequence[bool]) -> list[dict[str, Any]]:
     """One card per note, in the given order. No note is ever left out.
 
     Recall the notes with ``include_v2_fields=True``: the entry count, the match and the
-    edit date come from there. The target covers the whole reply, ``NEXT_STEP`` included.
-    Lessons and the first ``TOP_RESULTS`` notes get their gist even past it. The other
-    gists follow in rank order until the next one does not fit.
+    edit date come from there. ``misled`` is what ``MemoryService.misled_by_key`` says of
+    them: a note that its key does not open has its full text on the card.
+
+    The target covers the whole reply, ``NEXT_STEP`` included. Lessons and the first
+    ``TOP_RESULTS`` notes get their gist even past it. The other gists follow in rank order
+    until the next one does not fit.
     """
     cards: list[dict[str, Any]] = []
     waiting: list[tuple[int, dict[str, Any]]] = []
     for rank, memory in enumerate(memories):
-        if _opens_another(memory, memories):
+        if misled[rank]:
             summary: dict[str, Any] = {"content": memory.content}
         else:
             summary = _summary(memory)

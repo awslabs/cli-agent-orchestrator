@@ -16,11 +16,13 @@ from test.services.test_memory_vault_exact_key import (  # noqa: F401
     engine,
     open_vault,
 )
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
 
 from cli_agent_orchestrator.models.memory import Memory, recall_wire_dict
+from cli_agent_orchestrator.services import settings_service
 
 SEED = 20261222
 AT = datetime(2026, 5, 4, 3, 2, 1, tzinfo=timezone.utc)
@@ -28,11 +30,11 @@ SENTENCE = "Turn the brass valve before you open the copper one."
 LONG = " ".join(f"part{n}" for n in range(60))
 
 
-def _cards(notes: list[Memory]) -> list[dict[str, Any]]:
+def _cards(notes: list[Memory], misled: Optional[list[bool]] = None) -> list[dict[str, Any]]:
     """The function under test, imported late so a missing one fails its own test only."""
     from cli_agent_orchestrator.services.memory_card import memory_cards
 
-    return memory_cards(notes)
+    return memory_cards(notes, misled or [False] * len(notes))
 
 
 def _note(content: str = SENTENCE, key: str = "brass-valve", **fields: Any) -> Memory:
@@ -460,7 +462,7 @@ def test_open_with_names_what_a_plain_open_would_miss():
 # -- two notes with one name -----------------------------------------------------------------
 
 
-def test_an_older_note_with_the_same_key_and_scope_is_sent_as_full_text():
+def test_a_note_that_its_key_does_not_open_is_sent_as_full_text():
     text = f"## Title\n\n{LONG}\n"
     terms = {"mode": "bm25", "terms": ["title"], "rank_reason": "historical match"}
     older = _note(text, updated_at=AT - timedelta(days=1), file_path="/other/a.md", match=terms)
@@ -468,7 +470,8 @@ def test_an_older_note_with_the_same_key_and_scope_is_sent_as_full_text():
     newer = _note(text)
 
     for order in ([older, newer], [newer, older]):
-        by_path = dict(zip([note.file_path for note in order], _cards(order)))
+        cards = _cards(order, [note is older for note in order])
+        by_path = dict(zip([note.file_path for note in order], cards))
         assert by_path["/other/a.md"] == {
             "key": "brass-valve",
             "scope": "global",
@@ -492,7 +495,7 @@ def test_every_card_of_a_vault_note_leads_to_that_note(open_vault):
 
     async def cards_and_notes():
         found = await service.recall(query="valve", scope="global", include_v2_fields=True)
-        cards = _cards(found)
+        cards = _cards(found, await service.misled_by_key(found))
         opened = [await service.get_memory(c["key"], scope=c["scope"]) for c in cards]
         return found, cards, opened
 
@@ -503,17 +506,93 @@ def test_every_card_of_a_vault_note_leads_to_that_note(open_vault):
     assert not [card for card in cards if "content" in card]
 
 
-def test_only_a_real_double_is_sent_as_full_text():
-    older = AT - timedelta(days=1)
-    others = [
-        _note(scope="project", updated_at=older, file_path="/other/a.md"),
-        _note(key="another", updated_at=older),
-        _note(updated_at=older, file_path=_note().file_path),  # the same note twice
-    ]
+@pytest.fixture
+def project_notes(tmp_path, monkeypatch, isolated_memory_db):
+    """A real store whose project ``main`` also reads the older directory ``alias``."""
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.services.memory_service import MemoryService
 
-    assert not any("content" in card for card in _cards([_note(), *others]))
-    # With equal dates nothing says which of the two would open.
-    assert all("content" in card for card in _cards([_note(), _note(file_path="/other/a.md")]))
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    aliases = {"main": [{"kind": "cwd_hash", "alias": "alias"}]}
+    monkeypatch.setattr(database, "list_aliases_for_project", lambda name: aliases.get(name, []))
+    service = MemoryService(base_dir=tmp_path / "memory", db_engine=isolated_memory_db)
+    monkeypatch.setattr(
+        service,
+        "resolve_scope_id",
+        lambda scope, context: context["project"] if scope == "project" else None,
+    )
+
+    def store(key: str, text: str, project: str = "main", year: Optional[int] = None) -> Path:
+        note = asyncio.run(
+            service.store(text, scope="project", key=key, terminal_context={"project": project})
+        )
+        path = Path(note.file_path)
+        if year:
+            dated = re.sub(r"\b20\d\d-(?=\d\d-\d\dT)", f"{year}-", path.read_text("utf-8"))
+            path.write_text(dated, encoding="utf-8")
+        return path
+
+    def recall(**fields: Any) -> list[Memory]:
+        fields = {"scope": "project", "record_access": False, **fields}
+        return asyncio.run(service.recall(terminal_context={"project": "main"}, **fields))
+
+    def misled(notes: list[Memory]) -> list[bool]:
+        return asyncio.run(service.misled_by_key(notes, {"project": "main"}))
+
+    return SimpleNamespace(service=service, store=store, recall=recall, misled=misled)
+
+
+def test_only_the_note_that_its_key_opens_leads_to_itself(project_notes):
+    project_notes.store("shared", "Brass valve.", "alias", year=2020)
+    project_notes.store("shared", "Iron valve.")
+    project_notes.store("alone", "Copper valve.", "alias")
+    found = {note.content: note for note in project_notes.recall(query=None)}
+
+    assert set(found) == {"Brass valve.", "Iron valve.", "Copper valve."}
+    for text, misled in {
+        "Brass valve.": True,
+        "Iron valve.": False,
+        "Copper valve.": False,
+    }.items():
+        assert project_notes.misled([found[text]]) == [misled], text  # whatever else was found
+    assert project_notes.misled(list(found.values())) == [t == "Brass valve." for t in found]
+
+
+@pytest.mark.parametrize("key", ["my--key", "Old_Note", "___"])
+def test_a_native_note_whose_key_is_cleaned_away_does_not_lead_to_itself(project_notes, key):
+    """``memory_get`` cleans the key, and then finds nothing or a note with the clean key."""
+    path = project_notes.store("some-note", "Brass valve.")
+    path.rename(path.with_name(f"{key}.md"))
+    index = path.parent.parent / "index.md"
+    index.write_text(index.read_text("utf-8").replace("some-note", key), encoding="utf-8")
+
+    [note] = project_notes.recall(query=None)
+
+    assert note.key == key and project_notes.misled([note]) == [True]
+
+
+def test_the_check_reads_each_index_once_and_only_the_notes_with_that_key(
+    project_notes, monkeypatch
+):
+    for number in range(12):
+        project_notes.store(f"note-{number}", "Brass valve.", "alias" if number % 2 else "main")
+    found = project_notes.recall(query=None, limit=5)
+    parsed: list[Path] = []
+    loaded: list[str] = []
+    service = project_notes.service
+    parse, load = service._parse_index, service._load_related_memory
+    monkeypatch.setattr(service, "_parse_index", lambda path: (parsed.append(path), parse(path))[1])
+    monkeypatch.setattr(
+        service,
+        "_load_related_memory",
+        lambda key, *a, **k: (loaded.append(key), load(key, *a, **k))[1],
+    )
+    monkeypatch.setattr(service, "_increment_access_count", lambda _: pytest.fail("no one read it"))
+
+    assert project_notes.misled([*found, found[0]]) == [False] * 6
+
+    assert len(parsed) == len(set(parsed)) == 2
+    assert sorted(loaded) == sorted(note.key for note in found)
 
 
 # -- size ------------------------------------------------------------------------------------
@@ -729,7 +808,7 @@ def test_random_lists_agree_with_the_full_reply():
         notes = [_random_note(rng, number) for number in range(size)]
         full = [recall_wire_dict(note, include_v2_fields=True) for note in notes]
 
-        cards = _cards(notes)
+        cards = _cards(notes, [rng.random() < 0.05 for _ in notes])
 
         assert len(cards) == size
         for rank, (card, wire) in enumerate(zip(cards, full)):

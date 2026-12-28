@@ -2692,7 +2692,8 @@ async def memory_recall(
         reply: Dict[str, Any]
         if cards and service is not None:
             try:
-                reply = {"success": True, "cards": memory_cards(memories)}
+                misled = await service.misled_by_key(memories, terminal_context)
+                reply = {"success": True, "cards": memory_cards(memories, misled)}
                 if memories:
                     reply["next"] = NEXT_STEP
             except Exception as exc:  # noqa: BLE001 — the caller still gets its notes

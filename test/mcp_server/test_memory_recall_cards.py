@@ -9,6 +9,7 @@ import importlib.util
 import json
 import re
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -18,11 +19,13 @@ import pytest
 from fastmcp import Client
 
 import cli_agent_orchestrator
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.mcp_server import server as off_server
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.memory import Memory
 from cli_agent_orchestrator.services import (
     memory_gateway,
+    memory_service,
     memory_usage_receipt,
     settings_service,
 )
@@ -101,7 +104,11 @@ def recall(monkeypatch: pytest.MonkeyPatch) -> Any:
         asked.append(kwargs)
         return _notes()
 
+    async def each_key_opens_its_note(self: Any, notes: Any, _context: Any) -> list[bool]:
+        return [False] * len(notes)
+
     monkeypatch.setattr(MemoryService, "recall", service_recall)
+    monkeypatch.setattr(MemoryService, "misled_by_key", each_key_opens_its_note, raising=False)
     monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
     monkeypatch.setattr(settings_service, "is_memory_recall_v2_fields_enabled", lambda: False)
     monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
@@ -210,7 +217,11 @@ def test_a_remote_owner_gets_the_same_request_and_its_full_text_is_kept(
 def test_on_replies_with_cards(recall, on_server, arguments):
     reply = recall(on_server, _profile(), **arguments)
 
-    assert reply == {"success": True, "cards": memory_cards(_notes()), "next": NEXT_STEP}
+    assert reply == {
+        "success": True,
+        "cards": memory_cards(_notes(), [False] * 5),
+        "next": NEXT_STEP,
+    }
     assert list(reply) == ["success", "cards", "next"]
     assert [card["key"] for card in reply["cards"]] == ["native", "vault", "old", "near", "today"]
     assert reply["cards"][4]["kind"] == "state"
@@ -315,23 +326,78 @@ def test_on_a_server_entry_that_is_no_mapping_is_not_a_block(recall, on_server):
     assert "cards" in recall(on_server, profile)
 
 
-@pytest.mark.parametrize("key", ["my--key", "Old_Note", "___"])
-def test_on_a_native_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
-    recall, on_server, monkeypatch, key
+def test_on_a_card_never_leads_to_a_newer_note_that_recall_did_not_return(
+    on_server, monkeypatch, tmp_path, isolated_memory_db
 ):
-    """Recall gives the key as it is, but ``memory_get`` cleans it and then finds nothing."""
-    found = [_note("plain"), _note(key, "Turn the brass valve first. " * 30)]
+    """Two directories of one project hold the key ``shared``; the search finds the older note."""
+    service = MemoryService(base_dir=tmp_path / "memory", db_engine=isolated_memory_db)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: True)
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(memory_service, "MemoryService", lambda: service)
+    monkeypatch.setattr(
+        database,
+        "list_aliases_for_project",
+        lambda name: [{"kind": "cwd_hash", "alias": "alias"}] if name == "main" else [],
+    )
+    monkeypatch.setattr(
+        service, "resolve_scope_id", lambda scope, at: at["project"] if scope == "project" else None
+    )
+    context = {"terminal_id": "deadbeef", "agent_profile": "worker", "allowed_tools": ["*"]}
+    monkeypatch.setenv("CAO_TERMINAL_ID", "deadbeef")
+    monkeypatch.setattr(
+        on_server, "_get_terminal_context_from_env", lambda: {**context, "project": "main"}
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.utils.agent_profiles.load_agent_profile", lambda _name: _profile()
+    )
 
-    async def service_recall(self: Any, **_kwargs: Any) -> list[Memory]:
-        return found
+    async def run() -> tuple[Any, ...]:
+        async def store(content: str, project: str) -> None:
+            await service.store(
+                content, scope="project", key="shared", terminal_context={"project": project}
+            )
 
-    monkeypatch.setattr(MemoryService, "recall", service_recall)
+        await store("Unique brass valve procedure.", "alias")
+        await asyncio.sleep(1.1)  # a note's date has whole seconds
+        await store("Unrelated iron pulley correction.", "main")
+        async with Client(on_server.mcp) as client:
+            asked = {"search_mode": "metadata", "scope": "project", "limit": 1}
+            replies = [
+                await client.call_tool("memory_recall", {**asked, "query": "brass valve"}),
+                await client.call_tool("memory_recall", {**asked, "query": "iron pulley"}),
+                await client.call_tool("memory_get", {"key": "shared", "scope": "project"}),
+            ]
+            return tuple(json.loads(reply.content[0].text) for reply in replies)
 
-    plain, card = recall(on_server, _profile())["cards"]
+    older, newer, opened = asyncio.run(run())
 
-    assert "content" not in plain and plain["gist"]
-    assert (card["key"], card["content"]) == (key, found[1].content)
+    assert opened["memory"]["content"] == "Unrelated iron pulley correction."
+    [card] = newer["cards"]
+    assert card["gist"] == opened["memory"]["content"] and "content" not in card
+    [card] = older["cards"]
+    assert card["content"] == "Unique brass valve procedure."
     assert "gist" not in card and "open_with" not in card
+
+
+def test_on_the_terminal_is_looked_up_outside_the_event_loop(recall, on_server, monkeypatch):
+    """The look-up is a blocking request: on the loop it would hold up every other call."""
+    looked_up: list[int] = []
+    recall(on_server, bound=False)
+    monkeypatch.setattr(
+        on_server,
+        "_get_terminal_context_from_env",
+        lambda: looked_up.append(threading.get_ident()),
+    )
+
+    async def run() -> int:
+        async with Client(on_server.mcp) as client:
+            await client.call_tool("memory_recall", {"query": "valve"})
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+
+    assert looked_up and loop_thread not in looked_up
 
 
 @pytest.fixture
@@ -370,7 +436,7 @@ def test_on_a_reply_without_cards_has_its_own_detail_in_the_receipt(
     recall, on_server, monkeypatch, receipts, detail, fails
 ):
     if fails:
-        monkeypatch.setattr(on_server, "memory_cards", lambda _memories: 1 / 0)
+        monkeypatch.setattr(on_server, "memory_cards", lambda *_: 1 / 0)
 
     reply = recall(on_server, _profile(), **({"detail": detail} if detail else {}))
 
@@ -406,11 +472,15 @@ def test_on_an_empty_reply_has_no_next_line(recall, on_server, monkeypatch):
     assert recall(on_server, _profile()) == {"success": True, "cards": []}
 
 
-def test_a_card_maker_that_fails_leaves_the_full_reply(recall, on_server, monkeypatch, caplog):
-    def fail(_memories: Any) -> Any:
+@pytest.mark.parametrize("part", ["memory_cards", "misled_by_key"])
+def test_a_card_maker_that_fails_leaves_the_full_reply(
+    recall, on_server, monkeypatch, caplog, part
+):
+    def fail(*_: Any) -> Any:
         raise ZeroDivisionError("Turn the brass valve first.")
 
-    monkeypatch.setattr(on_server, "memory_cards", fail)
+    owner = on_server if part == "memory_cards" else MemoryService
+    monkeypatch.setattr(owner, part, fail)
 
     assert _sha(recall(on_server, _profile())) == OFF_REPLIES["full", False]
     [line] = [r.getMessage() for r in caplog.records if "card maker" in r.getMessage()]
