@@ -5,6 +5,7 @@ import textwrap
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from operator import attrgetter
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -1948,8 +1949,9 @@ class TestPersonTypingHoldsDelivery:
     def receiver(self, isolated_memory_db, monkeypatch):
         """An idle receiver with a draft in its box, where a person pressed a key just now.
 
-        The messages are rows of a real database. The status, the backend, the read of
-        the box, the forward of the last answer and the paste are replaced.
+        The messages are rows of a real database, and the settings have their defaults. The
+        status, the backend, the provider's reading of the box, the forward of the last
+        answer, the paste and its confirmation are replaced.
         """
         from cli_agent_orchestrator.clients.database import (
             create_delegation_edge,
@@ -1962,8 +1964,11 @@ class TestPersonTypingHoldsDelivery:
 
         receiver = MagicMock()
         receiver.monitor.get_status.return_value = TerminalStatus.IDLE
+        receiver.metadata.side_effect = inbox_module.get_terminal_metadata
+        receiver.backend.supports_event_inbox.return_value = False
         receiver.backend.has_recent_client_input.return_value = True
         receiver.box.return_value = self.DRAFT
+        receiver.providers.get_provider.return_value.extract_current_composer = receiver.box
         create_terminal("term-1", "cao-s", "w1", "claude_code")
         receiver.message = create_inbox_message("sender-1", "term-1", "report")
         create_delegation_edge(
@@ -1972,18 +1977,25 @@ class TestPersonTypingHoldsDelivery:
         terminals = inbox_module.terminal_service
         monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", receiver.backend)
         monkeypatch.setattr(delegation_callback_service, "evaluate_completion", receiver.forward)
-        monkeypatch.setattr(terminals, "_capture_current_composer_region", receiver.box)
+        monkeypatch.setattr(terminals, "provider_manager", receiver.providers)
         monkeypatch.setattr(terminals, "dispatch_input", receiver.paste)
+        monkeypatch.setattr(InboxService, "_confirm_submitted", receiver.confirm)
         monkeypatch.setattr(inbox_module, "status_monitor", receiver.monitor)
-        monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", False)
+        monkeypatch.setattr(inbox_module, "get_terminal_metadata", receiver.metadata)
+        monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", True)
         monkeypatch.setattr(inbox_module, "INBOX_TYPING_QUIET_SECONDS", 60)
         return receiver
 
+    @pytest.mark.parametrize("confirmation", [True, False], ids=["confirmed", "unconfirmed"])
     @pytest.mark.parametrize("box", [DRAFT, None], ids=["draft", "unreadable"])
-    def test_a_held_message_stays_untouched_until_the_person_stops(self, receiver, box):
+    def test_a_held_message_stays_untouched_until_the_person_stops(
+        self, receiver, monkeypatch, box, confirmation
+    ):
         """The sender is told ``queued``, because no outcome is reported."""
         from cli_agent_orchestrator.clients.database import get_inbox_messages
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
 
+        monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", confirmation)
         receiver.box.return_value = box
         service = InboxService()
         outcomes = MagicMock()
@@ -1993,12 +2005,15 @@ class TestPersonTypingHoldsDelivery:
         outcomes.assert_not_called()
         receiver.forward.assert_not_called()
         receiver.paste.assert_not_called()
+        receiver.confirm.assert_not_called()
         receiver.backend.has_recent_client_input.assert_called_with("cao-s", "w1", 60)
 
         receiver.backend.has_recent_client_input.return_value = False
         assert service.deliver_pending("term-1", on_outcome=outcomes) == 1
         receiver.forward.assert_called_once()
         assert receiver.paste.call_args.args == ("term-1", "report")
+        assert receiver.confirm.called is confirmation
+        receiver.box.assert_called_once()  # only after a recent key
 
     def test_an_empty_box_takes_the_message_at_once(self, receiver):
         """A key that is recent, such as the Enter of the person's own prompt, does not matter."""
@@ -2007,14 +2022,32 @@ class TestPersonTypingHoldsDelivery:
         assert InboxService().deliver_pending("term-1") == 1
         receiver.backend.has_recent_client_input.assert_called_once()
 
-    def test_zero_turns_the_check_off(self, receiver, monkeypatch):
-        """The backend is not even asked, so tmux gets no extra call."""
+    @pytest.mark.parametrize(
+        "quiet, event_inbox",
+        [(0, False), (-5, False), (60, True)],
+        ids=["zero", "negative", "event-inbox"],
+    )
+    def test_a_check_that_is_off_reads_nothing(self, receiver, monkeypatch, quiet, event_inbox):
+        """``0`` or less turns it off. The herdr backends, with an event inbox, cannot tell."""
         monkeypatch.setattr(
-            "cli_agent_orchestrator.services.inbox_service.INBOX_TYPING_QUIET_SECONDS", 0
+            "cli_agent_orchestrator.services.inbox_service.INBOX_TYPING_QUIET_SECONDS", quiet
         )
+        receiver.backend.supports_event_inbox.return_value = event_inbox
 
         assert InboxService().deliver_pending("term-1") == 1
+        receiver.metadata.assert_not_called()
         receiver.backend.has_recent_client_input.assert_not_called()
+        receiver.box.assert_not_called()
+
+    @pytest.mark.parametrize("read", ["metadata", "backend.has_recent_client_input"])
+    def test_a_failed_read_is_a_warning_and_the_delivery_goes_on(self, receiver, caplog, read):
+        """The dispatch then counts the attempt and tells the sender. A hold would do neither."""
+        attrgetter(read)(receiver).side_effect = RuntimeError("contents of the row")
+
+        assert InboxService().deliver_pending("term-1") == 1
+        receiver.paste.assert_called_once()
+        assert [record.levelname for record in caplog.records] == ["WARNING"]
+        assert "term-1: RuntimeError" in caplog.text and "contents" not in caplog.text
 
     def test_eager_delivery_waits_too(self, receiver, monkeypatch):
         """A person can type a draft while the agent works."""

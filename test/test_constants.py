@@ -73,9 +73,11 @@ class TestServerConstants:
 class TestInboxTypingQuietSeconds:
     """How long a message waits after the last key of a person."""
 
-    @pytest.mark.parametrize("value, seconds", [("0", 0), ("5", 5), ("inf", 60)])
+    @pytest.mark.parametrize(
+        "value, seconds", [("0", 0), ("-5", -5), ("5", 5), ("1.5", 60), ("inf", 60)]
+    )
     def test_zero_is_kept_and_an_invalid_value_is_not(self, monkeypatch, value, seconds):
-        """``0`` turns the check off, so the default must not replace it."""
+        """``0`` or less turns the check off, so the default must not replace it."""
         import importlib
 
         import cli_agent_orchestrator.constants as constants_module

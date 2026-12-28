@@ -587,6 +587,7 @@ class TerminalBackend(ABC):
 
         The inbox asks before it types, so that no message lands in an unsent draft.
         Default is False: with a backend that cannot tell, messages are not held.
+        A failed lookup raises: the inbox logs it, and goes on as if nobody typed.
         """
         return False
 

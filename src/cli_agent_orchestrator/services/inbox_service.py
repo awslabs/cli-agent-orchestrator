@@ -863,15 +863,25 @@ class InboxService:
         known to be empty holds no draft. One that cannot be read may hold one.
         ``message_id`` is the message that has to wait: the log names it once.
         """
-        if INBOX_TYPING_QUIET_SECONDS <= 0:
+        backend = get_backend()
+        # A backend with an event inbox cannot tell: spare it the read of the database.
+        if INBOX_TYPING_QUIET_SECONDS <= 0 or backend.supports_event_inbox() is True:
             return False
-        metadata = get_terminal_metadata(terminal_id)
-        if not metadata:
-            return False
-        used = get_backend().has_recent_client_input(
-            metadata["tmux_session"], metadata["tmux_window"], INBOX_TYPING_QUIET_SECONDS
-        )
-        if used is not True or terminal_service.input_box_is_empty(terminal_id):
+        try:
+            metadata = get_terminal_metadata(terminal_id)
+            if not metadata:
+                return False
+            window = (metadata["tmux_session"], metadata["tmux_window"])
+            if backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is not True:
+                return False
+            if terminal_service.input_box_is_empty(terminal_id):
+                return False
+        except Exception as exc:  # noqa: BLE001 - if the error lasts, the dispatch reports it
+            logger.warning(
+                "Could not check if a person types in terminal %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
             return False
         if self._held_message.get(terminal_id) != message_id:
             self._held_message[terminal_id] = message_id

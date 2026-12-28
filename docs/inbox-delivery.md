@@ -96,7 +96,9 @@ Before CAO types, it asks tmux whether a client that shows the receiver's pane s
 - **The box is empty.** CAO types the message at once.
 - **The box holds text, or CAO can't read it.** CAO types nothing. The message stays PENDING and uses no delivery attempt. The sender gets `queued`, as for a busy receiver, and the server log names the message once.
 
-The next status event, OpenCode poll or sweep tries again. The message is typed at most about 90 seconds after the last key, or 60 seconds after it was sent if that is later. [Eager delivery](#eager-delivery) waits in the same way. If tmux reports an error, CAO logs a warning and types the message.
+The next status event, OpenCode poll or sweep tries again. The message is typed at most about 90 seconds after the last key, or 60 seconds after it was sent if that is later. [Eager delivery](#eager-delivery) waits in the same way.
+
+If CAO can't read tmux or the terminal's record, it logs a warning and goes on as if nobody typed. A later step can still refuse the send.
 
 To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` before you start `cao-server`. `0` turns the check off.
 

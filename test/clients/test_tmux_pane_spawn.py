@@ -178,17 +178,37 @@ class TestSendTargetAddressesThePane:
 
         assert tmux._send_target("ses", "coder-3") == "ses:coder-3"
 
-    @pytest.mark.parametrize("shown, expected", [("%4", True), ("%5", False)])
-    def test_input_in_a_sibling_pane_is_not_input_to_this_terminal(self, tmux, shown, expected):
-        """A client shows the active pane of its window, and a paste goes to the marked one."""
+    @pytest.mark.parametrize(
+        "sibling, shown, expected",
+        [("coder-2", "%4", True), ("coder-2", "%5", False), (None, "%4", True)],
+        ids=["own-pane", "sibling-pane", "sibling-closes"],
+    )
+    def test_input_in_a_sibling_pane_is_not_input_to_this_terminal(
+        self, tmux, caplog, sibling, shown, expected
+    ):
+        """A client shows the active pane of its window, and CAO uses the marked one.
+
+        A sibling that closes during the lookup has no mark any more, which is no error.
+        """
         tmux.server.sessions.get.return_value = session_with(
-            panes=[marked_pane("coder-2", "%5"), marked_pane("coder-3", "%4")]
+            panes=[marked_pane(sibling, "%5"), marked_pane("coder-3", "%4")]
         )
         tmux.server.cmd.return_value = MagicMock(
             returncode=0, stdout=[f"{int(time.time())} {shown}"], stderr=[]
         )
 
         assert tmux.has_recent_client_input("ses", "coder-3", 60) is expected
+        assert not caplog.records
+
+    def test_a_mark_that_cannot_be_read_is_an_error(self, tmux):
+        """``show-options`` then prints nothing, as it does for a pane without a mark."""
+        tmux.server.sessions.get.return_value = session_with(panes=[marked_pane(None, "%4")])
+        tmux.server.cmd.return_value = MagicMock(
+            returncode=0, stdout=[f"{int(time.time())} %4"], stderr=[]
+        )
+
+        with pytest.raises(ValueError, match="No pane found for ses:coder-3"):
+            tmux.has_recent_client_input("ses", "coder-3", 60)
 
 
 # ── creation ─────────────────────────────────────────────────────────

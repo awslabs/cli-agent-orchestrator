@@ -1176,27 +1176,35 @@ class TmuxClient:
         tmux notes the time of a key, a mouse event, an attach or a window switch,
         but not of what CAO pastes. The clients of every session are read, because a
         browser terminal is a client of its own session (``web_view_attach_argv``).
-        False too when tmux cannot be read: a message must not wait for that.
+
+        Raises:
+            ValueError: The terminal has no pane.
+            TmuxLookupError: tmux could not be read.
         """
-        try:
-            result = self.server.cmd("list-clients", "-F", "#{client_activity} #{pane_id}")
-            if result.returncode != 0:
-                raise TmuxLookupError("; ".join(result.stderr) or "list-clients failed")
-            # Read after the listing: a key pressed just before it is not in the future.
-            now = time.time()
-            recent = set()
-            for client in result.stdout:
-                activity, _, pane_id = client.partition(" ")
-                if 0 <= now - int(activity) < within_seconds:
-                    recent.add(pane_id)
-            if not recent:
-                return False
-            session = self._find_session(session_name)
-            pane = self._resolve_pane(session, session_name, terminal_name) if session else None
-            return pane is not None and pane.pane_id in recent
-        except Exception as e:  # noqa: BLE001 — the message is delivered as if nobody typed
-            logger.warning(f"Could not read the input of {session_name}:{terminal_name}: {e}")
-            return False
+        result = self.server.cmd("list-clients", "-F", "#{client_activity} #{pane_id}")
+        if result.returncode != 0:
+            raise TmuxLookupError("; ".join(result.stderr) or "list-clients failed")
+        # Read after the listing: a key pressed just before it is not in the future.
+        now = time.time()
+        recent = set()
+        for client in result.stdout:
+            activity, _, pane_id = client.partition(" ")
+            if 0 <= now - int(activity) < within_seconds:
+                recent.add(pane_id)
+        return bool(recent) and self._pane_id(session_name, terminal_name) in recent
+
+    def _pane_id(self, session_name: str, terminal_name: str) -> str:
+        """Return the id of the pane that ``_resolve_pane`` finds.
+
+        Raises:
+            ValueError: It finds none.
+            TmuxLookupError: tmux could not be read.
+        """
+        session = self._find_session(session_name)
+        pane = self._resolve_pane(session, session_name, terminal_name) if session else None
+        if pane is None or not pane.pane_id:
+            raise ValueError(f"No pane found for {session_name}:{terminal_name}")
+        return pane.pane_id
 
     def select_pane(self, pane_id: str) -> None:
         """Make ``pane_id`` the active pane of its window.

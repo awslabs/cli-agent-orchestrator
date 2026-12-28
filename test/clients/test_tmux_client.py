@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from cli_agent_orchestrator.clients.tmux import TmuxLookupError
 from cli_agent_orchestrator.constants import TMUX_HISTORY_LIMIT
 
 
@@ -1534,24 +1535,34 @@ class TestHasRecentClientInput:
         assert self._ask(tmux, clients) is False
         tmux.server.sessions.get.assert_not_called()
 
-    def test_a_terminal_whose_window_is_gone_has_no_input(self, tmux):
+    @pytest.mark.parametrize("missing", ["session", "window", "pane"])
+    def test_a_terminal_that_is_not_found_is_an_error(self, tmux, missing):
         """``display-message -t`` would answer with another pane of the session."""
         session = tmux.server.sessions.get.return_value
-        session.windows.get.return_value, session.panes = None, []
+        if missing == "session":
+            tmux.server.sessions.get.return_value = None
+        elif missing == "window":
+            session.windows.get.return_value, session.panes = None, []
+        else:
+            session.windows.get.return_value.active_pane = None
 
-        assert self._ask(tmux, [(3, "%1")]) is False
+        with pytest.raises(ValueError, match="No pane found for ses:win"):
+            self._ask(tmux, [(3, "%1")])
 
     @pytest.mark.parametrize(
-        "answer",
-        [RuntimeError("tmux is gone"), MagicMock(returncode=1, stdout=[], stderr=["no server"])],
+        "answer, error",
+        [
+            (OSError("tmux is gone"), OSError),
+            (MagicMock(returncode=1, stdout=[], stderr=["tmux is gone"]), TmuxLookupError),
+        ],
         ids=["raises", "exit-1"],
     )
-    def test_a_tmux_error_is_a_warning_and_no_input(self, tmux, caplog, answer):
+    def test_a_failed_listing_is_an_error(self, tmux, answer, error):
         """libtmux raises for some failures, and only returns the exit code for others."""
         tmux.server.cmd.side_effect = [answer]
 
-        assert tmux.has_recent_client_input("ses", "win", 60) is False
-        assert [record.levelname for record in caplog.records] == ["WARNING"]
+        with pytest.raises(error, match="tmux is gone"):
+            tmux.has_recent_client_input("ses", "win", 60)
 
 
 # ── real-tmux regression guard for the exit-empty gap (PR #599) ────────
@@ -2058,8 +2069,18 @@ class TestRealTmuxClientInput:
         from cli_agent_orchestrator.clients.tmux import TmuxClient, web_view_attach_argv
 
         client = TmuxClient()
-        tmux = client.server.cmd
         session = f"cao-input-{uuid.uuid4().hex[:8]}"
+
+        def tmux(*command):
+            """The output of a tmux command, which has to succeed."""
+            result = client.server.cmd(*command)
+            assert result.returncode == 0, result.stderr
+            return result.stdout
+
+        def last_input():
+            """The second in which tmux saw the person's last input, or 0 before the attach."""
+            listing = tmux("list-clients", "-F", "#{client_pid} #{client_activity}")
+            return int(dict(line.split() for line in listing).get(str(person.pid), 0))
 
         def wait_until(ready):
             """The client attaches and sends its key in its own time."""
@@ -2068,10 +2089,7 @@ class TestRealTmuxClientInput:
                 assert time.monotonic() < deadline, "not ready after 10 s"
                 time.sleep(0.05)
 
-        def typed_in(window):
-            """Input since the attach, which tmux counts as input too."""
-            return client.has_recent_client_input(session, window, time.time() - attached_at)
-
+        client._set_server_exit_empty_off()  # the end of one case must not end the server
         tmux("new-session", "-d", "-s", session, "-n", "shown", "cat")
         tmux("new-window", "-d", "-t", f"{session}:", "-n", "hidden", "cat")
         attach = ["tmux", "attach-session", "-t", session]
@@ -2081,18 +2099,20 @@ class TestRealTmuxClientInput:
         keyboard, tty = pty.openpty()
         person = subprocess.Popen(attach, stdin=tty, stdout=tty, stderr=tty, env=env)
         try:
-            wait_until(lambda: tmux("list-clients").stdout)
-            attached_at = int(tmux("list-clients", "-F", "#{client_activity}").stdout[0])
+            wait_until(last_input)
+            attached_at = last_input()
             wait_until(lambda: time.time() >= attached_at + 1)  # tmux counts whole seconds
             client.send_keys(session, "shown", "from CAO")
-            assert not typed_in("shown")
+            assert last_input() == attached_at
 
             os.write(keyboard, b"a")
-            wait_until(lambda: typed_in("shown"))
-            assert not typed_in("hidden")
+            wait_until(lambda: last_input() > attached_at)
+            assert client.has_recent_client_input(session, "shown", 3600)
+            assert not client.has_recent_client_input(session, "hidden", 3600)
         finally:
             person.kill()
             person.wait()
             os.close(keyboard)
             os.close(tty)
+            client.kill_web_views(session)
             tmux("kill-session", "-t", session)
