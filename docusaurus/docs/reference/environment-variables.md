@@ -108,4 +108,6 @@ cao env list
 cao env unset MY_API_KEY
 ```
 
+A variable name cannot be empty, start with a single quote or a byte order mark, or contain `=`, `#`, whitespace or a lone surrogate.
+
 Variables in the `.env` file can be referenced in agent profiles using `${VAR}` syntax. A value is used as written: a `${VAR}` inside a value is not replaced. Flow prompts use a separate mechanism: `[[key]]` placeholders filled from the flow script's JSON `output` object.

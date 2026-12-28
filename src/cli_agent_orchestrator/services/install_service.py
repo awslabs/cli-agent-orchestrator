@@ -54,6 +54,7 @@ from cli_agent_orchestrator.utils.agent_profiles import (
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_write
 from cli_agent_orchestrator.utils.env import (
     PLACEHOLDER_RE,
+    check_env_key,
     load_env_vars,
     set_env_var,
     substitute_placeholders,
@@ -432,11 +433,12 @@ def _download_agent(source: str) -> Tuple[str, str]:
 def parse_env_assignment(env_assignment: str) -> Tuple[str, str]:
     """Parse a ``KEY=VALUE`` assignment used for install-time env injection."""
     if "=" not in env_assignment:
-        raise ValueError(f"Invalid env var '{env_assignment}'. Expected format KEY=VALUE.")
+        # The input is left out of both messages: it can be a secret.
+        raise ValueError("Invalid env var. Expected format KEY=VALUE.")
 
     key, value = env_assignment.split("=", 1)
     if not key:
-        raise ValueError(f"Invalid env var '{env_assignment}'. Key must not be empty.")
+        raise ValueError("Invalid env var. Key must not be empty.")
 
     return key, value
 
@@ -2041,6 +2043,10 @@ def install_agent(
     same point.
     """
     try:
+        # Before anything is read or written, so one bad name stores none of them.
+        for key in env_vars or {}:
+            check_env_key(key)
+
         valid_providers = [provider_type.value for provider_type in ProviderType]
         # An explicit provider is validated up front so bad input fails fast
         # BEFORE any URL download or env-file mutation. Frontmatter providers
