@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Send } from 'lucide-react'
 import { api, errorDetailText, type ApiError } from '../../api'
+import { OutboxLines } from './OutboxLines'
+import { deliveryError, mayHaveArrived, sendDraft, useOutbox, writeDraft } from './outbox'
 
 // The bar under an agent's output: type a message and send it. While the agent
 // waits for an answer (status WAITING_USER_ANSWER), it becomes an answer bar
@@ -9,19 +11,6 @@ import { api, errorDetailText, type ApiError } from '../../api'
 //
 // The field is 16 px so iOS does not zoom on focus, every control is at least
 // 44 px, and an unsent draft is kept per agent for the browser session.
-
-export const draftKey = (terminalId: string) => `cao.draft.${terminalId}`
-
-function readDraft(terminalId: string): string {
-  try { return sessionStorage.getItem(draftKey(terminalId)) ?? '' } catch { return '' }
-}
-
-function writeDraft(terminalId: string, text: string) {
-  try {
-    if (text) sessionStorage.setItem(draftKey(terminalId), text)
-    else sessionStorage.removeItem(draftKey(terminalId))
-  } catch { /* private mode: the draft lives only in memory */ }
-}
 
 // Text answers, as the label shown and the text sent.
 const ANSWERS: { label: string; name: string; text: string }[] = [
@@ -55,8 +44,9 @@ interface MessageBarProps {
 }
 
 export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt, statusReadStartedAt, onSent, onWaiting, onOpenLiveTerminal }: MessageBarProps) {
-  const [text, setText] = useState(() => readDraft(terminalId))
-  const [sending, setSending] = useState(false)
+  const { draft: text, sending: textOnItsWay, unsure, asking, armed, arm } = useOutbox(terminalId)
+  const [answering, setAnswering] = useState(false)
+  const sending = answering || textOnItsWay !== ''
   const [error, setError] = useState<string | null>(null)
   const [menuMoved, setMenuMoved] = useState(false)
   const [answeredGeneration, setAnsweredGeneration] = useState<number | null>(null)
@@ -87,7 +77,6 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   useEffect(() => {
     if (shownFor.current === terminalId) return
     shownFor.current = terminalId
-    setText(readDraft(terminalId))
     setError(null)
     setMenuMoved(false)
     setAnsweredGeneration(null)
@@ -101,23 +90,16 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
     setAnsweredAt(Date.now())
   }
 
-  const change = (next: string) => {
-    setText(next)
-    writeDraft(terminalId, next)
-  }
-
-  const deliver = async (action: () => Promise<unknown>, clearsField: boolean) => {
-    setSending(true)
+  const deliver = async (action: () => Promise<unknown>, typed = false) => {
+    setAnswering(true)
     setError(null)
     setMenuMoved(false)
     try {
       await action()
-      if (clearsField) change('')
       onSent?.()
     } catch (e) {
       const err = e as ApiError
       if (err.status === 409 && err.kind === 'terminal_waiting_for_answer') {
-        setError('The agent is waiting for an answer: answer below or in the live terminal.')
         onWaiting?.()
         return
       }
@@ -134,26 +116,25 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
         setError(errorDetailText(err) || err.message)
         return
       }
-      const prefix = err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
-        ? 'Delivery uncertain; check the terminal before retrying' : 'Could not send'
-      setError(`${prefix}: ${errorDetailText(err) || err.message || 'unknown error'}`)
+      // A typed text goes back to the field with its own warning.
+      if (!typed || !mayHaveArrived(err)) setError(deliveryError(err))
     } finally {
-      setSending(false)
+      setAnswering(false)
     }
   }
 
   const send = () => {
-    const message = text.trim()
-    if (!message || sending) return
+    if (!text.trim() || sending) return
     if (waiting && (statusGeneration == null || optionsFailed || options.length === 0)) return
-    void deliver(async () => {
+    if (unsure && !armed) { arm(); return }
+    void deliver(() => sendDraft(terminalId, async message => {
       if (waiting) {
         await api.answerPrompt(terminalId, { answer: message, ...(promptBinding ?? {}) }, statusGeneration!)
         recordAnswer(statusGeneration!)
       } else {
         await api.sendInput(terminalId, message, true)
       }
-    }, true)
+    }), true)
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'
@@ -172,7 +153,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
               onClick={() => void deliver(async () => {
                 await api.answerPrompt(terminalId, { answer: a.text, ...(promptBinding ?? {}) }, statusGeneration)
                 recordAnswer(statusGeneration)
-              }, false)}>
+              })}>
               {a.label}
             </button>
           ))}
@@ -184,12 +165,14 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
                   setMenuMoved(true)
                   setOptionsRetry(attempt => attempt + 1)
                 } else recordAnswer(statusGeneration)
-              }, false)}>
+              })}>
               {k.label}
             </button>
           ))}
         </div>
       )}
+      <div className="-mx-3 mb-2 empty:hidden"><OutboxLines sending={textOnItsWay} unsure={unsure} /></div>
+      {asking && <p role="alert" className="mb-2 text-sm text-red-300">The agent is waiting for an answer: answer below or in the live terminal.</p>}
       {error && <p role="alert" className="mb-2 text-sm text-red-300">{error}</p>}
       {menuMoved && <p role="status" className="mb-2 text-sm text-gray-300">Menu moved; check it, then tap Enter.</p>}
       {waiting && optionsFailed && <div role="alert" className="mb-2 flex min-h-11 items-center gap-2 text-sm text-amber-300">
@@ -202,11 +185,12 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           <button type="button" onClick={onOpenLiveTerminal} className={CHIP}>Open live terminal</button>
         </> : 'Answer sent; waiting for the agent.'}
       </div> : waiting && statusGeneration == null ? <p className="min-h-11 text-sm text-gray-300">Answering from the phone is not available on this backend; open the live terminal.</p> : menuHint ? <p className="min-h-11 text-sm text-gray-300">No quick replies for this prompt yet. If it is a menu, use the arrow keys and Enter, or Esc; otherwise open the live terminal.</p> : <div className="flex items-center gap-2">
-        <input
-          type="text"
+        {/* Not an <input>: that drops the line breaks of a pasted text. */}
+        <textarea
+          rows={1}
           aria-label={label}
           value={text}
-          onChange={e => change(e.target.value)}
+          onChange={e => writeDraft(terminalId, e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -216,16 +200,16 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
           enterKeyHint="send"
           autoComplete="off"
           placeholder={waiting ? 'Type an answer…' : 'Message the agent…'}
-          className="min-h-11 min-w-0 flex-1 rounded-lg border border-gray-700 bg-gray-950 px-3 text-base text-gray-100 placeholder-gray-500 focus:border-emerald-500 focus:outline-hidden"
+          className="field-sizing-content max-h-32 min-h-11 min-w-0 flex-1 resize-none rounded-lg border border-gray-700 bg-gray-950 px-3 py-[9px] text-base leading-6 text-gray-100 placeholder-gray-500 focus:border-emerald-500 focus:outline-hidden"
         />
         <button
           type="button"
-          aria-label="Send"
+          aria-label={armed ? 'Send again' : 'Send'}
           onClick={send}
           disabled={sending || !text.trim() || (waiting && optionsFailed)}
           className="flex min-h-11 min-w-11 items-center justify-center rounded-lg bg-emerald-600 px-3 text-white active:bg-emerald-500 disabled:opacity-40"
         >
-          <Send size={18} aria-hidden="true" />
+          {armed ? 'Send again' : <Send size={18} aria-hidden="true" />}
         </button>
       </div>}
     </div>

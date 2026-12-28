@@ -26,6 +26,10 @@
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
+- The draft, the text on its way and the "may have arrived" mark belong to the
+  agent, not to a bar (`web/src/components/mobile/outbox.ts`). A text leaves the draft
+  when it is sent and comes back only if it failed or may not have arrived. The
+  page waits up to 95 s, because herdr-app can hold a text that long.
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
@@ -67,8 +71,8 @@
   it never offers a phone retry or arrow keys. Before committing, navigation
   arrows remain available for numbered Hermes prompts. After an arrow or a
   changed-prompt 409, the bar reloads options and asks the user to check the
-  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:125`,
-  `web/src/components/mobile/MessageBar.tsx:185`).
+  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:107`,
+  `web/src/components/mobile/MessageBar.tsx:166`).
   If quick replies fail to load, the bar explains the failure and offers a retry;
   it does not treat that failure as a known empty menu.
 
@@ -84,6 +88,7 @@ warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
 tap focus, desktop wheel, multi-touch and listener cleanup.
+Run `cd web && npm test -- src/test/outbox.test.tsx` to check the shared draft.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
 From `web/`, run `npm run test:e2e:install` once, then
@@ -107,5 +112,8 @@ Expect the marker on ephemeral terminal rows only.
   prompt makes the bar reload options; check the prompt before tapping again.
   For a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6268`,
-  `web/src/components/mobile/MessageBar.tsx:161`,
-  `web/src/components/mobile/MessageBar.tsx:202`).
+  `web/src/components/mobile/MessageBar.tsx:142`,
+  `web/src/components/mobile/MessageBar.tsx:185`).
+- Symptom: a sent text stays under "Still sending". Cause: on herdr-app the
+  server holds it after someone typed in the terminal, up to 60 s with an
+  unfinished draft there. Fix: finish or clear that draft, or wait.
