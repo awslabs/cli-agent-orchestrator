@@ -385,9 +385,12 @@ memory_store(
   memory_type="feedback",   # optional, default: "project"
   key="testing-framework",  # optional, auto-generated from content if omitted
   tags="testing,pytest",    # optional
-  kind="fact"               # optional: fact, ruling, state; defaults to unset
+  kind="fact"               # optional
 )
 ```
+
+Use `fact` for lasting knowledge (including lessons), `ruling` only for a user decision, and `state` for current progress. For state, use `project` or `session` scope and save to the same key again. State can be recalled and stays out of startup context.
+Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and existing notes keep theirs.
 
 A successful result may include `superseded`: the versions this store replaced,
 each as `{key, scope, reason, undo}`. See
@@ -1093,7 +1096,7 @@ diagnostic. This switch does not gate opt-in `sort_by="relevance"`.
 ```bash
 # Store a note; approval is controlled by memory.injection.note_rulings
 cao memory store 'Ship after review' --scope global --key release-check --kind ruling
-cao memory store 'Deployment pending' --scope global --key deploy-state --kind state
+cao memory store 'Deployment pending' --scope project --key deploy-state --kind state
 # Update an already listed key explicitly
 cao memory store 'Ship after review and checks' --scope global --key release-check --kind ruling --approved-rule
 

@@ -2432,7 +2432,14 @@ async def memory_store(
     kind: Annotated[
         Optional[Literal["fact", "ruling", "state"]],
         Field(
-            description="Note kind: fact, ruling, or state. State notes are recallable but never injected."
+            description=(
+                "Use fact for lasting knowledge, including lessons. Use ruling only for what the user decided. "
+                "The operator approves standing rules in settings.\n"
+                "Use state for current progress. Reuse the same project or session key. "
+                "State is recallable and never injected.\n"
+                "Omit kind for vault-mapped scopes. Without it, new notes have no kind "
+                "and existing notes keep theirs."
+            )
         ),
     ] = None,
 ) -> Dict[str, Any]:
