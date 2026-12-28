@@ -457,8 +457,10 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   profile, it sends nothing and says so. Close it and open it again.
 - With no focused agent, that is the Hermes window's own connection and profile. Once an agent is
   focused, or the window's connection changes, it sends nothing.
-- When Hermes does not tell the window's own connection, the page cannot name the machine, so
-  these send nothing and say to focus an agent of the machine. The same holds when the list of
+- When Hermes does not tell the window's own connection, or the focused agent cannot be read
+  (Hermes gives no answer or only part of one), the page cannot name the machine, so these send
+  nothing and say to focus an agent of the machine. A Hermes Desktop too old to tell the focused
+  agent sends REST calls to the window's own connection, so there the page uses that one. The same holds when the list of
   machines could not be read in time.
 - Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
 

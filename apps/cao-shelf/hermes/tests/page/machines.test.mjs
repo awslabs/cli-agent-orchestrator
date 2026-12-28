@@ -2565,6 +2565,81 @@ test('5063902661: no focused agent and the window\'s connection unknown: Start, 
   }
 })
 
+test('5072817310: the focus cannot be read (a throw, undefined, a half owner) though the window\'s connection is told: Start, Settings and Stop send nothing', async () => {
+  const unreadable = [() => { throw new Error('gone') }, () => undefined, () => ({ connectionId: '', profile: 'ops' })]
+  for (const get of unreadable) {
+    await mount({
+      machines: { local: { label: 'MacBook', backend: {} } },
+      focused: null,
+      active: 'local',
+      restRoutes: {
+        'GET /shelf': ONE_SHELF,
+        'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+        'GET /config': () => config0,
+        'PUT /config': () => assert.fail('Settings were saved to a route the page cannot name'),
+        'POST /sessions': () => assert.fail('a Start went to a route the page cannot name'),
+        'POST /stop/plan': () => assert.fail('a plan was read on a route the page cannot name')
+      }
+    })
+    host.state = { focusedSessionOwner: { get } }
+    assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+    await click(button('Start session'))
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    assert.equal(rest.filter(r => r.path === '/sessions').length, 0, 'the Start was sent')
+    assert.ok(dialog().textContent.includes(UNKNOWN_ROUTE), dialog().textContent)
+    await click(button('Cancel'))
+    await click(button('Settings'))
+    await act(async () => document.querySelector('form[aria-label=Settings]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+    await flush()
+    assert.equal(rest.filter(r => r.method === 'PUT').length, 0, 'Settings were saved')
+    assert.ok(text().includes(UNKNOWN_ROUTE), text())
+    await click(button('Close'))
+    await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+    assert.equal(rest.filter(r => r.path === '/stop/plan').length, 0, 'a Stop plan was read')
+    const stop = buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…')
+    assert.ok(`${text()} ${stop.title}`.includes(UNKNOWN_ROUTE), `${text()} ${stop.title}`)
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('5072817310: a Desktop with host.agents but without focusedSessionOwner: the one-machine page\'s Start, Settings and Stop go out, as on main', async () => {
+  for (const older of [() => { delete host.state }, () => { host.state = {} }]) {
+    await mount({
+      machines: { local: { label: 'MacBook', backend: {} } },
+      focused: null,
+      active: 'local',
+      restRoutes: {
+        'GET /shelf': ONE_SHELF,
+        'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+        'GET /config': () => config0,
+        'PUT /config': body => body,
+        'POST /sessions': () => ({ session: 'cao-otter', conductor_id: 'c1' }),
+        'POST /stop/plan': () => new Promise(() => {})
+      }
+    })
+    older()
+    await tick(30000) // a read on that Desktop
+    assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+    await click(buttonIn(document.querySelector('[data-session="pay"]'), 'Stop…'))
+    assert.equal(rest.filter(r => r.path === '/stop/plan').length, 1, 'the Stop plan was not read')
+    await click(button('Cancel'))
+    await click(button('Settings'))
+    await act(async () => document.querySelector('form[aria-label=Settings]').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })))
+    await flush()
+    assert.equal(rest.filter(r => r.path === '/config' && r.method === 'PUT').length, 1, 'Settings were not saved')
+    await click(button('Close'))
+    await click(button('Start session'))
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    assert.equal(rest.filter(r => r.path === '/sessions').length, 1, 'the Start was not sent')
+    assert.ok(!text().includes(UNKNOWN_ROUTE), text())
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
 test('5063902687: a known Start failure is in the page notice too, so a route change during the Start does not erase it', async () => {
   const pending = deferred()
   const machines = twoMachines({}, { start: () => pending.promise })

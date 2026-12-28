@@ -526,3 +526,37 @@ describe('round 8: the route of a read and a target that is not connected (50640
     expect(restDisconnected(at('local'), [])).toBe(false)
   })
 })
+
+describe('round 27: focus information that cannot be read is an unknown target (5072817310)', () => {
+  const vm1 = () => 'vm-1'
+
+  it('a throw, undefined or a half owner: no target, also when the window\'s connection is told', () => {
+    const none = { connectionId: null, profile: null }
+    for (const get of [() => { throw new Error('gone') }, () => undefined, () => ({ connectionId: '', profile: 'ops' }), () => ({ connectionId: 'vm-1', profile: '' })]) {
+      const h = { state: { focusedSessionOwner: { get } }, activeConnectionId: vm1 } as unknown as HermesHost
+      expect(restTarget(h)).toEqual(none)
+      expect(restStillAt(h, restTarget(h))).toBe(false)
+    }
+  })
+
+  it('an explicit null, and a Desktop without focusedSessionOwner: the window\'s own connection', () => {
+    expect(restTarget({ state: { focusedSessionOwner: { get: () => null } }, activeConnectionId: vm1 })).toEqual({ connectionId: 'vm-1', profile: null })
+    // REST of a Desktop without focusedSessionOwner rides the window's ambient scope
+    for (const h of [{ activeConnectionId: vm1 }, { state: {}, activeConnectionId: vm1 }, { state: { focusedSessionOwner: {} }, activeConnectionId: vm1 }]) {
+      expect(restTarget(h as unknown as HermesHost)).toEqual({ connectionId: 'vm-1', profile: null })
+    }
+  })
+
+  it('a target taken with no focused agent does not match once the focus cannot be read', () => {
+    let get: () => unknown = () => null
+    const h = { state: { focusedSessionOwner: { get: () => get() } }, activeConnectionId: vm1 } as unknown as HermesHost
+    const at = restTarget(h)
+    expect(restStillAt(h, at)).toBe(true)
+    get = () => { throw new Error('gone') }
+    expect(restStillAt(h, at)).toBe(false)
+    get = () => undefined
+    expect(restStillAt(h, at)).toBe(false)
+    get = () => null
+    expect(restStillAt(h, at)).toBe(true)
+  })
+})

@@ -100,7 +100,8 @@ export function restTargets(host: HermesHost | undefined, route: HermesRoute | n
 /** Where `pluginCtx.rest()` goes: the focused agent's connection and profile; or, with no focused
  *  agent (`profile` null), the window's ambient profile on the window's own connection
  *  (`connectionId`: `host.activeConnectionId()`, null there being the local machine; null here when
- *  the SDK does not tell). The SDK does not tell the ambient profile. */
+ *  the SDK does not tell). Both null: the page cannot tell (`restTarget`). The SDK does not tell the
+ *  ambient profile. */
 export interface RestTarget {
   connectionId: string | null
   profile: string | null
@@ -116,11 +117,25 @@ function ambientConnection(host: HermesHost | undefined): string | null {
   }
 }
 
-/** Where `pluginCtx.rest()` goes now (`RestTarget`). Ask at each call: the focus can move at any time. */
+/** Where `pluginCtx.rest()` goes now (`RestTarget`). Ask at each call: the focus can move at any time.
+ *  Only an explicit null (no focused agent) is the window's own connection: a focus that throws,
+ *  is undefined or names half an owner is no target, as Hermes REST picks its owner on its own
+ *  (`apps/desktop/src/api/plugins.ts` `pluginRequestScope`). A Desktop without `focusedSessionOwner`
+ *  is older than that pick: its REST rides the window's ambient scope. */
 export function restTarget(host: HermesHost | undefined): RestTarget {
-  const owner = focusedOwner(host)
-  if (owner?.connectionId && owner.profile) return { connectionId: owner.connectionId, profile: owner.profile }
-  return { connectionId: ambientConnection(host), profile: null }
+  const none = { connectionId: null, profile: null }
+  const door = host?.state?.focusedSessionOwner
+  let owner: unknown = null
+  if (typeof door?.get === 'function') {
+    try {
+      owner = door.get()
+    } catch {
+      return none
+    }
+  }
+  if (owner === null) return { connectionId: ambientConnection(host), profile: null }
+  const { connectionId, profile } = (owner ?? {}) as Partial<HermesOwner>
+  return connectionId && profile ? { connectionId, profile } : none
 }
 
 /** True when `pluginCtx.rest()` still goes where it went when `target` was taken: the same focused
