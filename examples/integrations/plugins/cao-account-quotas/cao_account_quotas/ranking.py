@@ -86,8 +86,8 @@ def rank_profiles(
         if not provider:
             rate = None
             reason = (
-                "CAO found no provider. A profile without one uses the "
-                "assigning terminal's provider."
+                "This tool could not load the profile, or the profile has no valid provider. "
+                "In the second case, the worker uses the assigning terminal's provider."
             )
         elif provider not in rates:
             rate, reason = None, "Quota unknown. This plugin has no reader for the provider."

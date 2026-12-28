@@ -628,7 +628,10 @@ async def test_rank_profiles_by_quota(server, profiles, fake):
     assert rows[3]["provider"] == "claude_code" and "9%" in rows[3]["reason"]
     for row in rows[4:-1]:
         assert row["provider"] is None
-        assert "no provider" in row["reason"] and "assigning terminal" in row["reason"]
+        assert row["reason"] == (
+            "This tool could not load the profile, or the profile has no valid provider. "
+            "In the second case, the worker uses the assigning terminal's provider."
+        )
     assert "private" not in str(rows)
     assert rows[-1]["provider"] == "kiro_cli" and "unknown" in rows[-1]["reason"]
     assert not Path(f"{unused}.log").exists()
