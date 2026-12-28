@@ -131,9 +131,16 @@ def _build(data: Path) -> tuple:
     return config, ledger, poller, actions
 
 
+# the Hermes sub-commands that serve this plugin, as the owner lock names them
+_PROCESS_WORDS = ("gateway", "dashboard", "serve")
+
+
 def _process_kind() -> str:
-    """This process as the owner lock names it: ``hermes gateway``, ``hermes dashboard``, ...; a
-    plugin host says so. Only a plain sub-command word is taken from the command line."""
+    """This process as the owner lock names it: ``hermes gateway``, ``hermes dashboard`` or
+    ``hermes serve``; a plugin host says so. Only one of those words is taken from the command
+    line, wherever it stands, so an option before it (and its value) does not hide it; Hermes
+    already drops ``-p``/``--profile`` from ``sys.argv`` (``hermes_cli/main.py``
+    ``_apply_profile_override``). Anything else is ``Hermes``."""
     try:
         from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
 
@@ -141,8 +148,8 @@ def _process_kind() -> str:
             return "Hermes plugin host"
     except Exception:  # an older or newer Hermes: the command line still names it
         pass
-    word = sys.argv[1] if len(sys.argv) > 1 else ""
-    return f"hermes {word}" if re.fullmatch(r"[a-z][a-z-]{0,19}", word) else "Hermes"
+    word = next((w for w in sys.argv[1:] if w in _PROCESS_WORDS), None)
+    return f"hermes {word}" if word else "Hermes"
 
 
 def runtime() -> tuple:

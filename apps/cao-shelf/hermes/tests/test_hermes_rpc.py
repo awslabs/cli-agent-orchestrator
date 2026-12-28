@@ -954,6 +954,11 @@ def test_the_rest_door_is_refused_the_same_way(rpc, hermes, watched, other_owner
         (["hermes", "dashboard"], "", "hermes dashboard"),
         (["hermes", "serve", "--isolated"], "1", "Hermes plugin host"),
         (["hermes", "--token=abc"], "", "Hermes"),
+        # an option before the sub-command, with or without a value (pr-review F1 at a93f0af3)
+        (["hermes", "--yolo", "gateway", "run"], "", "hermes gateway"),
+        (["hermes", "--config", "/x/y.yaml", "dashboard"], "", "hermes dashboard"),
+        (["hermes", "-p", "work", "gateway"], "", "hermes gateway"),
+        (["hermes", "chat"], "", "Hermes"),
         (["hermes"], "", "Hermes"),
     ],
 )
