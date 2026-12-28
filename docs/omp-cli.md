@@ -150,11 +150,15 @@ before it receives Enter. If the draft is still visible after the
 [confirmation timeout](inbox-delivery.md#submit-confirmation), CAO can
 press Enter again. It never pastes the inbox message a second time.
 
-CAO checks the band or box below the `π` status row. The entire draft must
-match the text CAO typed, including case and punctuation. Whitespace between
-words can differ. A wrap inside a word, a collapsed attachment such as
-`📄 #1`, an open picker or an unfamiliar layout can prevent a match.
-Check the live prompt and the last response before resending a message.
+CAO checks the band or box below the `π` status row. Quoting a timer or
+an interrupt hint such as `⟦esc⟧` in the draft does not count as starting
+a turn. The entire draft must match the text CAO typed, including case
+and punctuation. Whitespace between words can differ.
+
+A wrap inside a word, extra text from an inline suggestion, a collapsed
+attachment such as `📄 #1`, an open picker or an unfamiliar layout can
+prevent a match. Check the live prompt and the last response before
+resending a message.
 
 ## Supervisor and worker workflow
 

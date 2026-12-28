@@ -38,6 +38,20 @@ def test_other_captured_versions(version):
     assert read(capture(f"{version}_draft")) == MSG1
 
 
+@pytest.mark.parametrize("shape", ["band", "box"])
+@pytest.mark.parametrize("quoted", ["⟦esc⟧", "⟨esc⟩", "⠙ 2s", "⠇ Working… ⟦esc⟧"])
+def test_quoting_an_indicator_in_a_draft_is_not_activity(shape, quoted):
+    provider = OmpProvider("term-1", "s", "w")
+    text = f"Explain the terminal indicator {quoted}"
+    pane = capture(f"{shape}_draft").replace(MSG1, text.ljust(len(MSG1)))
+    provider.mark_input_received()
+    provider.record_dispatched_message(text)
+    provider.record_status_chunk(pane, epoch=1)
+    assert provider.get_status_from_screen(pane.splitlines()) == TerminalStatus.PROCESSING
+    assert not provider.has_execution_evidence("")
+    assert provider.extract_current_composer(pane) == text
+
+
 @pytest.mark.parametrize("chunk_first", [True, False])
 def test_omp_17_interrupt_hint_confirms_execution_and_releases_the_next_message(chunk_first):
     provider = OmpProvider("term-1", "s", "w")
@@ -55,15 +69,35 @@ def test_omp_17_interrupt_hint_confirms_execution_and_releases_the_next_message(
 
 
 @pytest.mark.parametrize("shape", ["band", "box"])
+def test_omp_18_ready_row_after_a_spinner_retires_a_stale_working_row(shape):
+    provider = OmpProvider("term-1", "s", "w")
+    provider.mark_input_received()
+    provider.record_dispatched_message(MSG1)
+    running = (FIXTURES / f"omp18_{shape}_processing.txt").read_text(encoding="utf-8")
+    provider.record_status_chunk(running, epoch=1)
+    # Without OSC reports the status row may be the only part repainted.
+    rows = ["  ⎋ Working…", *capture(f"{shape}_empty").splitlines()[-2:]]
+    assert provider.get_status_from_screen(rows) == TerminalStatus.COMPLETED
+
+
+@pytest.mark.parametrize("shape", ["band", "box"])
 def test_preserves_blank_lines_and_indentation(shape):
     assert read(capture(f"{shape}_multiline")) == (
         "Run the migration once.\n  Then report the row counts.\n\nDo not retry on failure."
     )
 
 
-def test_band_continuation_that_looks_like_a_header_is_still_text():
-    pane = capture("band_draft") + "   π > 3\n"
-    assert read(pane) == f"{MSG1}\nπ > 3"
+@pytest.mark.parametrize("line", ["π > 3", "⠋ 1s > Model", "⠋ Working… ⟦esc⟧"])
+def test_band_continuation_that_looks_like_a_status_row_is_still_text(line):
+    pane = capture("band_draft") + f"   {line}\n"
+    text = f"{MSG1}\n{line}"
+    provider = OmpProvider("term-1", "s", "w")
+    provider.mark_input_received()
+    provider.record_dispatched_message(text)
+    provider.record_status_chunk(pane, epoch=1)
+    assert provider.get_status_from_screen(pane.splitlines()) == TerminalStatus.PROCESSING
+    assert not provider.has_execution_evidence("")
+    assert provider.extract_current_composer(pane) == text
 
 
 def test_soft_wraps_preserve_the_visual_rows_and_wide_characters():

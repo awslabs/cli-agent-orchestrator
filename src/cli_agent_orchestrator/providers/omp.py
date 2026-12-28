@@ -39,18 +39,23 @@ logger = logging.getLogger(__name__)
 # Working row, from the 17.2.10 and 18.20 fixtures: 17.x appends the interrupt
 # key (``Working… ⟨esc⟩`` or ``Working… ⟦esc⟧``), 18.x leads with the Escape
 # keycap and the verb or tool intent (``⎋ Working…``, ``⎋ Run requested delay``).
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 _INTERRUPT_HINT = r"(?:⟨esc⟩|⟦esc⟧)"
+_INTERRUPT_ROW = re.compile(
+    rf"^[ \t]?(?:[{_SPINNER}][ \t]+)?(?:Working…|Running [^\n]*\S)[ \t]+{_INTERRUPT_HINT}[ \t]*$",
+    re.MULTILINE,
+)
 _WORKING_PATTERN = re.compile(
-    rf"\b(?:Working…|Running [^\n]*)\s+{_INTERRUPT_HINT}|^[ \t]*⎋[ \t]+\S[^\n]*$",
+    rf"{_INTERRUPT_ROW.pattern}|^[ \t]*⎋[ \t]+\S[^\n]*$",
     re.MULTILINE,
 )
 # OMP 18.x draws the spinner and elapsed time in the status row above the
 # composer (``╭── ⠹ 3s > … ╮`` on a box composer, `` ⠹ 3s > …`` on a band) and
 # ``π`` there when idle. Only this row is repainted per frame, so its latest
-# copy is the freshest screen state.
-_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+# copy is the freshest screen state. Three leading spaces indicate a band
+# continuation, even when its text describes a spinner.
 _WORKING_STATUS_ROW_PATTERN = re.compile(
-    rf"^(?:╭──)?[ \t]*[{_SPINNER}][ \t]+\d[^\n>]*>[^\n]*$", re.MULTILINE
+    rf"^(?:╭──)?[ \t]?[{_SPINNER}][ \t]+\d[^\n>]*>[^\n]*$", re.MULTILINE
 )
 _READY_STATUS_ROW_PATTERN = re.compile(r"^(?:╭──)?[ \t]*π[ \t]+>[^\n]*$", re.MULTILINE)
 _WAITING_PATTERN = re.compile(r"^\s*Allow tool:\s+\S+", re.MULTILINE)
@@ -93,9 +98,12 @@ _USER_BLOCK_START_PATTERN = re.compile(
     r"\x1b\[48;2;5;5;5m(?:\r?\n)?\s*|\x1b\[48;2;\d{1,3};\d{1,3};\d{1,3}m\r?\n\s*"
 )
 
-# Drawn only while a turn runs: the 18.x spinner with elapsed time, or the
-# 17.x interrupt hint.
-_TURN_ACTIVITY_PATTERN = re.compile(rf"[{_SPINNER}][ \t]+\d|{_INTERRUPT_HINT}")
+# A pasted message can itself mention an interrupt hint or a timer. Only a
+# status row counts as execution. Check raw chunks cheaply before stripping ANSI.
+_ACTIVITY_CANDIDATE = re.compile(rf"[{_SPINNER}][ \t]+\d|{_INTERRUPT_HINT}")
+_TURN_ACTIVITY_PATTERN = re.compile(
+    rf"{_INTERRUPT_ROW.pattern}|{_WORKING_STATUS_ROW_PATTERN.pattern}", re.MULTILINE
+)
 # OSC 7501 Program Status (``ESC ] 7501 ; state=working:app=omp ST``), written
 # by OMP 18.8.7+ on each state change while stdout is a TTY: idle, working,
 # blocked, done, error or clear. Escape stripping removes it, so it is read from
@@ -341,8 +349,8 @@ class OmpProvider(BaseProvider):
         anchor = spinner_rows[0] if spinner_rows else (marker_start if turn_ran else None)
         # In a live 17.x box, π and ╰─ belong to the same frame. Counting
         # both would retire the working row as soon as its chunk arrives.
-        if anchor is not None and not ready_frames:
-            ready_frames = [
+        if anchor is not None and not (ready_frames and _INTERRUPT_ROW.match(clean, marker_start)):
+            ready_frames += [
                 match
                 for match in _READY_STATUS_ROW_PATTERN.finditer(clean)
                 if match.start() > anchor
@@ -588,8 +596,11 @@ class OmpProvider(BaseProvider):
         reports = _PROGRAM_STATUS_PATTERN.findall(data)
         if reports:
             self._program_status = reports[-1]
-        if self._awaiting_turn and ("working" in reports or _TURN_ACTIVITY_PATTERN.search(data)):
-            self._turn_activity_seen = True
+        if self._awaiting_turn and not self._turn_activity_seen:
+            self._turn_activity_seen = "working" in reports or bool(
+                _ACTIVITY_CANDIDATE.search(data)
+                and _TURN_ACTIVITY_PATTERN.search(strip_terminal_escapes(data))
+            )
         # Keep an OSC sequence split across FIFO reads for the next chunk.
         start = data.rfind(_OSC_START)
         unterminated = start != -1 and not re.search(r"\x07|\x1b\\", data[start + 2 :])

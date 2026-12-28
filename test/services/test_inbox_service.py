@@ -2441,7 +2441,9 @@ class TestInboxRecoveryNeverDuplicates:
         assert pane.enters == 1
         assert events.count("post_send_message") == 1
 
-    @pytest.mark.parametrize("draft", ["", "other work: " + MESSAGE, MESSAGE[:-4], "📄 #1"])
+    @pytest.mark.parametrize(
+        "draft", ["", "other work: " + MESSAGE, MESSAGE[:-4], MESSAGE + " More text", "📄 #1"]
+    )
     @pytest.mark.parametrize("repaint", [False, True])
     def test_omp_does_not_submit_a_partial_match_or_paste_again(self, draft, repaint):
         from cli_agent_orchestrator.providers.omp import OmpProvider
