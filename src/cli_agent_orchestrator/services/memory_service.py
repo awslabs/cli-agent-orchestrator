@@ -3347,13 +3347,16 @@ class MemoryService:
         returns None with no differential errors. ALWAYS returns a fresh
         Memory instance (no cache across recalls).
         """
-        try:
-            normalized = self._normalize_key(key)
-        except ValueError:
-            return None
-        if normalized != key:
-            return None
-        sanitised = normalized[:60]
+        if is_cao_key(key):
+            sanitised = key
+        else:
+            try:
+                normalized = self._normalize_key(key)
+            except ValueError:
+                return None
+            if normalized != key:
+                return None
+            sanitised = normalized[:60]
         try:
             wiki_path = self.get_wiki_path(scope, scope_id, sanitised)
         except ValueError:
@@ -3820,7 +3823,7 @@ class MemoryService:
             return None
 
         given_key = key
-        key = self._sanitize_key(key)
+        key = self._vault_keys(key)[0]
         vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
@@ -4352,7 +4355,7 @@ class MemoryService:
             raise InvalidRelatedArgument("scope")
         if max_chars < 1:
             raise ValueError("max_chars must be at least 1")
-        sanitised = self._sanitize_key(key)
+        sanitised = self._vault_keys(key)[0]
         scopes = (
             [scope]
             if scope is not None
@@ -4602,7 +4605,7 @@ class MemoryService:
             if any(type_ not in VALID_TYPES for type_ in types):
                 raise InvalidRelatedArgument("type")
         try:
-            canonical = self._sanitize_key(key)
+            canonical = self._vault_keys(key)[0]
         except ValueError:
             raise InvalidRelatedArgument("key") from None
         candidate_scopes = (
@@ -6962,15 +6965,11 @@ class MemoryService:
             if operation_error is None:
                 # Vault notes may be user-authored, so deindexing never unlinks them.
                 # Native peers are CAO-owned and must be removed to avoid leaving an
-                # invisible same-key copy after a vault-bound forget. A key the
-                # sanitiser changes has no native peer; its sanitised form is another note.
+                # invisible same-key copy after a vault-bound forget.
                 try:
-                    if key == self._sanitize_key(key):
-                        native = self._forget_native_memory(
-                            key, binding.scope, scope_id, _lock_held=True
-                        )
-                    else:
-                        native = ForgetResult("absent", "native", None)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__

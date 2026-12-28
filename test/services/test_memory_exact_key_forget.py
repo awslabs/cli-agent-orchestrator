@@ -231,3 +231,32 @@ def test_forget_deletes_60_char_key_ending_in_hyphen(env):
     assert result.action == "deleted"
     assert not (global_dir / f"{trailing_hyphen_key}.md").exists()
     assert (global_dir / f"{shorter_key}.md").exists()
+
+
+def test_read_exact_key_does_not_fall_back_to_similar_native_key(env):
+    svc, base_dir, _, _ = env
+    wiki = base_dir / "global" / "wiki"
+    global_dir = wiki / "global"
+    trailing_hyphen_key = ("a" * 59) + "-"
+    shorter_key = "a" * 59
+    _write_note(global_dir / "my-key.md", "my-key", "Single.")
+    _write_note(global_dir / f"{shorter_key}.md", shorter_key, "Shorter.")
+    _write_note(global_dir / f"{trailing_hyphen_key}.md", trailing_hyphen_key, "Trailing.")
+    _write_index(
+        wiki / "index.md",
+        [
+            ("my-key", "global", "global/my-key.md", "2026-12-20T00:00:00Z"),
+            (shorter_key, "global", f"global/{shorter_key}.md", "2026-12-20T00:00:00Z"),
+            (
+                trailing_hyphen_key,
+                "global",
+                f"global/{trailing_hyphen_key}.md",
+                "2026-12-20T00:00:00Z",
+            ),
+        ],
+    )
+
+    assert _run(svc.read_exact_key("my--key", scope="global")) is None
+    found = _run(svc.read_exact_key(trailing_hyphen_key, scope="global"))
+    assert found is not None
+    assert found.key == trailing_hyphen_key

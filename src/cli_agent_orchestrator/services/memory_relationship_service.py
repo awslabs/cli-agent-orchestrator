@@ -292,24 +292,20 @@ class MemoryRelationshipService:
             )
         return encoded
 
-    def _endpoint_key(self, key: str, *, vault: bool) -> str:
-        """Keep a valid vault key as stored; the sanitiser would change ``my--key``."""
-        if vault and is_cao_key(key):
+    def _endpoint_key(self, key: str, *, vault: bool = True) -> str:
+        """Keep any valid CAO key as stored; the sanitiser would change ``my--key`` or a trailing ``-``."""
+        if is_cao_key(key):
             return key
         return self._sanitize_key(key)
 
     def _stored_key(self, key: str) -> str:
-        """The stored form of a ``key`` read from a note or a row.
-
-        A native key is already sanitised, so only a vault key such as
-        ``my--key`` differs from its sanitised form.
-        """
-        return self._endpoint_key(key, vault=True)
+        """The stored form of a ``key`` read from a note or a row."""
+        return self._endpoint_key(key)
 
     def _sanitize_endpoints(self, source_key: str, target_key: str) -> tuple:
-        """Sanitise both endpoint keys; reject a self-link. Returns (src, tgt)."""
-        src = self._sanitize_key(source_key)
-        tgt = self._sanitize_key(target_key)
+        """Resolve both endpoint keys; reject a self-link. Returns (src, tgt)."""
+        src = self._stored_key(source_key)
+        tgt = self._stored_key(target_key)
         if src == tgt:
             raise ValueError(f"self-link rejected: {src!r}")
         return src, tgt
