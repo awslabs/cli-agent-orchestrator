@@ -105,6 +105,8 @@ const MACHINE_TEXT = {
   lastRead: "Showing the last read. CAO is not answering, so actions are off.",
   noStart: "No machine can start a session now.",
   cannotStart: "This machine cannot start a session now.",
+  // the Machine field with no machine chosen: the focused agent's machine cannot start
+  chooseMachine: "The focused agent's machine cannot start a session now. Choose a machine.",
   // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
   startProfileMoved: "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
   notOnMachine: "This is not available for a machine in the list yet.",
@@ -201,10 +203,8 @@ function machineView(source, shelf, error) {
   return { line: `${shelf.cao.base_url} · ${shelf.cao.version || "CAO"}`, disabledReason: null, showSessions: true };
 }
 function defaultMachine(startable, preferred) {
-  for (const id of preferred) {
-    if (id && startable.includes(id)) return id;
-  }
-  return startable[0] ?? "";
+  const focused = preferred.find(Boolean);
+  return focused && startable.includes(focused) ? focused : "";
 }
 function directoryOn(label) {
   return `Working directory on ${label}`;
@@ -1825,7 +1825,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
 function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2, onRouteMoved }) {
   useHoldPage();
   const ctx = useContext(ShelfContext);
-  const [machineId, setMachineId] = useState(defaultMachine2 || machines?.find((m) => m.ready)?.id || "");
+  const [machineId, setMachineId] = useState(defaultMachine2 ?? "");
   const chosen = machines ? machines.find((m) => m.id === machineId) ?? null : null;
   const machine = chosen?.ready ? chosen : null;
   const [moved, setMoved] = useState(false);
@@ -1979,7 +1979,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
               disabled: locked,
               onChange: (e) => chooseMachine(e.target.value),
               children: [
-                machine ? null : /* @__PURE__ */ jsx("option", { value: machineId, disabled: true, children: MACHINE_TEXT.cannotStart }),
+                machine ? null : /* @__PURE__ */ jsx("option", { value: machineId, disabled: true, children: machineId ? MACHINE_TEXT.cannotStart : MACHINE_TEXT.chooseMachine }),
                 machines.filter((m) => m.ready).map((m) => /* @__PURE__ */ jsx("option", { value: m.id, children: m.label }, m.id))
               ]
             }
