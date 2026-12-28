@@ -1001,18 +1001,21 @@ def test_a_child_whose_delivery_ends_during_a_pass_gets_a_new_window(keep, monke
     assert reap_at(21) == ({"expired": 1}, None)
 
 
-def test_a_message_does_not_keep_a_child_whose_status_cannot_be_read(keep, monkeypatch):
-    """Nothing can be typed into it, so the message would keep it for good."""
+@pytest.mark.parametrize("status,outcome", [(None, "expired"), (TerminalStatus.UNKNOWN, "in_use")])
+def test_a_message_keeps_a_child_only_if_its_status_can_be_read(keep, monkeypatch, status, outcome):
+    """``unknown`` is a status that CAO can read. Only a failed read lets the child go."""
     keep.setting(idle_window_minutes=1)
     _fill(keep, ["a0000001"])
     database.create_inbox_message(CALLER, "a0000001", "a follow-up")
 
-    def unreadable(tid):
-        raise RuntimeError("unreadable")
+    def read(tid):
+        if status is None:
+            raise RuntimeError("unreadable")
+        return status
 
-    monkeypatch.setattr(keep_service.status_monitor, "get_status", unreadable)
+    monkeypatch.setattr(keep_service.status_monitor, "get_status", read)
     keep.clock[0] = NOW + timedelta(minutes=2)
-    assert keep_service.reap() == {"expired": 1}
+    assert keep_service.reap() == {outcome: 1}
 
 
 def test_an_agents_delete_of_an_idle_child_with_a_message_is_no_cancellation(keep):
