@@ -904,7 +904,8 @@ Hermes README has the user's view of it.
   REST adapter reads a body that is the backend's envelope back with its status, so every code
   (`result_unknown` too) means on REST what it means on RPC. Any other body stays a plain failure,
   but for a Start: a REST Start that fails without the envelope (Desktop's 30 s deadline, a
-  transport error) is `result_unknown`, so the record of Starts holds (pr-review F2).
+  transport error, a proxy's 5xx) is `result_unknown`, so the record of Starts holds (pr-review
+  F2). A plain 4xx stays a known failure: Hermes refused it before the plugin ran.
 
 #### Unknown outcomes
 

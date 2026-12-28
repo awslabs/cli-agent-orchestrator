@@ -323,7 +323,8 @@ sent: a newer draft typed while the call ran stays.
 
 A Start over REST (`pluginCtx.rest`) that fails without the plugin's own error is "not known"
 too: Hermes Desktop ends a REST call after 30 seconds, and the plugin may still make the session.
-A Start the plugin refused with its own error is a known failure.
+A Start the plugin refused with its own error is a known failure, and so is a plain 4xx, which
+Hermes answers before the plugin runs (a 401 from its sign-in check, a 404).
 
 With several machines, the text starts "No answer from this machine in time" when the machine
 itself did not answer. A refused connection to CAO, or a connection that timed out before it was

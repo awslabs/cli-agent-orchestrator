@@ -214,6 +214,19 @@ describe('makeApi', () => {
       }
     })
 
+    // Copilot 5070891777: Hermes's auth middleware answers a plain 401 before the plugin runs, and
+    // an unknown route a plain 404: the request was refused, so the failure is known
+    it('a plain HTTP 4xx (no envelope) is a known failure: Hermes refused it before the plugin ran', async () => {
+      for (const sent of [
+        new Error("Error invoking remote method 'hermes:api': Error: 401: Unauthorized"),
+        new Error('404: {"detail":"Not Found"}'), new Error('403: Forbidden'),
+      ]) {
+        const e = await failing(sent).start(START).catch(x => x)
+        expect(resultUnknown(e)).toBe(false)
+        expect(e).toBe(sent)
+      }
+    })
+
     it('a backend error with its envelope stays a known failure; the backend\'s result_unknown stays its own', async () => {
       const refused = JSON.stringify({ error: { code: 'cao_error', message: 'CAO refused', retryable: false } })
       const e = await failing(new Error(`Error invoking remote method 'hermes:api': Error: 502: ${refused}`)).start(START).catch(x => x)

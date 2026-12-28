@@ -127,13 +127,17 @@ async function call<T>(rest: PluginRest, path: string, options?: { method?: stri
 }
 
 /** A REST Start's failure as the page reads it (pr-review F2): one with the backend's envelope is
- *  its answer (a known failure, or its own `result_unknown`). Any other failure is not known:
- *  Hermes Desktop ends a REST call after 30 s with a plain error (desktop
- *  `electron/api-transport.ts` `withRequestDeadline`), and a transport failure is the socket's
- *  own error, while the backend may still make that session (its create call takes up to 32 s). */
+ *  its answer (a known failure, or its own `result_unknown`). An HTTP 4xx without the envelope is
+ *  a known failure too: Hermes refused the request before the plugin ran (its auth middleware's
+ *  plain 401, a 404; Copilot 5070891777). Any other failure is not known: Hermes Desktop ends a
+ *  REST call after 30 s with a plain error (desktop `electron/api-transport.ts`
+ *  `withRequestDeadline`), a transport failure is the socket's own error, and a proxy's 5xx says
+ *  nothing of the backend, while the backend may still make that session (its create call takes
+ *  up to 32 s). */
 function startFailure(e: unknown): unknown {
   const env = e as { error?: { code?: unknown } } | null
   if (env?.error && typeof env.error.code === 'string') return e
+  if (/^4\d\d: /.test(bareMessage(e))) return e
   const text = MACHINE_TEXT.startUnknown
   return Object.assign(new Error(text), { error: { code: 'result_unknown', message: text, retryable: false } })
 }
