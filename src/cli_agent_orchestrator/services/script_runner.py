@@ -1305,6 +1305,33 @@ async def _finalize(
     )
 
 
+def _begin_settling(record: ScriptRunRecord) -> None:
+    """Refuse any later cancel, because the run has ended without one (issue #1659).
+
+    A cancel, the wall-clock bound, the script's own exit and a failed spawn can each
+    end a run, and the first to fire decides its state. The drive calls this as soon as
+    one of the last three fires, before the teardown it awaits. ``finished_at`` is the
+    marker that ``cancel_script_run`` and the cancel route already refuse. Nothing is
+    awaited between the check and the stamp, so ``record.cancelled`` is final once this
+    returns: it is set only if a cancel fired first, and the run then settles CANCELLED.
+    """
+    if not record.cancelled:
+        record.finished_at = _now()
+
+
+def script_run_is_settling(record: ScriptRunRecord) -> bool:
+    """Whether the run has ended, so that a cancel comes too late (issue #1659).
+
+    The exit code counts besides ``finished_at``, because the drive can notice an exit one
+    ``_EXIT_POLL_INTERVAL`` late while a process the script started holds its pipes. After
+    a cancel it says nothing: repeating a cancel stays a no-op that succeeds (BR-19).
+    """
+    if record.finished_at is not None:
+        return True
+    process = record.process
+    return process is not None and process.returncode is not None and not record.cancelled
+
+
 def _close_pipes(process: asyncio.subprocess.Process) -> bool:
     """Close the parent's end of both pipes once their readers are cancelled.
 
@@ -1362,9 +1389,13 @@ async def _drive_process(
         # The OS/interpreter refused to spawn (e.g. the executable vanished, or a
         # bad exec argument) — this is a run failure, not an engine invariant
         # violation (module contract: only the lint gate and admission gates
-        # raise). Sweep any already-recorded in-flight terminals and settle FAILED.
+        # raise). Sweep any already-recorded in-flight terminals and settle FAILED,
+        # or CANCELLED if a cancel fired before the spawn failed.
         logger.warning("script run '%s' failed to spawn: %s", record.run_id, exc)
+        _begin_settling(record)
         await _reconcile_orphans(record.run_id)
+        if record.cancelled:
+            return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         return await _finalize(
             record,
             state=RunState.FAILED,
@@ -1384,14 +1415,19 @@ async def _drive_process(
     try:
         await _await_exit_within_bound(process, WORKFLOW_SCRIPT_TIMEOUT)
     except TimeoutBound:
-        # Timeout arm: reap -> sweep -> bump+persist generation (INV-6, the
-        # straggler fence a timeout-reaped run needs) -> FAILED,kind=timeout.
+        # Timeout arm: refuse later cancels -> reap -> sweep -> bump+persist
+        # generation (INV-6, the straggler fence a timeout-reaped run needs) ->
+        # FAILED,kind=timeout.
+        _begin_settling(record)
         await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
         for task in drain:
             task.cancel()
         await asyncio.gather(*drain, return_exceptions=True)
         _close_pipes(process)
         await _reconcile_orphans(record.run_id)
+        if record.cancelled:
+            # The cancel fired before the bound. It bumps the generation itself.
+            return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         record.generation = _bump(record.generation)
         await _persist_generation_best_effort(record)
         stderr_tail = stderr_ring.text()
@@ -1402,6 +1438,8 @@ async def _drive_process(
             error=(stderr_tail + "\n[wall-clock timeout]").strip(),
             warnings=[f"run exceeded the {WORKFLOW_SCRIPT_TIMEOUT}s wall-clock bound"],
         )
+
+    _begin_settling(record)
 
     # Flush both tails. The script has exited, but a process it started in the
     # background can still hold its stdout/stderr open, so the drain gets the
@@ -1647,6 +1685,9 @@ async def run_script_workflow(
             logger.warning(
                 "journal: script insert_run failed; refusing script spawn (%s)", type(e).__name__
             )
+            _begin_settling(record)
+            if record.cancelled:
+                return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
             return await _finalize(
                 record,
                 state=RunState.FAILED,
@@ -2106,12 +2147,13 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
 
     # The API route rejects this as 409. Keep the service safe for direct callers:
     # cancellation must never rewrite a retained COMPLETED/FAILED record.
-    # ``finished_at`` is set by ``_finalize`` before it awaits the journal write, so a
-    # run whose settlement has begun is terminal for cancel even while ``state`` still
-    # reads RUNNING (issue #1514 P1-1). Without this the cancel overwrote the terminal
+    # ``finished_at`` is set as soon as the run ends (``_begin_settling``), before the
+    # teardown and the journal write are awaited, so a run whose settlement has begun is
+    # terminal for cancel even while ``state`` still reads RUNNING (issues #1514 P1-1 and
+    # #1659). Without this the cancel overwrote the terminal
     # row that was being written, and a cancelled script run is resumable (BR-18), so a
     # resume ran the script a second time.
-    if record.finished_at is not None or record.state in (
+    if script_run_is_settling(record) or record.state in (
         RunState.COMPLETED,
         RunState.FAILED,
         RunState.CANCELLED,

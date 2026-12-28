@@ -100,3 +100,7 @@ Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/a
   `delegateTools: [fs_read]` retains that ceiling even with no tools of its own.
   **Fix:** check `delegateTools` separately, especially for supervisors.
   To prevent delegation when the worker has no tools, also set `delegateTools: []`.
+- **Symptom:** a cancel just after a script exits returns `409` while the run still
+  reads as running. **Cause:** the script has exited, but its output and journal row
+  may still be on their way ([api.md](../api.md#workflows)).
+  **Fix:** read the final run result instead of retrying the cancel.
