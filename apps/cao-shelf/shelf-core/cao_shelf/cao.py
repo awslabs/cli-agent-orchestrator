@@ -195,7 +195,9 @@ class _NumberedConnection(_LoopbackConnection):
     (``_SendExpired``; also when the connect took it past); past it after part of the request went
     out, the rest is not sent and CAO may have that part, so it is no answer (a timeout after the
     send). Each send waits at most the time left to the expiry (Copilot 5065564091); one that runs
-    out of time may have sent part of the request, so it is no answer too."""
+    out of time may have sent part of the request, so it is no answer too. An ``expiry`` without an
+    ``end`` (a cutoff for the send only, ``CaoClient.send_by``) leaves the answer the request's
+    wait."""
 
     def __init__(
         self,
@@ -222,10 +224,13 @@ class _NumberedConnection(_LoopbackConnection):
                 raise _SendExpired("the write's time ran out before it was sent")
             raise TimeoutError("the write's time ran out after part of it was sent")
         if left is not None and self.sock is not None:
-            # a receive sets its own wait again (``_EndingSocket``; an expiry comes with an end)
+            # a receive sets its own wait again (``_EndingSocket``), or, with no end, gets the
+            # request's wait back below
             self.sock.settimeout(min(self._wait, left))
         self._sent_any = True
         super().send(data)
+        if left is not None and self._end is None and self.sock is not None:
+            self.sock.settimeout(self._wait)  # a send cutoff only: the answer keeps its wait
 
     def connect(self) -> None:
         read_timeout = self.timeout
@@ -316,6 +321,11 @@ class CaoClient:
     #: cannot start by it is not made (``RequestExpired``). Set by ``Actions`` for a host door's
     #: write; None otherwise.
     end: Optional[float] = None
+    #: A cutoff (on ``monotonic``) for the start of a call's send only: past it before any byte
+    #: went out (also when the connect ended after it), nothing is sent (``RequestExpired``),
+    #: while the answer keeps its own time (``end``, or none). Set by ``Actions`` for an ask's
+    #: post (its check deadline, Copilot 5071032123); None otherwise.
+    send_by: Optional[float] = None
     monotonic: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
@@ -348,7 +358,10 @@ class CaoClient:
             raise ShelfError("internal", "this client may not send that kind of request")
         now = self.monotonic()
         expiry = self.end
-        if expiry is not None and now >= expiry:
+        cutoff = expiry  # the send's: the earlier of the expiry and ``send_by``
+        if self.send_by is not None:
+            cutoff = self.send_by if expiry is None else min(expiry, self.send_by)
+        if cutoff is not None and now >= cutoff:
             raise RequestExpired()
         end = expiry
         if within is not None:
@@ -369,9 +382,9 @@ class CaoClient:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
-        if end is not None:
+        if end is not None or cutoff is not None:
             # read by the loopback handler's connection
-            setattr(req, "cao_bounds", {"end": end, "expiry": expiry, "clock": self.monotonic})
+            setattr(req, "cao_bounds", {"end": end, "expiry": cutoff, "clock": self.monotonic})
         if self._observer is not None:
             self._observer(method, path)
         try:

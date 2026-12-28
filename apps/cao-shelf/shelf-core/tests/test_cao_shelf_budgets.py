@@ -162,6 +162,200 @@ def test_a_read_timeout_below_the_default_reaches_the_socket(tmp_path: Path) -> 
     assert rig.opener.timeouts == [3.5, cao.READ_TIMEOUT]
 
 
+# --------------------------------------- Copilot 5071032123: the check deadline goes to the post
+ASK = {"message": "status?", "conductor_id": "b2ce9908"}
+POST = "/terminals/b2ce9908" + INBOX
+
+
+def _paused_post(rig: ActionsRig, seconds: float) -> List[Any]:
+    """The ask's post waits ``seconds`` after the last check of the budget, before its send (a
+    thread descheduled there). Returns each post's ``within``."""
+    real = rig.actions._writer
+    withins: List[Any] = []
+
+    def writer() -> Any:
+        w = real()
+        post = w.post_inbox_message
+
+        def paused(*a: Any, **kw: Any) -> Any:
+            withins.append(kw.get("within"))
+            rig.mono += seconds
+            return post(*a, **kw)
+
+        w.post_inbox_message = paused  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    return withins
+
+
+def test_a_pause_past_the_check_deadline_before_the_post_sends_nothing_on_rest(
+    tmp_path: Path,
+) -> None:
+    """Hermes REST (no expiry): the 24 s deadline is checked just before the post, and a pause
+    after that check that takes the ask past it ends at the send: nothing is posted, and the
+    refusal is the ask's own late text (not sent)."""
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    _paused_post(rig, actions.ASK_CHECK_SECONDS + 1)
+    e = err(rig.actions.ask, "payments-fix", ASK)
+    assert (e.code, e.message, e.not_sent) == ("cao_timeout", actions.ASK_LATE_MESSAGE, True)
+    assert rig.cao.count("POST", POST) == 0, "the ask was posted after its check deadline"
+
+
+def test_a_post_in_time_keeps_its_answer_budget_and_its_delivery_read(tmp_path: Path) -> None:
+    """The deadline bounds only the start of the post. Its answer keeps the time it had (REST:
+    no bound, the socket's own wait), and the delivery read after it is not cut by the deadline."""
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    withins = _paused_post(rig, actions.ASK_CHECK_SECONDS - 1)
+    rig.opener.timeouts.clear()
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        post = w.post_inbox_message
+
+        def slow(*a: Any, **kw: Any) -> Any:
+            got = post(*a, **kw)
+            rig.mono += 5  # CAO answered the post 5 s later: past the check deadline
+            return got
+
+        w.post_inbox_message = slow  # type: ignore[method-assign]
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    got = rig.actions.ask("payments-fix", ASK)
+    assert got["accepted"] is True and got["delivery"] != "unknown"
+    assert withins == [None], "the post was given a budget on REST"
+    assert rig.opener.timeouts[-2:] == [cao.READ_TIMEOUT, cao.READ_TIMEOUT]
+    assert rig.cao.count("POST", POST) == 1
+
+
+@pytest.mark.parametrize("earlier", ["deadline", "expiry", "expiry, both passed"])
+def test_the_post_starts_by_the_earlier_of_the_deadline_and_the_expiry(
+    tmp_path: Path, earlier: str
+) -> None:
+    """RPC (an expiry too): the post's send is cut at the earlier of the two, and the refusal is
+    that one's (the late text, or ``request_expired``); its answer budget is the expiry's room."""
+    from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
+
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    expired = ("request_expired", REQUEST_EXPIRED_MESSAGE)
+    if earlier == "deadline":
+        expiry = rig.mono + actions.ASK_CHECK_SECONDS + 3 * actions.CALL_SECONDS
+        pause, want = actions.ASK_CHECK_SECONDS + 1, ("cao_timeout", actions.ASK_LATE_MESSAGE)
+    elif earlier == "expiry":
+        expiry = rig.mono + actions.CALL_SECONDS + 1
+        pause, want = actions.CALL_SECONDS + 2, expired
+    else:
+        expiry = rig.mono + actions.CALL_SECONDS + 1
+        pause, want = actions.ASK_CHECK_SECONDS + 1, expired
+    withins = _paused_post(rig, pause)
+    e = err(lambda: rig.actions.ask("payments-fix", ASK, expiry=expiry))
+    assert (e.code, e.message, e.not_sent) == (*want, True)
+    assert rig.cao.count("POST", POST) == 0, f"the ask was posted after its {earlier}"
+    assert withins[0] == pytest.approx(expiry - rig.mono + pause), "the answer budget changed"
+
+
+def test_without_the_option_the_post_has_no_deadline(tmp_path: Path) -> None:
+    """Kiro Crew (default ``HostOptions``): no check deadline, no cutoff: the paused ask is posted,
+    as on ``main``."""
+    rig = ActionsRig(tmp_path, "busy").warm()
+    sent: List[Any] = []
+    real = rig.actions._writer
+
+    def writer() -> Any:
+        w = real()
+        sent.append(w)
+        return w
+
+    rig.actions._writer = writer  # type: ignore[method-assign]
+    _paused_post(rig, actions.ASK_CHECK_SECONDS + 60)
+    assert rig.actions.ask("payments-fix", ASK)["accepted"] is True
+    assert rig.cao.count("POST", POST) == 1
+    assert all(w.send_by is None and w.end is None for w in sent)
+
+
+class _Answers:
+    """A loopback CAO that reads one request, waits ``delay`` s, then answers the inbox post."""
+
+    def __init__(self, delay: float) -> None:
+        import socket as _socket
+
+        self.delay, self.got = delay, b""
+        self.done = threading.Event()
+        self.sock = _socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        import time as _time
+
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(5)
+            try:
+                while b"\r\n\r\n" not in self.got:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        return  # the client closed: nothing more comes
+                    self.got += chunk
+                _time.sleep(self.delay)
+                body = b'{"message_id": 7}'
+                head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                conn.sendall(head + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            except OSError:
+                pass
+            finally:
+                self.done.set()
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+def test_the_send_cutoff_does_not_shorten_the_wait_for_the_answer() -> None:
+    """Over a real socket with a send cutoff and no end (Hermes REST): the post starts 0.2 s
+    before the cutoff, and CAO answers 0.6 s later. The answer is read: the send's short wait is
+    not left on the socket for the receive."""
+    srv = _Answers(delay=0.6)
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.monotonic, writer.send_by = (lambda: 100.0), 100.2
+    try:
+        assert writer.post_inbox_message("b2ce9908", "cao-shelf", "status?") == 7
+        assert srv.got.startswith(b"POST /terminals/b2ce9908/inbox/messages?")
+    finally:
+        srv.close()
+
+
+def test_a_pause_after_the_connect_past_the_send_cutoff_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cutoff is checked after the connect too, before any byte: a connect that ends after it
+    sends nothing (``request_expired``, not sent), with no end set."""
+    srv = _Answers(delay=0)
+    now = [100.0]
+    writer = actions.CaoWriter(srv.url, loopback_numbers=True)
+    writer.monotonic, writer.send_by = (lambda: now[0]), 105.0
+    real = cao._NumberedConnection.connect
+
+    def then_pause(self: Any) -> None:
+        real(self)
+        now[0] += 10
+
+    monkeypatch.setattr(cao._NumberedConnection, "connect", then_pause)
+    try:
+        e = err(writer.post_inbox_message, "b2ce9908", "cao-shelf", "status?")
+        assert e.code == "request_expired" and e.not_sent
+        assert srv.done.wait(5), "the client did not close its connection"
+        assert srv.got == b"", f"CAO was sent {srv.got[:40]!r} after the cutoff"
+    finally:
+        srv.close()
+
+
 # ----------------------------------------------------------------------- 5060796581: stops
 class _Lock:
     """Stands in for ``Actions._stop_lock``: ``wait`` runs while the caller waits for it; it is

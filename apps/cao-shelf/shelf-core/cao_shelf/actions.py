@@ -143,6 +143,16 @@ class _Within(TypedDict, total=False):
     within: float
 
 
+def _past_checks(
+    err: ShelfError, deadline: Optional[float], expiry: Optional[float], now: float
+) -> bool:
+    """True when an ask's post was not sent because its check ``deadline`` had passed, and the
+    deadline is the earlier bound (else the refusal is the expiry's own)."""
+    if deadline is None or err.code != "request_expired" or now < deadline:
+        return False
+    return expiry is None or deadline <= expiry
+
+
 def _bound(within: Optional[float]) -> _Within:
     """The ``within`` keyword of one CAO call, only when it has a bound: a call without one is
     made as it always was (a writer a host or a test supplies need not take ``within``)."""
@@ -437,15 +447,23 @@ class Actions:
             )
         if deadline is not None:
             self._time_left(deadline)
+            # the post's send must start by the deadline too (Copilot 5071032123): a pause after
+            # the check above sends nothing. Only the send: its answer keeps its own time.
+            writer.monotonic, writer.send_by = self._monotonic, deadline
         try:
             message_id = writer.post_inbox_message(
                 conductor, SENDER_ID, req["message"], **_bound(self._room(expiry))
             )
         except ShelfError as err:
+            if _past_checks(err, deadline, expiry, self._monotonic()):
+                raise _late(ASK_LATE_MESSAGE) from None
             if not (self._options.result_unknown and _no_answer(err)):
                 raise
             self._poller.invalidate(name)
             raise ShelfError("result_unknown", ASK_UNKNOWN_MESSAGE) from None
+        finally:
+            if deadline is not None:
+                writer.send_by = None  # the delivery read after the post is not cut by it
         self._poller.invalidate(name)
         return {
             "accepted": True,
