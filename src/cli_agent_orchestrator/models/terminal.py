@@ -221,7 +221,8 @@ class Terminal(BaseModel):
         description=(
             "True when this finished child is being KEPT instead of torn down "
             "(terminal.keep_finished, issue #1225). CAO tears it down the normal way "
-            "after kept_until, unless it is working; an operator delete removes it now."
+            "after kept_until, unless it is working or a message waits for it; an operator "
+            "delete removes it now."
         ),
     )
     kept_until: Optional[datetime] = Field(

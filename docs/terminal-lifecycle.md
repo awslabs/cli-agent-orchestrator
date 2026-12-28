@@ -226,7 +226,7 @@ tune them, edit `settings.json` (`cao config path` prints where it is):
 | `enabled` | Turns keeping on for this machine | `true`, `false` | `false` |
 | `idle_window_minutes` | How long a kept agent stays after CAO last saw it working | 1 – 10080 (a week) | `60` |
 | `max_per_session` | How many kept agents one session may hold | 1 – 100 | `5` |
-| `on_cap` | What happens when a session is full: `teardown_oldest` frees the oldest *idle* kept agent to make room; `dont_keep` tears the new one down as usual | `teardown_oldest`, `dont_keep` | `teardown_oldest` |
+| `on_cap` | What happens when a session is full: `teardown_oldest` frees the oldest *idle* kept agent with no message waiting; `dont_keep` tears the new one down as usual | `teardown_oldest`, `dont_keep` | `teardown_oldest` |
 
 A bad value is refused: `cao config set` prints why and writes nothing, and a bad
 value already in the file is logged at server start and treated as **off** until you
@@ -314,23 +314,27 @@ Once a minute, CAO looks at every kept agent:
   question keeps it around. **A kept agent stuck busy, for example on a prompt nobody
   answers, stays until you delete it**: there is no upper limit yet. Busy agents are
   never evicted for the cap either.
+- **An inbox message waits for it or is being typed into it**: it is not torn down
+  either, at the end of its window or for the cap. Its window does not start again.
+  **A message that can never be typed, for example because the status stays `unknown`,
+  also keeps the agent until you delete it.**
 - **Idle past its window**: it is torn down the normal way. CAO saves its scrollback
   and `snapshot.json` **first**, while the pane still shows everything, then sends the
   exit command, closes the window, and records the end in its launch record
   (`kept_expired`). An ephemeral helper's name is released, and a Kiro helper's
   private home (with its transcripts) is removed only now, at this final teardown.
 - **Status read raises**: CAO leaves the child alone until one minute after the
-  stored `kept_until`, then tears it down as it does for readable `unknown`. There
+  stored `kept_until`, then tears it down, also if a message waits for it. There
   may be no retry if that time has already passed, for example after server downtime
   or a forward jump of the wall clock. This bounds a broken status reader even
   across restarts; it can end work whose status CAO cannot read.
 
 When a session is full, `teardown_oldest` tears down the oldest idle kept agent the
-same way (`kept_evicted`), and the result says which one. If every kept agent in the
-session is still working, the new one is not kept. If the kept rows keep changing
+same way (`kept_evicted`), and the result says which one. It skips an agent that a
+message waits for. If too few can go, the new one is not kept. If the kept rows keep changing
 during status probes, CAO stops after three probe rounds, evicts nothing, and reports
-that the new agent was not kept. If the agent chosen for eviction
-starts working at that very moment, CAO leaves it running rather than kill live work;
+that the new agent was not kept. If the agent chosen for eviction starts working or
+gets a message at that very moment, CAO leaves it running rather than kill live work;
 it is then **no longer kept, and stays until you delete it**, and the result says so.
 If eviction teardown fails or is deferred, the child is also no longer kept so the cap
 can hold. CAO warns with its terminal ID, and `keep_note` says an operator delete is
@@ -343,7 +347,8 @@ not re-attach to existing panes' output, so it cannot see that a kept agent is
 working. Its status reads `unknown`, and CAO treats `unknown` as idle: the agent is
 torn down when its stored window ends even if someone is typing in its pane, it can be
 evicted for the cap, and an agent's `delete_terminal` on it is a keep, not a
-cancellation. The same applies whenever a status read comes back `unknown`. On herdr,
+cancellation. The same applies whenever a status read comes back `unknown`. Only a
+message that waits for the agent keeps it open, as described above. On herdr,
 CAO reads the status from herdr itself, so this restart limit doesn't apply.
 
 ### Operator deletes still delete immediately
@@ -385,10 +390,10 @@ delete into a keep, never stop one.
 |---|---|---|
 | Handoff workers still disappear | The setting is off, or invalid | `cao config get terminal.keep_finished.enabled`; check the server log for `terminal.keep_finished is invalid` |
 | `cao config set` says "must be a whole number from 1 to 10080" | A value out of range, or not a whole number | Use a whole number in the range shown |
-| The result says "Not kept: this session already keeps 5" | The session is full and `on_cap` is `dont_keep`, or every kept agent is busy | Raise `max_per_session`, or delete kept agents you're done with |
+| The result says "Not kept: this session already keeps 5" | The session is full and `on_cap` is `dont_keep`, or too few kept agents are idle with no message waiting | Raise `max_per_session`, or delete kept agents you're done with |
 | A kept agent vanished before its time | It was the oldest idle one when the session was full, or the window ended while the server was down | Raise `max_per_session` or `idle_window_minutes` |
 | A worker deleted by an agent wasn't kept | It was still working, so the delete was a cancellation | Expected |
-| A kept agent never goes away | It is stuck busy (for example on a prompt), or it started working as it was evicted | Delete it: `cao agent cancel --delete <id>` |
+| A kept agent never goes away | It is stuck busy (for example on a prompt), a message for it can't be typed, or it started working or got a message as it was evicted | Delete it: `cao agent cancel --delete <id>` |
 
 ### FAQ
 

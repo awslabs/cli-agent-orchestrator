@@ -14,7 +14,8 @@ remote workers, and every failure path.
 
 A kept child is still torn down later, the normal way (:func:`teardown_kept`), by the
 reaper (:func:`reap`) once it has been idle past ``idle_window_minutes``, or to make
-room under ``max_per_session``. A child CAO sees working is never reaped.
+room under ``max_per_session``. A child CAO sees working is never reaped, nor is one
+whose status CAO can read while an inbox message waits for it or is being typed.
 
 The state is one content-free row per kept terminal in ``kept_terminals``; see
 ``clients.database.KeptTerminalModel``.
@@ -35,6 +36,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.services import terminal_service
+from cli_agent_orchestrator.services.inbox_service import inbox_service
 from cli_agent_orchestrator.services.settings_service import (
     KEEP_FINISHED_DEFAULTS,
     KEEP_FINISHED_SETTING,
@@ -141,6 +143,22 @@ def _is_idle(terminal_id: str) -> bool:
     """True only when CAO can read the status and it is not busy."""
     status = _status(terminal_id)
     return status is not None and status not in BUSY_STATUSES
+
+
+def _is_unused(terminal_id: str) -> bool:
+    """True when CAO may close this kept child: it is idle and no message waits for it.
+
+    The caller holds the terminal's inbox delivery lock: a delivery marks its message
+    DELIVERED before typing it, while the status still shows the previous turn.
+    """
+    waiting = database.get_pending_inbox_counts([terminal_id]).get(terminal_id)
+    return not waiting and _is_idle(terminal_id)
+
+
+def _may_be_evicted(terminal_id: str) -> bool:
+    """Whether to choose this kept child for eviction. :func:`_evict` checks it again."""
+    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+        return held and _is_unused(terminal_id)
 
 
 def _runtime_is_live(metadata: Dict[str, Any]) -> bool:
@@ -258,8 +276,8 @@ def keep_finished(
                             kept=False,
                             note=(
                                 f"Not kept: this session already keeps {len(kept)} finished agents "
-                                f"({KEEP_FINISHED_SETTING}.max_per_session={cap}) and none of them "
-                                "is idle."
+                                f"({KEEP_FINISHED_SETTING}.max_per_session={cap}) and too few of "
+                                "them are idle with no message waiting."
                             ),
                         )
                     evict = idle[:needed]
@@ -274,7 +292,7 @@ def keep_finished(
                     return KeepOutcome(kept=True, kept_until=mark.kept_until, note=KEPT_NOTE)
                 break
         # Status reads can fork tmux; never hold the process-global decision lock.
-        idle = [row["terminal_id"] for row in kept if _is_idle(row["terminal_id"])]
+        idle = [row["terminal_id"] for row in kept if _may_be_evicted(row["terminal_id"])]
 
     # Only the marks the database really removed are torn down.
     note = KEPT_NOTE
@@ -308,7 +326,9 @@ def _eviction_sentence(terminal_id: str, outcome: str, cap: int) -> str:
     if outcome == "gone":
         return f"{lead} and was already gone."
     if outcome == "working":
-        return f"{lead}; it started working again, so it was left running."
+        return (
+            f"{lead}; it may have got a message or started working again, so it was left running."
+        )
     return (
         f"{lead}, but its teardown did not complete, so it was not torn down; "
         "an operator delete is required."
@@ -320,17 +340,19 @@ def _evict(terminal_id: str, registry: Optional[PluginRegistry]) -> str:
 
     Never raises. Its keep mark is already gone, so the cap holds whatever happens here.
     """
-    if not _is_idle(terminal_id):
-        # It started working between the decision and now: leave the process alone
-        # rather than kill live work.
-        logger.warning(
-            "keep: terminal %s started working before its eviction; left running, no longer kept",
-            terminal_id,
-        )
-        return "working"
     try:
-        if teardown_kept(terminal_id, end_reason="kept_evicted", registry=registry):
-            return "torn_down"
+        with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+            if not held or not _is_unused(terminal_id):
+                # It got a message or started working between the decision and now: leave
+                # the process alone rather than kill live work.
+                logger.warning(
+                    "keep: terminal %s got a message or started working before its eviction; "
+                    "left running, no longer kept",
+                    terminal_id,
+                )
+                return "working"
+            if teardown_kept(terminal_id, end_reason="kept_evicted", registry=registry):
+                return "torn_down"
     except Exception as exc:  # noqa: BLE001 — an eviction must not fail the new keep
         logger.warning("keep: failed to tear down evicted terminal %s: %s", terminal_id, exc)
     if database.get_terminal_metadata(terminal_id) is None:
@@ -377,8 +399,10 @@ def reap(registry: Optional[PluginRegistry] = None) -> Dict[str, int]:
 
     Runs whatever the setting says now, so turning it off never strands a kept child:
     those still expire on schedule. Per child: busy -> its window starts again from
-    now; idle and past its window -> torn down (``kept_expired``); status unreadable
-    -> retried until one minute past expiry, then torn down like readable UNKNOWN.
+    now; idle and past its window -> torn down (``kept_expired``), but left for the next
+    pass while a message waits for it or is being typed (``in_use``); status unreadable
+    -> retried until one minute past expiry, then torn down like readable UNKNOWN, also
+    with a message waiting: that message can never be typed.
     Then, while the setting is on, a session holding more
     than ``max_per_session`` (the operator lowered it) loses its oldest idle ones.
     """
@@ -403,12 +427,17 @@ def reap(registry: Optional[PluginRegistry] = None) -> Dict[str, int]:
                     database.extend_kept_until(terminal_id, now + window)
                     counts["busy"] += 1
                 elif row["kept_until"] <= now:
-                    if teardown_kept(terminal_id, end_reason="kept_expired", registry=registry):
-                        counts["expired"] += 1
-                    elif database.get_terminal_metadata(terminal_id) is None:
-                        counts["gone"] += 1
-                    else:
-                        counts["deferred"] += 1
+                    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+                        if not held or (status is not None and not _is_unused(terminal_id)):
+                            counts["in_use"] += 1
+                        elif teardown_kept(
+                            terminal_id, end_reason="kept_expired", registry=registry
+                        ):
+                            counts["expired"] += 1
+                        elif database.get_terminal_metadata(terminal_id) is None:
+                            counts["gone"] += 1
+                        else:
+                            counts["deferred"] += 1
             except Exception as exc:  # noqa: BLE001 — one child must not stop the pass
                 logger.warning("keep reaper: terminal %s: %s", terminal_id, exc)
                 counts["errors"] += 1
@@ -435,7 +464,7 @@ def _trim_to_cap(cap: int, registry: Optional[PluginRegistry], counts: Counter[s
             if excess <= 0:
                 break
             terminal_id = row["terminal_id"]
-            if not _is_idle(terminal_id):
+            if not _may_be_evicted(terminal_id):
                 continue
             with _keep_lock:
                 removed = database.unmark_terminal_kept(terminal_id)
