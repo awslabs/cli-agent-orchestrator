@@ -92,8 +92,8 @@ after the page gave up. Tests:
 `hermes/ui/test/rpc.test.ts`.
 
 **What the backend sends.** Every RPC answer carries `served_at`: the backend's wall clock, in
-milliseconds, when it answered. So does every answer of the Hermes REST shelf route (`GET /shelf`),
-for the Start anyway mark only (below); other REST answers do not.
+milliseconds, when it answered. So does every answer of the Hermes REST shelf route
+(`GET /api/shelf`), for the Start anyway mark only (below); other REST answers do not.
 
 **What the page sends.** Every RPC write carries `expires_at`: a time in that backend clock
 (milliseconds) after which the page has stopped waiting for the write.
