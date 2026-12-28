@@ -2029,6 +2029,9 @@ async def sweep_events_daily() -> None:
             await asyncio.to_thread(memory_usage_receipt.sweep)
         except Exception as exc:
             logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
+        from cli_agent_orchestrator.services import data_foundation
+
+        await asyncio.to_thread(data_foundation.prune_expired_usage)
         await asyncio.sleep(86400)
 
 
@@ -2237,6 +2240,9 @@ async def lifespan(app: FastAPI):
     # degrade to a 0-run no-op) and bounds are read from settings.
     asyncio.create_task(asyncio.to_thread(_sweep_workflow_runs_at_startup))
     event_sweep_task = asyncio.create_task(sweep_events_daily())
+    from cli_agent_orchestrator.services.usage_reader.service import usage_poll_daemon
+
+    usage_poll_task = asyncio.create_task(usage_poll_daemon())
 
     # Start flow daemon as background task
     daemon_task = asyncio.create_task(flow_daemon())
@@ -2396,7 +2402,8 @@ async def lifespan(app: FastAPI):
     # Cancel daemon on shutdown
     daemon_task.cancel()
     event_sweep_task.cancel()
-    await asyncio.gather(event_sweep_task, return_exceptions=True)
+    usage_poll_task.cancel()
+    await asyncio.gather(event_sweep_task, usage_poll_task, return_exceptions=True)
 
     try:
         await asyncio.gather(

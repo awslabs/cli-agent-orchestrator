@@ -1,6 +1,6 @@
 # Data Foundation P0 (item 0): durable lineage, event store, per-agent tokens
 
-Status: PR1 ships `spawn_edges` lineage and the `terminal.created` parent. The durable event store part of this design (sections 3.2, 5, the `events` rows of 6, 8 and 9, and test 6 of 10) is **superseded by #1658**, which merged the `cao_events` journal (see [event-store.md](../event-store.md)). See 12.0. PR2 and PR3 are design only.
+Status: PR1 ships `spawn_edges` lineage and the `terminal.created` parent. The durable event store part of this design (sections 3.2, 5, the `events` rows of 6, 8 and 9, and test 6 of 10) is **superseded by #1658**, which merged the `cao_events` journal (see [event-store.md](../event-store.md)). See 12.0. The Claude Code half of PR2 is built (section 13, #2119); the rest of PR2 and PR3 are design only.
 Branch: `feat/data-foundation`. Sections 2-11 were written against `origin/main` 9dea5495: their `file:line` citations are to that commit and are not refreshed to later heads (use the symbol names). Section 12 lists where PR1 differs from this design and why; a passage of sections 4-10 that PR1 does not ship is marked **Superseded** with a pointer to its 12.1 or 12.1b row.
 Source of the ask: *CAO Product Direction: Multi-Layer Teams*, section 7, item 0, and section 8 ("These three pull requests start the work").
 
@@ -478,3 +478,19 @@ Rows from `TestTeamSample.test_team_rows` (a supervisor, one handoff worker and 
 (`run_id` is NULL for all three; `created_at` omitted.)
 
 The `terminal.created` event of row 2 then has `"parent": {"version": 1, "terminal_id": "00000001", "launch_id": 1, "run_id": null, "primitive": "handoff", "source": "caller"}`.
+
+## 13. PR2 as built, Claude Code only (#2119)
+
+Codex, the price table, the cost column and the OTel output are not built. `cost_usd` exists and stays NULL. Counts below are from 76 local transcripts (920 responses, Claude Code 2.1.325 to 2.1.358).
+
+| Design said | Built | Why |
+|---|---|---|
+| The slug rule and dedupe on `message.id` are unconfirmed | The reader still matches on the session id, whatever the folder. `message.id` is enough for tokens | No session id was in two folders. All 646 multi-line responses repeated identical usage |
+| `INSERT OR IGNORE` on `(launch_id, request_key)` | A later line of a stored request adds its tool calls to the row; `source_offset` stops a line from counting twice | A response's tool calls are spread over its lines. The first lines held 220 of 1,125 |
+| Read a launch from `MAX(source_offset)`, else from the start | Also only lines inside the launch's own time window | A resumed launch shares the transcript, so it would claim the earlier launch's usage |
+| One transcript per launch | Also `<session-id>/subagents/**/*.jsonl`, with one offset per file | Subagents write their own files. A request copied into a second file counts once, and the main transcript wins |
+| Retention deletes rows by `created_at` | By the launch's `ended_at`, all rows of a launch together | The rows hold the read position. Deleting some while the launch is still read would bring them back |
+| A final read hooked into teardown | Each pass also covers launches that ended since the last one; after a server start, all that ended inside the retention window | The transcript outlives the terminal, so teardown stays unchanged and a crash loses nothing |
+| `<synthetic>` messages not mentioned | Skipped | They are Claude Code's own messages, not model requests |
+
+Known gap: `/clear` starts a new session id that CAO does not know, so usage after it is not read.
