@@ -5787,9 +5787,12 @@ async def _surface_deferred_init_failure(
     reclaimed: bool | None = None
     if untrusted and not delete_worker and not terminal_missing:
         reclaimed = await asyncio.to_thread(_reclaim_deferred_failure_runtime, terminal_id)
-    # The initial message (if this terminal had one) is now known not to have
-    # been delivered; settle its durable outcome alongside the failure marker
-    # so a client waiting on initial_delivery stops with the reason (#566).
+    # Delivery of the initial message (if this terminal had one) is now not
+    # confirmed. It is known not to have been typed only for some kinds (such
+    # as provider_exited); task_not_started and provider_exited_after_dispatch,
+    # among others, may already have typed it (utils/terminal.py). Settle its
+    # durable outcome alongside the failure marker so a client waiting on
+    # initial_delivery stops with the reason (#566).
     if not terminal_missing:
         await asyncio.to_thread(
             _persist_initial_delivery, terminal_id, "failed", kind=kind, message=message
@@ -6884,7 +6887,8 @@ def _schedule_deferred_init(
                     _bind_decision_launch(launch_plan, launch_status="launch_failed")
                     logger.error(
                         "Deferred init for %s: worker never started after "
-                        "resubmits; task not delivered.",
+                        "resubmits; delivery not confirmed (the task was typed at "
+                        "least once).",
                         terminal_id,
                     )
                     box_note = ""
@@ -6987,42 +6991,90 @@ def _schedule_deferred_init(
             # check found the dialog and the reported status is not
             # waiting_user_answer, so answer_user_prompt refuses. Both texts
             # below then name the remedy that works, answering in the terminal.
+            #
+            # Two refusals land here, as with ProviderExitedInputBlockedError
+            # above. Before the first dispatch_input() returned, nothing was
+            # typed. After it -- the confirm loop's resubmit was refused -- the
+            # task went into the pane once already, so none of the texts below
+            # may say it was not delivered, or the supervisor sends it again
+            # (#882). The kind stays waiting_user_answer either way: the worker
+            # is alive and the remedy (answer the prompt) is the same, and the
+            # CLI already reports this kind as "not confirmed", never as "not
+            # delivered" (utils/terminal.py).
             unreported = e.dialog_unreported_by_status
+            if task_dispatched:
+                log_state = "task typed once already, re-send refused"
+            else:
+                log_state = "task not yet delivered"
             logger.warning(
                 "Deferred init for terminal %s: worker is waiting on a user "
-                "prompt; task not yet delivered. Leaving worker alive for "
-                "%s. (%s)",
+                "prompt; %s. Leaving worker alive for %s. (%s)",
                 terminal_id,
+                log_state,
                 "an answer in the terminal" if unreported else "answer_user_prompt",
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
             # Not a deferred_init_failure (the worker is alive and answerable), but
-            # the initial message was NOT delivered and a client waiting on the
+            # the initial message was not confirmed and a client waiting on the
             # outcome must learn that rather than watch WAITING_USER_ANSWER until
             # its deadline (round-9 P1, --async durability).
+            if task_dispatched:
+                delivery_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
+                    "message was typed once already and a re-send was refused. Its effect is "
+                    "unknown. "
+                )
+                notice_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the assigned "
+                    "task was typed once already and a re-send was refused, so its effect is "
+                    "unknown. "
+                )
+                delivery_remedy = (
+                    "Answer the prompt in the terminal itself (attach), then check the "
+                    "worker's output before sending the task again. "
+                    f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                    if unreported
+                    else "Answer the prompt (answer_user_prompt, or attach), then check the "
+                    "worker's output before sending the task again."
+                )
+                notice_resend = (
+                    " check the worker's output before re-sending the task yourself (e.g. via "
+                    "send_message) -- it is not automatically re-delivered once the prompt is "
+                    "answered."
+                )
+            else:
+                delivery_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
+                    "message was not delivered. "
+                )
+                notice_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the "
+                    "assigned task has not been delivered. "
+                )
+                delivery_remedy = (
+                    "Answer the prompt in the terminal itself (attach), then send "
+                    f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                    if unreported
+                    else "Answer the prompt (answer_user_prompt, or attach), then "
+                    "send the task again."
+                )
+                notice_resend = (
+                    " re-send the task yourself (e.g. via "
+                    "send_message) -- it is not automatically re-delivered once the "
+                    "prompt is answered."
+                )
             await asyncio.to_thread(
                 _persist_initial_delivery,
                 terminal_id,
                 "failed",
                 kind="waiting_user_answer",
-                message=(
-                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was not delivered. "
-                    + (
-                        "Answer the prompt in the terminal itself (attach), then send "
-                        f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
-                        if unreported
-                        else "Answer the prompt (answer_user_prompt, or attach), then "
-                        "send the task again."
-                    )
-                ),
+                message=delivery_state + delivery_remedy,
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
                 terminal_id,
-                f"Worker {terminal_id} is waiting on an interactive prompt; the "
-                f"assigned task has not been delivered. "
+                notice_state
                 + (
                     "The prompt has to be answered in the worker's terminal itself "
                     f"(attach to it). {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE} Once it "
@@ -7030,9 +7082,7 @@ def _schedule_deferred_init(
                     if unreported
                     else "Use answer_user_prompt to clear the prompt, then"
                 )
-                + " re-send the task yourself (e.g. via "
-                "send_message) -- it is not automatically re-delivered once the "
-                "prompt is answered.",
+                + notice_resend,
                 registry,
                 delete_worker=False,
             )

@@ -448,3 +448,121 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
         kwargs = deferred.surface.await_args.kwargs
         assert kwargs["kind"] == "provider_exited"
         assert "nothing was typed" in kwargs["message"]
+
+
+class TestDeferredInitRefusedResubmitOnAPrompt:
+    """A resubmit refused because the worker is waiting on a prompt must not say
+    the task was not delivered.
+
+    ``TerminalInputBlockedError`` is raised by the WAITING_USER_ANSWER guard both
+    for a refused first send and for a refused RESUBMIT of the confirm loop. In
+    the second case the task was typed once already, so telling the supervisor
+    it "has not been delivered" invites it to send the task again (#882), the
+    same distinction ``provider_exited_after_dispatch`` draws (#1018).
+    """
+
+    METADATA = dict(METADATA, provider="kiro_cli", caller_id="supervisor1")
+
+    @pytest.fixture
+    def deferred(self):
+        provider = MagicMock()
+        provider.initialize = AsyncMock(return_value=True)
+        provider.shell_baseline = "bash"
+        provider.runtime_variant = None
+        provider.paste_enter_count = 1
+        provider.paste_submit_delay = 0.0
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.requires_execution_evidence = False
+
+        persist = MagicMock()
+        notify = MagicMock()
+        surface = AsyncMock()
+        with (
+            patch.object(terminal_service, "MemoryService") as memory_service,
+            patch.object(terminal_service, "status_monitor") as status_monitor,
+            patch.object(terminal_service, "provider_manager") as provider_manager,
+            patch("cli_agent_orchestrator.backends.registry._backend") as backend,
+            patch.object(
+                terminal_service, "get_terminal_metadata", return_value=dict(self.METADATA)
+            ),
+            patch.object(terminal_service, "update_terminal_shell_command"),
+            patch.object(terminal_service, "update_last_active"),
+            patch.object(terminal_service, "_clear_deferred_init_external_owner", AsyncMock()),
+            patch.object(terminal_service, "_persist_initial_delivery", persist),
+            patch.object(terminal_service, "_notify_caller_of_deferred_failure", notify),
+            patch.object(terminal_service, "_surface_deferred_init_failure", surface),
+            # No PROCESSING ever follows the paste, so the confirm loop resubmits at once.
+            patch.object(
+                terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+            ),
+        ):
+            memory_service.return_value.get_curated_memory_context.return_value = ""
+            status_monitor.get_status.return_value = TerminalStatus.IDLE
+            provider_manager.get_provider.return_value = provider
+            backend.supports_event_inbox.return_value = False
+            backend.get_history.return_value = ""
+            backend.get_pane_current_command.return_value = "kiro-cli"
+            yield MagicMock(
+                provider=provider,
+                backend=backend,
+                status_monitor=status_monitor,
+                persist=persist,
+                notify=notify,
+                surface=surface,
+            )
+
+    @staticmethod
+    def _waiting_user_answer_persist(deferred):
+        calls = [
+            call
+            for call in deferred.persist.call_args_list
+            if call.kwargs.get("kind") == "waiting_user_answer"
+        ]
+        assert len(calls) == 1
+        return calls[0]
+
+    @pytest.mark.asyncio
+    async def test_prompt_at_resubmit_reports_the_task_was_typed_once(self, deferred):
+        # IDLE for the first paste; a prompt is open by the time of the resubmit.
+        statuses = iter([TerminalStatus.IDLE, TerminalStatus.IDLE])
+        deferred.status_monitor.get_status.side_effect = lambda *_a, **_k: next(
+            statuses, TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        assert deferred.backend.send_keys.call_count == 1
+        deferred.surface.assert_not_awaited()
+        persisted = self._waiting_user_answer_persist(deferred)
+        assert persisted.args[1] == "failed"
+        detail = persisted.kwargs["message"]
+        assert "not delivered" not in detail
+        assert "typed once" in detail
+        assert "effect is unknown" in detail
+        assert "answer_user_prompt" in detail
+        notice = deferred.notify.call_args.args[1]
+        assert "not been delivered" not in notice
+        assert "not delivered" not in notice
+        assert "typed once" in notice
+        assert "answer_user_prompt" in notice
+        assert deferred.notify.call_args.kwargs.get("delete_worker") is False
+
+    @pytest.mark.asyncio
+    async def test_prompt_at_first_send_still_says_not_delivered(self, deferred):
+        deferred.status_monitor.get_status.return_value = TerminalStatus.WAITING_USER_ANSWER
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        deferred.backend.send_keys.assert_not_called()
+        deferred.surface.assert_not_awaited()
+        detail = self._waiting_user_answer_persist(deferred).kwargs["message"]
+        assert "the initial message was not delivered" in detail
+        assert "Answer the prompt (answer_user_prompt, or attach), then send" in detail
+        notice = deferred.notify.call_args.args[1]
+        assert "the assigned task has not been delivered" in notice
+        assert "Use answer_user_prompt to clear the prompt" in notice
+        assert "typed once" not in detail + notice
