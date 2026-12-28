@@ -115,6 +115,30 @@ def test_hand_edited_state_does_not_break_other_notes(service, monkeypatch, tmp_
     assert "Other findme." in service.get_memory_context_v2(context, "findme")
 
 
+@pytest.mark.parametrize("edit", ["status", "date_only", "space", "remark"])
+def test_edited_current_heading_survives_replacement_and_undo(service, edit):
+    bodies = ["First.\r\nStill first.", OLD, "Third.\n\n", "Fourth. 雪"]
+    store(service, bodies[0], kind="state")
+    second = store(service, bodies[1])
+    path = Path(second.file_path)
+    preamble, boundary, latest = path.read_bytes().partition(b"\n## ")
+    stamp, newline, body = latest.partition(b"\n")
+    edited = {
+        "status": b"Status",
+        "date_only": stamp[:10],
+        "space": stamp + b" ",
+        "remark": stamp + b" from a hand edit",
+    }
+    path.write_bytes(preamble + boundary + edited[edit] + newline + body)
+
+    store(service, bodies[2])
+    fourth = store(service, bodies[3])
+    assert [row["content"] for row in history(service)["history"]] == bodies[::-1]
+    undo = asyncio.run(service.restore("status", scope="global", version=version_from(fourth)))
+    assert undo["restored"] == "previous_version"
+    assert [row["content"] for row in history(service)["history"]] == [bodies[2], *bodies[::-1]]
+
+
 def test_retyped_ruling_with_crlf_pins_current_text(service):
     store(service, "Before.", kind="state")
     store(service, "Second\r\nline.")
@@ -308,6 +332,46 @@ def test_state_archive_blocks_both_compile_paths_when_setting_is_off(service, mo
     assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
     compile_article.assert_not_called()
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("damage", ["space", "count"])
+def test_damaged_archive_marker_blocks_both_compile_paths(service, monkeypatch, enabled, damage):
+    from unittest.mock import Mock
+
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    store(service, "Archived.", kind="state")
+    second = store(service, "Current.")
+    path = Path(second.file_path)
+    original = path.read_bytes()
+    marker = next(
+        line for line in original.splitlines() if line.startswith(b"<!-- cao-state-history:")
+    )
+    damaged = {
+        "space": marker + b" ",
+        "count": re.sub(rb"(cao-state-history: \S+) \d+", rb"\1 invalid", marker),
+    }[damage]
+    before = original.replace(marker, damaged)
+    path.write_bytes(before)
+    settings_service.set_memory_setting("state.replace", enabled)
+
+    compile_article = Mock(side_effect=AssertionError("compiler received a damaged state archive"))
+    schedule = Mock()
+    monkeypatch.setattr(wiki_compiler, "compile", compile_article)
+    monkeypatch.setattr(service, "_schedule_background_compile", schedule)
+    assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
+    assert path.read_bytes() == before
+    compile_article.assert_not_called()
+
+    # A save to an ordinary kind appends without replacing the damaged archive.
+    store(service, "Now a fact.", kind="fact")
+    schedule.assert_not_called()
+    appended = path.read_bytes()
+    assert damaged in appended.splitlines()
+    assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
+    assert path.read_bytes() == appended
+    compile_article.assert_not_called()
 
 
 @pytest.mark.parametrize("form", ["append", "headingless", "compiled"])

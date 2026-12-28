@@ -417,6 +417,11 @@ history to read it. With replacement enabled, saving identical text adds no
 history entry or undo hint. Turning the setting off resumes appending and
 preserves the archive.
 
+If a hand edit to an older visible entry shifts a saved boundary, CAO recovers
+entries from dated headings. If the current text contains a line shaped like a
+dated heading, only the text after the last such line appears as current and the
+preceding text remains in history.
+
 Upgrade all writers before enabling replacement. An older CAO can damage the
 archive or append directly to the current entry. After such an append, the new
 CAO can show both bodies as current until the next save. Keep replacement enabled

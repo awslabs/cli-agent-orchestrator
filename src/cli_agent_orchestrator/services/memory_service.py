@@ -61,6 +61,7 @@ from cli_agent_orchestrator.services.memory_kind import (
 from cli_agent_orchestrator.services.memory_state import (
     StateTopic,
     current_wiki,
+    has_state_archive,
     read_state_topic,
     read_topic,
     section_text,
@@ -1798,11 +1799,11 @@ class MemoryService:
             try:
                 if (
                     _background_compile
-                    and state_topic is None
                     and is_update
                     and compile_mode_available
                     and compile_mode == "llm"
                     and not approved_key
+                    and not has_state_archive(new_content)
                 ):
                     self._schedule_background_compile(
                         scope=scope,
@@ -2795,7 +2796,7 @@ class MemoryService:
             return "refused:approved_rule"
         from cli_agent_orchestrator.services.settings_service import is_memory_state_replace_enabled
 
-        if read_state_topic(expected_content) or (
+        if has_state_archive(expected_content) or (
             read_kind(expected_content) == "state" and is_memory_state_replace_enabled()
         ):
             return "refused:state_history"

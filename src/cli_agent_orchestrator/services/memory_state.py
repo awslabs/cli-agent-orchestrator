@@ -33,7 +33,7 @@ class StateTopic:
             not isinstance(sections, list)
             or len(sections) != self.earlier
             or any(
-                not isinstance(section, str) or not _DATED_HEADING.match(section)
+                not isinstance(section, str) or not section.startswith(_HEADING)
                 for section in sections
             )
         ):
@@ -106,9 +106,14 @@ def current_wiki(text: str) -> str:
     return state.current_header() + state.live[-1] if state else text
 
 
+def has_state_archive(text: str) -> bool:
+    """Detect the archive marker in the preamble even if its metadata is damaged."""
+    return _MARKER in text.partition(_HEADING)[0]
+
+
 def read_topic(path: Path) -> str:
     with path.open(encoding="utf-8", newline="") as stream:
         text = stream.read()
-    if _MARKER not in text.partition(_HEADING)[0]:
+    if not has_state_archive(text):
         return text.replace("\r\n", "\n").replace("\r", "\n")
     return text
