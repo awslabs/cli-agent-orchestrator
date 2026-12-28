@@ -94,7 +94,7 @@ def test_the_two_classes_differ_over_http(client):
     )
 
 
-@pytest.mark.parametrize("error_kind", ["error", "provider_error"])
+@pytest.mark.parametrize("error_kind", ["error", "provider_error", "produces_failed"])
 def test_an_error_kind_is_an_artifact_defect_over_http(client, error_kind):
     _failed_run("run-error", error_kind)
     assert _envelope(client, "run-error")["classification"] == "artifact_defect"

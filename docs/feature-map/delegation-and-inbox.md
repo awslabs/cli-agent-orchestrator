@@ -28,6 +28,8 @@ Code citations in this entry were checked against commit
 - **`InboxService`** (`services/inbox_service.py`): delivers what waits for a
   ready terminal under a per-terminal lock, one message per turn or, for Claude Code and Kiro CLI
   (v2) on tmux before 3.7, [several together](../inbox-delivery.md#messages-typed-together).
+  With the submit confirmation off, and on the herdr TUI backend, the next message waits up to 8 s for the
+  terminal to show work on the one before it ([limits](../inbox-delivery.md#submit-confirmation)).
   Four triggers: immediate POST, status
   events (`IDLE`/`COMPLETED` on tmux, `idle`/`done` on herdr), the OpenCode 5 s poller,
   and the 30 s reconciliation sweep. See [inbox-delivery.md](../inbox-delivery.md).

@@ -415,6 +415,8 @@ INBOX_SUBMIT_CONFIRMATION = (
 )
 
 # Per-attempt wait for evidence that the receiver began processing this delivery.
+# Where no confirmation runs, the next message stays PENDING until the
+# first delivery attempt after this long (#1495).
 INBOX_SUBMIT_CONFIRM_TIMEOUT = 8.0
 
 # Re-submit attempts after the first unconfirmed wait. Kept lower than the
@@ -942,7 +944,7 @@ MEMORY_ARCHIVE_MAX_GZIP_RATIO = 100  # reject > 100x expansion
 # Tool Restriction Configuration
 # =============================================================================
 # Built-in role defaults. A role is a named bundle of allowedTools.
-# Users can define custom roles in settings.json under "roles".
+# Users can define custom roles in settings.json under "agents.roles".
 # CAO vocabulary: execute_bash, fs_read, fs_write, fs_list, fs_*, web_fetch,
 # @builtin, @cao-mcp-server, discovery.
 # web_fetch is granted only to developer: supervisor/reviewer/workflow_scout

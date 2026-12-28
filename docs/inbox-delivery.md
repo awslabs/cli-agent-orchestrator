@@ -27,7 +27,7 @@ A few other callers start a delivery attempt too, such as the delegation callbac
 
 Questions to a busy terminal are typed one at a time, also where other messages are typed together. If the terminal answers in plain text, CAO reads the answer from the screen and forwards it, so it has to read it before the next question is typed. A message that opened a wait of its own is such a question. Before `deliver_pending()` types it, it runs the completion check of the delegation callback service, under the same lock: whoever waits for the turn before gets that answer first (issue #1936). If the database fails during the check, for example because it is locked, the check runs once more. A message that opens no wait is typed without this check.
 
-Sometimes CAO can't tell which question an answer belongs to: the terminal was waiting for another agent itself, it showed no work before the next question was typed, or a wait was opened only after the terminal had also been sent something else. CAO doesn't hold the next question back for that. The `[CAO auto-forward]` notice then says that the text may belong to another question.
+Sometimes CAO can't tell which question an answer belongs to: the terminal was waiting for another agent itself, it showed no work before the next question was typed, or a wait was opened only after the terminal had also been sent something else. CAO doesn't hold the next question back for that, beyond the wait for the message before it to start (see [Submit Confirmation](#submit-confirmation)). The `[CAO auto-forward]` notice then says that the text may belong to another question.
 
 ## Reading and Marking Messages
 
@@ -211,11 +211,17 @@ Cost: a healthy delivery pays one or two status reads. A dropped one holds **tha
 
 The confirmation does not run in three cases:
 
-- **The setting is off.** Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off; deliveries then behave as before #78 (paste, Enter, done).
+- **The setting is off.** Set `CAO_INBOX_SUBMIT_CONFIRMATION=false` before starting `cao-server` to turn the confirmation off; each delivery is then paste, Enter, done, as before #78, and only the next message waits (see below).
 - **Eager deliveries** (see below). The receiver was already PROCESSING when the message was sent, or in WAITING_USER_ANSWER on a provider that does not set `blocks_orchestrated_input_while_waiting_user_answer` (a provider that sets it has the message held as PENDING instead). A status that left the ready state therefore proves nothing.
 - **The herdr TUI backend.** Its inbox service delivers on herdr events from its asyncio event loop, and the blocking wait would stall event handling for the whole session. The skip is per backend, so it applies to every delivery there, including the immediate attempt and the sweeps. The Herdr app backend delivers on a worker thread and does run the confirmation.
 
 In these cases a swallowed Enter is not detected, and the terminal's delivery lock is released as soon as the send returns.
+
+When the setting is off, or on the herdr TUI backend, the next message for the same terminal still waits for the message before it to start (issue #1495). A terminal still reads IDLE or COMPLETED right after a send, so `deliver_pending()` also asks whether it has shown work on the message that the inbox typed last. On tmux, work is a PROCESSING, WAITING_USER_ANSWER or COMPLETED status earned from output after that message; on herdr it is a `working` or `blocked` report made after it. Until then the next message stays PENDING, a POST that just queued it answers `queued`, and a later attempt delivers it: a status event, the OpenCode poller, a settle retry on herdr, or the reconcile sweep. The check never blocks, so it is safe on the herdr event loop.
+
+This narrows the window in which one message can land on another. It does not close it. The check stops holding the next message after `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s), because a swallowed Enter would otherwise block the inbox for good. So after 8s with no sign of work the next message is still typed, on the next delivery attempt, and it can land on one that was never submitted. The check can also let it go early, when late output (tmux) or a late `working` report (herdr) from the turn before counts as work, or when Kimi Code on tmux redraws a draft that was never submitted.
+
+Only a message that the inbox typed since the server started holds the next one back. A direct send or a key does not, and once one follows that message, it no longer holds anything back either. Eager deliveries are not held, and the message after one is not held for it: the receiver is in the middle of a turn, so work shown there proves nothing about the new input.
 
 ### Unconfirmed Kimi Code messages
 

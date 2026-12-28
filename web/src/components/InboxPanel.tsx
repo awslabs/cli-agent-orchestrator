@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { api, InboxMessage } from '../api'
 import { X, Send, Mail, Loader2 } from 'lucide-react'
-import { parseServerTime } from '../time'
+import { formatRelativeTime } from '../time'
 import { useModalPresence } from './useModalPresence'
 
 interface InboxPanelProps {
@@ -17,21 +17,6 @@ const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
   { key: 'delivered', label: 'Delivered' },
   { key: 'failed', label: 'Failed' },
 ]
-
-function formatRelativeTime(dateStr: string | null): string {
-  if (!dateStr) return ''
-  const now = Date.now()
-  const then = parseServerTime(dateStr).getTime()
-  const diffSec = Math.floor((now - then) / 1000)
-  if (diffSec < 0) return 'just now'
-  if (diffSec < 60) return `${diffSec}s ago`
-  const diffMin = Math.floor(diffSec / 60)
-  if (diffMin < 60) return `${diffMin}m ago`
-  const diffHr = Math.floor(diffMin / 60)
-  if (diffHr < 24) return `${diffHr}h ago`
-  const diffDay = Math.floor(diffHr / 24)
-  return `${diffDay}d ago`
-}
 
 function MessageStatusBadge({ status }: { status: InboxMessage['status'] }) {
   const config = {

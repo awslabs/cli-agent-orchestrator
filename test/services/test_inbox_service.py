@@ -834,6 +834,8 @@ class TestCodexEmptyTurnInboxIntegration:
             # output chunks, so no post-boundary status stamp can ever be earned
             # and every delivery would pay the full confirmation timeout.
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", False),
+            # For the same reason no turn reads as started: don't hold the next notice (#1495).
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRM_TIMEOUT", 0),
             patch("cli_agent_orchestrator.services.inbox_service.bus", event_bus),
             patch("cli_agent_orchestrator.services.inbox_service.status_monitor", status_monitor),
             patch(
@@ -1463,6 +1465,221 @@ class TestClaimAcrossLockDomains:
         assert sorted(results) == [0, 1], "the call that lost the claim delivered nothing"
         [stored] = get_inbox_messages("term-1")
         assert stored.status == MessageStatus.DELIVERED
+
+
+class TestNextPasteWaitsWhereNothingConfirms:
+    """Without a submit confirmation, the next paste waits for the last one to start (#1495).
+
+    A real database holds two PENDING rows and a real StatusMonitor says whether
+    the terminal has shown work. Only the backend and the pane are replaced.
+    """
+
+    UNCONFIRMED = ["confirmation_off", "herdr_tui"]
+
+    @pytest.fixture
+    def pane(self, isolated_memory_db, monkeypatch):
+        from types import SimpleNamespace
+
+        from cli_agent_orchestrator.clients.database import create_inbox_message, create_terminal
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+        from cli_agent_orchestrator.services import status_monitor as monitor_module
+
+        create_terminal("term-1", "cao-s", "w1", "claude_code")
+        create_inbox_message("sender-1", "term-1", "first")
+        create_inbox_message("sender-1", "term-1", "second")
+
+        monitor = StatusMonitor()
+        monitor._apply_detection("term-1", TerminalStatus.IDLE)
+        monkeypatch.setattr(inbox_module, "status_monitor", monitor)
+        no_provider = MagicMock()
+        no_provider.get_provider.return_value = None
+        monkeypatch.setattr(monitor_module, "provider_manager", no_provider)
+        typed = []
+
+        def dispatch_input(terminal_id, message, **_kwargs):
+            typed.append(message)
+            monitor.notify_input_sent(terminal_id)
+            return monitor.output_generation(terminal_id)
+
+        monkeypatch.setattr(inbox_module.terminal_service, "dispatch_input", dispatch_input)
+
+        def use(path):
+            backend = MagicMock()
+            backend.supports_event_inbox.return_value = path.startswith("herdr")
+            backend.event_inbox_confirms_submit.return_value = path == "herdr_app"
+            backend.batches_inbox_messages.return_value = False
+            monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", backend)
+            monkeypatch.setattr(
+                inbox_module, "INBOX_SUBMIT_CONFIRMATION", path != "confirmation_off"
+            )
+            if path.startswith("herdr"):
+                # herdr's status is read on demand, and still says idle right after a send.
+                monkeypatch.setattr(monitor, "get_status", lambda _terminal_id: TerminalStatus.IDLE)
+
+        def at(seconds):
+            """Set the inbox's clock to ``seconds`` after the last input to the terminal."""
+            sent_at = monitor.last_input_at("term-1")
+            monkeypatch.setattr(
+                inbox_module, "time", SimpleNamespace(monotonic=lambda: sent_at + seconds)
+            )
+
+        return SimpleNamespace(monitor=monitor, typed=typed, use=use, at=at)
+
+    @staticmethod
+    def _output(monitor, status):
+        """One chunk of terminal output landed and was detected as ``status``."""
+        with monitor._lock:
+            monitor._capture_generation["term-1"] = monitor._capture_generation.get("term-1", 0) + 1
+            monitor._output_generation["term-1"] = monitor._output_generation.get("term-1", 0) + 1
+        monitor._apply_detection("term-1", status)
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_second_call_leaves_the_next_message_pending(self, pane, path):
+        """The terminal still reads IDLE right after the first paste."""
+        from cli_agent_orchestrator.clients.database import get_inbox_messages
+
+        pane.use(path)
+        service = InboxService()
+
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+
+        assert pane.typed == ["first"]
+        assert {m.message: m.status for m in get_inbox_messages("term-1")} == {
+            "first": MessageStatus.DELIVERED,
+            "second": MessageStatus.PENDING,
+        }
+
+    @pytest.mark.parametrize(
+        "path, work",
+        [
+            ("confirmation_off", [TerminalStatus.PROCESSING, TerminalStatus.IDLE]),
+            ("confirmation_off", [TerminalStatus.COMPLETED]),  # a turn too fast to be seen working
+            ("herdr_tui", []),  # herdr reports "working" on its own socket
+        ],
+    )
+    def test_work_shown_on_the_first_paste_lets_the_next_one_go(self, pane, path, work):
+        pane.use(path)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+
+        if path == "herdr_tui":
+            pane.monitor.note_native_activity("term-1")
+        for status in work:
+            self._output(pane.monitor, status)
+
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_a_paste_that_never_shows_work_holds_the_next_only_for_the_confirm_timeout(
+        self, pane, path
+    ):
+        """A swallowed Enter never shows work: the inbox must not wedge behind it."""
+        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
+
+        pane.use(path)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT - 0.5)
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_an_input_the_inbox_did_not_type_holds_nothing(self, pane, path):
+        """Pins existing behavior: only a paste from the inbox is waited for, not a key or a launch."""
+        pane.use(path)
+        service = InboxService()
+
+        pane.monitor.notify_input_sent("term-1")
+        assert service.deliver_pending("term-1") == 1
+        pane.monitor.notify_input_sent("term-1")
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @staticmethod
+    def _go_eager(pane, monkeypatch):
+        """The terminal is mid-turn, and eager delivery types into it anyway."""
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+
+        monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+        monkeypatch.setattr(pane.monitor, "get_status", lambda _t: TerminalStatus.PROCESSING)
+        providers = MagicMock()
+        providers.get_provider.return_value = MagicMock(accepts_input_while_processing=True)
+        monkeypatch.setattr(inbox_module, "provider_manager", providers)
+
+    def test_eager_delivery_is_not_held(self, pane, monkeypatch):
+        """Pins existing behavior: mid-turn delivery is the point of eager mode."""
+        pane.use("confirmation_on")
+        self._go_eager(pane, monkeypatch)
+        service = InboxService()
+
+        assert [service.deliver_pending("term-1") for _ in range(2)] == [1, 1]
+        assert pane.typed == ["first", "second"]
+
+    def test_eager_delivery_after_a_paste_that_showed_no_work_still_types(self, pane, monkeypatch):
+        """Pins existing behavior: a message that is not eager would wait here."""
+        pane.use("confirmation_off")
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+        assert pane.monitor.started_on_last_input("term-1") is False
+
+        self._go_eager(pane, monkeypatch)
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_an_eager_paste_does_not_hold_the_next_message(self, pane, path, monkeypatch):
+        """Pins existing behavior: the turn that was running ends, and the next message goes."""
+        pane.use(path)
+        self._go_eager(pane, monkeypatch)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+
+        monkeypatch.setattr(pane.monitor, "get_status", lambda _t: TerminalStatus.IDLE)
+        assert pane.monitor.started_on_last_input("term-1") is False
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_a_question_that_is_kept_back_forwards_no_answer_yet(self, pane, path, monkeypatch):
+        """The last answer is forwarded when the question is typed (#1936), not while it waits."""
+        from cli_agent_orchestrator.clients.database import (
+            create_delegation_edge,
+            get_inbox_messages,
+        )
+        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
+        from cli_agent_orchestrator.models.delegation import EdgeSource
+        from cli_agent_orchestrator.services import delegation_callback_service
+
+        pane.use(path)
+        [second] = [m for m in get_inbox_messages("term-1") if m.message == "second"]
+        create_delegation_edge("sender-1", "term-1", EdgeSource.SEND_MESSAGE, message_id=second.id)
+        forward = MagicMock(return_value=None)
+        monkeypatch.setattr(delegation_callback_service, "evaluate_completion", forward)
+        service = InboxService()
+
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+        assert forward.call_count == 0
+
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        assert service.deliver_pending("term-1") == 1
+        assert forward.call_count == 1
+
+    @pytest.mark.parametrize("path", ["confirmation_on", "herdr_app"])
+    def test_a_confirmation_that_gave_up_is_not_held_again(self, pane, path, monkeypatch):
+        """Pins existing behavior: these paths already held the lock for their own wait."""
+        pane.use(path)
+        monkeypatch.setattr(InboxService, "_confirm_submitted", lambda *_a, **_kw: False)
+        service = InboxService()
+
+        assert [service.deliver_pending("term-1") for _ in range(2)] == [1, 1]
+        assert pane.typed == ["first", "second"]
 
 
 class TestEagerInboxDelivery:

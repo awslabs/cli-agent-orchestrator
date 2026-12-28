@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from cli_agent_orchestrator.services.done_checks import (
+    baseline_facts,
     canonical_hash,
     evaluate_facts,
     read_facts,
     validate_check,
+    with_baseline,
 )
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -85,6 +87,42 @@ def test_reader_failure_is_unknown_and_never_satisfies_check(tmp_path, monkeypat
     assert evaluate_facts(ARTIFACT, facts) == "unknown"
 
 
+@pytest.fixture
+def exists_of_python_3_14(monkeypatch):
+    """Since Python 3.14 ``Path.exists()`` answers ``False`` where it raised before."""
+    monkeypatch.setattr(Path, "exists", lambda path: os.path.exists(path))
+
+
+def test_name_that_is_too_long_is_unknown_not_missing(tmp_path, exists_of_python_3_14):
+    artifact = {**ARTIFACT, "path": "n" * 300}
+    assert read_facts(artifact, tmp_path, None, "task-id") is None
+    assert baseline_facts(artifact, tmp_path)["exists"] is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a folder without permission")
+def test_old_artifact_in_a_locked_folder_never_becomes_new(tmp_path, exists_of_python_3_14):
+    """The folder opens after the baseline: nobody wrote the file, so it must not pass."""
+    artifact = {**ARTIFACT, "path": "locked/result.txt"}
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "result.txt").write_text("from an earlier run")
+    locked.chmod(0)
+    try:
+        baseline = baseline_facts(artifact, tmp_path)
+    finally:
+        locked.chmod(0o700)
+    facts = with_baseline(artifact, read_facts(artifact, tmp_path, None, "task-id"), baseline)
+    assert evaluate_facts(artifact, facts) == "unknown"
+
+
+@pytest.mark.parametrize("path", ["new.txt", "no-folder/new.txt", "file/new.txt", "loop"])
+def test_path_with_nothing_there_is_missing(tmp_path, path):
+    """Pins the existing behavior: only a path that cannot be looked at is unknown."""
+    (tmp_path / "file").write_text("no folder")
+    (tmp_path / "loop").symlink_to("loop")
+    assert read_facts({**ARTIFACT, "path": path}, tmp_path, None, "task-id") == {"exists": False}
+
+
 def test_oversized_artifact_is_unknown_without_hashing_file(tmp_path):
     from cli_agent_orchestrator.services import done_checks
 
@@ -154,7 +192,7 @@ def test_baseline_never_rescues_a_missing_artifact():
 
 
 def test_baseline_facts_record_paths_and_hashes_only(tmp_path):
-    from cli_agent_orchestrator.services.done_checks import baseline_facts, baseline_leaves
+    from cli_agent_orchestrator.services.done_checks import baseline_leaves
 
     person = {"kind": "person_accepted@1", "who": "owner", "ask": "Accept?"}
     missing = {"kind": "artifact_present@1", "path": "missing.txt"}
@@ -179,8 +217,6 @@ def test_baseline_facts_record_paths_and_hashes_only(tmp_path):
 
 
 def test_with_baseline_without_row_is_identity_and_mismatch_is_unknown():
-    from cli_agent_orchestrator.services.done_checks import with_baseline
-
     facts = {"exists": True, "size": 5, "sha256": "x"}
     assert with_baseline(ARTIFACT, facts, None) is facts
     other = {"path": "other.txt", "exists": True, "sha256": "x"}

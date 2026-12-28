@@ -57,12 +57,22 @@ Define your own roles in `~/.aws/cli-agent-orchestrator/settings.json`:
 
 ```json
 {
-  "roles": {
-    "data_analyst": ["fs_read", "execute_bash", "@cao-mcp-server"],
-    "secure_dev": ["fs_read", "fs_write", "@cao-mcp-server"]
+  "agents": {
+    "roles": {
+      "data_analyst": ["fs_read", "execute_bash", "@cao-mcp-server"],
+      "secure_dev": ["fs_read", "fs_write", "@cao-mcp-server"]
+    }
   }
 }
 ```
+
+Or set one role from the command line:
+
+```bash
+cao config set agents.roles.data_analyst '["fs_read", "execute_bash", "@cao-mcp-server"]'
+```
+
+An older format has `roles` at the top level of the file. CAO reads it only when the file has no `agents.roles`; the two are not merged. `cao config set agents.roles.<name>` writes the roles in effect to both places. If that removes a definition that only the top-level `roles` had, the command prints a warning that shows it.
 
 Then use them in any profile:
 
@@ -73,7 +83,7 @@ role: data_analyst
 ---
 ```
 
-Custom roles follow the same rules as built-in roles — they're just a named `allowedTools` list. A custom role with the same name as a built-in role replaces it: the `settings.json` list is used and CAO logs a warning naming the role, so a policy you saved before a built-in of that name shipped keeps resolving as saved. The replacement is complete, in both directions: a settings entry can narrow a built-in or widen it, up to `["*"]` (unrestricted, which also switches off native tool denial). The `roles` key is written only by `cao config set` and by hand (no REST or MCP route touches `agents.roles`), so treat it as operator-trusted configuration.
+Custom roles follow the same rules as built-in roles — they're just a named `allowedTools` list. A custom role with the same name as a built-in role replaces it: the `settings.json` list is used and CAO logs a warning naming the role, so a policy you saved before a built-in of that name shipped keeps resolving as saved. The replacement is complete, in both directions: a settings entry can narrow a built-in or widen it, up to `["*"]` (unrestricted, which also switches off native tool denial). `agents.roles` is written only by `cao config set` and by hand (no REST or MCP route touches it), so treat it as operator-trusted configuration.
 
 A custom role's delegation ceiling defaults to its own list, with one exception: a custom role literally named `supervisor` keeps the built-in `*` ceiling, because the default table is keyed by the role name. Declare `delegateTools` on the profile when you want something else.
 

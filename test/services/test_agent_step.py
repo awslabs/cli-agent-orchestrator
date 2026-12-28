@@ -7,10 +7,15 @@ success.
 """
 
 import asyncio
+import contextlib
+import tempfile
 import threading
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
@@ -2105,3 +2110,134 @@ class TestInBandProviderError:
 
             assert result.status == TerminalStatus.COMPLETED
             assert result.last_message == output
+
+
+class TestProduces:
+    """``produces``: the step completes only if its files are new or changed (#639)."""
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _terminal(agent=lambda: None):
+        create, send, delete, get_output, exit_cli, get_wd, wait, status = _patch_terminal_layer()
+        with create, send as prompt, delete as deleted, get_output, exit_cli, wait, status:
+            prompt.side_effect = lambda *args, **kwargs: agent()
+            yield deleted
+
+    @given(
+        before=st.none() | st.binary(max_size=8),
+        after=st.none() | st.binary(max_size=8),
+    )
+    def test_only_new_or_changed_content_completes(self, before, after):
+        """Invariant: a step completes if and only if its file has content that differs from
+        the content before the step. ``None`` is a missing file."""
+        with tempfile.TemporaryDirectory() as directory:
+            plan = Path(directory, "plan.md")
+
+            def put(content):
+                plan.unlink(missing_ok=True)
+                if content is not None:
+                    plan.write_bytes(content)
+
+            put(before)
+            with self._terminal(agent=lambda: put(after)):
+                step = run_agent_step(
+                    "kiro_cli", "dev", "x", working_directory=directory, produces=["plan.md"]
+                )
+                if after and after != before:
+                    assert asyncio.run(step).status == TerminalStatus.COMPLETED
+                else:
+                    with pytest.raises(StepExecutionError) as excinfo:
+                        asyncio.run(step)
+                    assert excinfo.value.kind == "produces_failed"
+
+    def test_failed_step_is_not_persisted_as_completed(self, tmp_path):
+        with self._terminal(), patch(f"{_MODULE}.upsert_handoff_result") as persist:
+            with pytest.raises(StepExecutionError, match="missing"):
+                asyncio.run(
+                    run_agent_step(
+                        "kiro_cli",
+                        "dev",
+                        "x",
+                        working_directory=str(tmp_path),
+                        produces=["plan.md"],
+                        job_id="job-one",
+                    )
+                )
+        persist.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("options", "deletions"),
+        [({}, 1), ({"teardown": False}, 0), ({"reuse_terminal_id": "abc12345"}, 0)],
+    )
+    def test_only_an_owned_terminal_is_deleted(self, tmp_path, options, deletions):
+        with (
+            self._terminal() as delete,
+            patch(
+                f"{_MODULE}.terminal_service.get_terminal_metadata",
+                return_value={"provider": "kiro_cli", "engine": "v2"},
+            ),
+        ):
+            with pytest.raises(StepExecutionError) as excinfo:
+                asyncio.run(
+                    run_agent_step(
+                        "kiro_cli",
+                        "dev",
+                        "x",
+                        working_directory=str(tmp_path),
+                        produces=["plan.md"],
+                        **options,
+                    )
+                )
+        assert excinfo.value.terminal_id == "abc12345"
+        assert delete.call_count == deletions
+
+    def test_files_are_read_off_the_event_loop(self, tmp_path):
+        from cli_agent_orchestrator.services import agent_step
+
+        readers = []
+
+        def recorded(real):
+            def read(*args):
+                readers.append(threading.current_thread())
+                return real(*args)
+
+            return read
+
+        with (
+            self._terminal(agent=lambda: (tmp_path / "plan.md").write_text("new")),
+            patch(f"{_MODULE}.baseline_facts", recorded(agent_step.baseline_facts)),
+            patch(f"{_MODULE}.read_facts", recorded(agent_step.read_facts)),
+        ):
+            asyncio.run(
+                run_agent_step(
+                    "kiro_cli", "dev", "x", working_directory=str(tmp_path), produces=["plan.md"]
+                )
+            )
+        assert len(readers) == 2
+        assert threading.current_thread() not in readers
+
+    def test_cancel_while_the_files_are_read_deletes_the_terminal(self, tmp_path):
+        reading, release = threading.Event(), threading.Event()
+
+        def held_read(*args):
+            reading.set()
+            release.wait(10)
+            return {"exists": False}
+
+        async def cancel_during_the_read():
+            step = asyncio.create_task(
+                run_agent_step(
+                    "kiro_cli", "dev", "x", working_directory=str(tmp_path), produces=["plan.md"]
+                )
+            )
+            assert await asyncio.to_thread(reading.wait, 10)
+            step.cancel()
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await step
+            finally:
+                release.set()
+
+        with self._terminal() as delete, patch(f"{_MODULE}.read_facts", held_read):
+            asyncio.run(cancel_during_the_read())
+        delete.assert_called_once()

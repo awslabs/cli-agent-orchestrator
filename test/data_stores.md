@@ -96,6 +96,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | Store | Organisation | Owner | Key changes | Named by | Reason |
 |---|---|---|---|---|---|
 | `.env` | no | none | no | `constants.CAO_ENV_FILE` | The operator's variables for the installation |
+| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
 | `agent-context` | yes | not decided | yes | `constants.AGENT_CONTEXT_DIR` | Copies of installed profiles, named after the profile. Open: is it the person who installed it, or the profile's owner? The profile can be custom or built in |
 | `agent-plugin-data` | not decided | not decided | not decided | `constants.AGENT_PLUGIN_DATA_DIR` | What plugins store. Open: one folder per plugin, or per plugin and owner? |
 | `agent-plugins` | no | none | no | `constants.AGENT_PLUGINS_DIR` | Plugins that the operator installed for everybody |

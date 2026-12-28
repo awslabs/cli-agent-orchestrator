@@ -5,8 +5,6 @@ matching credential pattern, or ``None`` when the content looks clean. It is
 used ONLY on ``scope="federated"`` writes.
 """
 
-import time
-
 import pytest
 
 from cli_agent_orchestrator.services.secret_gate import find_secret_matches, scan_for_secrets
@@ -413,8 +411,32 @@ class TestFindSecretMatches:
     def test_invisible_characters_do_not_hide_a_match(self):
         assert find_secret_matches(f"AK\u200bIA{self.AWS[4:]}")[0][0] == "aws_access_key"
 
-    def test_many_matches_on_one_line_are_one_and_quick(self):
-        started = time.monotonic()
-        assert len(find_secret_matches(f"{self.AWS} " * 50_000)) == 1
-        assert len(find_secret_matches(f"{self.AWS}\n" * 50_000)) == 50_000
-        assert time.monotonic() - started < 10
+    @pytest.mark.parametrize("end, matches", [(" ", 1), ("\n", 2_000)])
+    def test_many_matches_read_the_text_a_few_times_and_not_once_each(self, end, matches):
+        read = []
+
+        class Text(str):
+            """Notes how many characters each search or copy goes over."""
+
+            def count(self, part, start=0, stop=None):
+                read.append((len(self) if stop is None else stop) - start)
+                return super().count(part, start, stop)
+
+            def find(self, part, start=0):
+                found = super().find(part, start)
+                read.append((found if found >= 0 else len(self)) - start)
+                return found
+
+            def rfind(self, part, start, stop):
+                found = super().rfind(part, start, stop)
+                read.append(stop - max(found, start))
+                return found
+
+            def __getitem__(self, key):
+                part = super().__getitem__(key)
+                read.append(len(part))
+                return part
+
+        text = Text(f"{self.AWS}{end}" * 2_000)
+        assert len(find_secret_matches(text)) == matches
+        assert read and sum(read) < 5 * len(text)
