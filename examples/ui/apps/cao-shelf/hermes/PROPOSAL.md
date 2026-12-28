@@ -843,7 +843,7 @@ Hermes README has the user's view of it.
   has a Machine field. Start takes a machine's adapter only while its route is the one
   `pickRoute` gives with the focus of now (`routeCurrent`); else the dialog reads the machines
   again first, calls nothing on the old route, and Start stays off until the new route's profiles
-  are read (Copilot 5070708131).
+  are read.
 - One page owner (`ui/src/owner.tsx`) that never unmounts holds the notice, each route's view, the
   dialog holds (Start, Stop and Settings), the open Stop, the tier choice and the open History and
   All history drawers by route.
@@ -899,7 +899,7 @@ Hermes README has the user's view of it.
 - A write whose RPC refusal comes after its deadline, on the RPC adapter's clock, is not sent
   over REST: Hermes starts a call's deadline once its socket is open, and the page has stopped
   holding that write. It ends as a write with no reply, "not known"; a stop plan gets the
-  refusal (Copilot 5070708167).
+  refusal.
 - Hermes Desktop throws a REST answer of 400 or more as an `Error` of `"<status>: <body>"`. The
   REST adapter reads a body that is the backend's envelope back with its status, so every code
   (`result_unknown` too) means on REST what it means on RPC. Any other body stays a plain failure,
@@ -988,7 +988,7 @@ Hermes README has the user's view of it.
   over RPC with an `expires_at`, until the page's deadline of that call (51 s from the send),
   which comes after that `expires_at`. A REST answer (the one-machine page, the REST fallback)
   carries no `expires_at` and its handler has no expiry, so it is held until its call settles,
-  with no deadline of the page's; Hermes Desktop ends a REST call after 30 s (Copilot 5066704942).
+  with no deadline of the page's; Hermes Desktop ends a REST call after 30 s.
 - Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
   page's deadline, and its request key lives only with the session it made. And CAO answers a
   listing that failed inside as `200 []`. So the shelf the user checks before **Start anyway** is

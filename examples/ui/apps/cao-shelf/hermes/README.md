@@ -69,8 +69,14 @@ not use `pluginCtx.rest` for every machine: that call goes to the focused agent'
 the window's own connection when no agent is focused. It calls each machine's own Hermes gateway with `host.requestProfile(route,
 "plugin.cao-shelf.<name>", params)`. The Python half (`__init__.py`) registers these methods
 with `ctx.register_rpc`. `dashboard/plugin_rpc.py` makes the same `cao_shelf` calls as the REST
-routes, with the same checks and the same errors (the table is in
+routes, with the same checks (the table is in
 [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#hermes-plugin-rpc-methods)).
+It adds the checks of the
+[Hermes-only section](../../../../../apps/cao-shelf/shelf-core/api-contract.md#hermes-only):
+a write for another Hermes profile is refused (`wrong_profile`), a write without a valid
+`expires_at` is refused (`invalid_request`), and one past it sends nothing (`request_expired`). A
+call is served only in the process that runs the same profile's REST routes; anywhere else it is
+refused with `runtime_elsewhere`. An Answer's checks must end within 24 seconds.
 Config has no RPC method. If the gateway of the machine that
 `pluginCtx.rest` goes to has none of these methods (an older Hermes, or a gateway that has not
 loaded its plugins since the install), that machine's section reads over `pluginCtx.rest`, as
