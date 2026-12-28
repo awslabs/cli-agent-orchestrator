@@ -17,7 +17,7 @@ CAO working with an outside service, an MCP server or a plugin.
 | [`magic-hour-media/`](magic-hour-media/README.md) | A worker that makes images, short clips and voiceovers and reports what they cost | Magic Hour API key |
 | [`flatkey-media/`](flatkey-media/README.md) | A worker that makes images and short clips with a key that has its own spending limit | Flatkey API key |
 | [`obsidian-vault-demo/`](obsidian-vault-demo/README.md) | An Obsidian vault as a memory source, in a scratch home | Nothing extra |
-| [`plugins/`](plugins/README.md) | Server-side event plugins, such as forwarding messages to Discord | Discord webhook |
+| [`plugins/`](plugins/README.md) | Event plugins: forward messages to Discord, or report the account quotas of your agent CLIs | Discord webhook, or a logged-in agent CLI |
 | [`agent-plugins/`](agent-plugins/README.md) | Install agent plugins, with a benchmark and a dog-food run | `claude`, `kiro-cli` |
 
 Next: [`ui/`](../ui/README.md) shows ways to see and steer a running fleet.

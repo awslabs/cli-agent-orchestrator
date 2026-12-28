@@ -935,7 +935,7 @@ def test_no_attempt_ddl_on_real_startup_with_attempts_off(
 
 
 @pytest.mark.parametrize(
-    ("variant", "count"), [("absent", 154), ("false", 154), ("invalid_settings", 154), ("on", 158)]
+    ("variant", "count"), [("absent", 155), ("false", 155), ("invalid_settings", 155), ("on", 159)]
 )
 def test_click_leaf_count_follows_the_attempts_predicate(isolated, variant, count):
     from test.test_command_catalog_matches_click import _click_leaves

@@ -392,10 +392,42 @@ class TestExtractLastMessage:
             "  ┃  Developer · Big Pickle OpenCode Zen\n"
         )
         result = provider.extract_last_message_from_script(output)
-        assert "Response line 1." in result
-        assert "Response line 2." in result
-        # Shell prompt must not leak into extracted content
-        assert "cli-agent-orchestrator" not in result
+        # The whole answer: nothing leaks in from the shell prompt, and the two
+        # lines stay two lines.
+        assert result == "Response line 1.\nResponse line 2."
+
+    @pytest.mark.parametrize(
+        "load, name",
+        [
+            (load_fixture, "opencode_cli_completed.txt"),
+            (load_ansi_fixture, "opencode_cli_completed.ansi.txt"),
+        ],
+    )
+    def test_captured_answer_starts_its_own_line(self, load, name):
+        # Real capture: the row above the answer holds sidebar text ("13% used").
+        result = make_provider().extract_last_message_from_script(load(name))
+        assert any(line.startswith("Hello there, friend!") for line in result.splitlines())
+
+    def test_keeps_the_layout_of_a_code_answer(self):
+        # Synthetic pane. Line breaks, blank lines, indentation and tabs are part
+        # of the answer; other control characters and trailing spaces are not.
+        output = (
+            "  ┃\n"
+            "  ┃  write it\n"
+            "  ┃\n"
+            "\n"
+            "     Here it is:   \n"
+            "\n"
+            "     def f():\n"
+            "         return\x07 1\r\n"
+            "\n"
+            "     - one\n"
+            "     -\ttwo\x9b\n"
+            "\n"
+            "     ▣  Developer · Big Pickle · 8s\n"
+        )
+        result = make_provider().extract_last_message_from_script(output)
+        assert result == "Here it is:\n\ndef f():\n    return 1\n\n- one\n-\ttwo"
 
     def test_strips_ansi_before_extraction(self):
         provider = make_provider()

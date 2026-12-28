@@ -80,6 +80,7 @@ class InjectionConfig(BaseModel):
     mode: Literal["v1", "v2"] = "v1"
     budget_chars: Dict[str, int] = Field(default_factory=lambda: PROVIDER_BUDGETS.copy())
     pinned_rules: List[str] = Field(default_factory=list)
+    note_rulings: List[str] = Field(default_factory=list)
     lessons: bool = False
 
 
@@ -87,6 +88,7 @@ _INJECTION_V2_DEFAULTS = {
     "mode": "v1",
     "budget_chars": PROVIDER_BUDGETS,
     "pinned_rules": [],
+    "note_rulings": [],
     "lessons": False,
 }
 

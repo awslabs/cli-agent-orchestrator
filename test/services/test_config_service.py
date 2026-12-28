@@ -18,6 +18,16 @@ from cli_agent_orchestrator.services.settings_service import SettingsUnreadableE
 from cli_agent_orchestrator.utils import atomic_file
 
 
+def test_cli_reports_invalid_approved_rule_setting():
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.config import config
+
+    result = CliRunner().invoke(config, ["set", "memory.injection.note_rulings", "true"])
+    assert result.exit_code != 0
+    assert "note_rulings must be a list" in result.output
+
+
 def test_memory_store_scope_feedback_round_trips_through_config_service(_isolated_settings):
     assert ConfigService.get("memory.store_scope_feedback.enabled") is False
     assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": False}

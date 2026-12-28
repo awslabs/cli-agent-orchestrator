@@ -488,7 +488,9 @@ class TestResumeTierDispatch:
 
 class TestCancelTierDispatch:
     def test_script_tier_live_record_dispatches_to_cancel_script_run(self, client, monkeypatch):
-        record = types.SimpleNamespace(tier="script")
+        record = types.SimpleNamespace(
+            tier="script", state=RunState.RUNNING, finished_at=None, process=None
+        )
         monkeypatch.setattr(workflow_service, "run_registry", {"run1": record})
 
         called = {"hit": False}

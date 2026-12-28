@@ -115,3 +115,7 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `_failed_produces` compares the files with that snapshot after the agent answers.
   **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
   file, or restore it if the attempt only edited it, and rerun.
+- **Symptom:** a cancel just after a script exits returns `409` while the run still
+  reads as running. **Cause:** the script has exited, but its output and journal row
+  may still be on their way ([api.md](../api.md#workflows)).
+  **Fix:** read the final run result instead of retrying the cancel.

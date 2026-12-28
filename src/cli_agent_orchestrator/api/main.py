@@ -2820,17 +2820,23 @@ def journal(
 
 @app.get("/needs-you")
 async def needs_you(
+    request: Request,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
 
-    Three kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    Metadata only. A client must skip a ``kind`` it doesn't know: kinds can be added.
+
+    Three kinds are always on. ``worker_question``: a terminal whose cached status (the
     status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
     ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
     ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
     ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
     and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
-    have arrived. No prompt, answer, input or plan is ever returned.
+    have arrived. With ``backlog.wake.needs_you_feed`` on, ``backlog_item`` and
+    ``backlog_workplace`` list what waits for a person in the backlog, as ``kind``, ``id`` and
+    ``waiting_since`` only, for a caller that the backlog's own read routes accept. No prompt,
+    answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
@@ -2838,7 +2844,10 @@ async def needs_you(
     from cli_agent_orchestrator.services import needs_you as needs_you_service
 
     try:
-        items = await asyncio.to_thread(needs_you_service.collect)
+        # The backlog answers with its rows' source, or with None for a caller its own reads refuse.
+        backlog = getattr(request.app.state, "backlog_needs_you", None)
+        source = backlog(request) if backlog is not None else None
+        items = await asyncio.to_thread(needs_you_service.collect, source)
     except needs_you_service.NeedsYouUnavailable as exc:
         logger.warning("GET /needs-you could not read a source: %s", exc)
         raise HTTPException(
@@ -10984,12 +10993,14 @@ async def cancel_workflow_run_endpoint(
 
     if getattr(record, "tier", "yaml") == "script":
         record_state = getattr(record, "state", None)
-        # A run whose ``_finalize`` has started (``finished_at`` set, journal write in
-        # flight) is terminal for cancel even while ``state`` still reads RUNNING, or
-        # the cancel would overwrite the terminal row being written and leave the run
-        # resumable, which re-runs the script (issue #1514 P1-1).
+        # A run that has ended (teardown or journal write in flight) is terminal for
+        # cancel even while ``state`` still reads RUNNING, or the cancel would overwrite
+        # the terminal row being written and leave the run resumable, which re-runs the
+        # script (issues #1514 P1-1 and #1659).
         settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
-        if getattr(record, "finished_at", None) is not None or settled:
+        if settled or script_runner.script_run_is_settling(
+            cast(script_runner.ScriptRunRecord, record)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
@@ -12694,6 +12705,7 @@ class InternalMemoryStoreRequest(BaseModel):
     # broke working callers. See LenientMemoryKey.
     key: Optional[LenientMemoryKey] = None
     tags: str = ""
+    kind: Optional[Literal["fact", "ruling", "state"]] = None
     terminal_context: Optional[InternalMemoryContext] = None
 
 
@@ -12775,6 +12787,7 @@ async def internal_memory_store(
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            kind=body.kind,
             receipt_source_verified=False,
             terminal_context=(
                 body.terminal_context.model_dump(exclude_none=True)
@@ -12784,6 +12797,8 @@ async def internal_memory_store(
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
@@ -13022,6 +13037,8 @@ async def internal_memory_restore(
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
 
@@ -13033,13 +13050,18 @@ async def internal_memory_forget(
 ) -> Dict[str, Any]:
     """Forget memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    deleted = await _get_memory_service().forget(
-        key=body.key,
-        scope=body.scope.value,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
-    )
+    try:
+        deleted = await _get_memory_service().forget(
+            key=body.key,
+            scope=body.scope.value,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"deleted": deleted}
 
 
@@ -13520,6 +13542,8 @@ async def delete_memory_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -1,6 +1,6 @@
 """One read-only list of what is waiting for a person (issue #1669, first step).
 
-Three kinds of item, all metadata only:
+Three kinds of item, and two more on request, all metadata only:
 
 * ``worker_question``: a terminal whose last recorded status is ``waiting_user_answer``. Nothing
   here re-detects, reads a pane, shells out or writes. tmux reads the status monitor's cache
@@ -17,6 +17,9 @@ Three kinds of item, all metadata only:
   together without a sign of work or with an error, or some that could be neither typed nor queued
   again, or one whose delivery failed and that could not be marked as failed
   (``inbox_service.unconfirmed_since``, kept in memory). ``waiting_since`` is the attempt.
+* ``backlog_item`` and ``backlog_workplace``: what the backlog's own needs-you list has, for every
+  workplace. Only with wakes active and ``backlog.wake.needs_you_feed`` true (off by default); else
+  the backlog isn't read. The stored record (``needs_you_record``) doesn't have them.
 
 NOTHING HERE CARRIES CONTENT. No prompt, answer, input or plan: a kind, an id, a time, and for a plan
 the workflow's name and the last refusal. The key sets are pinned by tests, so a field cannot be added
@@ -45,6 +48,8 @@ from cli_agent_orchestrator.services.inbox_service import inbox_service
 KIND_WORKER_QUESTION = "worker_question"
 KIND_PLAN_APPROVAL = "plan_approval"
 KIND_UNCONFIRMED_MESSAGES = "unconfirmed_messages"
+
+BacklogSource = Callable[[], List[Dict[str, Any]]]
 
 _WAITING = TerminalStatus.WAITING_USER_ANSWER.value
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
@@ -136,9 +141,19 @@ def _unconfirmed_items() -> List[Dict[str, Any]]:
     ]
 
 
+def _backlog_items(source: Optional[BacklogSource]) -> List[Dict[str, Any]]:
+    if source is None:
+        return []
+    try:
+        return source()
+    except Exception as exc:
+        # The rows are worked out from stored JSON, so a fault here need not be a database error.
+        raise NeedsYouUnavailable(type(exc).__name__) from exc
+
+
 def _sort_key(item: Dict[str, Any]) -> tuple:
     started: Optional[str] = item["waiting_since"]
-    # Parsed, not compared as text: both sources write ISO-8601 UTC, but not with the same
+    # Parsed, not compared as text: all sources write ISO-8601 UTC, but not with the same
     # sub-second width, and text order would then disagree with time order.
     moment = datetime.fromisoformat(started) if started else None
     if moment is not None and moment.tzinfo is None:
@@ -146,10 +161,14 @@ def _sort_key(item: Dict[str, Any]) -> tuple:
     return (moment is None, moment or _EARLIEST, item["kind"], item["id"])
 
 
-def collect() -> List[Dict[str, Any]]:
-    """Every item waiting for a person, oldest first. Blocking: call it off the event loop."""
+def collect(backlog: Optional[BacklogSource] = None) -> List[Dict[str, Any]]:
+    """Every item waiting for a person, oldest first. Blocking: call it off the event loop.
+
+    ``backlog`` reads the rows of the calling app's backlog; None while its feed is off,
+    or for a caller that the backlog's own read routes refuse.
+    """
     try:
-        items = _terminal_items() + _plan_items() + _unconfirmed_items()
+        items = _terminal_items() + _plan_items() + _unconfirmed_items() + _backlog_items(backlog)
     except (sqlite3.Error, SQLAlchemyError) as exc:
         raise NeedsYouUnavailable(type(exc).__name__) from exc
     return sorted(items, key=_sort_key)
