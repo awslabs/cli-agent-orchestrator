@@ -360,6 +360,20 @@ class TestInstallAgent:
         assert written["allowedTools"] == ["fs_read"]
         assert {"excludedTools", "permissions"} <= set(written)
 
+    def test_one_bad_env_name_stores_none_of_the_env_values(
+        self, install_paths: dict[str, Path]
+    ) -> None:
+        """A name that cannot be stored refuses the install before the first write."""
+        local_profile = install_paths["local_store_dir"] / "developer.md"
+        local_profile.write_text(_profile_text(name="developer"), encoding="utf-8")
+
+        with patch("cli_agent_orchestrator.services.install_service.set_env_var") as persist:
+            result = install_agent("developer", "claude_code", {"GOOD": "a", "BAD NAME": "b"})
+
+        assert result.success is False
+        assert "Invalid env var name" in result.message
+        persist.assert_not_called()
+
     def test_install_resolves_env_vars_before_parsing_and_persists_them_after_the_guard(
         self, install_paths: dict[str, Path]
     ) -> None:
