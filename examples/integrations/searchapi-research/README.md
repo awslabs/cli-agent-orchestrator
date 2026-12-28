@@ -65,8 +65,9 @@ output).
 | `google_resolve` | Destination URLs for up to 25 `link_token` values taken from the other tools' results |
 
 The server exposes [many more tools](https://www.searchapi.io/integrations/mcp),
-all read-only searches. CAO cannot block individual MCP tools, so the
-profile's instructions are the only thing that keeps the agent on these four.
+all read-only searches. The profile's instructions prefer these four and allow
+another one when a question needs it. That is guidance only: CAO cannot block
+individual MCP tools.
 
 ## Clean up
 
