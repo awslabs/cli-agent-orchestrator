@@ -32,7 +32,9 @@ def load_env_vars() -> dict[str, str]:
     if not CAO_ENV_FILE.exists():
         return {}
 
-    env_values = dotenv_values(CAO_ENV_FILE)
+    # A value is data. python-dotenv would also replace a ``${VAR}`` inside it, from the
+    # file or from this process's environment, or with nothing.
+    env_values = dotenv_values(CAO_ENV_FILE, interpolate=False)
     return {key: value for key, value in env_values.items() if value is not None}
 
 

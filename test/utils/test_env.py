@@ -1,6 +1,8 @@
 """Tests for CAO environment variable utilities."""
 
 import os
+import tempfile
+from pathlib import Path
 
 import pytest
 from hypothesis import given
@@ -165,6 +167,38 @@ def test_set_env_var_updates_existing_key(tmp_path, monkeypatch):
     env_utils.set_env_var("API_KEY", "new")
 
     assert env_utils.load_env_vars() == {"API_KEY": "new"}
+
+
+@given(
+    st.lists(
+        st.sampled_from(
+            ["${OTHER}", "${FROM_SHELL}", "${UNSET}", "${UNSET:-x}", "${", "}", "$", "$OTHER"]
+            + ["'", '"', "\\", "#", "=", " ", "\n", "ü", "text"]
+        ),
+        max_size=8,
+    ).map("".join)
+)
+def test_a_stored_value_is_read_back_as_written(value):
+    """Invariant: a value is data, so what ``set_env_var`` stores is what is read back.
+
+    No part of it is replaced from another managed variable or the process environment.
+    """
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(env_utils, "CAO_ENV_FILE", Path(folder) / ".env")
+        patch.setenv("FROM_SHELL", "from-the-shell")
+        env_utils.set_env_var("OTHER", "other")
+        env_utils.set_env_var("API_KEY", value)
+
+        assert env_utils.load_env_vars() == {"OTHER": "other", "API_KEY": value}
+
+
+def test_a_placeholder_in_a_value_reaches_the_profile_as_written(tmp_path, monkeypatch):
+    """A profile gets the stored secret, not one with a part cut out of it."""
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("FROM_SHELL", "from-the-shell")
+    env_utils.set_env_var("API_KEY", "a${UNSET}b${FROM_SHELL}c")
+
+    assert env_utils.resolve_env_vars("key=${API_KEY}") == "key=a${UNSET}b${FROM_SHELL}c"
 
 
 def test_unset_env_var_removes_key(tmp_path, monkeypatch):

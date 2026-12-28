@@ -61,6 +61,18 @@ class TestEnvCommand:
         assert result.exit_code == 0
         assert result.output.strip() == "secret"
 
+    def test_env_get_and_list_show_the_value_that_was_set(self, tmp_path, monkeypatch):
+        """A ``${...}`` in a value is part of the value."""
+        env_file = tmp_path / ".env"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.env.CAO_ENV_FILE", env_file)
+        monkeypatch.setattr("cli_agent_orchestrator.utils.env.CAO_ENV_FILE", env_file)
+        runner = CliRunner()
+
+        assert runner.invoke(cli, ["env", "set", "API_KEY", "abc${NOPE}def"]).exit_code == 0
+
+        assert runner.invoke(cli, ["env", "get", "API_KEY"]).output == "abc${NOPE}def\n"
+        assert runner.invoke(cli, ["env", "list"]).output == "API_KEY=abc${NOPE}def\n"
+
     def test_env_get_nonexistent_key_exits_with_error(self, tmp_path, monkeypatch):
         """`cao env get` should exit with code 1 for missing keys."""
         env_file = tmp_path / ".env"
