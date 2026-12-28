@@ -35,7 +35,8 @@ With several machines, these limits apply. Each one is explained once, in
 - With a standalone `hermes dashboard` or `hermes serve` beside the gateway, only the first of
   the two processes to serve a call runs the CAO Shelf; the other refuses each call.
 - After you update the plugin, restart every Hermes process that loads it.
-- A write that waits in Hermes past the page's deadline sends nothing to CAO.
+- A write that waits in Hermes past the page's deadline sends nothing to CAO, except after a jump
+  of that machine's clock, or a suspend or pause between the last check and the send.
 - An Answer with no reply holds its terminal: no other answer goes there for a while.
 - After a Start the page calls "not known", Start stays off on that machine until you choose
   **Start anyway**.

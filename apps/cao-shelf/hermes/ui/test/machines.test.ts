@@ -34,13 +34,24 @@ describe('focusedOwner and preferredMachines', () => {
     expect(focusedOwner(undefined)).toBeNull()
   })
 
-  it('puts the focused chat\'s machine first, then the window\'s own (null is the local machine)', () => {
+  it('is the machine pluginCtx.rest() goes to: the focused chat\'s, else the window\'s own (null is local)', () => {
     const owner = { connectionId: 'vm-1', profile: 'default' }
     expect(preferredMachines({ state: { focusedSessionOwner: { get: () => owner } }, activeConnectionId: () => 'vm-2' }))
-      .toEqual(['vm-1', 'vm-2'])
+      .toEqual(['vm-1'])
+    expect(preferredMachines({ state: { focusedSessionOwner: { get: () => null } }, activeConnectionId: () => 'vm-2' }))
+      .toEqual(['vm-2'])
     expect(preferredMachines({ activeConnectionId: () => null })).toEqual(['local'])
-    expect(preferredMachines({ activeConnectionId: () => { throw new Error('x') } })).toEqual(['local'])
-    expect(preferredMachines(undefined)).toEqual(['local'])
+  })
+
+  // Copilot 5073056528: a machine whose identity was never established is not preselected
+  it('is none when that target is unknown: an unreadable focus, or no window connection', () => {
+    const throws = () => { throw new Error('x') }
+    expect(preferredMachines({ state: { focusedSessionOwner: { get: throws } }, activeConnectionId: () => 'vm-2' }))
+      .toEqual([])
+    expect(preferredMachines({ state: { focusedSessionOwner: { get: () => undefined as unknown as null } }, activeConnectionId: () => 'vm-2' }))
+      .toEqual([])
+    expect(preferredMachines({ activeConnectionId: throws })).toEqual([])
+    expect(preferredMachines(undefined)).toEqual([])
   })
 })
 

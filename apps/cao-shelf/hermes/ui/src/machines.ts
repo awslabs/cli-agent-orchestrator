@@ -75,18 +75,13 @@ export function focusedOwner(host: HermesHost | undefined): HermesOwner | null {
   }
 }
 
-/** The connections the focused agent's machine may be, in order: the focused chat's owner, then
- *  the window's own connection (null there means the local machine). */
+/** The machine Start chooses first: the one `pluginCtx.rest()` goes to now (`restTarget`), the
+ *  focused chat's, else the window's own. None when that target is unknown (a focus that cannot be
+ *  read, or no window connection): a machine whose identity was never established is not chosen
+ *  (Copilot 5073056528). */
 export function preferredMachines(host: HermesHost | undefined): string[] {
-  const out: string[] = []
-  const owner = focusedOwner(host)
-  if (owner?.connectionId) out.push(owner.connectionId)
-  try {
-    out.push(host?.activeConnectionId?.() || 'local')
-  } catch {
-    out.push('local')
-  }
-  return out
+  const at = restTarget(host).connectionId
+  return at ? [at] : []
 }
 
 /** True when `pluginCtx.rest()` goes to exactly this route now (its connection and its profile).
