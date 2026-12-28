@@ -280,13 +280,19 @@ one on every attempt.
   as an old one, so the rerun fails if the agent leaves it alone or writes the same
   bytes. This happens after an attempt that wrote only some of its files, that timed
   out or had another error after it wrote them, or whose run stopped before the step was
-  stored. A retry in the script under a new `step_id` is no different. Before you run the
-  step again, delete the files that the earlier attempt wrote (or restore the ones that it
-  only edited), or let the agent write new content to each one. After a timeout, or when
-  `cao-server` stopped during the step, first close the terminal of that step if it is
-  still open, because its agent may still be writing: run
-  `cao agent cancel --delete <terminal_id>` in a shell outside CAO. The id is in
-  `cao workflow status <run-id> --json`.
+  stored. The same rule applies to a retry under a new `step_id`. Before you rerun the step,
+  make sure the previous agent has stopped writing.
+
+  1. Find the step in `cao workflow status <run-id> --json`. Note its `terminal_id` if present.
+  2. If the step's `error_kind` is `timeout` or the step is still `running` because
+     `cao-server` stopped, run `cao agent status <terminal_id>`.
+  3. If `cao agent status` still finds the terminal, the agent may still be writing.
+     Close the terminal with `cao agent cancel --delete <terminal_id>` in a shell outside CAO.
+     Inside another agent's terminal, CAO refuses the command unless that terminal's ID
+     matches the step's `caller_id`. If CAO refuses, ask the user to run the command outside CAO.
+  4. Once the agent has stopped writing, delete the files the previous attempt created.
+     Restore the files it only edited. Alternatively, have the agent write new content
+     to each file on the rerun.
 - **Limits.** The check shows that a file changed while the step ran, not which agent
   changed it: give parallel steps different files. The files are read one by one,
   so background writers have to finish before the agent answers. The reads are not part of

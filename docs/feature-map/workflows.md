@@ -73,9 +73,7 @@ shut down the scratch server. Even an attempt to run can execute an approved pla
 
 ## What usually lies
 
-Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator),
-except `services/agent_step.py`, whose lines were checked against the change that added
-`produces` (pull request #2083).
+Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator).
 
 - **Symptom:** the author still follows old instructions after an upgrade.
   **Cause:** `cao init` keeps existing skills (`cli/commands/init.py:177-190`).
@@ -112,8 +110,8 @@ except `services/agent_step.py`, whose lines were checked against the change tha
   [authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
   **Fix:** restart `cao-server` after an update, then rerun the step.
 - **Symptom:** a rerun fails with `unchanged since the step began`, but the file is right.
-  **Cause:** each attempt compares with the files at its own start
-  (`services/agent_step.py:842-844`, `513-529`), and an earlier attempt already wrote this
-  one (same section of the guide).
+  **Cause:** an earlier attempt already wrote the file. In `services/agent_step.py`,
+  `_snapshot_produces` records the state of each file at the start of each attempt.
+  `_failed_produces` compares the files with that snapshot after the agent answers.
   **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
   file, or restore it if the attempt only edited it, and rerun.

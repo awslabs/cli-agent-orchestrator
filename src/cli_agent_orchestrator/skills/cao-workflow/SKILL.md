@@ -58,13 +58,14 @@ Its public surface:
   `kind="produces_failed"` unless each file is new, or its content changed since the step
   began. Missing, empty and unchanged files fail, and so do the same bytes written again.
   Declare the files whenever a later step reads them, and give parallel steps different files.
-  Before a rerun, look at the step in `cao workflow status <run-id> --json`. If its
-  `error_kind` is `timeout`, or it is still `running` because `cao-server` stopped, and
-  `cao agent status <terminal_id>` still finds its terminal, the agent may still be writing.
-  First close that terminal with `cao agent cancel --delete <terminal_id>`. Inside an agent's
-  terminal, CAO refuses this command unless that terminal is the step's `caller_id`. If it
-  refuses, ask the user to run it. Then delete the files that the earlier attempt wrote, or
-  restore the ones that it only edited. Otherwise the same content fails as unchanged.
+  1. Before a rerun, find the step in `cao workflow status <run-id> --json`.
+  2. If its `error_kind` is `timeout` or it is still `running` because `cao-server` stopped,
+     run `cao agent status <terminal_id>`.
+  3. If `cao agent status` finds the terminal, the agent may still be writing.
+     Close it with `cao agent cancel --delete <terminal_id>`.
+     Inside another agent's terminal, CAO refuses unless its ID matches the step's `caller_id`.
+     If CAO refuses, ask the user to run the command outside CAO.
+  4. Once the agent stops writing, delete the files it created. Restore the files it only edited.
 - `StepHandle` has six fields: `.step_id`, `.terminal_id`, `.output`, `.status`,
   `.replayed`, and `.waited_seconds`. The last is set only when the call passed
   `timeout_excludes_waiting=True` — the seconds the step spent awaiting user answers;

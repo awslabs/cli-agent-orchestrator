@@ -7,7 +7,7 @@ import re
 import stat
 from pathlib import Path
 
-from cli_agent_orchestrator.utils.agent_profiles import _path_exists
+from cli_agent_orchestrator.utils.paths import path_exists
 
 MAX_DEPTH = 3
 MAX_LEAVES = 16
@@ -199,7 +199,7 @@ def read_facts(spec: dict, working_directory: str | Path, conn, task_id: str):
         )
     try:
         path = _contained(spec["path"], Path(working_directory))
-        if not _path_exists(path):
+        if not path_exists(path):
             return {"exists": False}
         digest = hashlib.sha256()
         size = 0
