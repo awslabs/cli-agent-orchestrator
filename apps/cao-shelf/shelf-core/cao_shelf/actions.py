@@ -702,7 +702,8 @@ class Actions:
         ``within``: the seconds the checks before the input may take, from now (a host door with a
         deadline: ``ANSWER_CHECK_SECONDS``): the wait for another answer to the terminal and each
         read end by then, and the input's send starts by then, or the answer is refused with
-        ``ANSWER_LATE_MESSAGE`` and nothing typed. ``expiry``: see ``_room``; each CAO call of the answer, the input too, ends by it.
+        ``ANSWER_LATE_MESSAGE`` and nothing typed. ``expiry``: see ``_room``; each CAO call of the
+        answer, the input too, ends by it.
         """
         tid = check_terminal_id(terminal_id)
         req = validate_object(body, ANSWER)
