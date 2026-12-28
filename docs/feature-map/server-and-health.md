@@ -82,6 +82,9 @@ first.
   checks and clear waits on a pull request or issue. Fix-CI items wait while
   CI is running or while failures are shared across the repository. Inspect
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
+  `GET /backlog/workplaces` lists the workplaces, and
+  [`GET /backlog/workplaces/{workplace}/overview`](../api.md#backlog-overview) shows one at a
+  glance. Tests: `test/api/test_backlog_overview.py`.
 
 ## How a user reaches it
 
