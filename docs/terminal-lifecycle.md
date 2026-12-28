@@ -226,7 +226,7 @@ tune them, edit `settings.json` (`cao config path` prints where it is):
 | `enabled` | Turns keeping on for this machine | `true`, `false` | `false` |
 | `idle_window_minutes` | How long a kept agent stays after CAO last saw it working | 1 – 10080 (a week) | `60` |
 | `max_per_session` | How many kept agents one session may hold | 1 – 100 | `5` |
-| `on_cap` | What happens when a session is full: `teardown_oldest` frees the oldest *idle* kept agent with no message waiting; `dont_keep` tears the new one down as usual | `teardown_oldest`, `dont_keep` | `teardown_oldest` |
+| `on_cap` | What happens when a session is full: `teardown_oldest` tears down the oldest kept agent that can be closed just then (it must be idle, with no message waiting); `dont_keep` tears the new one down as usual | `teardown_oldest`, `dont_keep` | `teardown_oldest` |
 
 A bad value is refused: `cao config set` prints why and writes nothing, and a bad
 value already in the file is logged at server start and treated as **off** until you
@@ -329,13 +329,16 @@ Once a minute, CAO looks at every kept agent:
   or a forward jump of the wall clock. This bounds a broken status reader even
   across restarts; it can end work whose status CAO cannot read.
 
-When a session is full, `teardown_oldest` tears down the oldest idle kept agent the
-same way (`kept_evicted`), and the result says which one. It skips an agent that a
-message waits for. If too few can go, the new one is not kept. If the kept rows keep changing
-during status probes, CAO stops after three probe rounds, evicts nothing, and reports
-that the new agent was not kept. If the agent chosen for eviction starts working or
-gets a message at that very moment, CAO leaves it running rather than kill live work;
-it is then **no longer kept, and stays until you delete it**, and the result says so.
+When a session is full, `teardown_oldest` tears down the oldest kept agent that can be
+closed just then, the same way (`kept_evicted`), and the result says which one. It skips
+an agent that is working, that a message waits for, or that CAO is typing into, checking
+or closing at that moment. If too few can be closed, the new one is not kept. If the kept
+rows keep changing during status probes, CAO stops after three probe rounds, evicts
+nothing, and reports that the new agent was not kept. Between the choice and the teardown,
+the chosen agent can start working or get a message, or another part of CAO can check or
+close it. CAO then leaves it alone rather than kill live work: the agent is **no longer
+kept**, and the result says so. If nothing else is closing it, it **stays until you delete
+it**.
 If eviction teardown fails or is deferred, the child is also no longer kept so the cap
 can hold. CAO warns with its terminal ID, and `keep_note` says an operator delete is
 required (`cao agent cancel --delete <id>`); the reaper cannot retry an unmarked child.
@@ -390,10 +393,10 @@ delete into a keep, never stop one.
 |---|---|---|
 | Handoff workers still disappear | The setting is off, or invalid | `cao config get terminal.keep_finished.enabled`; check the server log for `terminal.keep_finished is invalid` |
 | `cao config set` says "must be a whole number from 1 to 10080" | A value out of range, or not a whole number | Use a whole number in the range shown |
-| The result says "Not kept: this session already keeps 5" | The session is full and `on_cap` is `dont_keep`, or too few kept agents are idle with no message waiting | Raise `max_per_session`, or delete kept agents you're done with |
-| A kept agent vanished before its time | It was the oldest idle one when the session was full, or the window ended while the server was down | Raise `max_per_session` or `idle_window_minutes` |
+| The result says "Not kept: this session already keeps 5" | The session is full and `on_cap` is `dont_keep`, or too few kept agents could be closed just then | Raise `max_per_session`, or delete kept agents you're done with |
+| A kept agent vanished before its time | It was the oldest one that could be closed when the session was full, or the window ended while the server was down | Raise `max_per_session` or `idle_window_minutes` |
 | A worker deleted by an agent wasn't kept | It was still working, so the delete was a cancellation | Expected |
-| A kept agent never goes away | It is stuck busy (for example on a prompt), a message for it can't be typed, or it started working or got a message as it was evicted | Delete it: `cao agent cancel --delete <id>` |
+| A kept agent never goes away | It is stuck busy (for example on a prompt), a message for it can't be typed, or CAO chose it for eviction but could not close it at that moment | Delete it: `cao agent cancel --delete <id>` |
 
 ### FAQ
 

@@ -281,7 +281,7 @@ def keep_finished(
                             note=(
                                 f"Not kept: this session already keeps {len(kept)} finished agents "
                                 f"({KEEP_FINISHED_SETTING}.max_per_session={cap}) and too few of "
-                                "them are idle with no message waiting."
+                                "them could be closed just now."
                             ),
                         )
                     evict = idle[:needed]
@@ -322,17 +322,15 @@ def _cap_note(count: int, cap: int, on_cap: str) -> str:
 def _eviction_sentence(terminal_id: str, outcome: str, cap: int) -> str:
     """Say what really happened to an evicted child: never a teardown that didn't happen."""
     lead = (
-        f"To stay within {KEEP_FINISHED_SETTING}.max_per_session={cap}, the oldest kept "
-        f"agent {terminal_id} is no longer kept"
+        f"To stay within {KEEP_FINISHED_SETTING}.max_per_session={cap}, the kept agent "
+        f"{terminal_id} is no longer kept"
     )
     if outcome == "torn_down":
         return f"{lead} and was torn down."
     if outcome == "gone":
         return f"{lead} and was already gone."
-    if outcome == "working":
-        return (
-            f"{lead}; it may have got a message or started working again, so it was left running."
-        )
+    if outcome == "left_alone":
+        return f"{lead}; it may be in use or closing already, so it was not torn down here."
     return (
         f"{lead}, but its teardown did not complete, so it was not torn down; "
         "an operator delete is required."
@@ -340,21 +338,21 @@ def _eviction_sentence(terminal_id: str, outcome: str, cap: int) -> str:
 
 
 def _evict(terminal_id: str, registry: Optional[PluginRegistry]) -> str:
-    """Tear down an evicted child: ``torn_down``, ``gone``, ``working`` or ``not_torn_down``.
+    """Tear down an evicted child: ``torn_down``, ``gone``, ``left_alone`` or ``not_torn_down``.
 
     Never raises. Its keep mark is already gone, so the cap holds whatever happens here.
     """
     try:
         with inbox_service.hold_delivery_if_idle(terminal_id) as held:
             if not held or not _is_unused(terminal_id):
-                # It got a message or started working between the decision and now: leave
-                # the process alone rather than kill live work.
+                # Since the choice it got a message or started working, or its lock is held:
+                # by a delivery, by a check, or by the pass that closes it.
                 logger.warning(
-                    "keep: terminal %s got a message or started working before its eviction; "
-                    "left running, no longer kept",
+                    "keep: terminal %s may be in use or closing already; not torn down for the "
+                    "cap, no longer kept",
                     terminal_id,
                 )
-                return "working"
+                return "left_alone"
             if teardown_kept(terminal_id, end_reason="kept_evicted", registry=registry):
                 return "torn_down"
     except Exception as exc:  # noqa: BLE001 — an eviction must not fail the new keep
@@ -414,7 +412,7 @@ def reap(registry: Optional[PluginRegistry] = None) -> Dict[str, int]:
       message waits (``in_use``).
 
     Then, while the setting is on, a session holding more than ``max_per_session`` (the
-    operator lowered it) loses its oldest idle ones.
+    operator lowered it) loses the oldest ones that can be closed just then.
     """
     counts: Counter[str] = Counter()
     try:

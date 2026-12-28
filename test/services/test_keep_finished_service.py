@@ -7,6 +7,7 @@ reads are doubles.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import timedelta
 from test.fixtures.app_state import app_state_items
@@ -19,6 +20,7 @@ from test.services.test_ephemeral_bind import (  # noqa: F401
 )
 from test.services.test_ephemeral_claim import NOW, claimed_store  # noqa: F401
 from test.services.test_ephemeral_service import CALLER, create_store  # noqa: F401
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -288,14 +290,14 @@ def test_an_eviction_whose_teardown_is_deferred_is_not_reported_as_torn_down(kee
     assert _kept_ids() == ["a0000002"]
 
 
-def test_an_eviction_that_started_working_is_left_running_and_said_so(keep, monkeypatch):
+def test_an_eviction_that_started_working_is_not_torn_down_and_said_so(keep, monkeypatch):
     keep.setting(max_per_session=1)
     _fill(keep, ["a0000001"])
     reads = iter([TerminalStatus.IDLE, TerminalStatus.PROCESSING])
     monkeypatch.setattr(keep_service.status_monitor, "get_status", lambda tid: next(reads))
     _child("a0000002")
     outcome = keep_service.keep_finished("a0000002", reason="handoff")
-    assert "started working again, so it was left running" in outcome.note
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
     assert database.get_terminal_metadata("a0000001") is not None
     assert keep.calls == []
 
@@ -309,8 +311,28 @@ def test_teardown_oldest_with_every_kept_child_busy_does_not_keep_the_new_one(ke
     _child("a0000003")
     outcome = keep_service.keep_finished("a0000003", reason="handoff")
     assert outcome.kept is False
-    assert "too few of them are idle with no message waiting" in outcome.note
+    assert "too few of them could be closed just now" in outcome.note
     assert _kept_ids() == ["a0000001", "a0000002"]
+
+
+@pytest.mark.parametrize(
+    "cap, evicted, sentence",
+    [
+        (1, (), "too few of them could be closed just now."),
+        (2, ("a0000002",), "=2, the kept agent a0000002 is no longer kept and was torn down."),
+    ],
+    ids=["nobody-goes", "the-next-one-goes"],
+)
+def test_an_idle_child_whose_lock_is_held_is_skipped(keep, cap, evicted, sentence):
+    """A check holds the lock too, so the note calls the first child neither busy nor evicted."""
+    keep.setting(max_per_session=cap)
+    _fill(keep, ["a0000001", "a0000002"][:cap])
+    _child("a0000003")
+    with inbox_service.hold_delivery_if_idle("a0000001"):
+        outcome = keep_service.keep_finished("a0000003", reason="handoff")
+    assert outcome.evicted == evicted
+    assert outcome.note.endswith(sentence)
+    assert _kept_ids()[0] == "a0000001"
 
 
 def test_the_cap_is_per_session(keep):
@@ -917,9 +939,40 @@ def test_a_message_after_the_choice_leaves_the_evicted_child_running(keep, monke
         monkeypatch.setattr(database, "mark_terminal_kept", mark)
         outcome = keep_service.keep_finished("a0000002", reason="handoff")
     assert outcome.evicted == ("a0000001",)
-    assert "it may have got a message or started working again, so it was left" in outcome.note
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
     assert database.get_terminal_metadata("a0000001") is not None
     assert keep.calls == []
+
+
+def test_a_child_that_the_expiry_pass_is_closing_is_not_called_running(keep, monkeypatch, caplog):
+    """The pass holds the lock and closes the child, while the new keep removes its mark."""
+    keep.setting(max_per_session=1)
+    _fill(keep, ["a0000001"])
+    _child("a0000002")
+    keep.clock[0] = NOW + timedelta(hours=2)
+    closing, answered = Event(), Event()
+    real = database.mark_terminal_kept
+    passes = []
+
+    def exit_cli(tid):
+        closing.set()
+        assert answered.wait(5)
+
+    def mark(*args, **kwargs):
+        passes.append(pool.submit(keep_service.reap))
+        assert closing.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(terminal_service, "exit_terminal_cli", exit_cli)
+    monkeypatch.setattr(database, "mark_terminal_kept", mark)
+    with ThreadPoolExecutor() as pool:
+        outcome = keep_service.keep_finished("a0000002", reason="handoff")
+        answered.set()
+        assert passes[0].result(5) == {"expired": 1}
+    assert outcome.evicted == ("a0000001",)
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
+    assert "a0000001 may be in use or closing already; not torn down for the cap" in caplog.text
+    assert database.get_terminal_metadata("a0000001") is None
 
 
 def test_a_child_whose_delivery_ends_during_a_pass_gets_a_new_window(keep, monkeypatch):
