@@ -562,6 +562,13 @@ def test_the_limits_are_checked_only_after_every_part_is_combined():
     )
     assert run["env"]["CAO_TEST_PART"] == "${{ matrix.part }}"
     assert run["env"]["CAO_TEST_PART_REPORT"] == ("unit-part/report-${{ strategy.job-index }}.json")
+    # Packing binds the coverage file to its report; the check refuses any other file.
+    pack = next(s for s in jobs["test"]["steps"] if s.get("name") == "Pack the part's coverage")
+    assert pack["if"] == "matrix.python-version == '3.12'"
+    assert pack["env"] == {"JOB_INDEX": "${{ strategy.job-index }}"}
+    assert pack["run"] == (
+        'uv run python scripts/unit_test_parts.py pack "unit-part/report-$JOB_INDEX.json"'
+    )
     upload = next(s for s in jobs["test"]["steps"] if "upload-artifact@" in s.get("uses", ""))
     # strategy.job-index is unique per leg; `/` in matrix.part is not allowed in a name.
     assert upload["with"]["name"] == "unit-part-${{ strategy.job-index }}"

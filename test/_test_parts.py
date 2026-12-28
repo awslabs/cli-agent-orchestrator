@@ -13,6 +13,8 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 from test._must_run import MARKER, marker_gates
@@ -74,6 +76,7 @@ class TestParts:
         self.suite: dict[str, Any] = {"collected": 0, "digest": "", "must_run": {}}
         self.tests: dict[str, str] = {}
         self.seconds: defaultdict[str, float] = defaultdict(float)
+        self.digests: set[str | None] = set()
 
     # Last, so the split sees what -m and -k left. It drops tests without calling
     # pytest_deselected: another part runs them, so the must_run gate must not object.
@@ -95,8 +98,11 @@ class TestParts:
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any) -> None:
-        # xdist refuses workers that collected different tests, so any worker will do.
-        self.suite = getattr(node, "workeroutput", {}).get(_KEY, self.suite)
+        # xdist compares only what the split left on each worker, so compare the full
+        # collections here. A worker that died without an answer counts as different.
+        suite = getattr(node, "workeroutput", {}).get(_KEY)
+        self.digests.add(suite and suite["digest"])
+        self.suite = suite or self.suite
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         self.seconds[file_of(report.nodeid)] += report.duration
@@ -109,10 +115,12 @@ class TestParts:
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         if hasattr(session.config, "workeroutput"):
             session.config.workeroutput[_KEY] = self.suite
+        elif len(self.digests) > 1:
+            session.exitstatus = pytest.ExitCode.TESTS_FAILED  # and no report
         elif self.report:
             counts = Counter(map(file_of, self.tests))
             times = {name: [round(self.seconds[name], 2), counts[name]] for name in counts}
-            data = {"part": self.part, "parts": self.parts, **self.suite}
+            data = {"part": self.part, "parts": self.parts, **checkout(), **self.suite}
             path = Path(self.report)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({**data, "tests": self.tests, "times": times}))
@@ -122,6 +130,18 @@ class TestParts:
             f"unit test part {self.part}/{self.parts}: ran {len(self.tests)} of "
             f"{self.suite['collected']} collected tests"
         )
+        if len(self.digests) > 1:
+            terminalreporter.write_line(
+                "unit test part: FAILED, the pytest-xdist workers collected different tests. "
+                f"A run without {PART_ENV} shows which."
+            )
+
+
+def checkout() -> dict[str, str]:
+    """The Python version and commit that every part and the check must share."""
+    command = ["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"]
+    commit = subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+    return {"python": f"{sys.version_info.major}.{sys.version_info.minor}", "commit": commit}
 
 
 def digest(nodeids: Sequence[str]) -> str:

@@ -490,16 +490,18 @@ CI can split the unit suite of a Python version over several runners. `UNIT_TEST
 of 3. Whole test files are spread by the times in `test/unit_test_times.json`, so every run splits
 the same way. A new file counts as average until the times are refreshed, and always runs.
 
-The Coverage ratchet job then checks that the parts together ran every collected test exactly
-once. Only after that does it combine their coverage and check the limits. A failed, cancelled or
+The Coverage ratchet job then checks that every part is there with its own coverage file, from the
+same commit, and that together they ran every collected test exactly once. Only after that does it
+combine their coverage and check the limits. A failed, cancelled or
 missing part fails CI.
 
 To run the parts yourself (keep the other arguments of the CI command):
 
 ```bash
 CAO_TEST_PART=1/3 CAO_TEST_PART_REPORT=unit-parts/report-1.json uv run pytest ...
+uv run python scripts/unit_test_parts.py pack unit-parts/report-1.json   # keeps its .coverage
 # the same for 2/3 and 3/3, then:
-uv run python scripts/unit_test_parts.py check unit-parts
+uv run python scripts/unit_test_parts.py check unit-parts --parts 3
 ```
 
 Old times are harmless: every test still runs, but the parts take unequal time. When the seconds
