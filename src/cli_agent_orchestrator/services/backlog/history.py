@@ -1,11 +1,12 @@
 """Typed backlog event recording in the mutation's transaction."""
 
 import json
+import logging
 import sqlite3
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from cli_agent_orchestrator.models.event_store import (
     EXTENSION_KINDS,
@@ -30,6 +31,8 @@ from .models import (
     State,
     StatusReason,
 )
+
+logger = logging.getLogger(__name__)
 
 Counter = Annotated[int, Field(ge=0)]
 UUIDText = Annotated[str, Field(pattern=r"^[0-9a-f-]{36}$")]
@@ -82,6 +85,9 @@ class BacklogEvent(EventPayload):
     skip_reason: SkipReason | None = None
     simulated: bool | None = None
     late_reason: LateReason | None = None
+    # Slice 3 (3b). The inbox id is the server's own row number.
+    inbox_id: Annotated[int, Field(ge=1)] | None = None
+    delivery: Literal["pasted", "failed", "withdrawn", "orphaned", "lost"] | None = None
 
 
 # Python serializes module imports before refresh and request threads can record.
@@ -123,6 +129,8 @@ FIELDS = {
     "wake_sent": {"wake_id", "path", "item_count", "conductor_launch_id", "simulated"},
     "wake_item": {"wake_id", "episode_id", "wake_count", "path", "simulated"},
     "wake_skipped": {"skip_reason"},
+    "wake_queued": {"wake_id", "inbox_id"},
+    "wake_delivered": {"wake_id", "delivery"},
     "late": {"late_reason", "episode_id", "ready_since", "simulated"},
 }
 
@@ -141,7 +149,18 @@ def record(
     if suffix not in FIELDS or metadata.keys() - FIELDS[suffix]:
         raise ValueError("invalid backlog event fields")
     event_id = str(uuid4())
-    payload = BacklogEvent(history_id=event_id, **metadata).model_dump(exclude_none=True)
+    try:
+        event = BacklogEvent(history_id=event_id, **metadata)
+    except ValidationError as exc:
+        # A stored number out of range is left out. Refusing the event would roll back the
+        # caller's work, and every later pass that reads the number would fail the same way.
+        if {error["type"] for error in exc.errors()} - {"greater_than_equal", "less_than_equal"}:
+            raise
+        wrong = {str(error["loc"][0]) for error in exc.errors()}
+        logger.warning("Backlog event %s without %s: out of range", suffix, sorted(wrong))
+        kept = {name: value for name, value in metadata.items() if name not in wrong}
+        event = BacklogEvent(history_id=event_id, **kept)
+    payload = event.model_dump(exclude_none=True)
     kind = "backlog." + suffix
     connection.execute(
         """INSERT INTO backlog_history

@@ -487,7 +487,7 @@ def launch(
 
         pass_hook = False
         if workplace is not None:
-            pass_hook, waking = workplaces.waking(provider)
+            pass_hook, waking = workplaces.waking(provider, workplace)
             click.echo(
                 f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
                 f"  Waking: {waking}\n"
