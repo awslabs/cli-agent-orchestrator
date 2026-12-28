@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from operator import attrgetter
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, call, patch
 
 import pytest
 
@@ -1969,7 +1969,6 @@ class TestPersonTypingHoldsDelivery:
         receiver.metadata.side_effect = inbox_module.get_terminal_metadata
         receiver.backend.supports_event_inbox.return_value = False
         receiver.backend.has_recent_client_input.return_value = True
-        receiver.backend.reads_input_pane.return_value = True
         receiver.box.return_value = self.DRAFT
         receiver.providers.get_provider.return_value.extract_current_composer = receiver.box
         create_terminal("term-1", "cao-s", "w1", "claude_code")
@@ -2017,40 +2016,96 @@ class TestPersonTypingHoldsDelivery:
         assert receiver.paste.call_args.args == ("term-1", "report")
         assert receiver.confirm.called is confirmation
         receiver.box.assert_called_once()  # only after a recent key
-        receiver.backend.reads_input_pane.assert_not_called()  # only for an empty box
 
-    @pytest.mark.parametrize(
-        "panes, active, result",
-        [(1, 0, 1), (2, 0, 1), (2, 1, DELIVERY_DEFERRED)],
-        ids=["one-pane", "split-first-active", "split-second-active"],
-    )
-    def test_an_empty_box_counts_only_in_the_pane_that_gets_the_message(
-        self, receiver, monkeypatch, panes, active, result
-    ):
-        """It then takes the message at once: the recent key can be the Enter of a prompt.
+    @pytest.fixture
+    def split(self, receiver, monkeypatch):
+        """The receiver's window in the real tmux client, with the real box reader.
 
-        CAO reads the first pane of a window and types into the active one. They are two
-        panes when a person has split the window. The real tmux client selects them here.
+        A person has split it. The first pane shows an empty input box, the second one a draft.
+        ``first`` and ``active`` give the first and the active pane at each question to tmux.
         """
         from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
         from cli_agent_orchestrator.clients.tmux import TmuxClient
+        from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 
+        draft = "MSG1: refactor module A so the retry policy lives in one place"
+        fixtures = TestInboxRecoveryNeverDuplicates.FIXTURES
+        screen = (fixtures / "claude_code_composer_single_line.txt").read_text()
         client = TmuxClient()
-        client.server = MagicMock()
-        client.server.cmd.return_value.returncode = 0
-        client.server.cmd.return_value.stdout = [f"{int(time.time())} %{active}"]
-        window = client.server.sessions.get.return_value.windows.get.return_value
-        window.panes = [MagicMock(pane_id=f"%{number}") for number in range(panes)]
-        window.active_pane = window.panes[active]
-        for pane, text in zip(window.panes, ["", self.DRAFT]):
-            pane.cmd.return_value.stdout = [text]
+        client.server = split = MagicMock()
+        split.panes = [MagicMock(pane_id="%0"), MagicMock(pane_id="%1")]
+        for pane, shown in zip(split.panes, [screen.replace(draft, ""), screen]):
+            pane.cmd.return_value.stdout = shown.splitlines()
+        window = type(split.sessions.get.return_value.windows.get.return_value)
+        window.panes = split.first = PropertyMock(return_value=split.panes)
+        window.active_pane = split.active = PropertyMock(return_value=split.panes[0])
         monkeypatch.setattr(
             "cli_agent_orchestrator.backends.registry._backend", TmuxBackend(client)
         )
-        receiver.box.side_effect = lambda viewport: viewport
+        reader = ClaudeCodeProvider("term-1", "cao-s", "w1").extract_current_composer
+        receiver.box.side_effect = reader
+        return split
+
+    @pytest.mark.parametrize(
+        "first, active, result, logged",
+        [
+            ([0, 0], [0, 0], 1, []),
+            ([0, 0], [1, 1], DELIVERY_DEFERRED, []),
+            ([0, 1], [1, 1], DELIVERY_DEFERRED, []),
+            ([1, 0], [1, 1], DELIVERY_DEFERRED, []),
+            ([0, 0], [0, None], DELIVERY_DEFERRED, ["ERROR"]),
+        ],
+        ids=["same-pane", "other-pane", "swapped-to-second", "swapped-to-first", "failed-lookup"],
+    )
+    def test_an_empty_box_counts_only_in_the_pane_that_gets_the_message(
+        self, receiver, split, caplog, first, active, result, logged
+    ):
+        """It then takes the message at once: the recent key can be the Enter of a prompt.
+
+        CAO reads the first pane of a window and types into the active one.
+        """
+        split.cmd.return_value = MagicMock(
+            returncode=0, stdout=[f"{int(time.time())} %{active[0]}"]
+        )
+        split.first.side_effect = [[split.panes[number]] for number in first]
+        split.active.side_effect = [
+            None if number is None else split.panes[number] for number in active
+        ]
 
         assert InboxService().deliver_pending("term-1") == result
-        receiver.box.assert_called_once_with("")
+        assert receiver.paste.called is (result == 1)
+        assert [record.levelname for record in caplog.records] == logged
+
+    @pytest.mark.parametrize("provider_type", [t.value for t in ProviderType])
+    def test_no_box_reader_takes_an_empty_screen_for_an_empty_box(self, provider_type):
+        """CAO gets one when it does not read the pane that the message would reach."""
+        from cli_agent_orchestrator.providers.manager import ProviderManager
+
+        provider = TestInboxRecoveryNeverDuplicates._make_provider(
+            ProviderManager.provider_class(provider_type)
+        )
+        assert provider.extract_current_composer("") is None
+
+    def test_with_the_check_off_tmux_is_asked_nothing_more(self, receiver, split, monkeypatch):
+        """Two messages that can go together then cost one plain read of the box, as before."""
+        from cli_agent_orchestrator.clients.database import create_inbox_message, mark_messages_read
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+
+        mark_messages_read("term-1", [receiver.message.id])  # its sender waits: it goes alone
+        for text in ("one", "two"):
+            create_inbox_message("sender-1", "term-1", text)
+        receiver.providers.get_provider.return_value.batches_inbox_messages = True
+        monkeypatch.setattr(inbox_module, "provider_manager", receiver.providers)
+        monkeypatch.setattr(inbox_module, "INBOX_BATCH_MIN_AGE_SECONDS", 0)
+        monkeypatch.setattr(inbox_module, "INBOX_TYPING_QUIET_SECONDS", 0)
+
+        assert InboxService().deliver_pending("term-1") == 2
+        receiver.paste.assert_called_once()
+        split.cmd.assert_not_called()
+        split.sessions.get.assert_called_once()
+        split.first.assert_called_once()
+        split.active.assert_not_called()
+        split.panes[0].cmd.assert_called_once_with("capture-pane", "-p", "-S", "0")
 
     @pytest.mark.parametrize(
         "quiet, event_inbox",
@@ -2070,17 +2125,10 @@ class TestPersonTypingHoldsDelivery:
         receiver.box.assert_not_called()
 
     @pytest.mark.parametrize(
-        "read, box",
-        [
-            ("metadata", DRAFT),
-            ("backend.has_recent_client_input", DRAFT),
-            ("backend.reads_input_pane", ""),
-        ],
-        ids=["metadata", "client-input", "panes"],
+        "read", ["metadata", "backend.has_recent_client_input"], ids=["metadata", "client-input"]
     )
-    def test_a_failed_read_is_a_warning_and_the_delivery_goes_on(self, receiver, caplog, read, box):
+    def test_a_failed_read_is_a_warning_and_the_delivery_goes_on(self, receiver, caplog, read):
         """The dispatch then counts the attempt and tells the sender. A hold would do neither."""
-        receiver.box.return_value = box
         attrgetter(read)(receiver).side_effect = RuntimeError("contents of the row")
 
         assert InboxService().deliver_pending("term-1") == 1
@@ -3033,7 +3081,9 @@ def test_qwen_recovery_never_submits_without_a_matching_draft(fixture):
             full_resend_requires_composer_evidence=True,
             screen_may_show_previous_turn=True,
         ) == (False, None)
-    pane.get_history.assert_called_once_with("s", "w", strip_escapes=True, visible_only=True)
+    pane.get_history.assert_called_once_with(
+        "s", "w", strip_escapes=True, visible_only=True, input_pane=False
+    )
     send_key.assert_not_called()
     dispatch.assert_not_called()
 

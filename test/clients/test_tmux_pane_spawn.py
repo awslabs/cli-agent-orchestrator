@@ -198,7 +198,8 @@ class TestSendTargetAddressesThePane:
         )
 
         assert tmux.has_recent_client_input("ses", "coder-3", 60) is expected
-        assert tmux.reads_input_pane("ses", "coder-3") is True
+        own_screen = f"{TERMINAL_MARK_OPTION} coder-3"  # what the double prints for any command
+        assert tmux.get_history("ses", "coder-3", input_pane=True) == own_screen
         assert not caplog.records
 
     def test_a_mark_that_cannot_be_read_is_an_error(self, tmux):

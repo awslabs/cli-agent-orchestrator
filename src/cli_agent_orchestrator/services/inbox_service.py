@@ -885,15 +885,14 @@ class InboxService:
             window = (metadata["tmux_session"], metadata["tmux_window"])
             if backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is not True:
                 return False
-            empty = terminal_service.input_box_is_empty(terminal_id)
-            if empty and backend.reads_input_pane(*window):
-                return False
         except Exception as exc:  # noqa: BLE001 - if the error lasts, the dispatch reports it
             logger.warning(
                 "Could not check if a person types in terminal %s: %s",
                 terminal_id,
                 type(exc).__name__,
             )
+            return False
+        if terminal_service.input_box_is_empty(terminal_id, input_pane=True):
             return False
         if self._held_message.get(terminal_id) != message_id:
             self._held_message[terminal_id] = message_id

@@ -5931,7 +5931,13 @@ def _worker_is_started_direct(
     return status in _DEFERRED_STARTED_STATUSES
 
 
-def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
+def _capture_current_composer_region(
+    terminal_id: str, *, input_pane: bool = False
+) -> Optional[str]:
+    """The text in the CLI's input box, or None if it cannot be read.
+
+    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -5945,6 +5951,7 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
             metadata["tmux_window"],
             strip_escapes=True,
             visible_only=True,
+            input_pane=input_pane,
         )
         return provider.extract_current_composer(viewport)
     except Exception:
@@ -5952,9 +5959,12 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
         return None
 
 
-def input_box_is_empty(terminal_id: str) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing."""
-    return _capture_current_composer_region(terminal_id) == ""
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
+    """True only when the CLI's input box is on screen and holds nothing.
+
+    With ``input_pane``, also only when the next paste reaches that box.
+    """
+    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
 
 
 def _normalized_box_text(text: str) -> str:

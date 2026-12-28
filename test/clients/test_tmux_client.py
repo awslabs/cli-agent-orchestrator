@@ -2110,9 +2110,10 @@ class TestRealTmuxClientInput:
             assert client.has_recent_client_input(session, "shown", 3600)
             assert not client.has_recent_client_input(session, "hidden", 3600)
 
-            assert client.reads_input_pane(session, "shown")
+            assert "from CAO" in client.get_history(session, "shown", input_pane=True)
             tmux("split-window", "-t", f"{session}:shown", "cat")
-            assert not client.reads_input_pane(session, "shown")
+            assert client.get_history(session, "shown", input_pane=True) == ""
+            assert "from CAO" in client.get_history(session, "shown")
         finally:
             person.kill()
             person.wait()

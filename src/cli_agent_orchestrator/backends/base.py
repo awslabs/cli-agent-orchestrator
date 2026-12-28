@@ -397,6 +397,7 @@ class TerminalBackend(ABC):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         """Get terminal output/history from a window.
 
@@ -418,6 +419,9 @@ class TerminalBackend(ABC):
                 has no wrap concept, or already returns logical lines, ignores
                 it. Callers must treat the result as best-effort: reassemble
                 nothing load-bearing from it (see codex._find_config_rejection).
+            input_pane: If True, return ``""`` when ``send_keys`` would type into
+                another pane than the one read here, as in a tmux window that a person
+                has split. The herdr backends ignore it.
 
         Returns:
             Terminal output as a string
@@ -590,14 +594,6 @@ class TerminalBackend(ABC):
         A failed lookup raises: the inbox logs it, and goes on as if nobody typed.
         """
         return False
-
-    def reads_input_pane(self, session_name: str, window_name: str) -> bool:
-        """Whether ``get_history`` reads the pane that ``send_keys`` types into.
-
-        The inbox asks before it trusts an input box that looks empty: in a tmux window
-        that a person has split, these can be two panes. A failed lookup raises.
-        """
-        return True
 
     def event_inbox_confirms_submit(self) -> bool:
         """Whether inbox deliveries on this event-inbox backend run the submit confirmation.
