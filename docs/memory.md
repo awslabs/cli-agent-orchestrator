@@ -376,7 +376,7 @@ Agents use these tools via the `cao-mcp-server` MCP server.
 
 ### `memory_store`
 
-Store or update a memory. If the key already exists, the new content is appended as a timestamped entry (upsert).
+Store or update a memory. By default, an existing key gets another timestamped entry.
 
 ```
 memory_store(
@@ -408,6 +408,14 @@ reads every note in the scope, as a recall does. It starts after the note is sav
 fails, takes longer than two seconds, or another search is still running, the reply just
 has no `similar`.
 With remote memory, the setting of the memory owner counts.
+
+`cao config set memory.state.replace true` opts the owner into replacing the current
+text of a native `state` note. Saved replacements include a one-line `replacement`
+message with the undo call. History remains in the same file, which grows with each
+save. Recall, startup context and the main export omit archived text. Use explicit
+history to read it. Turning the setting off resumes appending and preserves the
+archive. Upgrade all writers before enabling it. Older writers can lose the archive.
+Enable the setting on a remote worker too, then restart MCP to expose `memory_restore`.
 
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
@@ -716,7 +724,7 @@ memory_forget(
 
 ### `memory_restore`
 
-Undo an automatic supersede that a `memory_store` result reported.
+Undo an automatic supersede or state replacement that a `memory_store` result reported.
 
 ```
 memory_restore(
@@ -728,17 +736,18 @@ memory_restore(
 
 How restore works:
 
-- Restore appends the requested previous entry under the same key, with its
-  authored links intact. Earlier entries stay in the topic file.
+- Automatic supersede undo appends the prior entry under the same key with its
+  authored links intact. State undo publishes the prior text as current and
+  preserves the displaced text in history.
 - A version has the form `<timestamp>#<ordinal>:<digest>`: the entry's heading
   timestamp, its position in the topic (0 is the first entry), and a 12-character
   digest of the topic ID and the entry content. A version from another note
   never matches.
-- Unchanged repeated writes do not invalidate an earlier version. A later
-  different write does: the old version then returns `stale_version`.
+- State undo can change the current text only while the target is the immediate
+  predecessor. Automatic supersede allows unchanged repeats after its target.
 - Restore brings back the previous type, tags and kind when their version
-  metadata is present. Version metadata is a bounded comment per version in the
-  topic file, written while automatic supersede is on. Without it, restore keeps
+  metadata is present. Automatic supersede and state replacement write this
+  metadata in the topic file. Without it, restore keeps
   the current type, tags and kind and returns `metadata_restored: false`.
 - Restoring a prior kind can change whether a note is eligible for first-message
   injection (for example, from `state` to unset or back).
@@ -841,8 +850,8 @@ content.
 setting has no effect and `memory_restore` answers `error_kind: llm_mode`. Set
 `memory.supersede.auto` to `true` to report same-key replacements in append
 mode. Env override: `CAO_MEMORY_SUPERSEDE_AUTO`.
-Off produces no supersede audit lines; `memory_restore` is unavailable as an
-MCP tool and the internal restore route refuses requests while off. Registration
+Off produces no automatic supersede audit lines. State replacement can expose
+`memory_restore` and use undo in either compile mode. Registration
 is read at MCP server startup; restart the server after enabling the setting.
 For remote workers, enable the setting on both the worker MCP server and the
 memory owner before startup; otherwise the worker may receive an undo hint for

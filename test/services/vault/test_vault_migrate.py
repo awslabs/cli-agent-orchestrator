@@ -127,6 +127,22 @@ def test_delete_source_requires_apply_and_second_confirmation(tmp_path, svc) -> 
         _migrate(svc, fixture, apply=True, delete_source=True)
 
 
+def test_retyped_state_history_stays_in_the_native_file(tmp_path, svc) -> None:
+    from cli_agent_orchestrator.services import settings_service
+
+    fixture = build_vault_fixture(tmp_path)
+    settings_service.set_memory_setting("state.replace", True)
+    asyncio.run(svc.store("Was waiting.", scope="global", key="status", kind="state"))
+    _store(svc, "status", "Now running.")
+    asyncio.run(svc.store("A known fact.", scope="global", key="status", kind="fact"))
+    path = svc.get_wiki_path("global", None, "status")
+    before = path.read_bytes()
+    report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
+    assert report.errors == {"status": "vault migration cannot preserve state history"}
+    assert report.deleted_source == report.migrated == 0
+    assert path.read_bytes() == before
+
+
 def test_confirmed_delete_source_removes_native_only_after_a_successful_write(
     tmp_path, svc
 ) -> None:

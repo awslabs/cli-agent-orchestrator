@@ -661,6 +661,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         entries = self._svc._parse_index(index_path)
 
         topics: List[_Topic] = []
+        from cli_agent_orchestrator.services.memory_state import read_state_topic, read_topic
+
         for entry in entries:
             if entry["scope"] != scope:
                 continue
@@ -688,7 +690,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 logger.debug("okf_export_missing_file key=%s", entry["key"])
                 continue
             try:
-                file_content = wiki_file.read_text(encoding="utf-8")
+                file_content = read_topic(wiki_file)
             except OSError as e:
                 logger.warning("okf_export_read_failed key=%s: %s", entry["key"], e)
                 continue
@@ -704,6 +706,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_start, history_end = split.history_range
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
+            if include_history and (state := read_state_topic(file_content)):
+                history_text = "".join(state.archived() + state.live[:-1])
             gated = self._apply_secret_gate(entry["key"], latest_text, history_text, redact, report)
             if gated is None:
                 continue

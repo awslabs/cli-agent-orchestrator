@@ -647,8 +647,10 @@ async def _heal_stale_claim(
             "stale_claim_pruned", key, status="skipped", description="article vanished before strip"
         )
 
+    from cli_agent_orchestrator.services.memory_state import read_state_topic, read_topic
+
     try:
-        content = wiki_path.read_text(encoding="utf-8")
+        content = read_topic(wiki_path)
     except OSError as e:
         return HealAction(
             "stale_claim_pruned",
@@ -657,6 +659,8 @@ async def _heal_stale_claim(
             description=f"read failed: {type(e).__name__}",
         )
 
+    if read_state_topic(content):
+        return HealAction("stale_claim_pruned", key, status="skipped", description="state history")
     new_content, pre_strip = _strip_stale_paragraph(content, stale_id)
     capped_pre_strip = _cap_pre_strip(pre_strip) if pre_strip is not None else None
 

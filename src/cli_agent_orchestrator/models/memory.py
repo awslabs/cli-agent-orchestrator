@@ -113,7 +113,7 @@ class MemoryType(str, Enum):
 class SupersededMemory(BaseModel):
     """One note version that a successful store superseded (#1335 change 5).
 
-    ``reason`` is ``same_key`` (a changed entry under the exact same key).
+    ``reason`` is ``same_key`` for an append or ``state_replace`` for a state save.
     ``undo`` is the version-pinned ``memory_restore`` call that reverses it.
     """
 

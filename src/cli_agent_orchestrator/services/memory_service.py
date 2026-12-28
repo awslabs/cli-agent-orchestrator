@@ -58,6 +58,13 @@ from cli_agent_orchestrator.services.memory_kind import (
     set_kind,
     validate_kind,
 )
+from cli_agent_orchestrator.services.memory_state import (
+    StateTopic,
+    current_wiki,
+    read_state_topic,
+    read_topic,
+    section_text,
+)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.vault.reader import (
@@ -1464,10 +1471,12 @@ class MemoryService:
             memory_id = str(uuid.uuid4())
             created_at = now
             previous_kind: Optional[str] = None
+            state_topic = None
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
-                existing_content = wiki_path.read_text(encoding="utf-8")
+                existing_content = read_topic(wiki_path)
+                state_topic = read_state_topic(existing_content)
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
@@ -1519,6 +1528,8 @@ class MemoryService:
                     and existing_content != _restore_expected_content
                 ):
                     raise MemoryRestoreConflict("topic changed before restore")
+                if state_topic is not None:
+                    existing_content = state_topic.header + "\n"
                 old_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                 # Try to extract original id
                 id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", existing_content)
@@ -1567,15 +1578,32 @@ class MemoryService:
                     existing_content += PROVIDER_IMPORT_MARKER + "\n"
             if kind is not None or (is_update and _restore_expected_content is not None):
                 existing_content = set_kind(existing_content, kind)
-            appended = append_section(
-                existing_content,
-                MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
-            )
-            new_content = appended.content
             from cli_agent_orchestrator.services.settings_service import (
                 get_compile_mode,
                 is_memory_auto_supersede_enabled,
+                is_memory_state_replace_enabled,
             )
+
+            replace_state = kind == "state" and is_memory_state_replace_enabled()
+            if state_topic is None and replace_state:
+                legacy = (
+                    self._topic_sections(wiki_path.read_bytes().decode(), preserve=created_at)
+                    if is_update
+                    else []
+                )
+                live = [f"\n## {stamp}\n{body}\n" for stamp, body in legacy]
+                first = legacy[0][0] if legacy else created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+                state_topic = StateTopic("", "", 0, first, live)
+            append_input = existing_content
+            if state_topic is not None:
+                append_input = (
+                    f"## {section_text(state_topic.live[-1])[0]}" if state_topic.live else ""
+                )
+            appended = append_section(
+                append_input,
+                MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
+            )
+            new_content = appended.content
 
             compile_mode = "llm"
             compile_mode_available = False
@@ -1584,10 +1612,57 @@ class MemoryService:
                 compile_mode_available = True
             except Exception:
                 pass
-            if is_update and not is_memory_auto_supersede_enabled():
+            state_undo = None
+            replaced_at = None
+            if state_topic is not None:
+                replace_state = replace_state or _restore_expected_content is not None
+                header = existing_content.split("\n## ", 1)[0]
+                if is_update and not state_topic.header:
+                    markers = [
+                        match.group(0).strip() for _, match in _version_header_metadata(header)
+                    ]
+                    header = set_kind(f"# {key}\n{new_header}\n", kind).rstrip()
+                    header += "".join("\n" + marker for marker in markers)
+                elif not is_update:
+                    state_topic.first = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+                if imported_update:
+                    header = header.replace("\n" + PROVIDER_IMPORT_MARKER, "", 1)
+                track_append = (
+                    not replace_state
+                    and compile_mode == "append"
+                    and is_memory_auto_supersede_enabled()
+                    and state_topic.live
+                    and self._strip_existing_see_also(section_text(state_topic.live[-1])[1]).strip()
+                    != self._strip_existing_see_also(appended.entry_body).strip()
+                )
+                if state_topic.live and (replace_state or track_append):
+                    versions = state_topic.sections()
+                    version = self._section_version(versions, len(versions) - 1, memory_id)
+                    old_type = old_header.group("type").strip() if old_header else memory_type
+                    old_tags = old_header.group("tags") if old_header else tags
+                    metadata = self._render_version_metadata(
+                        version, old_type, old_tags, previous_kind
+                    )
+                    header += f"\n<!-- memory-version: {metadata} -->"
+                    if replace_state:
+                        state_undo = SupersededMemory(
+                            key=key,
+                            scope=scope,
+                            reason="state_replace",
+                            undo=self._undo_hint(key, scope, version),
+                        )
+                    else:
+                        replaced_at = version
+                if imported_update:
+                    header += "\n" + PROVIDER_IMPORT_MARKER
+                newest = f"\n## {appended.section_at.strftime('%Y-%m-%dT%H:%M:%SZ')}\n{appended.entry_body}\n"
+                new_content = state_topic.write(header, newest, replace_state)
+                created_at = datetime.fromisoformat(state_topic.first)
+            elif is_update and not is_memory_auto_supersede_enabled():
                 new_content = _strip_version_preamble(new_content)
             if (
-                is_update
+                state_topic is None
+                and is_update
                 and old_header is not None
                 and compile_mode == "append"
                 and is_memory_auto_supersede_enabled()
@@ -1681,21 +1756,24 @@ class MemoryService:
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
             replaced_version = (
-                is_update
+                state_topic is None
+                and is_update
                 and old_header is not None
                 and len(self._topic_sections(new_content))
                 == len(self._topic_sections(existing_content)) + 1
                 and self._latest_version_replaced(new_content)
             )
             sections = self._topic_sections(new_content) if replaced_version else []
-            replaced_at = (
-                self._section_version(sections, len(sections) - 2, memory_id) if sections else None
-            )
+            if sections:
+                replaced_at = self._section_version(sections, len(sections) - 2, memory_id)
             superseded = (
                 await self._auto_supersede(key, scope, scope_id, replaced_at, compile_mode)
                 if auto_supersede
                 else []
             )
+
+            if state_undo is not None and auto_supersede:
+                superseded = [state_undo]
 
             # LLM wiki compilation, deferred. A coding-agent CLI cold-starts in
             # tens of seconds — far too slow to block store() — so on an "llm"
@@ -1709,6 +1787,7 @@ class MemoryService:
             try:
                 if (
                     _background_compile
+                    and state_topic is None
                     and is_update
                     and compile_mode_available
                     and compile_mode == "llm"
@@ -1890,24 +1969,47 @@ class MemoryService:
     # Automatic supersede with undo (#1335 change 5)
     # -------------------------------------------------------------------------
 
-    def _topic_sections(self, text: str) -> list[tuple[str, str]]:
-        """Raw ``(timestamp, body)`` per entry heading, in file order."""
+    def _topic_sections(
+        self, text: str, *, preserve: Optional[datetime] = None
+    ) -> list[tuple[str, str]]:
+        """Dated entries in file order, with verbatim bodies for state history."""
         from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
 
+        if state := read_state_topic(text):
+            return state.sections()
+        compiled = False
+        if preserve is not None:
+            lines = _strip_version_preamble(text).splitlines(keepends=True)
+            text = "".join(lines[_version_header_end(lines) :])
+            compiled = bool(_COMPILED_MARKER_RE.fullmatch(text.partition("\n")[0]))
+            if compiled:
+                text = text.partition("\n")[2].removeprefix("\n")
         matches = list(_CANONICAL_ENTRY_HEADING_RE.finditer(text))
+        if preserve is not None and (compiled or not matches):
+            stamp = matches[0][1] if matches else preserve.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if compiled and matches and matches[0].start() == 0:
+                text = text[matches[0].end() :].removeprefix("\n")
+            return [(stamp, text.removesuffix("\n"))] if text else []
         if not matches and is_memory_parser_lenient():
             matches = list(_VERSION_SECTION_HEADING_RE.finditer(text))
-        sections: list[tuple[str, str]] = []
+        sections = []
         for index, match in enumerate(matches):
-            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
-            body = text[match.end() : end].strip()
+            has_next = index + 1 < len(matches)
+            end = matches[index + 1].start() if has_next else len(text)
+            body = text[match.end() : end]
+            if preserve is None:
+                body = body.strip()
+            else:
+                body = body.removeprefix("\n").removesuffix("\n\n" if has_next else "\n")
+                if index == 0:
+                    body = text[: match.start()] + body
             sections.append((match.group(1), body))
         return sections
 
     @staticmethod
     def _section_version(sections: list[tuple[str, str]], index: int, note_id: str) -> str:
         stamp, body = sections[index]
-        return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body}'.encode()).hexdigest()[:12]}"
+        return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body.strip()}'.encode()).hexdigest()[:12]}"
 
     @staticmethod
     def _render_version_metadata(
@@ -2028,23 +2130,26 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
         from cli_agent_orchestrator.services.settings_service import (
+            get_compile_mode,
             is_memory_auto_supersede_enabled,
+            is_memory_state_replace_enabled,
         )
 
+        legacy_error = None
         if not is_memory_auto_supersede_enabled():
-            return {
+            legacy_error = {
                 "success": False,
                 "error_kind": "disabled",
                 "error": "automatic supersede is off",
             }
-        from cli_agent_orchestrator.services.settings_service import get_compile_mode
-
-        if get_compile_mode() != "append":
-            return {
+        elif get_compile_mode() != "append":
+            legacy_error = {
                 "success": False,
                 "error_kind": "llm_mode",
                 "error": "restore requires append mode",
             }
+        if legacy_error and not is_memory_state_replace_enabled():
+            return legacy_error
         MemoryScope(scope)
         from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
 
@@ -2086,7 +2191,10 @@ class MemoryService:
                 "error": "restore requires the exact version from the store undo hint",
             }
 
-        text = wiki_path.read_text(encoding="utf-8")
+        text = read_topic(wiki_path)
+        state = read_state_topic(text)
+        if legacy_error and state is None:
+            return legacy_error
         sections = self._topic_sections(text)
         id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", text)
         ordinal = version.partition("#")[2].partition(":")[0]
@@ -2103,6 +2211,7 @@ class MemoryService:
                 "error": f"version not found: {version}",
             }
         index = int(ordinal)
+        state_replacement = state is not None and index < state.earlier
         metadata = None
         preamble = text.split("\n## ", 1)[0]
         for _, metadata_match in _version_header_metadata(preamble):
@@ -2114,8 +2223,11 @@ class MemoryService:
                 "error_kind": "metadata_unavailable",
                 "error": "cannot restore without version metadata or a valid topic header",
             }
-        restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
-        if index < len(sections) - 1 and sections[-1][1] == restored_body:
+        restored_body = sections[index][1]
+        if state is None:
+            restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", restored_body).strip()
+        latest_same = index < len(sections) - 1 and sections[-1][1] == restored_body
+        if latest_same and (not state_replacement or index < len(sections) - 2):
             prior_index = len(sections) - 2
             while prior_index >= 0 and (
                 self._strip_existing_see_also(sections[prior_index][1]).strip()
@@ -2140,30 +2252,35 @@ class MemoryService:
                     else {}
                 ),
             }
-        if index >= len(sections) - 1 or any(
-            self._strip_existing_see_also(body).strip()
-            != self._strip_existing_see_also(sections[index + 1][1]).strip()
-            for _, body in sections[index + 1 :]
+        if (
+            (state_replacement and index != len(sections) - 2)
+            or index >= len(sections) - 1
+            or any(
+                self._strip_existing_see_also(body).strip()
+                != self._strip_existing_see_also(sections[index + 1][1]).strip()
+                for _, body in sections[index + 1 :]
+            )
         ):
             return {
                 "success": False,
                 "error_kind": "stale_version",
                 "error": f"version is not the immediately previous entry: {version}",
             }
-        if any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()) or (
-            self._strip_existing_see_also(sections[index][1]).strip()
-            == self._strip_existing_see_also(sections[index + 1][1]).strip()
+        if state is None and (
+            any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines())
+            or (
+                self._strip_existing_see_also(sections[index][1]).strip()
+                == self._strip_existing_see_also(sections[index + 1][1]).strip()
+            )
         ):
             return {
                 "success": False,
                 "error_kind": "nothing_to_restore",
                 "error": f"memory has no superseded version to restore: {canonical}",
             }
-        _, previous = sections[index]
-        previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
         try:
             await self.store(
-                previous,
+                restored_body,
                 scope=scope,
                 memory_type=(
                     metadata["type"]
@@ -2665,6 +2782,12 @@ class MemoryService:
             return "error:approval_settings"
         if approved:
             return "refused:approved_rule"
+        from cli_agent_orchestrator.services.settings_service import is_memory_state_replace_enabled
+
+        if read_state_topic(expected_content) or (
+            read_kind(expected_content) == "state" and is_memory_state_replace_enabled()
+        ):
+            return "refused:state_history"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -3375,7 +3498,7 @@ class MemoryService:
             scope_dir_real = os.path.realpath(str(scope_dir))
             if not str(resolved).startswith(scope_dir_real + os.sep):
                 return None
-            file_content = resolved.read_text(encoding="utf-8")
+            file_content = read_topic(resolved)
             entry = {
                 "key": sanitised,
                 "scope": scope,
@@ -4476,6 +4599,9 @@ class MemoryService:
             return []
         from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
 
+        state = read_state_topic(file_content)
+        if state is not None:
+            return [{"date": stamp, "content": body} for stamp, body in reversed(state.sections())]
         boundaries = _parseable_entry_boundaries(file_content, lenient=is_memory_parser_lenient())
         if not boundaries:
             return [
@@ -5591,10 +5717,12 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
 
-                file_content = resolved_wiki.read_text(encoding="utf-8")
+                file_content = read_topic(resolved_wiki)
 
                 # Query matching: check if query terms appear in content (case-insensitive)
-                if query and not _matches_all_terms(query, _strip_version_preamble(file_content)):
+                if query and not _matches_all_terms(
+                    query, _strip_version_preamble(current_wiki(file_content))
+                ):
                     continue
 
                 # Parse memory from file
@@ -5856,7 +5984,7 @@ class MemoryService:
                     continue
                 try:
                     tokens = self._bm25_tokenize(
-                        _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
+                        _strip_version_preamble(current_wiki(read_topic(wiki_file)))
                     )
                 except Exception:
                     continue
@@ -6057,9 +6185,10 @@ class MemoryService:
         corpus_tokens: list[list[str]] = []
         contents: list[str] = []
         for wiki_file, _entry in candidates:
-            text = _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
-            contents.append(text)
-            corpus_tokens.append(self._bm25_tokenize(text))
+            text = read_topic(wiki_file)
+            searchable = _strip_version_preamble(current_wiki(text))
+            contents.append(text if read_state_topic(text) else searchable)
+            corpus_tokens.append(self._bm25_tokenize(searchable))
         vault_memories: dict[int, Memory] = {}
         vault_indexes: set[int] = set()
         for candidate in vault_candidates:
@@ -6110,7 +6239,9 @@ class MemoryService:
         all_term_indexes = set()
         if all_terms_first:
             all_term_indexes = {
-                idx for _score, idx in ranked if _matches_all_terms(query, contents[idx])
+                idx
+                for _score, idx in ranked
+                if _matches_all_terms(query, current_wiki(contents[idx]))
             }
             ranked.sort(key=lambda item: item[1] not in all_term_indexes)
         if eligibility is None:
@@ -6315,6 +6446,12 @@ class MemoryService:
             entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
+        state = read_state_topic(file_content)
+        if state is not None:
+            stamp, body = section_text(state.live[-1])
+            state_body_offset = len(file_content) - len(body) - 1
+            # Feed only the actual entry boundary to the ordinary date and header parser.
+            file_content = f"{state.current_header()}\n## {stamp}\n"
         # Extract id from comment
         id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", file_content)
         memory_id = id_match.group(1) if id_match else str(uuid.uuid4())
@@ -6522,7 +6659,12 @@ class MemoryService:
             created_at = min(_entry_time("created_at") or file_time, updated_at)
 
         history_range: Optional[tuple[int, int]] = None
-        if compiled or not timestamps:
+        if state is not None:
+            latest_section, latest_start = body, state_body_offset
+            latest_content = strip_see_also(body).strip()
+            created_at = datetime.fromisoformat(state.first)
+            entry_count = state.earlier + len(state.live)
+        elif compiled or not timestamps:
             if compiled:
                 body_lines.pop(0)
                 while body_lines and not body_lines[0].strip():
@@ -6560,7 +6702,9 @@ class MemoryService:
             return None, None
 
         fact_date = min(timestamps) if timestamps else created_at
-        if entry_dates:
+        if state is not None:
+            fact_date = created_at
+        elif entry_dates:
             fact_date = min(entry_dates)
         if compiled and count_entries:
             compiled_fact_dates = []
@@ -7235,7 +7379,7 @@ class MemoryService:
                     continue
                 if not resolved_wiki.exists():
                     continue
-                file_content = resolved_wiki.read_text(encoding="utf-8")
+                file_content = read_topic(resolved_wiki)
                 if (
                     candidate_query is not None
                     and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)

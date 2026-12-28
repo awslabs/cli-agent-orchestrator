@@ -45,6 +45,8 @@ See [usage receipts](../memory.md#usage-receipts).
 
 Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes. In v2, eligible global `kind=ruling` notes listed in `memory.injection.note_rulings` are pinned after `memory.injection.pinned_rules` in the same six-rule slot. The approval list defaults to empty.
 
+Set `memory.state.replace=true` to keep one visible current entry on native state saves. The store reply carries a `memory_restore` call. The same file holds the archive and grows with each save.
+
 Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
 store replies showing the note's audience and a non-blocking project-scope hint.
 Use `project` for facts about one repository; `global` for facts true in every
@@ -84,6 +86,8 @@ Tags:    (none)
 ```
 
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key from `memory.injection.note_rulings` to unpin it.
+
+With `memory.state.replace=true` in the isolated home, save two bodies to the same state key. Check that `cao memory show` displays the second body and `memory_get(include_history=true)` returns both. Apply the returned MCP undo call and verify `show` displays the first body again.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

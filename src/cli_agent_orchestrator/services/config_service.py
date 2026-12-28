@@ -124,6 +124,7 @@ class MemoryConfig(BaseModel):
     parser: MemoryParserConfig = Field(default_factory=MemoryParserConfig)
     recall: RecallConfig = Field(default_factory=RecallConfig)
     relationships: RelationshipsConfig = Field(default_factory=RelationshipsConfig)
+    state: dict[str, bool] = Field(default_factory=lambda: {"replace": False})
     supersede: SupersedeConfig = Field(default_factory=SupersedeConfig)
     entities: dict[str, Any] = Field(default_factory=lambda: {"enabled": False, "aliases": {}})
     lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
@@ -621,6 +622,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_recall_v2_fields_enabled()
         if key == "relationships.content_links":
             return settings_service.is_memory_content_links_enabled()
+        if key == "state.replace":
+            return settings_service.is_memory_state_replace_enabled()
         if key == "supersede.auto":
             return settings_service.is_memory_auto_supersede_enabled()
         if key == "entities.enabled":
@@ -876,6 +879,7 @@ _ALL_PATHS = sorted(
         "memory.parser.lenient",
         "memory.recall.v2_fields",
         "memory.relationships.content_links",
+        "memory.state.replace",
         "memory.supersede.auto",
         "memory.entities.enabled",
         "memory.ranking.default_sort",
@@ -996,6 +1000,7 @@ class ConfigService:
                 relationships=RelationshipsConfig(
                     content_links=settings_service.is_memory_content_links_enabled()
                 ),
+                state={"replace": settings_service.is_memory_state_replace_enabled()},
                 supersede=SupersedeConfig(auto=settings_service.is_memory_auto_supersede_enabled()),
                 entities={**entities, "enabled": entities.get("enabled") is True},
                 lifecycle=LifecycleConfig(enabled=settings_service.is_memory_lifecycle_enabled()),
