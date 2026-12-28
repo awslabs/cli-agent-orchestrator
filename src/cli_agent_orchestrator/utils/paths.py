@@ -1,5 +1,6 @@
 """Filesystem-path helpers shared across services and utils."""
 
+import errno
 import logging
 import os
 import re
@@ -26,6 +27,9 @@ WORKING_DIRECTORY_MAX_LEN = 4096
 WORKING_DIRECTORY_COMPONENT_MAX_LEN = 255
 WORKING_DIRECTORY_MAX_DEPTH = 64
 
+# errnos that mean "nothing at this path", as opposed to "can't look".
+_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
+
 
 class WorkingDirectoryError(ValueError):
     """An operator-supplied working directory cannot be used.
@@ -36,6 +40,24 @@ class WorkingDirectoryError(ValueError):
     "session not found" (404) -- can tell a bad directory (400) apart from a
     missing session.
     """
+
+
+def path_exists(path: Path) -> bool:
+    """Check whether a path exists and propagate permission errors.
+
+    Python 3.14's ``Path.exists()`` returns ``False`` when a parent directory
+    denies access. Keep the Python 3.11-3.13 behavior so profile lookups and
+    artifact checks can distinguish a missing path from an inaccessible one.
+    """
+    try:
+        path.stat()
+    except OSError as exc:
+        if exc.errno in _ABSENT_ERRNOS:
+            return False
+        raise
+    except ValueError:
+        return False
+    return True
 
 
 def normalized_path(path: "str | Path") -> str:
