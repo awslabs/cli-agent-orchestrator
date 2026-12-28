@@ -472,7 +472,7 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 ### Comprehensive Workflow (`ci.yml`)
 
 Runs on pushes to `main` and `3.*` branches, on every PR whatever its base branch, and on merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix; coverage is measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **Unit tests**: Python 3.11, 3.12 matrix, with 3.12 split over three runners ([Unit tests in parts](#unit-tests-in-parts)); coverage is measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
 - **Coverage ratchet**: combines the coverage of every 3.12 part, then checks the 80% floor and the ratchet; see [Unit tests in parts](#unit-tests-in-parts)
 - **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
@@ -486,9 +486,10 @@ Runs on pushes to `main` and `3.*` branches, on every PR whatever its base branc
 ### Unit tests in parts
 
 CI can split the unit suite of a Python version over several runners. `UNIT_TEST_PARTS` in
-`scripts/ci_changed_paths.py` sets how many; 1 means no split. `CAO_TEST_PART=2/3` keeps part 2
-of 3. Whole test files are spread by the times in `test/unit_test_times.json`, so every run splits
-the same way. A new file counts as average until the times are refreshed, and always runs.
+`scripts/ci_changed_paths.py` sets how many: three for 3.12, one (no split) for 3.11.
+`CAO_TEST_PART=2/3` keeps part 2 of 3. Whole test files are spread by the times in
+`test/unit_test_times.json`, so every run splits the same way. A new file counts as average until
+the times are refreshed, and always runs.
 
 The Coverage ratchet job then checks that every part is there with its own coverage file, from the
 same commit, and that together they ran every collected test exactly once. Only after that does it
@@ -501,7 +502,7 @@ To run the parts yourself (keep the other arguments of the CI command):
 CAO_TEST_PART=1/3 CAO_TEST_PART_REPORT=unit-parts/report-1.json uv run pytest ...
 uv run python scripts/unit_test_parts.py pack unit-parts/report-1.json   # keeps its .coverage
 # the same for 2/3 and 3/3, then:
-uv run python scripts/unit_test_parts.py check unit-parts --parts 3
+uv run python scripts/unit_test_parts.py check unit-parts
 ```
 
 Old times are harmless: every test still runs, but the parts take unequal time. When the seconds
