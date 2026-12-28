@@ -277,6 +277,7 @@ async function call(rest, path, options) {
 function startFailure(e) {
   const env = e;
   if (env?.error && typeof env.error.code === "string") return e;
+  if (/^4\d\d: /.test(bareMessage(e))) return e;
   const text = MACHINE_TEXT.startUnknown;
   return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
 }
