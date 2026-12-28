@@ -21,7 +21,11 @@ import cli_agent_orchestrator
 from cli_agent_orchestrator.mcp_server import server as off_server
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.memory import Memory
-from cli_agent_orchestrator.services import memory_gateway, settings_service
+from cli_agent_orchestrator.services import (
+    memory_gateway,
+    memory_usage_receipt,
+    settings_service,
+)
 from cli_agent_orchestrator.services.memory_card import NEXT_STEP, memory_cards
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -311,23 +315,11 @@ def test_on_a_server_entry_that_is_no_mapping_is_not_a_block(recall, on_server):
     assert "cards" in recall(on_server, profile)
 
 
-LONG_NAME = "Why the brass valve must be turned before the iron one is opened.md"
-
-
-@pytest.mark.parametrize("kind", ["long vault name", "vault key", "handmade file", "no letters"])
-def test_on_a_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
-    recall, on_server, monkeypatch, kind
+@pytest.mark.parametrize("key", ["my--key", "Old_Note", "___"])
+def test_on_a_native_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
+    recall, on_server, monkeypatch, key
 ):
     """Recall gives the key as it is, but ``memory_get`` cleans it and then finds nothing."""
-    from cli_agent_orchestrator.services.vault import identity
-
-    key = {
-        "long vault name": identity.derive_cao_key(LONG_NAME),
-        "vault key": identity.validate_cao_key("my--key"),
-        "handmade file": "Old_Note",
-        "no letters": "___",
-    }[kind]
-    assert "--" in key or "_" in key
     found = [_note("plain"), _note(key, "Turn the brass valve first. " * 30)]
 
     async def service_recall(self: Any, **_kwargs: Any) -> list[Memory]:
@@ -340,6 +332,50 @@ def test_on_a_note_whose_key_memory_get_rewrites_has_its_text_on_the_card(
     assert "content" not in plain and plain["gist"]
     assert (card["key"], card["content"]) == (key, found[1].content)
     assert "gist" not in card and "open_with" not in card
+
+
+@pytest.fixture
+def receipts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """What the usage receipts are asked to save, with the switch on."""
+    saved: list[dict[str, Any]] = []
+    monkeypatch.setattr(settings_service, "is_memory_usage_receipt_enabled", lambda: True)
+    monkeypatch.setattr(
+        memory_usage_receipt, "record", lambda kind, **fields: saved.append({"kind": kind} | fields)
+    )
+    monkeypatch.setattr(MemoryService, "_blank_usage_receipts", lambda self, *_, **__: None)
+    return saved
+
+
+@pytest.mark.parametrize("found", [_notes(), []], ids=["notes", "nothing"])
+def test_on_a_reply_with_cards_writes_one_usage_receipt(
+    recall, on_server, monkeypatch, receipts, found
+):
+    async def service_recall(self: Any, **_kwargs: Any) -> list[Memory]:
+        return found
+
+    monkeypatch.setattr(MemoryService, "recall", service_recall)
+
+    reply = recall(on_server, _profile())
+
+    [receipt] = receipts
+    assert "cards" in reply and receipt["detail"] == "card"
+    assert receipt["kind"] == "recall_served" and receipt["query"] == "valve"
+    assert [note[0] for note in receipt["notes"]] == [note.key for note in found]
+    sent = json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
+    assert receipt["result_bytes"] == len(sent.encode())
+
+
+@pytest.mark.parametrize("detail,fails", [("full", False), ("snippet", False), (None, True)])
+def test_on_a_reply_without_cards_has_its_own_detail_in_the_receipt(
+    recall, on_server, monkeypatch, receipts, detail, fails
+):
+    if fails:
+        monkeypatch.setattr(on_server, "memory_cards", lambda _memories: 1 / 0)
+
+    reply = recall(on_server, _profile(), **({"detail": detail} if detail else {}))
+
+    assert "memories" in reply
+    assert [receipt["detail"] for receipt in receipts] == [detail or "full"]
 
 
 def test_no_text_tells_an_agent_to_open_a_note_whose_text_is_on_the_card(recall, on_server):

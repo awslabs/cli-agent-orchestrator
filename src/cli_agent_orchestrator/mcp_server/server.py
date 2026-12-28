@@ -2689,12 +2689,26 @@ async def memory_recall(
                 for memory in memories
                 if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
             ]
-        if cards:
+        reply: Dict[str, Any]
+        if cards and service is not None:
             try:
-                cards_only = {"success": True, "cards": memory_cards(memories)}
-                return {**cards_only, "next": NEXT_STEP} if memories else cards_only
+                reply = {"success": True, "cards": memory_cards(memories)}
+                if memories:
+                    reply["next"] = NEXT_STEP
             except Exception as exc:  # noqa: BLE001 — the caller still gets its notes
                 logger.warning("Recall keeps full text: card maker failed (%s)", type(exc).__name__)
+            else:
+                await record_served(
+                    service,
+                    memories,
+                    reply,
+                    terminal_context,
+                    origin="local",
+                    query=query,
+                    mode=search_mode,
+                    detail="card",
+                )
+                return reply
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_recall_v2_fields_enabled,
         )

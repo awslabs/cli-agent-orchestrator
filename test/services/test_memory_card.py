@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import random
@@ -10,6 +11,11 @@ import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from test.services.test_memory_vault_exact_key import (  # noqa: F401
+    LONG_NAME,
+    engine,
+    open_vault,
+)
 from typing import Any, Optional
 
 import pytest
@@ -473,6 +479,28 @@ def test_an_older_note_with_the_same_key_and_scope_is_sent_as_full_text():
             "related": True,
         }
         assert "content" not in by_path[newer.file_path]
+
+
+def test_every_card_of_a_vault_note_leads_to_that_note(open_vault):
+    """Also where the vault stores a key that ``memory_get`` would rewrite in a native note."""
+    texts = {
+        LONG_NAME: "Brass valve first.",
+        "Double": "---\ncao: {key: my--key}\n---\nValve with a double hyphen.",
+        "Single": "---\ncao: {key: my-key}\n---\nValve with a single hyphen.",
+    }
+    service = open_vault(texts)
+
+    async def cards_and_notes():
+        found = await service.recall(query="valve", scope="global", include_v2_fields=True)
+        cards = _cards(found)
+        opened = [await service.get_memory(c["key"], scope=c["scope"]) for c in cards]
+        return found, cards, opened
+
+    found, cards, opened = asyncio.run(cards_and_notes())
+
+    assert len(cards) == 3 and sum("--" in card["key"] for card in cards) == 2
+    assert [note["content"] for note in opened] == [note.content for note in found]
+    assert not [card for card in cards if "content" in card]
 
 
 def test_only_a_real_double_is_sent_as_full_text():

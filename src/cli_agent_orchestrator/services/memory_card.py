@@ -245,13 +245,14 @@ def _size(value: Any) -> int:
 def _opens_another(memory: Memory, memories: Sequence[Memory]) -> bool:
     """Whether ``memory_get`` may open another note, or none, for this note's key.
 
-    It takes the newest note with a key, and it cleans the key first.
+    It takes the newest note with a key. It tries a vault note's key as it is, but it cleans
+    the key of a native note first.
     """
     try:
         cleaned = MemoryService._sanitize_key(memory.key)
     except ValueError:  # nothing is left of it
         return True
-    return cleaned != memory.key or any(
+    return (cleaned != memory.key and memory.source_kind != "vault") or any(
         (other.key, other.scope) == (memory.key, memory.scope)
         and other.file_path != memory.file_path
         and other.updated_at >= memory.updated_at

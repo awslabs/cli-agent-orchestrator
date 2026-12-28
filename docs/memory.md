@@ -138,8 +138,8 @@ CAO terminal), whether the call was local or came from another node, the size of
 the reply in bytes, the number of notes returned, and each note's key, scope,
 scope ID and source (`native` or `vault`). A recall's receipt lists the notes in
 the order they were returned, after every filter, and names the first 50 at
-most. It also holds the search mode that was asked for, the detail (`full` or
-`snippet`), and a query mark. For session and agent notes the scope ID is stored
+most. It also holds the search mode that was asked for, the detail (`full`,
+`snippet` or `card`), and a query mark. For session and agent notes the scope ID is stored
 as a digest, because it is the session or profile name. The digest has no salt:
 anyone who can read the database can test a guessed session or profile name
 against it, and the terminal ID links to launch records that hold those names.
@@ -588,7 +588,8 @@ order, and a `next` line that says how to open a note. An empty reply has no `ne
   agent: Codex, for one, starts its MCP server with a fixed list of variables.
 - If `memory_get` can't open a note by its key, or would open another note, the card
   has the note's full text in `content`. That happens when two notes share a key, or
-  when a key has characters `memory_get` cleans away, such as `my--key` or `Old_Note`.
+  when a native note's file name has characters `memory_get` cleans away, such as
+  `Old_Note.md`.
   Don't open such a note by its key: `memory_get` may return another one.
 
 These callers keep full text, because a card would hide the note from them:
