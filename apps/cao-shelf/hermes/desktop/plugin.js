@@ -274,6 +274,12 @@ async function call(rest, path, options) {
   if (r?.error && typeof r.error.code === "string") throw r;
   return result;
 }
+function startFailure(e) {
+  const env = e;
+  if (env?.error && typeof env.error.code === "string") return e;
+  const text = MACHINE_TEXT.startUnknown;
+  return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
+}
 function makeApi(rest) {
   return {
     // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
@@ -285,7 +291,9 @@ function makeApi(rest) {
     ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
     answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
     profiles: () => call(rest, "/profiles"),
-    start: (body) => call(rest, "/sessions", { method: "POST", body }),
+    start: (body) => call(rest, "/sessions", { method: "POST", body }).catch((e) => {
+      throw startFailure(e);
+    }),
     stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
     stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
     getConfig: () => call(rest, "/config"),
@@ -418,7 +426,11 @@ class ServedOther extends Error {
 }
 const DEADLINES = /* @__PURE__ */ new WeakMap();
 function rpcDeadline(body) {
-  return body && typeof body === "object" ? DEADLINES.get(body) : void 0;
+  return body && typeof body === "object" ? DEADLINES.get(body)?.at : void 0;
+}
+function pastDeadline(body) {
+  const d = body && typeof body === "object" ? DEADLINES.get(body) : void 0;
+  return d !== void 0 && d.clock() >= d.at;
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
 function makeRpcApi(request, profile, clock2 = () => performance.now()) {
@@ -430,7 +442,7 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
     if (WRITES.has(name)) {
       if (backend === null) throw new NoClock();
       params.expires_at = Math.floor(sent + backend.offset + timeoutMs - backend.rtt / 2 - CLOCK_MARGIN_MS);
-      if (given.body && typeof given.body === "object") DEADLINES.set(given.body, sent + timeoutMs);
+      if (given.body && typeof given.body === "object") DEADLINES.set(given.body, { at: sent + timeoutMs, clock: clock2 });
     }
     let result;
     try {
@@ -520,6 +532,10 @@ function withRestFallback(rpc, rest, reaches, now = () => Date.now()) {
         }
       }
       if (onRpc > 0 || !reaches()) throw refused ?? notSentHere;
+      if (args.some(pastDeadline)) {
+        const text = UNKNOWN_TEXT[key === "stopExecute" ? "stop.execute" : key];
+        throw text ? new ResultUnknown(text) : refused;
+      }
       for (const a of args) if (a && typeof a === "object") DEADLINES.delete(a);
       onRest += 1;
       try {
@@ -828,6 +844,11 @@ function pickRoute(routes, connectionId, owner) {
   const mine = routes.filter((r) => r.connectionId === connectionId).sort((a, b) => a.profile.localeCompare(b.profile));
   if (owner?.profile && owner.connectionId === connectionId) return mine.find((r) => r.profile === owner.profile) ?? null;
   return mine.find((r) => r.targetProfile === "default" || r.profile === "default") ?? mine[0] ?? null;
+}
+function routeCurrent(host2, machine) {
+  if (!machine.route) return true;
+  const now = pickRoute(machine.routes ?? [], machine.id, focusedOwner(host2));
+  return routeKey({ id: machine.id, route: now }) === routeKey(machine);
 }
 function runsAsOtherProfile(source, route) {
   return Boolean(route && (source.kind === "remote" || source.kind === "cloud") && route.primary !== true && route.targetProfile !== "default");
@@ -2023,7 +2044,7 @@ const PAGE = "flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-te
 function ReadingMachines() {
   return /* @__PURE__ */ jsx("div", { className: PAGE, children: /* @__PURE__ */ jsx(EmptyState, { title: MACHINE_TEXT.reading }) });
 }
-function MachinesPage({ machines, timer }) {
+function MachinesPage({ machines, timer, readAgain }) {
   const [start, setStart] = useState(null);
   const { notice, announce, reasons, report, onRoster } = useOwner();
   useStarts();
@@ -2077,7 +2098,12 @@ ${m.door ?? "gateway"}`;
   });
   const startable = choices.filter((m) => m.ready).map((m) => m.id);
   const noStart = startable.length === 0;
+  const formChoices = choices.map((c) => {
+    const m = machines.find((x) => x.id === c.id);
+    return c.ready && m && !routeCurrent(getHost(), m) ? { ...c, ready: false } : c;
+  });
   const openStart = () => {
+    if (machines.some((m) => !routeCurrent(getHost(), m))) readAgain();
     setStart({ default: defaultMachine(startable, preferredMachines(getHost())) });
   };
   return /* @__PURE__ */ jsxs("div", { className: PAGE, children: [
@@ -2122,7 +2148,7 @@ ${m.door ?? "gateway"}`;
     start ? /* @__PURE__ */ jsx(
       StartDialog,
       {
-        machines: choices,
+        machines: formChoices,
         defaultMachine: start.default,
         onClose: () => setStart(null),
         onNotice: announce
@@ -2142,6 +2168,8 @@ function usePageKind(machines) {
 }
 function useMachines(host2 = getHost()) {
   const [machines, setMachines] = useState(host2?.agents ? void 0 : null);
+  const again = useRef(() => {
+  });
   useEffect(() => {
     if (!host2?.agents) return;
     let dead = false;
@@ -2167,6 +2195,7 @@ function useMachines(host2 = getHost()) {
       );
     };
     read();
+    again.current = read;
     const stop = ctxSetInterval(read, MACHINES_MS);
     let waited = false;
     const stopWait = ctxSetInterval(() => {
@@ -2177,11 +2206,14 @@ function useMachines(host2 = getHost()) {
     }, FIRST_READ_MS);
     return () => {
       dead = true;
+      again.current = () => {
+      };
       stop();
       stopWait();
     };
   }, [host2]);
-  return machines;
+  const readAgain = useCallback(() => again.current(), []);
+  return [machines, readAgain];
 }
 const REMEMBER = "Remember closed helpers (ids and times only, no text)";
 function Settings({ onClose }) {
@@ -2459,14 +2491,14 @@ function MachineLines({ machines }) {
   ] });
 }
 function Page() {
-  const machines = useMachines();
+  const [machines, readAgain] = useMachines();
   const kind = usePageKind(machines);
   const owner = usePageOwner();
   const holding2 = owner?.holding ?? false;
   const setRoster = owner?.setRoster;
   useLayoutEffect(() => setRoster?.(machines));
   if (kind === void 0) return /* @__PURE__ */ jsx(ReadingMachines, {});
-  if (kind === "several") return /* @__PURE__ */ jsx(MachinesPage, { machines: machines || [], timer: hostTimer });
+  if (kind === "several") return /* @__PURE__ */ jsx(MachinesPage, { machines: machines || [], timer: hostTimer, readAgain });
   if (!holding2 && restDisconnected(getHost(), machines)) return /* @__PURE__ */ jsx(MachineLines, { machines: machines || [] });
   const others = (machines || []).filter((m) => m.reach !== "ready");
   return /* @__PURE__ */ jsx(ShelfPage, { door: typeof getHost()?.agents === "function", machines: machines ?? null, others });
