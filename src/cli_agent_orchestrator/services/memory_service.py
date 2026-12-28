@@ -1210,6 +1210,7 @@ class MemoryService:
         terminal_context: Optional[dict],
         *,
         _allow_provider_import: bool = False,
+        _exact_key: bool = False,
     ) -> tuple[str, Optional[str], str]:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
@@ -1260,7 +1261,10 @@ class MemoryService:
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
             )
-        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        if key is None:
+            key = self.auto_generate_key(content)
+        elif not (_exact_key and is_cao_key(key)):
+            key = self._sanitize_key(key)
         tags = normalize_memory_tags(tags)
         if (
             not _allow_provider_import
@@ -1287,6 +1291,7 @@ class MemoryService:
         _approved_rule: bool = False,
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
+        _exact_key: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1325,6 +1330,7 @@ class MemoryService:
             tags,
             terminal_context,
             _allow_provider_import=_allow_provider_import,
+            _exact_key=_exact_key,
         )
         approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
         validate_kind(kind)
@@ -2178,6 +2184,7 @@ class MemoryService:
                 receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
                 _approved_rule=False,
+                _exact_key=True,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
@@ -3884,7 +3891,11 @@ class MemoryService:
                     for indexed_entry in self._parse_index(index_path):
                         indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
                     index_cache[index_path] = indexed
-                entries = index_cache[index_path].get(key, [])
+                entries = [
+                    indexed_entry
+                    for candidate_key in vault_keys
+                    for indexed_entry in index_cache[index_path].get(candidate_key, ())
+                ]
             elif index_entries is not None:
                 entries = index_entries.get(index_path)
                 if entries is None:
@@ -3900,7 +3911,7 @@ class MemoryService:
                         if project_dir.name not in {"global", "federated"}
                         else None
                     )
-                if entry["key"] != key or (scope and entry["scope"] != scope):
+                if entry["key"] not in vault_keys or (scope and entry["scope"] != scope):
                     continue
                 entry_scope_id = entry.get("scope_id")
                 if selected_scope_id is not None and entry_scope_id != selected_scope_id:
@@ -3912,7 +3923,7 @@ class MemoryService:
                 ):
                     continue
                 memory = self._load_related_memory(
-                    key,
+                    entry["key"],
                     entry["scope"],
                     entry_scope_id,
                     count_entries=count_entries,

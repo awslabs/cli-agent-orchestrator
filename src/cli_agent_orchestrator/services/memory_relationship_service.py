@@ -292,7 +292,7 @@ class MemoryRelationshipService:
             )
         return encoded
 
-    def _endpoint_key(self, key: str, *, vault: bool = True) -> str:
+    def _endpoint_key(self, key: str) -> str:
         """Keep any valid CAO key as stored; the sanitiser would change ``my--key`` or a trailing ``-``."""
         if is_cao_key(key):
             return key
@@ -545,7 +545,7 @@ class MemoryRelationshipService:
         self._validate_origin(origin)
         if len(edges) > MAX_EDGES_PER_MUTATION:
             raise ValueError(f"replace_set exceeds {MAX_EDGES_PER_MUTATION} edges: {len(edges)}")
-        src = self._endpoint_key(source_key, vault=source_kind == "vault")
+        src = self._stored_key(source_key)
         sentinel = self._to_sentinel(scope_id)
         report = ReplaceReport()
         owns_session = db is None
@@ -556,7 +556,7 @@ class MemoryRelationshipService:
         with self._session_factory() if owns_session else nullcontext(db) as db:
             for edge in edges:
                 try:
-                    tgt = self._endpoint_key(edge.target_key, vault=source_kind == "vault")
+                    tgt = self._stored_key(edge.target_key)
                 except ValueError:
                     report.rejected.append({"target": edge.target_key, "reason": "unsanitised"})
                     continue
@@ -699,7 +699,7 @@ class MemoryRelationshipService:
     ) -> ReplaceReport:
         """Clear one producer's rows for a source across every relationship type."""
         self._validate_origin(origin)
-        src = self._sanitize_key(source_key)
+        src = self._stored_key(source_key)
         sentinel = self._to_sentinel(scope_id)
         report = ReplaceReport()
         owns_session = db is None
@@ -1074,8 +1074,9 @@ class MemoryRelationshipService:
         It lets vault forget deindex vault edges without touching a native
         memory that shares the same key and scope.
 
-        ``source_kind`` says which note ``key`` names. Pass ``"vault"`` for a
-        vault note, whose key is matched as stored; any other key is sanitised.
+        ``source_kind`` is retained for caller compatibility; valid CAO keys
+        (``^[a-z0-9-]{1,60}$``) are matched as stored for both native and vault
+        notes, and any other key is sanitised.
 
         This is a HARD delete, not the ``soft_delete`` status transition: a
         soft-deleted row is a curation record ABOUT a live memory, whereas here
@@ -1385,7 +1386,7 @@ class MemoryRelationshipService:
 
         max_depth = min(max(int(depth), 1), 2)
         sentinel = self._to_sentinel(scope_id)
-        roots = {self._endpoint_key(key, vault=source_kind == "vault") for key in keys}
+        roots = {self._stored_key(key) for key in keys}
         visited = set(roots)
         frontier = set(roots)
         walked: List[NeighbourEdgeDTO] = []
