@@ -5001,7 +5001,7 @@ def get_pending_inbox_summaries(
             db.query(
                 InboxModel.receiver_id,
                 func.count(InboxModel.id),
-                func.min(InboxModel.created_at, type_=InboxModel.created_at.type),
+                func.min(InboxModel.created_at, type_=String),
                 func.count(InboxModel.created_at),
             )
             .filter(
@@ -5011,11 +5011,16 @@ def get_pending_inbox_summaries(
             .group_by(InboxModel.receiver_id)
             .all()
         )
-        # A missing timestamp could belong to a message older than MIN(created_at).
-        return {
-            receiver_id: (int(count), oldest if count == dated_count else None)
-            for receiver_id, count, oldest, dated_count in summaries
-        }
+    result = {}
+    for receiver_id, count, oldest, dated_count in summaries:
+        oldest_at = None
+        if count == dated_count and isinstance(oldest, str):
+            try:
+                oldest_at = as_utc(datetime.fromisoformat(oldest))
+            except ValueError:
+                pass
+        result[receiver_id] = (int(count), oldest_at)
+    return result
 
 
 def _inbox_message_from_row(row: InboxModel) -> InboxMessage:

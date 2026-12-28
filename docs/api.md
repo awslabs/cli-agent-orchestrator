@@ -609,8 +609,8 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   way `POST /sessions` does, so `demo` and `cao-demo` address one session on
   every route.
 - Session details include `pending_inbox_count` and `oldest_pending_inbox_at`
-  on each terminal. The timestamp is UTC and is `null` when the queue is empty
-  or a pending message has no creation time. Clients can accept omitted keys
+  on each terminal. The timestamp is UTC. It is `null` for an empty queue, a missing
+  creation time, or an unparseable minimum timestamp. Clients can accept omitted keys
   from older servers. The summary uses the session route's existing read scopes.
 - `POST /sessions/{session_name}/label` with `{"label": "..."}` sets a
   friendly display name for a session (trimmed; longer than 60 characters is

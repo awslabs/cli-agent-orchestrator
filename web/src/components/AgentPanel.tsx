@@ -410,8 +410,8 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
           <div className="space-y-2">
             {activeSessionDetail.terminals.map(t => (
               <div key={t.id} className="bg-gray-900/50 border border-gray-700/30 rounded-lg p-3 space-y-2">
-                <div className="flex items-center justify-between mb-0.5">
-                  <div className="flex items-center gap-3">
+                <div className="flex items-center justify-between mb-0.5 max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-3">
+                  <div className="flex items-center gap-3 max-lg:flex-wrap">
                     <TermIcon size={14} className="text-gray-400" />
                     <span className="text-sm font-mono text-gray-300">{t.id}</span>
                     <StatusBadge status={terminalStatuses[t.id] || null} />
@@ -419,7 +419,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                     {t.agent_profile && <span className="text-xs text-emerald-400">{t.agent_profile}</span>}
                     {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 max-lg:flex-wrap max-lg:gap-y-3">
                     <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} />
                     <button
                       onClick={() => openTerminal(t.id, t.provider, t.agent_profile)}

@@ -8,6 +8,7 @@ export function InboxButton({ terminal, onClick, compact = false }: {
   compact?: boolean
 }) {
   const { count, age, label } = pendingInboxSummary(terminal)
+  const badgePosition = compact && age ? 'shrink-0' : 'absolute -top-2.5 -right-1'
   return (
     <button
       type="button"
@@ -22,7 +23,7 @@ export function InboxButton({ terminal, onClick, compact = false }: {
       {!compact && 'Inbox'}
       {age && <span className="whitespace-nowrap text-[10px] text-gray-300">Oldest {age}</span>}
       {count > 0 && (
-        <span aria-hidden="true" className="pointer-events-none absolute -top-2.5 -right-1 flex h-4 min-w-4 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white">
+        <span aria-hidden="true" className={`${badgePosition} pointer-events-none flex h-4 min-w-4 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white`}>
           {count}
         </span>
       )}

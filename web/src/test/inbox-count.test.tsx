@@ -82,6 +82,15 @@ for (const view of ['Home', 'Agents'] as const) {
       expect(screen.getByRole('button', { name: 'Inbox: 1 pending message, oldest 1m ago' })).toBeVisible()
       expect(screen.getByText('Oldest 1m ago')).toBeVisible()
     })
+    it.each([
+      ['2026-12-28T10:00:00Z', '2h ago'],
+      ['2026-12-25T12:00:00Z', '3d ago'],
+    ])('shows the oldest age for %s as %s', async (oldest, age) => {
+      vi.setSystemTime(new Date('2026-12-28T12:00:00Z'))
+      await mount([{ ...terminal('receiver-a', 3), oldest_pending_inbox_at: oldest }])
+      expect(screen.getByRole('button', { name: `Inbox: 3 pending messages, oldest ${age}` })).toBeVisible()
+      expect(screen.getByText(`Oldest ${age}`)).toBeVisible()
+    })
     it.each(['button', 'number'])('opens the second receiver through its %s', async target => {
       await mount([terminal('receiver-a', 2), terminal('receiver-b', 123)])
       const first = screen.getByRole('button', { name: 'Inbox: 2 pending messages' })

@@ -3088,6 +3088,7 @@ class TestPendingInboxCounts:
             db.commit()
             oldest_row = db.query(InboxModel).filter_by(created_at=earlier).one()
             oldest_id = oldest_row.id
+            later_id = db.query(InboxModel).filter_by(created_at=later).one().id
         with patch.object(db_mod, "SessionLocal", test_db):
 
             def summary():
@@ -3102,3 +3103,12 @@ class TestPendingInboxCounts:
                 db.get(InboxModel, oldest_id).created_at = None
                 db.commit()
             assert summary() == (2, None)
+            assert db_mod.get_pending_inbox_counts(["receiver"]) == {"receiver": 2}
+            db_mod.update_message_status(later_id, MessageStatus.DELIVERED)
+            with test_db() as db:
+                db.execute(
+                    text("UPDATE inbox SET created_at = 'not-a-date' WHERE id = :id"),
+                    {"id": oldest_id},
+                )
+                db.commit()
+            assert summary() == (1, None)
