@@ -145,14 +145,18 @@ def _is_idle(terminal_id: str) -> bool:
     return status is not None and status not in BUSY_STATUSES
 
 
+def _message_waits(terminal_id: str) -> bool:
+    """True when an inbox message waits to be typed into this kept child."""
+    return bool(database.get_pending_inbox_counts([terminal_id]).get(terminal_id))
+
+
 def _is_unused(terminal_id: str) -> bool:
-    """True when CAO may close this kept child: it is idle and no message waits for it.
+    """True when CAO may evict this kept child: it is idle and no message waits for it.
 
     The caller holds the terminal's inbox delivery lock: a delivery marks its message
     DELIVERED before typing it, while the status still shows the previous turn.
     """
-    waiting = database.get_pending_inbox_counts([terminal_id]).get(terminal_id)
-    return not waiting and _is_idle(terminal_id)
+    return not _message_waits(terminal_id) and _is_idle(terminal_id)
 
 
 def _may_be_evicted(terminal_id: str) -> bool:
@@ -398,13 +402,19 @@ def reap(registry: Optional[PluginRegistry] = None) -> Dict[str, int]:
     """One reaper pass over every kept child. Never raises; returns counts by outcome.
 
     Runs whatever the setting says now, so turning it off never strands a kept child:
-    those still expire on schedule. Per child: busy -> its window starts again from
-    now; idle and past its window -> torn down (``kept_expired``), but left for the next
-    pass while a message waits for it or is being typed (``in_use``); status unreadable
-    -> retried until one minute past expiry, then torn down like readable UNKNOWN, also
-    with a message waiting: that message can never be typed.
-    Then, while the setting is on, a session holding more
-    than ``max_per_session`` (the operator lowered it) loses its oldest idle ones.
+    those still expire on schedule. A child's status is read under its inbox delivery
+    lock: read before, it could say idle for a child that a delivery just put to work.
+
+    * The lock is not free: nothing changes (``in_use``).
+    * The status cannot be read: nothing changes (``unknown``) until
+      ``UNREADABLE_GRACE_SECONDS`` after the end of the window. From then on the child is
+      torn down, also while a message waits for it.
+    * Busy: the window starts again from now.
+    * Any other status, past the window: torn down (``kept_expired``), but not while a
+      message waits (``in_use``).
+
+    Then, while the setting is on, a session holding more than ``max_per_session`` (the
+    operator lowered it) loses its oldest idle ones.
     """
     counts: Counter[str] = Counter()
     try:
@@ -418,26 +428,28 @@ def reap(registry: Optional[PluginRegistry] = None) -> Dict[str, int]:
         for row in database.list_kept_terminals():
             terminal_id = row["terminal_id"]
             try:
-                status = _status(terminal_id)
-                if status is None and now < row["kept_until"] + timedelta(
-                    seconds=UNREADABLE_GRACE_SECONDS
-                ):
-                    counts["unknown"] += 1
-                elif status in BUSY_STATUSES:
-                    database.extend_kept_until(terminal_id, now + window)
-                    counts["busy"] += 1
-                elif row["kept_until"] <= now:
-                    with inbox_service.hold_delivery_if_idle(terminal_id) as held:
-                        if not held or (status is not None and not _is_unused(terminal_id)):
-                            counts["in_use"] += 1
-                        elif teardown_kept(
-                            terminal_id, end_reason="kept_expired", registry=registry
-                        ):
-                            counts["expired"] += 1
-                        elif database.get_terminal_metadata(terminal_id) is None:
-                            counts["gone"] += 1
-                        else:
-                            counts["deferred"] += 1
+                with inbox_service.hold_delivery_if_idle(terminal_id) as held:
+                    if not held:
+                        counts["in_use"] += 1
+                        continue
+                    status = _status(terminal_id)
+                    if status is None and now < row["kept_until"] + timedelta(
+                        seconds=UNREADABLE_GRACE_SECONDS
+                    ):
+                        counts["unknown"] += 1
+                    elif status in BUSY_STATUSES:
+                        database.extend_kept_until(terminal_id, now + window)
+                        counts["busy"] += 1
+                    elif row["kept_until"] > now:
+                        continue
+                    elif status is not None and _message_waits(terminal_id):
+                        counts["in_use"] += 1
+                    elif teardown_kept(terminal_id, end_reason="kept_expired", registry=registry):
+                        counts["expired"] += 1
+                    elif database.get_terminal_metadata(terminal_id) is None:
+                        counts["gone"] += 1
+                    else:
+                        counts["deferred"] += 1
             except Exception as exc:  # noqa: BLE001 — one child must not stop the pass
                 logger.warning("keep reaper: terminal %s: %s", terminal_id, exc)
                 counts["errors"] += 1

@@ -922,15 +922,30 @@ def test_a_message_after_the_choice_leaves_the_evicted_child_running(keep, monke
     assert keep.calls == []
 
 
-def test_a_child_that_starts_to_work_during_the_pass_is_left_running(keep, monkeypatch):
-    """A delivery can end after the first status read, so the status is read again."""
-    keep.setting()
+def test_a_child_whose_delivery_ends_during_a_pass_gets_a_new_window(keep, monkeypatch):
+    """Only a status that is read under the delivery lock says what the child does now."""
+    keep.setting(idle_window_minutes=10)
     _fill(keep, ["a0000001"])
-    keep.clock[0] = NOW + timedelta(hours=2)
-    reads = iter([TerminalStatus.IDLE, TerminalStatus.PROCESSING])
-    monkeypatch.setattr(keep_service.status_monitor, "get_status", lambda tid: next(reads))
-    assert keep_service.reap() == {"in_use": 1}
-    assert _kept_ids() == ["a0000001"]
+    real = inbox_service.hold_delivery_if_idle
+
+    def reap_at(minute):
+        keep.clock[0] = NOW + timedelta(minutes=minute)
+        counts = keep_service.reap()
+        row = database.get_kept_terminal("a0000001")
+        return counts, row and row["kept_until"] - NOW
+
+    def the_delivery_ends(tid):
+        keep.statuses[tid] = TerminalStatus.PROCESSING
+        return real(tid)
+
+    with real("a0000001"):  # a delivery runs, and the status still shows the turn before it
+        assert reap_at(10) == ({"in_use": 1}, timedelta(minutes=10))
+    with monkeypatch.context() as pass_:
+        pass_.setattr(inbox_service, "hold_delivery_if_idle", the_delivery_ends)
+        assert reap_at(11) == ({"busy": 1}, timedelta(minutes=21))
+    keep.statuses["a0000001"] = TerminalStatus.IDLE
+    assert reap_at(20) == ({}, timedelta(minutes=21))
+    assert reap_at(21) == ({"expired": 1}, None)
 
 
 def test_a_message_does_not_keep_a_child_whose_status_cannot_be_read(keep, monkeypatch):

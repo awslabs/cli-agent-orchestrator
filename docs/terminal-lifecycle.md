@@ -315,9 +315,9 @@ Once a minute, CAO looks at every kept agent:
   answers, stays until you delete it**: there is no upper limit yet. Busy agents are
   never evicted for the cap either.
 - **An inbox message waits for it or is being typed into it**: it is not torn down
-  either, at the end of its window or for the cap. Its window does not start again.
-  **A message that can never be typed, for example because the status stays `unknown`,
-  also keeps the agent until you delete it.**
+  either, at the end of its window or for the cap. The message alone does not start its
+  window again. **A message that can never be typed, for example because the status
+  stays `unknown`, also keeps the agent until you delete it.**
 - **Idle past its window**: it is torn down the normal way. CAO saves its scrollback
   and `snapshot.json` **first**, while the pane still shows everything, then sends the
   exit command, closes the window, and records the end in its launch record
