@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowLeft, Monitor } from 'lucide-react'
 import { api, type ApiError, type Terminal } from '../../api'
 import { usePoller } from '../../hooks/usePoller'
-import { useVisualViewport } from '../../hooks/useVisualViewport'
+import { keyboardOpen, useVisualViewport } from '../../hooks/useVisualViewport'
 import { StatusBadge } from '../StatusBadge'
 import { TerminalView } from '../TerminalView'
 import { LatestOutput } from './LatestOutput'
@@ -46,8 +46,7 @@ export function AgentDetail({ terminalId, onBack }: AgentDetailProps) {
   // With the keyboard open and under 480 px left (a phone in landscape, or a
   // small one in portrait) every row counts: drop the subtitle and the
   // output's own controls. A short screen with the keyboard closed keeps them.
-  const keyboardOpen = viewport.height < window.innerHeight - 100
-  const compact = keyboardOpen && viewport.height < 480
+  const compact = keyboardOpen(viewport) && viewport.height < 480
   const status = (terminal?.status || '').toLowerCase()
   const name = terminal?.agent_profile || terminal?.name || terminalId
   const onSent = () => {

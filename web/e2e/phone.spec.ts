@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { FIXED_NOW, mockApi, type ApiLog } from './fixtures'
+import { fakeAgent } from './terminal'
 
 // Read and reply on a phone (the mobile Web UI issue): open an agent from
 // Home, read its latest output as plain text, reply to it or answer its prompt,
@@ -305,6 +306,191 @@ test('form fields are at least 16 px, so iOS does not zoom on focus', async ({ p
   expect(sizes.length).toBeGreaterThanOrEqual(4)
   const small = sizes.filter(s => parseFloat(s.split('=').pop()!) < 16)
   expect(small, sizes.join('\n')).toEqual([])
+})
+
+// The live terminal with a soft keyboard. `slide` moves the keyboard in over
+// about 300 ms, one step per frame, as a phone does.
+const slide = (page: Page, height: number) => page.evaluate(async target => {
+  const set = (window as unknown as { __keyboard: (k: number) => void }).__keyboard
+  const from = window.innerHeight - window.visualViewport!.height
+  for (let step = 1; step <= 18; step++) {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    set(Math.round(from + (target - from) * step / 18))
+  }
+}, height)
+
+async function openLiveTerminal(page: Page) {
+  const agent = await fakeAgent(page)
+  await openAgentFromHome(page, 'developer', 'alpha001')
+  await page.getByRole('button', { name: 'Live terminal' }).tap()
+  await expect(page.locator('.xterm-rows')).toContainText('? for shortcuts')
+  await page.waitForTimeout(400)
+  const view = page.locator('div.fixed', { has: page.getByTestId('terminal-host') }).last()
+  return { agent, view, field: view.getByRole('textbox', { name: 'Message to the agent' }) }
+}
+
+const lastLine = (page: Page) => page.locator('.xterm-rows > div', { hasText: '? for shortcuts' }).boundingBox()
+
+test('live terminal: the keyboard covers neither the last lines nor the typing bar', async ({ page }) => {
+  const { agent, view, field } = await openLiveTerminal(page)
+  const vh = page.viewportSize()!.height
+  const keyboard = Math.round(vh * 0.45)
+  const before = agent.sizes.length
+  await field.tap()
+  await slide(page, keyboard)
+  await page.waitForTimeout(500)
+  const bottom = vh - keyboard + 0.5
+  const bar = (await field.boundingBox())!
+  const last = (await lastLine(page))!
+  expect(bar.y + bar.height).toBeLessThanOrEqual(bottom)
+  expect(last.y + last.height).toBeLessThanOrEqual(bar.y)
+  const keys = (await view.getByRole('group', { name: 'Terminal keys' }).boundingBox())!
+  expect(keys.y + keys.height).toBeLessThanOrEqual(bottom)
+  expect(last.y + last.height).toBeLessThanOrEqual(Math.min(keys.y, bar.y) + 0.5)
+  // At least six lines of the terminal are left to read, even on its side.
+  const seen = (await page.getByTestId('terminal-host').locator('..').boundingBox())!.height
+  expect(seen).toBeGreaterThanOrEqual(6 * 17)
+  // One new size for the whole slide, and never a sliver.
+  expect(agent.sizes.length - before).toBeLessThanOrEqual(1)
+  expect(Math.min(...agent.sizes.map(size => size.rows))).toBeGreaterThanOrEqual(10)
+  await slide(page, 0)
+  await page.waitForTimeout(500)
+  expect(agent.sizes.length - before).toBeLessThanOrEqual(2)
+  expect(agent.sizes.at(-1)).toEqual(agent.sizes[before - 1])
+  await sideways(page)
+})
+
+test('live terminal: a longer draft or a notice never resizes the agent', async ({ page }) => {
+  const { agent, view, field } = await openLiveTerminal(page)
+  await field.tap()
+  await slide(page, Math.round(page.viewportSize()!.height * 0.45))
+  await page.waitForTimeout(500)
+  const before = agent.sizes.length
+  const oneLine = (await field.boundingBox())!.height
+  await field.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven')
+  await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({
+    status: 409, json: { detail: { kind: 'terminal_waiting_for_answer', message: 'waiting' } },
+  }))
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(view.getByRole('alert')).toContainText('The agent is asking something')
+  await page.waitForTimeout(500)
+  expect((await field.boundingBox())!.height).toBeGreaterThan(oneLine)
+  expect(agent.sizes.length).toBe(before)
+  await expect(field).toHaveValue('one\ntwo\nthree\nfour\nfive\nsix\nseven')
+  const alert = (await view.getByRole('alert').boundingBox())!
+  const last = (await lastLine(page))!
+  expect(last.y).toBeGreaterThanOrEqual(0)
+  expect(last.y + last.height).toBeLessThanOrEqual(alert.y + 0.5)
+  await view.getByRole('button', { name: 'Down' }).tap()
+  await expect.poll(() => api.writes).toContain('POST /terminals/alpha001/key?key=Down')
+  await expect(view.getByRole('alert')).toHaveCount(0)
+})
+
+test('live terminal: send, keys and focus', async ({ page }) => {
+  const { agent, view, field } = await openLiveTerminal(page)
+  await expect(field).not.toBeFocused()
+  expect(await field.evaluate(el => getComputedStyle(el).fontSize)).toBe('16px')
+  await field.tap()
+  await field.fill('Please fix issue 2 first\nand then stop')
+  for (const button of await view.getByRole('button').all()) {
+    const box = (await button.boundingBox())!
+    expect(Math.min(box.width, box.height), await button.getAttribute('aria-label') ?? 'close').toBeGreaterThanOrEqual(44)
+  }
+  await view.getByRole('button', { name: 'Escape' }).tap()
+  await expect(field).toBeFocused()
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(field).toHaveValue('')
+  await expect(field).toBeFocused()
+  expect(api.writes).toEqual([
+    'POST /terminals/alpha001/key?key=Escape',
+    `POST /terminals/alpha001/input?message=${encodeURIComponent('Please fix issue 2 first\nand then stop')}&refuse_if_waiting=true`,
+  ])
+  // Typing straight into the terminal still works, and the bar says so.
+  await page.locator('.xterm-screen').tap()
+  await expect(view.getByText('Typing straight into the terminal')).toBeVisible()
+  await page.keyboard.type('hi')
+  await expect.poll(() => agent.typed.join('')).toBe('hi')
+})
+
+test('live terminal: the draft survives closing and a reload', async ({ page }) => {
+  const { view, field } = await openLiveTerminal(page)
+  await field.fill('half a thought')
+  await view.getByRole('button', { name: 'Close terminal' }).tap()
+  await expect(page.getByRole('textbox', { name: 'Message to the agent' })).toHaveValue('half a thought')
+  await page.reload()
+  await page.getByRole('button', { name: 'Live terminal' }).tap()
+  await expect(field).toHaveValue('half a thought')
+})
+
+test('live terminal: leaving with the keyboard open gives the agent its size back', async ({ page }) => {
+  const { agent, view, field } = await openLiveTerminal(page)
+  const full = agent.sizes.at(-1)!
+  await field.tap()
+  await field.fill('one\ntwo\nthree')
+  await slide(page, Math.round(page.viewportSize()!.height * 0.45))
+  await expect.poll(() => agent.sizes.at(-1)!.rows).toBeLessThan(full.rows)
+  const small = agent.sizes.at(-1)!
+  // To another app and back.
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(true))
+  await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(false))
+  await expect.poll(() => agent.sizes.at(-1)).toEqual(small)
+  await view.getByRole('button', { name: 'Close terminal' }).tap()
+  await expect(page.getByTestId('terminal-host')).toHaveCount(0)
+  await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
+})
+
+test('live terminal: a hardware keyboard stays inside and always has a way out', async ({ page }) => {
+  await fakeAgent(page)
+  await openAgentFromHome(page, 'developer', 'alpha001')
+  const opener = page.getByRole('button', { name: 'Live terminal' })
+  await opener.focus()
+  await page.keyboard.press('Enter')
+  const view = page.getByRole('dialog', { name: 'Live terminal' })
+  await expect(view).toBeFocused()
+  for (const key of ['Shift+Tab', 'Tab']) {
+    for (let step = 0; step < 13; step++) {
+      await page.keyboard.press(key)
+      expect(await view.evaluate(el => el !== document.activeElement && el.contains(document.activeElement)), `${key} ${step}`).toBe(true)
+    }
+  }
+  // On its side with the keyboard open there is no header, but still a Close button.
+  await view.getByRole('textbox', { name: 'Message to the agent' }).focus()
+  await slide(page, page.viewportSize()!.height - 215)
+  await expect(view.getByText('alpha001')).toHaveCount(0)
+  const close = view.getByRole('button', { name: 'Close terminal' })
+  await expect(close).toBeInViewport({ ratio: 1 })
+  const box = (await close.boundingBox())!
+  expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  await sideways(page)
+  await page.keyboard.press('Escape') // Escape is the agent's, not the page's
+  await expect(view).toBeVisible()
+  await close.focus()
+  await page.keyboard.press('Enter')
+  await expect(view).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
+test('live terminal: a slow text shows its words, and a reload marks it', async ({ page }) => {
+  const { view, field } = await openLiveTerminal(page)
+  await page.route(/\/terminals\/alpha001\/input/, () => {}) // held, like behind someone's typing
+  await field.fill('one message')
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(field).toHaveValue('')
+  await field.fill('the next')
+  await expect(view.getByText('Still sending: “one message”')).toBeVisible()
+  await view.getByRole('button', { name: 'Escape' }).tap({ force: true }) // it looks disabled, but says why
+  await expect(view.getByText('Esc must wait: your text is still being sent.')).toBeVisible()
+  expect(api.writes.filter(write => write.includes('/key'))).toEqual([])
+  await page.reload()
+  const bar = page.getByRole('textbox', { name: 'Message to the agent' })
+  await expect(bar).toHaveValue('one message\nthe next')
+  await expect(page.getByRole('alert')).toContainText('This may have arrived already')
+  await page.getByRole('button', { name: 'Live terminal' }).tap()
+  await expect(view.getByRole('alert')).toContainText('This may have arrived already')
+  await expect(field).toHaveValue('one message\nthe next')
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(view.getByRole('button', { name: 'Send again' })).toBeVisible()
 })
 
 test('a failed send loses no text on a reload when the browser storage is nearly full', async ({ page }) => {

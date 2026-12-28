@@ -87,10 +87,14 @@ Then open the same URLs (localhost:5173 or localhost:9889) in your local browser
 
 Manage sessions, spawn agents, browse, install (by name, https:// URL, or from local `.md` files) and author agent profiles (create from templates or from scratch, edit, clone, delete — with server-side validation before every write), create scheduled flows, configure agent directories, and interact with live terminals — all from the browser. Includes live status badges, an inbox for agent-to-agent messaging, output viewer, and provider auto-detection.
 
-### Send a message to an agent
+### Type in the live terminal on a phone
 
-An agent's page has a message bar. An unsent draft is kept for the browser
-session.
+On a touch screen the live terminal stays above the phone's keyboard and has a
+typing bar. Write in its text field as in any other app: the phone corrects and
+suggests words, dictation works, and you can tap into a word to fix it. Return
+makes a new line; Send types the text into the terminal and presses Enter.
+Pasted lines arrive as one text. An unsent draft is kept for the browser
+session, and the agent page's message bar shows the same draft.
 
 A text leaves the field when you send it. Only one text at a time is on its way
 to an agent. If it takes longer than a second, a line shows its words as "Still
@@ -100,6 +104,32 @@ clear answer, the text comes back with the note that it may have arrived
 already: look at the terminal, then tap Send and Send again.
 A duplicated browser tab starts with a copy of the draft and doesn't know what
 the first tab sends, so the same text can go out from both.
+
+The row above the field has Esc, Ctrl C, Tab, the arrows and Enter. The keys go
+to the terminal and never change your draft. They are sent one at a time, in the
+order you tapped them. While a text, or an Esc, Ctrl C or Enter, is still being
+sent, other keys do nothing and the page says why. A key that had to wait is
+dropped if the agent's status changed meanwhile, or if you left the agent's
+terminal; the page asks you to look and tap again.
+
+This order covers the typing bar only. What you type straight into the terminal
+goes there at once and can land before or inside a text that is still being
+sent. A key can't tell one question from the next while it is on its way: on
+herdr-app it can be held for about 3 seconds after someone typed, and then hit a
+question that opened in that time. While the agent asks a question or
+shows a permission menu that CAO recognizes, Send is refused, so a message
+can't answer it by accident. Your text stays. Answer with the keys, or tap the
+terminal and type there. CAO checks for a question once, before it types: on
+herdr-app, a text that is held can still meet a question that opens later.
+
+The agent's window follows the space on your phone. If you close the terminal or
+switch to another app with the keyboard open, the agent gets its size without
+the keyboard back. If the connection drops, the page says so, and the agent
+keeps the small window until you open the terminal again.
+
+With a hardware keyboard, Tab and Shift+Tab stay inside the terminal view and
+skip the terminal itself, where they go to the agent. Escape also goes to the
+agent; use the Close button to leave.
 
 ### Edit agent descriptions
 

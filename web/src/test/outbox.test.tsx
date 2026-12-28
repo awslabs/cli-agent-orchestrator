@@ -1,9 +1,10 @@
-// What a person writes belongs to the agent: two bars of the same agent share
-// one draft, one text on its way, and one warning.
+// What a person writes belongs to the agent: the message bar and the live
+// terminal's bar share one draft, one text on its way, and one warning.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { api } from '../api'
 import { MessageBar } from '../components/mobile/MessageBar'
+import { TerminalBar } from '../components/mobile/TerminalBar'
 import { draftKey } from '../components/mobile/outbox'
 
 const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
@@ -17,16 +18,15 @@ function pending() {
   return { promise, resolve, reject }
 }
 
-// Like the app, with a new bar for each agent.
 const page = (terminalId = 'alpha001') => (
   <>
-    <div data-testid="overview"><MessageBar key={terminalId} terminalId={terminalId} waiting={false} /></div>
-    <div data-testid="live"><MessageBar key={terminalId} terminalId={terminalId} waiting={false} /></div>
+    <div data-testid="overview"><MessageBar terminalId={terminalId} waiting={false} /></div>
+    <div data-testid="live"><TerminalBar terminalId={terminalId} typingInTerminal={false} disconnected={false} maxFieldHeight={140} onGrow={() => {}} /></div>
   </>
 )
 const overview = () => within(screen.getByTestId('overview'))
 const live = () => within(screen.getByTestId('live'))
-const bars = [['the first bar', overview, live], ['the second bar', live, overview]] as const
+const bars = [['the message bar', overview, live], ['the live terminal', live, overview]] as const
 const field = (bar: ReturnType<typeof within>) => bar.getByRole('textbox')
 const type = (bar: ReturnType<typeof within>, value: string) => fireEvent.change(field(bar), { target: { value } })
 const send = (bar: ReturnType<typeof within>, name = 'Send') => fireEvent.click(bar.getByRole('button', { name }))
@@ -34,6 +34,8 @@ const sent = () => vi.mocked(api.sendInput).mock.calls.map(call => call[1])
 
 beforeEach(() => {
   vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
+  vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
+  vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'idle' } as never)
 })
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear() })
 

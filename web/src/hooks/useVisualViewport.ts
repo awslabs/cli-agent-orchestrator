@@ -9,8 +9,14 @@ export interface ViewportBox {
 
 function read(): ViewportBox {
   const vv = window.visualViewport
-  return vv ? { height: vv.height, offsetTop: vv.offsetTop } : { height: window.innerHeight, offsetTop: 0 }
+  if (!vv) return { height: window.innerHeight, offsetTop: 0 }
+  // A two-finger zoom also shrinks the visual viewport; it is not a keyboard.
+  if (vv.scale > 1.01) return { height: Math.round(vv.height * vv.scale), offsetTop: 0 }
+  return { height: vv.height, offsetTop: vv.offsetTop }
 }
+
+/** True while something as tall as a soft keyboard covers part of the page. */
+export const keyboardOpen = (box: ViewportBox) => box.height < window.innerHeight - 100
 
 /**
  * The visible part of the page. On iOS the soft keyboard covers the bottom of

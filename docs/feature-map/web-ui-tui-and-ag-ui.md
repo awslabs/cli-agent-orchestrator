@@ -22,14 +22,32 @@
   Its rolling buffer can reset on input or truncate older bytes; the live terminal
   remains available separately (`src/cli_agent_orchestrator/services/terminal_service.py:7188`,
   `src/cli_agent_orchestrator/services/terminal_service.py:7420`,
-  `web/src/components/mobile/AgentDetail.tsx:83`).
+  `web/src/components/mobile/AgentDetail.tsx:82`).
 - In the live terminal, a one-finger vertical swipe sends line-sized wheel events
   through xterm, so tmux mouse mode can scroll its history. Taps still focus the
   keyboard; desktop wheel input and terminal resizing are unchanged.
+- On a touch screen, the live terminal fits the part of the page the soft
+  keyboard leaves visible, and has a typing bar: a key row (Esc, Ctrl C, Tab,
+  arrows, Enter) and a text field of several lines with the phone's correction
+  and dictation (`web/src/components/mobile/TerminalBar.tsx`). Text goes through guarded
+  `/input`, keys through `/key`. Both leave tmux's scroll mode first; keys and
+  text typed over the terminal's socket are swallowed there. A desktop, or any
+  device whose main pointer is a mouse, has no typing bar.
+- The agent's window follows the keyboard once, 250 ms after the size stops
+  changing, and keeps at least 13rem (about 12 rows). A longer draft or a notice
+  never resizes it: the terminal's top lines are cut off instead. Closing the
+  view or hiding the page with the keyboard open sends the size without the
+  keyboard first. A dropped connection can't do that; the bar says so.
 - The draft, the text on its way and the "may have arrived" mark belong to the
-  agent, not to a bar (`web/src/components/mobile/outbox.ts`). A text leaves the draft
+  agent, not to a bar; the agent screen's message bar and the live terminal read
+  the same ones (`web/src/components/mobile/outbox.ts`). A text leaves the draft
   when it is sent and comes back only if it failed or may not have arrived. The
   page waits up to 95 s, because herdr-app can hold a text that long.
+- In the live terminal's key row nothing queues behind a text, Esc, Ctrl C or
+  Enter, and a key that waited is dropped if the agent's `status` or
+  `status_generation` changed. `/key` itself is not bound to a question.
+- On a touch screen the live terminal is a dialog that keeps the focus; its
+  Close button moves into the typing bar when there is no room for the header.
 - `status_generation` versions the terminal status, but two different prompts
   can share a generation. The phone sends the digest of the server's recent
   output and output generation, plus the server run ID from `/answer-options`.
@@ -62,6 +80,11 @@
   and in the phone agent detail view to see its `ephemeral` marker.
 - Open an agent from Home on a phone, or navigate to `#/agent/<terminal-id>`.
   Tabs have their own hash routes.
+- On a phone, open an agent and tap **Live terminal**. Write in the bar and tap
+  Send; Return makes a new line. Tap the terminal itself to type straight into
+  it; the bar then reads **Typing straight into the terminal**. While the agent
+  asks something, Send is refused and the text stays: answer with the keys, or
+  tap the terminal and type.
 - When the terminal waits for an answer and reports `status_generation`, tap a
   supported quick reply. Sending an answer hides quick replies until
   `status_generation` changes. If the prompt remains open at the answered
@@ -88,7 +111,8 @@ warnings from existing Pydantic model config deprecations).
 With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
 tap focus, desktop wheel, multi-touch and listener cleanup.
-Run `cd web && npm test -- src/test/outbox.test.tsx` to check the shared draft.
+Run `cd web && npm test -- src/test/outbox.test.tsx src/test/terminal-bar.test.tsx src/test/terminal-view.test.tsx`
+to check the shared draft, the typing bar, the key order and the fit to the visible page.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
 From `web/`, run `npm run test:e2e:install` once, then
@@ -114,6 +138,13 @@ Expect the marker on ephemeral terminal rows only.
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6268`,
   `web/src/components/mobile/MessageBar.tsx:142`,
   `web/src/components/mobile/MessageBar.tsx:185`).
+- Symptom: Send in the live terminal says the agent is asking something, but no
+  question shows. Cause: the question is above the visible lines, or the status
+  is a moment old. Fix: close the keyboard or swipe down to see the whole
+  screen, then answer it or send again (`web/src/components/mobile/TerminalBar.tsx`).
 - Symptom: a sent text stays under "Still sending". Cause: on herdr-app the
   server holds it after someone typed in the terminal, up to 60 s with an
   unfinished draft there. Fix: finish or clear that draft, or wait.
+- Symptom: the agent's window is only about 12 rows high on a desktop. Cause: a
+  phone lost its connection with the keyboard open. Fix: open the live terminal
+  again on either device (`web/src/components/TerminalView.tsx`).

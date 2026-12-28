@@ -2,8 +2,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { errorDetailText, type ApiError } from '../../api'
 
 // What a person writes to an agent belongs to the agent, not to the bar it was
-// typed in: a bar that opens later shows the same draft, and only one text can
-// be on its way to an agent at a time.
+// typed in: the message bar and the live terminal's typing bar show the same
+// draft, and only one text can be on its way to an agent at a time.
 //
 // A text leaves the draft the moment it is sent and comes back only if it did
 // not arrive, or may not have. So a finished send never touches a newer draft.
@@ -75,6 +75,13 @@ export function writeDraft(terminalId: string, text: string) {
   // Editing a text that may have arrived does not make it new.
   const keepMark = text && read(terminalId, 'mark') === 'unsure'
   write(terminalId, { draft: text, ...(!keepMark && { mark: '' }) })
+  notify()
+}
+
+/** The person saw that the agent asks something. */
+export function clearAsking(terminalId: string) {
+  if (read(terminalId, 'mark') !== 'asking') return
+  write(terminalId, { mark: '' })
   notify()
 }
 
