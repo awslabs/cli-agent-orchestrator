@@ -559,6 +559,16 @@ def _get_from_file(path: str) -> Any:
     return _get_nested(data, tuple(path.split(".")))
 
 
+def _roles_in_effect(data: Dict[str, Any]) -> Any:
+    """Return the custom roles that settings ``data`` defines, nested format first."""
+    # Nested format: {"agents": {"roles": {...}}}
+    nested = data.get("agents", {})
+    if isinstance(nested, dict) and isinstance(nested.get("roles"), dict):
+        return nested["roles"]
+    # Legacy flat format: {"roles": {...}}
+    return data.get("roles", {})
+
+
 def _get_owned_section(path: str, default: Any) -> Any:
     """Delegate reads for agents/skills/server/memory to settings_service."""
     from cli_agent_orchestrator.services import settings_service
@@ -571,13 +581,7 @@ def _get_owned_section(path: str, default: Any) -> Any:
     if path == "agents.disabled_dirs":
         return settings_service.get_disabled_agent_dirs()
     if path == "agents.roles":
-        data = settings_service._load()
-        # Nested format: {"agents": {"roles": {...}}}
-        nested = data.get("agents", {})
-        if isinstance(nested, dict) and "roles" in nested and isinstance(nested["roles"], dict):
-            return nested["roles"]
-        # Legacy flat format: {"roles": {...}}
-        return data.get("roles", {})
+        return _roles_in_effect(settings_service._load())
     if path == "skills.extra_dirs":
         return settings_service.get_extra_skill_dirs()
     if section == "server":
@@ -744,9 +748,9 @@ def _set_value(path: str, value: Any) -> Any:
                 roles = value
             else:
                 role_name = path.split(".", 2)[2]
-                roles = data.get("roles", {})
-                if not isinstance(roles, dict):
-                    roles = {}
+                # Start from the roles that are read back, or this write drops them.
+                current = _roles_in_effect(data)
+                roles = dict(current) if isinstance(current, dict) else {}
                 roles[role_name] = value
             # Nested format
             agents_section = data.get("agents", {})
