@@ -1,6 +1,6 @@
 """The committed meta-dogfood capture shows what the default AG-UI stream sends.
 
-``examples/ag-ui/ag-ui-meta-dogfood/frames.jsonl`` is evidence: the frames
+``examples/ui/ag-ui/ag-ui-meta-dogfood/frames.jsonl`` is evidence: the frames
 ``capture.py`` read off ``GET /agui/v1/stream``. Review note 5 on #1232 found it
 still in the pre-1.0 named-frame form after the default framing changed, so this
 checks the committed file against the AG-UI 1.0 rules the stream itself is held
@@ -16,6 +16,7 @@ from test._support.agui_conformance import check_lifecycle, validate_frames
 FRAMES = (
     Path(__file__).resolve().parents[2]
     / "examples"
+    / "ui"
     / "ag-ui"
     / "ag-ui-meta-dogfood"
     / "frames.jsonl"

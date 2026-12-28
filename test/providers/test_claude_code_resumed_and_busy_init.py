@@ -173,16 +173,17 @@ async def test_echoed_resume_command_is_not_a_ready_screen():
 
 
 @pytest.mark.asyncio
-async def test_fresh_launch_does_not_use_the_resumed_composer_signal():
-    """Only a ``--resume`` launch accepts the bannerless composer; a fresh one waits.
+async def test_fresh_launch_also_accepts_the_composer_but_never_the_banner_alone():
+    """Both launch kinds are ready on the empty composer; only a resume keeps the banner.
 
-    A fresh launch always draws the banner, so the narrower rule is the safe one.
+    A fresh first run draws the banner BEFORE the folder-trust dialog, so for a
+    fresh launch the banner alone is not ready (test_claude_code_first_run_readiness).
     """
     provider = _provider(resume=False)
     backend, clock = await _run_handler(provider, [RESUMED_LONG], outer_timeout=30.0)
 
-    assert clock.now >= 30
-    assert getattr(provider, "_startup_ready_seen", False) is False
+    assert clock.now < 10
+    assert provider._startup_ready_seen is True
 
 
 # --- Fix 2: PROCESSING at the deadline with evidence of real work -----------

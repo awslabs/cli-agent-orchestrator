@@ -3,23 +3,28 @@
 import array
 import asyncio
 import fcntl
+import hashlib
 import json
 import logging
 import os
 import pty
 import re
 import signal
+import sqlite3
 import stat
 import struct
 import subprocess
 import termios
+import threading
 import time
+import uuid
 import weakref
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import (
+    Annotated,
     Any,
     AsyncIterator,
     Callable,
@@ -30,6 +35,7 @@ from typing import (
     Sequence,
     Tuple,
     TypedDict,
+    TypeVar,
     cast,
 )
 
@@ -73,6 +79,7 @@ from cli_agent_orchestrator.clients.database import (
     find_any_edge,
     get_handoff_result,
     get_inbox_messages,
+    get_launch_record,
     get_terminal_metadata,
     init_db,
     upsert_handoff_result,
@@ -118,7 +125,7 @@ from cli_agent_orchestrator.decisions.engine import (
 from cli_agent_orchestrator.decisions.owner import DELEGATION, WORKFLOW_STEP, launch_owner
 from cli_agent_orchestrator.decisions.policy import DecisionInputError
 from cli_agent_orchestrator.decisions.targets import TargetKind, profile_source
-from cli_agent_orchestrator.decisions.types import LaunchPlan
+from cli_agent_orchestrator.decisions.types import LaunchPlan, ProviderOptions
 from cli_agent_orchestrator.ext_apps import mount_widget_static
 from cli_agent_orchestrator.graph.models import GraphView
 from cli_agent_orchestrator.graph.providers import GraphProvider, get_provider
@@ -176,6 +183,7 @@ from cli_agent_orchestrator.services import (
     approval_gate,
     approval_provenance,
     approval_store,
+    cleanup_service,
     delegation_callback_service,
     ephemeral_service,
     flow_service,
@@ -196,6 +204,7 @@ from cli_agent_orchestrator.services.cleanup_service import (
     cleanup_old_data,
 )
 from cli_agent_orchestrator.services.config_service import ConfigService
+from cli_agent_orchestrator.services.done_checks import MAX_LEAVES
 from cli_agent_orchestrator.services.ephemeral_service import EphemeralPolicyError
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.event_log_service import RING_CAPACITY
@@ -220,6 +229,13 @@ from cli_agent_orchestrator.services.log_writer import log_writer
 from cli_agent_orchestrator.services.profile_search import (
     DEFAULT_LIMIT as PROFILE_SEARCH_DEFAULT_LIMIT,
 )
+from cli_agent_orchestrator.services.prompt_answer_service import (
+    HermesNumberedAnswerUnavailableError,
+    UnsupportedPromptAnswerError,
+    dispatch_http_prompt_chip,
+    prompt_chip_answers,
+    validate_answer,
+)
 from cli_agent_orchestrator.services.provider_error_classifier import KIND_PROVIDER_ERROR
 from cli_agent_orchestrator.services.settings_service import (
     SESSION_LABEL_MAX_LENGTH,
@@ -231,8 +247,10 @@ from cli_agent_orchestrator.services.terminal_service import (
     TERMINAL_RANGE_MAX_LENGTH,
     IdempotencyKeyNotFound,
     IdempotentCreateFailed,
+    InputNotSentError,
     OutputMode,
     TerminalInputBlockedError,
+    TerminalReattachError,
     _notify_elastic_terminal_ended,
 )
 from cli_agent_orchestrator.services.workflow_journal import (
@@ -257,6 +275,7 @@ from cli_agent_orchestrator.utils.skills import (
     load_skill_content,
     validate_skill_name,
 )
+from cli_agent_orchestrator.utils.stop_hook import find_stop_hook
 from cli_agent_orchestrator.utils.terminal import ensure_session_prefix, validate_tmux_name
 
 logger = logging.getLogger(__name__)
@@ -361,6 +380,24 @@ async def kept_terminal_reaper_daemon(registry: PluginRegistry) -> None:
         await asyncio.sleep(keep_service.REAPER_INTERVAL_SECONDS)
 
 
+async def idle_timeout_sweep_daemon(registry: PluginRegistry) -> None:
+    """Background task that closes child agents idle past ``terminal.idle_timeout`` (#89).
+
+    The same shape as ``kept_terminal_reaper_daemon``: the pass runs in a worker
+    thread and every error is logged and swallowed, so this task cannot die and break
+    the lifespan shutdown. The setting is re-read on every pass, so turning it on or
+    off takes effect within a minute without a restart. While it is off a pass is one
+    settings read.
+    """
+    logger.info("Idle-timeout sweep started")
+    while True:
+        try:
+            await asyncio.to_thread(cleanup_service.sweep_idle_terminals, registry)
+        except Exception:
+            logger.exception("Idle-timeout sweep error")
+        await asyncio.sleep(cleanup_service.IDLE_SWEEP_INTERVAL_SECONDS)
+
+
 # Response Models
 class TerminalOutputResponse(BaseModel):
     output: str
@@ -379,6 +416,21 @@ class TerminalOutputRange(BaseModel):
     offset: int
     length: int
     data: str
+
+
+def _spawn_primitive_for_create(body: Optional["_CreateMessageBody"], default: str) -> str:
+    """The ``spawn_edges`` primitive of a create request (Data Foundation P0).
+
+    Read from the delegation shape the request already carries, never from a
+    new client field: ``delegation_kind`` marks a handoff, an ASSIGN first
+    message an assign. Anything else is ``default`` for that route.
+    """
+    if body is not None:
+        if getattr(body, "delegation_kind", None) == "handoff":
+            return "handoff"
+        if body.initial_message_orchestration_type == "assign":
+            return "assign"
+    return default
 
 
 def _check_create_delegation(
@@ -409,6 +461,8 @@ class CreateTerminalBody(_CreateMessageBody):
     description: Optional[str] = None
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
+    task_id: Optional[str] = None
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateTerminalBody":
@@ -566,6 +620,14 @@ class CreateSessionBody(_CreateMessageBody):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     delegation_kind: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
+    # Data Foundation P0, lineage only: the CAO_TERMINAL_ID of the shell that asked
+    # for this launch. Never a caller identity, never a ceiling key, and ignored
+    # unless it names a local terminal row (terminal_service._resolve_spawn_parent).
+    launched_from_terminal_id: Optional[str] = Field(default=None, max_length=64)
+    # `cao launch --workplace` (#1648): give this Claude Code conductor the backlog's Stop hook.
+    # Operator only. The server builds the command; the request names only the workplace.
+    stop_hook_workplace: Optional[str] = Field(default=None, pattern=r"^[a-z0-9-]{1,64}$")
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "CreateSessionBody":
@@ -576,6 +638,18 @@ class CreateSessionBody(_CreateMessageBody):
             self.initial_message_orchestration_type,
         )
         return self
+
+
+def _check_stop_hook(
+    body: CreateSessionBody, provider: Optional[str], agent_profile: str, caller_id: Optional[str]
+) -> None:
+    if caller_id or body.launched_from_terminal_id or body.caller_ceiling is not None:
+        raise ValueError("stop_hook_workplace is for an operator's own launch")
+    provider = provider or resolve_provider(agent_profile, fallback_provider="kiro_cli")
+    if provider != ProviderType.CLAUDE_CODE.value:
+        raise ValueError(f"stop_hook_workplace needs claude_code (got provider '{provider}')")
+    if find_stop_hook() is None:
+        raise ValueError("stop_hook_workplace: this CAO install has no cao-stop-hook program")
 
 
 RESUME_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}\Z")
@@ -656,6 +730,14 @@ class UpdateMetadataBody(BaseModel):
         return _check_metadata_size(v)
 
 
+class MarkInboxReadBody(BaseModel):
+    """Request body for ``POST /terminals/{id}/inbox/messages/read`` (#1904)."""
+
+    ids: List[Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]] = Field(
+        min_length=1, max_length=100
+    )
+
+
 class UpdateDescriptionBody(BaseModel):
     """Require the key; explicit null clears the description, omission is invalid."""
 
@@ -667,7 +749,7 @@ class RunStepRequest(BaseModel):
 
     description: Optional[str] = None
     provider: str = Field(description="Provider type (e.g. 'kiro_cli', 'claude_code')")
-    agent: str = Field(description="Agent profile name")
+    agent: Optional[str] = Field(default=None, description="Installed agent profile name")
     prompt: str = Field(description="Prompt to send (caller applies any prompt shaping first)")
     session_name: Optional[str] = Field(
         default=None,
@@ -680,7 +762,14 @@ class RunStepRequest(BaseModel):
         default=True,
         description="Delete the created terminal after the step (ignored when reusing)",
     )
-    timeout: float = Field(default=600.0, description="Max seconds to wait for completion", gt=0)
+    timeout: float = Field(
+        default=600.0,
+        description=(
+            "Completion budget in seconds; excludes user-answer waiting when "
+            "timeout_excludes_waiting is true"
+        ),
+        gt=0,
+    )
     working_directory: Optional[str] = Field(
         default=None, description="Working directory for a freshly created terminal"
     )
@@ -863,9 +952,56 @@ class RunStepRequest(BaseModel):
 
     delegation_message: Optional[str] = Field(default=None, min_length=1)
     orchestration_type: Optional[Literal["handoff"]] = None
+    memory_pack: Optional[dict] = None
+    agent_spec: Optional[dict[str, Any]] = Field(
+        default=None, description="Ephemeral agent declared by a script step"
+    )
+    timeout_excludes_waiting: bool = Field(
+        default=False,
+        description=(
+            "Pause the completion timeout while awaiting a user answer; "
+            "waiting is unlimited unless max_waiting is set"
+        ),
+    )
+    max_waiting: Optional[float] = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Maximum total seconds awaiting user answers when timeout_excludes_waiting is true",
+    )
+    produces: Optional[list[str]] = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_LEAVES,
+        description=(
+            "Files this step has to write, relative to its working directory. The step "
+            "fails with kind 'produces_failed' unless each one is new or changed since the "
+            "step began, not empty and at most 64 MiB. Rejected with 422 together with "
+            "use_worktree or reuse_terminal_id."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def validate_waiting_timeout(self) -> "RunStepRequest":
+        if self.max_waiting is not None and not self.timeout_excludes_waiting:
+            raise ValueError("max_waiting requires timeout_excludes_waiting")
+        return self
+
+    @model_validator(mode="after")
+    def validate_produces(self) -> "RunStepRequest":
+        """The files are read before the terminal exists, so its directory must be known."""
+        if self.produces is not None and (self.use_worktree or self.reuse_terminal_id is not None):
+            raise ValueError("produces cannot be combined with use_worktree or reuse_terminal_id")
+        return self
 
     @model_validator(mode="after")
     def validate_delegation(self) -> "RunStepRequest":
+        if (self.agent is None) == (self.agent_spec is None):
+            raise ValueError("exactly one of agent and agent_spec is required")
+        if self.agent_spec is not None:
+            for field in ("reuse_terminal_id", "allowed_tools", "claim_id"):
+                if getattr(self, field) is not None:
+                    raise ValueError(f"agent_spec cannot be combined with {field}")
         if (self.orchestration_type is None) != (self.delegation_message is None):
             raise ValueError("orchestration_type and delegation_message must travel together")
         if self.orchestration_type is not None and self.reuse_terminal_id is not None:
@@ -888,6 +1024,13 @@ class RunStepResponse(BaseModel):
         ),
     )
     last_message: str
+    memory_briefing: Optional[dict] = Field(default=None, exclude_if=lambda value: value is None)
+    memory_written: Optional[list[dict[str, str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    memory_receipt_error: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     status: str
     torn_down: bool = Field(
         default=False,
@@ -925,6 +1068,10 @@ class RunStepResponse(BaseModel):
             "worker: one sentence saying whether it was kept and why, including any "
             "kept agent torn down to stay within the per-session cap. Absent otherwise."
         ),
+    )
+    waited_seconds: Optional[float] = Field(
+        default=None,
+        description="Seconds observed awaiting user answers when timeout_excludes_waiting is true",
     )
 
 
@@ -999,6 +1146,18 @@ class WorkflowUpdateRequest(BaseModel):
     )
     tier: Literal["python", "yaml"] = Field(
         default="python", description="Spec tier: 'python' (the default) or 'yaml'"
+    )
+
+
+class WorkflowUpgradeRequest(BaseModel):
+    """Request body for ``POST /workflows/{name}/upgrade``.
+
+    Only the hash: the server computes the upgraded text from the file itself, so this
+    route can confirm an upgrade but never write text of the caller's own.
+    """
+
+    expected_hash: str = Field(
+        description="The content_hash GET /workflows/{name}/upgrade returned for the file"
     )
 
 
@@ -1741,9 +1900,11 @@ class UpdateFlowRequest(BaseModel):
 
 def _reconcile_memory_at_startup() -> None:
     """Apply bounded memory repair and keep server startup resilient."""
+    format_repair_error: Optional[Callable[[Exception], str]] = None
     try:
         from cli_agent_orchestrator.services import memory_reconciliation
 
+        format_repair_error = memory_reconciliation.format_repair_error
         repair_report = memory_reconciliation.reconcile_memory_startup()
         if repair_report is not None:
             logger.info(repair_report.summary_text())
@@ -1755,9 +1916,12 @@ def _reconcile_memory_at_startup() -> None:
                 report.summary_text(),
             )
         else:
+            error_detail = (
+                format_repair_error(exc) if format_repair_error is not None else type(exc).__name__
+            )
             logger.error(
                 "automatic memory repair failed (%s); run `cao memory repair --apply`",
-                type(exc).__name__,
+                error_detail,
             )
 
 
@@ -1801,6 +1965,51 @@ async def _prime_host_sampler_if_enabled() -> None:
         from cli_agent_orchestrator.services.host_resources import prime_host_sampler
 
         await asyncio.to_thread(prime_host_sampler)
+
+
+def _backlog_hint() -> None:
+    """Best effort: ask the backlog for a debounced refresh. Never fails the caller."""
+    try:
+        from cli_agent_orchestrator.services.backlog import refresh as backlog_refresh
+
+        backlog_refresh.hint()
+    except Exception as exc:
+        logger.debug("Backlog refresh hint failed: %s", type(exc).__name__)
+
+
+def _sweep_tasks_at_startup() -> None:
+    try:
+        from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+        if is_tasks_enabled():
+            from cli_agent_orchestrator.services.task_service import release_orphans
+
+            release_orphans()
+    except Exception as exc:
+        logger.warning("Task startup release failed: %s", type(exc).__name__)
+
+
+async def sweep_events_daily() -> None:
+    from cli_agent_orchestrator.services import event_store
+
+    while True:
+        try:
+            event_settings = settings_service.get_event_settings()
+            await asyncio.to_thread(
+                event_store.sweep,
+                retention_days=event_settings["retention_days"],
+                retention_max_rows=event_settings["retention_max_rows"],
+            )
+        except Exception:
+            logger.warning("Event retention sweep failed", exc_info=True)
+        # Also with the switch off, so receipts recorded earlier still age out.
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            await asyncio.to_thread(memory_usage_receipt.sweep)
+        except Exception as exc:
+            logger.warning("Memory usage receipt sweep failed: %s", type(exc).__name__)
+        await asyncio.sleep(86400)
 
 
 @asynccontextmanager
@@ -1868,6 +2077,55 @@ async def lifespan(app: FastAPI):
     except Exception:
         logger.warning("OTel telemetry init failed; continuing", exc_info=True)
     init_db()
+    from cli_agent_orchestrator.security import auth as backlog_auth
+
+    backlog_mode, backlog_attempts_mode, backlog_numbers = (
+        settings_service.get_backlog_activation_settings(
+            not backlog_auth.is_auth_enabled() or backlog_auth.is_local_token_mode()
+        )
+    )
+    backlog_attempts = None
+    backlog_wake = None
+    if backlog_mode == "effective":
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+        from cli_agent_orchestrator.services.backlog.migration import (
+            migrate,
+            migrate_attempts,
+            migrate_wakes,
+        )
+        from cli_agent_orchestrator.services.backlog.refresh import (
+            AttemptSettings,
+            RefreshCoordinator,
+        )
+        from cli_agent_orchestrator.services.backlog.wakes import WakeSettings
+
+        backlog_wake = WakeSettings.from_numbers(backlog_numbers)
+
+        backlog_attempts = AttemptSettings(
+            backlog_attempts_mode,
+            (backlog_numbers["external_ttl_seconds"] or 0) * 1000,
+            (backlog_numbers["reservation_seconds"] or 0) * 1000,
+            backlog_numbers["max_heavy"] or 0,
+            backlog_numbers["mcp_enabled"] == 1,
+        )
+        try:
+            migrate(DATABASE_FILE)
+            if backlog_attempts.active:
+                migrate_attempts(DATABASE_FILE)
+            if backlog_wake.active:
+                migrate_wakes(DATABASE_FILE)
+        except sqlite3.Error:
+            server_lock_handle.release()
+            raise RuntimeError("backlog schema migration failed") from None
+        if not backlog_attempts.active:
+            # Attempts off: never serve a slice 2 state left by an earlier on period.
+            try:
+                RefreshCoordinator(DATABASE_FILE).reproject_without_attempts()
+            except Exception as exc:
+                logger.error("Backlog attempts re-projection failed (%s)", type(exc).__name__)
+                server_lock_handle.release()
+                raise RuntimeError("backlog attempts re-projection failed") from None
+    _sweep_tasks_at_startup()
     from cli_agent_orchestrator.utils import agent_profiles
 
     agent_profiles.warn_reserved_installed_profiles()
@@ -1931,6 +2189,10 @@ async def lifespan(app: FastAPI):
     await registry.load()
     app.state.plugin_registry = registry
 
+    # Waits that the last shutdown cut off between two commits (#1904). After the
+    # recoveries above have settled first tasks, and before the consumers and sweeps start.
+    await asyncio.to_thread(delegation_callback_service.recover_waits_after_restart, registry)
+
     # Ephemeral residue (#1079). Awaited, so this pass ends before any request is served
     # and can collect a launched row whose terminal vanished without waiting the grace.
     try:
@@ -1947,6 +2209,7 @@ async def lifespan(app: FastAPI):
     # matching cleanup_old_data above: sweep_runs never raises (read failures
     # degrade to a 0-run no-op) and bounds are read from settings.
     asyncio.create_task(asyncio.to_thread(_sweep_workflow_runs_at_startup))
+    event_sweep_task = asyncio.create_task(sweep_events_daily())
 
     # Start flow daemon as background task
     daemon_task = asyncio.create_task(flow_daemon())
@@ -1990,6 +2253,11 @@ async def lifespan(app: FastAPI):
             # path so approve/deny/edit actually reach the terminal (not just
             # mark the interrupt resolved).
             answer_delivery=TerminalServiceAnswerDelivery(),
+            # The rendered screen now. Three Claude Code approves read the row the cursor
+            # is on when the operator answers: the plan walk to "Yes, manually approve
+            # edits", the trust Enter on "Yes, I trust this folder" and the Enter on a
+            # row that is exactly "Yes". Without it those dialogs are deny only.
+            get_screen_fn=status_monitor.get_screen_text,
         )
         approval_bridge = ApprovalBridge(construct=approval_construct)
         app.state.approval_bridge = approval_bridge
@@ -2007,6 +2275,9 @@ async def lifespan(app: FastAPI):
     # #1225: report an ON or invalid keep setting once, then reap kept children.
     keep_service.log_startup_posture()
     kept_reaper_task = asyncio.create_task(kept_terminal_reaper_daemon(registry))
+    # #89: report an ON or invalid idle-timeout setting once, then sweep idle children.
+    cleanup_service.log_idle_timeout_posture()
+    idle_sweep_task = asyncio.create_task(idle_timeout_sweep_daemon(registry))
 
     # Herdr delivers inbox via its own socket events; the tmux backend uses the
     # FIFO -> EventBus pipeline (StatusMonitor / LogWriter / InboxService) started
@@ -2037,7 +2308,14 @@ async def lifespan(app: FastAPI):
         herdr_inbox_task = asyncio.create_task(app_svc.start())
         logger.info("Herdr app inbox service started")
 
-    yield
+    if backlog_mode == "off":
+        yield
+    else:
+        from cli_agent_orchestrator.api.backlog import serve
+        from cli_agent_orchestrator.constants import DATABASE_FILE
+
+        async with serve(backlog_mode, app, DATABASE_FILE, backlog_attempts, backlog_wake):
+            yield
 
     # AG-UI ambient streams: backstop for launches whose shutdown reaches the
     # lifespan before the streams close (uvicorn waits for connections first).
@@ -2079,6 +2357,8 @@ async def lifespan(app: FastAPI):
             pass
     # Cancel daemon on shutdown
     daemon_task.cancel()
+    event_sweep_task.cancel()
+    await asyncio.gather(event_sweep_task, return_exceptions=True)
 
     try:
         await asyncio.gather(
@@ -2118,6 +2398,13 @@ async def lifespan(app: FastAPI):
     kept_reaper_task.cancel()
     try:
         await kept_reaper_task
+    except asyncio.CancelledError:
+        pass
+
+    # And the idle-timeout sweep (#89).
+    idle_sweep_task.cancel()
+    try:
+        await idle_sweep_task
     except asyncio.CancelledError:
         pass
 
@@ -2504,6 +2791,75 @@ async def events_stream(
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 
+@app.get("/journal")
+def journal(
+    after: int = Query(default=0, ge=0, le=2**63 - 1),
+    limit: int = Query(default=100, ge=1, le=500),
+    kind: Optional[str] = None,
+    subject_type: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    correlation_id: Optional[str] = None,
+    since: Optional[str] = None,
+    until: Optional[str] = None,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Read the durable metadata-only event timeline in ascending sequence order."""
+    from cli_agent_orchestrator.services.event_store import read
+
+    try:
+        return read(
+            after=after,
+            limit=limit,
+            kinds=[kind] if kind else None,
+            subject_type=subject_type,
+            subject_id=subject_id,
+            correlation_id=correlation_id,
+            since=since,
+            until=until,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/needs-you")
+async def needs_you(
+    request: Request,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """List what is waiting for a person, oldest first (issue #1669).
+
+    Metadata only. A client must skip a ``kind`` it doesn't know: kinds can be added.
+
+    Three kinds are always on. ``worker_question``: a terminal whose cached status (the
+    status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
+    ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
+    ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
+    ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
+    and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
+    have arrived. With ``backlog.wake.needs_you_feed`` on, ``backlog_item`` and
+    ``backlog_workplace`` list what waits for a person in the backlog, as ``kind``, ``id`` and
+    ``waiting_since`` only, for a caller that the backlog's own read routes accept. No prompt,
+    answer, input or plan is ever returned.
+
+    There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
+    scope, like ``GET /journal``.
+    """
+    from cli_agent_orchestrator.services import needs_you as needs_you_service
+
+    try:
+        # The backlog answers with its rows' source, or with None for a caller its own reads refuse.
+        backlog = getattr(request.app.state, "backlog_needs_you", None)
+        source = backlog(request) if backlog is not None else None
+        items = await asyncio.to_thread(needs_you_service.collect, source)
+    except needs_you_service.NeedsYouUnavailable as exc:
+        logger.warning("GET /needs-you could not read a source: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="The needs-you list could not be read; try again.",
+        ) from exc
+    return {"items": items}
+
+
 @app.get("/events/history")
 async def events_history(
     limit: int = Query(default=RING_CAPACITY, ge=0, le=RING_CAPACITY),
@@ -2677,6 +3033,19 @@ def _agui_fleet_snapshot(scopes: List[str], *, profiles: bool = True) -> Dict:
     return snapshot
 
 
+def _agui_sdk_missing_response() -> JSONResponse:
+    """Return HTTP 501 with the ``[agui]`` install hint when ``ag-ui-protocol`` is absent."""
+    return JSONResponse(
+        status_code=501,
+        content={
+            "detail": (
+                "ag-ui-protocol is not installed. "
+                "Install with: pip install cli-agent-orchestrator[agui]"
+            )
+        },
+    )
+
+
 def _agui_ambient_response(
     *,
     thread_id: str,
@@ -2844,7 +3213,10 @@ async def agui_stream(
     Default-off: returns 404 unless the AG-UI surface is enabled via
     ``CAO_AGUI_ENABLED`` (or the MCP Apps surface is on). When auth is enabled,
     a ``cao:read``-bearing JWT must be supplied via ``?access_token=`` (native
-    EventSource cannot send Authorization headers).
+    EventSource cannot send Authorization headers). Returns 501 for non-legacy
+    framing when the ``ag-ui-protocol`` package is not installed (the
+    ``[agui]`` optional extra was not included at install time);
+    ``?framing=cao-legacy`` continues to work without the extra.
     """
     _require_agui_enabled()
 
@@ -2920,6 +3292,11 @@ async def agui_stream(
         return _agui_fleet_snapshot(list(scopes), profiles=framing != AGUI_FRAMING_LEGACY)
 
     if framing != AGUI_FRAMING_LEGACY:
+        from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
+
+        if not AG_UI_AVAILABLE:
+            return _agui_sdk_missing_response()
+
         import uuid
 
         from cli_agent_orchestrator.services.agui.ambient_run import DEFAULT_THREAD_ID
@@ -3126,15 +3503,7 @@ async def agui_stream_post(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     try:
         body = await request.json()
@@ -3485,15 +3854,7 @@ async def agui_run(
     from cli_agent_orchestrator.services.agui.run_plane import AG_UI_AVAILABLE
 
     if not AG_UI_AVAILABLE:
-        return JSONResponse(
-            status_code=501,
-            content={
-                "detail": (
-                    "ag-ui-protocol is not installed. "
-                    "Install with: pip install cli-agent-orchestrator[agui]"
-                )
-            },
-        )
+        return _agui_sdk_missing_response()
 
     # Parse the body. An empty or non-JSON body raises JSONDecodeError (a
     # ValueError); answer 422 json_invalid as FastAPI Body() routes do, not 500.
@@ -4018,6 +4379,11 @@ async def get_agent_profile_endpoint(
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
+# Serializes the installs of install_agent_profile_endpoint only. Plugin installs and
+# removals also reach install_agent(), when they refresh agents, and do not take it.
+_profile_install_lock = asyncio.Lock()
+
+
 @app.post("/agents/profiles/install")
 async def install_agent_profile_endpoint(
     request: InstallAgentProfileRequest,
@@ -4035,19 +4401,27 @@ async def install_agent_profile_endpoint(
     stem as ``source``. ``install_agent`` then takes its name branch, so a
     URL or path-shaped ``source`` is refused by the same name validator.
     """
-    if request.content is not None:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-            profile_content=request.content,
-        )
-    else:
-        result = install_agent(
-            source=request.source,
-            provider=request.provider,
-            env_vars=request.env_vars,
-        )
+    # install_agent() downloads URL sources and writes files, so it runs in a
+    # thread: a slow profile host must not stall every other request. The lock
+    # keeps this endpoint's installs one at a time, as they were on the event
+    # loop, because the opencode.json and .env updates are unlocked
+    # read-modify-write.
+    async with _profile_install_lock:
+        if request.content is not None:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+                profile_content=request.content,
+            )
+        else:
+            result = await asyncio.to_thread(
+                install_agent,
+                source=request.source,
+                provider=request.provider,
+                env_vars=request.env_vars,
+            )
     if not result.success:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.message)
 
@@ -4171,8 +4545,8 @@ async def get_agent_profile_source_endpoint(
     *before* parsing, so substitution reaches the Markdown body as well as the
     frontmatter, and the substitution source is the managed CAO ``.env`` file.
     Using that response to pre-fill an editor and then PUT it back would persist
-    resolved secret values into a plaintext profile. ``safe_substitute`` leaves
-    unset variables intact, which would make the damage selective and silent.
+    resolved secret values into a plaintext profile. Unset variables stay
+    intact, which would make the damage selective and silent.
 
     Reads across all configured stores, not only the local one, so a built-in can
     be fetched as the starting point for a clone. Writing it back still requires
@@ -4219,6 +4593,7 @@ async def list_providers_endpoint(
         "omp": "omp",
         "grok_cli": "grok",
         "mcode": "mcode",
+        "vibe": "vibe",
     }
     result = []
     for provider, binary in provider_binaries.items():
@@ -4480,12 +4855,12 @@ async def get_skill_content(
 
 
 # =============================================================================
-# Agent Plugins (Agent Plugins 1.0.0) — NOT the event-plugin system
+# Agent Plugins (Agent Plugins 1.0.0 and 1.1.0) — NOT the event-plugin system
 # =============================================================================
 # Added inline next to the /skills and /settings/skill-dirs handlers because
 # api/main.py is flat (no routers package). The naming is decision M1, recorded
 # by the issue author in #573; the surface does not ship to end users until it
-# graduates (#1244), so every route below is gated on
+# graduates (#1393), so every route below is gated on
 # CAO_AGENT_PLUGINS_ENABLED (default off) and 404s without it — the routes are
 # constructed but not executable, mirroring the AG-UI gate above. The scope
 # dependencies are authorization, not the gate: they are a no-op when auth is
@@ -4843,10 +5218,14 @@ def _idempotent_create_failed_response(exc: IdempotentCreateFailed) -> JSONRespo
     terminal's row when its rollback retained it for a deferred provider
     cleanup, so the caller has a handle to delete it, and is null otherwise
     (issue #943).
+
+    Both come from the exception's declared caller-facing fields, never from
+    ``str(exc)`` (CodeQL py/stack-trace-exposure): a subclass or a future
+    ``__str__`` cannot then widen what this response discloses.
     """
     return JSONResponse(
         status_code=status.HTTP_424_FAILED_DEPENDENCY,
-        content={"detail": str(exc), "terminal_id": exc.terminal_id},
+        content={"detail": exc.detail, "terminal_id": exc.terminal_id},
     )
 
 
@@ -4878,10 +5257,19 @@ async def create_session(
     lookup_only: bool = False,
     resume_session_id: Optional[str] = None,
     create_working_directory: bool = False,
+    caller_id: Optional[TerminalId] = None,
     body: Optional[CreateSessionBody] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Terminal | JSONResponse:
     """Create a new session with exactly one terminal.
+
+    ``caller_id`` (optional): the terminal that ran ``cao launch``. It is
+    recorded as the new terminal's creator and the caller's recorded delegation
+    ceiling bounds the new terminal, as on ``POST /sessions/{name}/terminals``
+    (403 when the requested tools exceed it, or when the caller has no row on
+    this node). Omitted: an operator launch, unchanged. Rejected (400) together
+    with a body ``caller_ceiling``. It is a client assertion under the shared
+    bearer.
 
     When ``memory_manager`` is truthy, a sidecar ``memory_manager`` terminal is
     spawned asynchronously in the same tmux session — provider initialization
@@ -4958,6 +5346,11 @@ async def create_session(
     """
     initial_message = body.initial_message if body else None
     initial_message_orchestration_type = None
+    if body and body.memory_pack is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="memory_pack is only supported on local assign and handoff",
+        )
     # Structural caps on group/metadata (call-me-ram, PR #433 review) are
     # enforced by CreateSessionBody's own field_validators above — invalid
     # values fail Pydantic body parsing and FastAPI returns 422 automatically,
@@ -5010,6 +5403,11 @@ async def create_session(
         # Passed only when set, so the ordinary create call stays
         # byte-identical for every existing caller (review on PR #773).
         optional_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
+        if caller_id is not None:
+            optional_kwargs["caller_id"] = caller_id
+        if body and body.stop_hook_workplace is not None:
+            _check_stop_hook(body, provider, agent_profile, caller_id)
+            optional_kwargs["stop_hook_workplace"] = body.stop_hook_workplace
         launch_provider = provider
         if body and body.delegation_message is not None and not lookup_only:
             decision_provider = provider
@@ -5055,6 +5453,8 @@ async def create_session(
             **description_options,
             **_launch_options(launch_plan),
             caller_ceiling=body.caller_ceiling if body else None,
+            spawn_primitive=_spawn_primitive_for_create(body, "operator_launch"),
+            launched_from_terminal_id=body.launched_from_terminal_id if body else None,
             **optional_kwargs,
         )
 
@@ -5129,6 +5529,7 @@ async def create_session(
                         # primary cannot gain an unbounded supervisor-role sidecar
                         # that launches what the primary may not.
                         delegating_terminal_id=result.id,
+                        spawn_primitive="sidecar",
                     )
                 except Exception as e:
                     logger.warning(f"Failed to spawn memory_manager sidecar: {e}")
@@ -5464,6 +5865,13 @@ async def create_terminal_in_session(
         allowed_tools_list = allowed_tools.split(",") if allowed_tools else None
 
         initial_message = body.initial_message if body else None
+        if body and body.memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+            try:
+                check_memory_pack(body.memory_pack)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
 
         # The initial-message payload is only delivered on the deferred-init
         # path; create_terminal() ignores it otherwise. Reject it explicitly
@@ -5536,7 +5944,8 @@ async def create_terminal_in_session(
                 claim_id,
                 caller_id,
             )
-        result = await terminal_service.create_terminal(
+        spawn_primitive = _spawn_primitive_for_create(body, "unknown")
+        create_kwargs = dict(
             provider=resolved_provider,
             agent_profile=agent_profile,
             session_name=session_name,
@@ -5544,37 +5953,165 @@ async def create_terminal_in_session(
             working_directory=working_directory,
             allowed_tools=allowed_tools_list,
             registry=get_plugin_registry(request),
-            caller_id=caller_id,
             defer_init=defer_init,
             initial_message=initial_message,
             initial_message_orchestration_type=orch_type,
+            memory_pack=body.memory_pack if body else None,
             description=body.description if body else None,
             engine=engine,
             model=model,
             use_worktree=use_worktree,
             idempotency_key=idempotency_key,
-            **lookup_kwargs,
             claim_id=claim_id,
             create_working_directory=create_working_directory,
             **_launch_options(launch_plan),
         )
-        # Written before the response so the caller cannot go idle before the
-        # server knows it is waiting on this worker. An idempotent replay returns
-        # the worker the first attempt created, whose edge already exists. Any
-        # edge counts, closed ones too: a replay after the first edge closed
-        # would otherwise write an edge that is never armed (the task was
-        # delivered once already) and would stay OPEN for good.
-        if expect_callback:
-            existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
-            if existing_edge is None:
-                await asyncio.to_thread(
-                    create_delegation_edge, caller_id, result.id, EdgeSource.ASSIGN
-                )
-                await asyncio.to_thread(
-                    delegation_callback_service.refresh_waiting_labels, [caller_id]
-                )
-        _set_launch_note(response, launch_plan)
-        return result
+        existing = None
+        if body and body.task_id:
+            from cli_agent_orchestrator.services import task_service
+            from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+            if not is_tasks_enabled():
+                raise HTTPException(status_code=404, detail="tasks disabled")
+            try:
+                current_task = await asyncio.to_thread(task_service.get, body.task_id)
+                if current_task["owner"] != str(caller_id):
+                    raise PermissionError("only the task owner may assign a worker")
+                if current_task["state"] != "ready" and not (
+                    idempotency_key and current_task["state"] == "assigned"
+                ):
+                    raise ValueError("task must be ready and owned by caller")
+            except PermissionError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+            except (ValueError, KeyError) as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            if idempotency_key:
+                idempotency_key = f"{idempotency_key}:task:{body.task_id}"
+                create_kwargs["idempotency_key"] = idempotency_key
+                if current_task["state"] == "assigned":
+                    try:
+                        existing = await terminal_service.create_terminal(
+                            caller_id=caller_id,
+                            lookup_only=True,
+                            spawn_primitive=spawn_primitive,
+                            **create_kwargs,
+                        )
+                    except IdempotencyKeyNotFound as exc:
+                        if lookup_only:
+                            raise
+                        raise HTTPException(
+                            status_code=409, detail="task already assigned"
+                        ) from exc
+                    if str(existing.id) != current_task["assignee"]:
+                        raise HTTPException(
+                            status_code=409, detail="task assigned to another worker"
+                        )
+        if body and body.task_id and not is_tasks_enabled():
+            raise HTTPException(status_code=404, detail="tasks disabled")
+        result = existing or await terminal_service.create_terminal(
+            caller_id=caller_id,
+            spawn_primitive=spawn_primitive,
+            **create_kwargs,
+            **lookup_kwargs,
+        )
+        try:
+            if body and body.task_id:
+                try:
+                    linked_task = await asyncio.to_thread(task_service.get, body.task_id)
+                    if linked_task["state"] == "assigned" and linked_task["assignee"] == str(
+                        result.id
+                    ):
+                        pass
+                    elif current_task["state"] == "assigned":
+                        raise ValueError("idempotency key does not match the assigned worker")
+                    else:
+                        try:
+                            launch_record = await asyncio.to_thread(
+                                get_launch_record, str(result.id)
+                            )
+                            worker_launch_id = (launch_record or {}).get("id")
+                        except Exception:
+                            worker_launch_id = None
+                            logger.warning("Task assignment launch record read failed")
+                        await asyncio.to_thread(
+                            task_service.assign,
+                            body.task_id,
+                            actor=str(caller_id),
+                            assignee=str(result.id),
+                            worker_launch_id=worker_launch_id,
+                        )
+                        _backlog_hint()
+                except (ValueError, KeyError, PermissionError) as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+            # Written before the response so the caller cannot go idle before the
+            # server knows it is waiting on this worker. An idempotent replay returns
+            # the worker the first attempt created, whose edge already exists. Any
+            # edge counts, closed ones too: a replay after the first edge closed
+            # would otherwise write an edge that is never armed (the task was
+            # delivered once already) and would stay OPEN for good.
+            if expect_callback:
+                existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
+                # The wait of a follow-up says nothing about the first task (#2015).
+                if existing_edge is not None and await asyncio.to_thread(
+                    delegation_callback_service.hides_a_cut_off_task, existing_edge
+                ):
+                    existing_edge = None
+                if existing_edge is None:
+                    edge = await asyncio.to_thread(
+                        delegation_callback_service.try_twice,
+                        lambda: create_delegation_edge(caller_id, result.id, EdgeSource.ASSIGN),
+                    )
+                    settled = False
+                    if terminal_service.last_create_was_replay():
+                        delivery = result.initial_delivery
+                        if delivery is None:
+                            metadata = await asyncio.to_thread(get_terminal_metadata, result.id)
+                            delivery = (metadata or {}).get("initial_delivery")
+                        if (
+                            isinstance(delivery, dict)
+                            and delivery.get("state") == "failed"
+                            and delivery.get("kind") == "interrupted"
+                        ):
+                            try:
+                                await asyncio.to_thread(
+                                    delegation_callback_service.try_twice,
+                                    lambda: delegation_callback_service.handle_task_never_delivered(
+                                        result.id, registry=get_plugin_registry(request)
+                                    ),
+                                )
+                                settled = True
+                            except Exception:
+                                logger.warning(
+                                    "Could not settle delegation edge after interrupted init for %s",
+                                    result.id,
+                                    exc_info=True,
+                                )
+                    if not settled:
+                        await asyncio.to_thread(
+                            delegation_callback_service.end_late_wait,
+                            edge,
+                            get_plugin_registry(request),
+                        )
+                        await asyncio.to_thread(
+                            delegation_callback_service.refresh_waiting_labels, [caller_id]
+                        )
+            _set_launch_note(response, launch_plan)
+            return result
+        except Exception:
+            if (
+                body
+                and body.task_id
+                and existing is None
+                and not lookup_only
+                and not terminal_service.last_create_was_replay()
+            ):
+                try:
+                    await asyncio.to_thread(
+                        terminal_service.delete_terminal, result.id, end_reason="deleted"
+                    )
+                except Exception:
+                    logger.warning("Could not delete terminal after launch failure")
+            raise
     except HTTPException:
         # Deliberate 4xx (e.g. the initial_message/defer_init guard, invalid
         # orchestration_type) — propagate as-is instead of masking as a 500.
@@ -5624,6 +6161,7 @@ async def create_terminal_in_session(
         # not a server crash.
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating terminal in session")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -5736,6 +6274,7 @@ async def create_terminal_in_session_as_operator(
             use_worktree=use_worktree,
             idempotency_key=idempotency_key,
             create_working_directory=create_working_directory,
+            spawn_primitive="operator_add",
         )
     except HTTPException:
         raise
@@ -5767,6 +6306,7 @@ async def create_terminal_in_session_as_operator(
     except WorktreeError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
+        logger.exception("Unexpected error creating operator terminal")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to create terminal: {str(e)}",
@@ -6032,6 +6572,190 @@ async def get_terminal_working_directory(
         )
 
 
+class PromptAnswerRequest(BaseModel):
+    answer: Optional[str] = None
+    key: Optional[str] = None
+    status_generation: int
+    prompt_digest: Optional[str] = None
+    server_run_id: Optional[str] = None
+
+
+_prompt_answer_locks_guard = threading.Lock()
+_prompt_answer_locks: Dict[str, Tuple[threading.Lock, int]] = {}
+_answered_generations: Dict[str, int] = {}
+_prompt_answer_server_run_id = uuid.uuid4().hex
+
+
+def _prompt_digest(terminal: Dict, output: str) -> str:
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    window = [line for line in strip_terminal_escapes(output).splitlines()[-30:] if line.strip()][
+        -8:
+    ]
+    snapshot = json.dumps(
+        [terminal.get("provider"), terminal.get("output_generation"), window],
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _hold_prompt_answer_lock(terminal_id: str):
+    with _prompt_answer_locks_guard:
+        lock, refs = _prompt_answer_locks.get(terminal_id, (threading.Lock(), 0))
+        _prompt_answer_locks[terminal_id] = (lock, refs + 1)
+    try:
+        with lock:
+            yield
+    finally:
+        with _prompt_answer_locks_guard:
+            _, refs = _prompt_answer_locks[terminal_id]
+            if refs == 1:
+                del _prompt_answer_locks[terminal_id]
+            else:
+                _prompt_answer_locks[terminal_id] = (lock, refs - 1)
+
+
+@app.get("/terminals/{terminal_id}/answer-options")
+async def terminal_answer_options(
+    terminal_id: TerminalId,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    try:
+
+        def read_options() -> Dict:
+            with _hold_prompt_answer_lock(terminal_id):
+                terminal = terminal_service.get_terminal(terminal_id)
+                if terminal.get("status") != "waiting_user_answer":
+                    return {"answers": []}
+                output = terminal_service.get_output(terminal_id)
+                return {
+                    "answers": prompt_chip_answers(terminal.get("provider", ""), output),
+                    "prompt_digest": _prompt_digest(terminal, output),
+                    "server_run_id": _prompt_answer_server_run_id,
+                }
+
+        return await asyncio.to_thread(read_options)
+    except (ValueError, TerminalNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read prompt options: {exc}")
+
+
+@app.post("/terminals/{terminal_id}/answer")
+async def answer_terminal_prompt(
+    request: Request,
+    terminal_id: TerminalId,
+    body: PromptAnswerRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    if (body.answer is None) == (body.key is None):
+        raise HTTPException(status_code=400, detail="Specify exactly one of answer or key")
+    if body.answer is not None:
+        validation_error = validate_answer(body.answer)
+        if validation_error:
+            raise HTTPException(status_code=400, detail=validation_error)
+    if body.key is not None and body.key not in {"Enter", "Escape", "Up", "Down"}:
+        raise HTTPException(status_code=400, detail="Invalid prompt key")
+
+    def dispatch() -> Dict:
+        with _hold_prompt_answer_lock(terminal_id):
+            terminal = terminal_service.get_terminal(terminal_id)
+            if terminal.get("status") != "waiting_user_answer":
+                raise HTTPException(
+                    status_code=409, detail="Terminal is not waiting for a user answer"
+                )
+            generation = terminal.get("status_generation")
+            if generation is None or generation != body.status_generation:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            if _answered_generations.get(terminal_id) == generation:
+                raise HTTPException(status_code=409, detail="This prompt has already been answered")
+            if body.prompt_digest is None or body.server_run_id is None:
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+            output = terminal_service.get_output(terminal_id)
+            if (
+                body.server_run_id != _prompt_answer_server_run_id
+                or body.prompt_digest != _prompt_digest(terminal, output)
+            ):
+                raise HTTPException(status_code=409, detail="The visible prompt has changed")
+
+            may_have_sent = False
+
+            def send_key(key: str) -> None:
+                nonlocal may_have_sent
+                try:
+                    terminal_service.send_special_key(terminal_id, key)
+                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            def paste_answer(message: str) -> None:
+                nonlocal may_have_sent
+                registry = get_plugin_registry(request)
+                try:
+                    terminal_service.dispatch_input(terminal_id, message, registry=registry)
+                except (TerminalInputBlockedError, InputNotSentError, ValueError):
+                    raise
+                except Exception:
+                    may_have_sent = True
+                    raise
+                else:
+                    may_have_sent = True
+
+            committing = body.key not in {"Up", "Down"}
+            try:
+                if body.key is not None:
+                    send_key(body.key)
+                    result = {
+                        "success": True,
+                        "terminal_id": terminal_id,
+                        "message": "Prompt key delivered.",
+                    }
+                else:
+                    assert body.answer is not None
+                    if terminal.get("provider") not in {"hermes", "codex"}:
+                        raise UnsupportedPromptAnswerError("unsupported_prompt_answer")
+                    result = dispatch_http_prompt_chip(
+                        terminal_id,
+                        body.answer,
+                        terminal.get("provider", ""),
+                        output,
+                        send_key,
+                        paste_answer,
+                    )
+            except Exception:
+                if committing and may_have_sent:
+                    _answered_generations[terminal_id] = generation
+                raise
+            if committing:
+                _answered_generations[terminal_id] = generation
+            return result
+
+    try:
+        return await asyncio.to_thread(dispatch)
+    except HTTPException:
+        raise
+    except UnsupportedPromptAnswerError:
+        raise HTTPException(status_code=422, detail={"kind": "unsupported_prompt_answer"})
+    except HermesNumberedAnswerUnavailableError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"kind": "hermes_numbered_answer_unavailable", "message": str(exc)},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except TerminalInputBlockedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to answer prompt: {exc}")
+
+
 @app.post("/terminals/{terminal_id}/input")
 async def send_terminal_input(
     request: Request,
@@ -6039,13 +6763,16 @@ async def send_terminal_input(
     message: str,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    refuse_if_waiting: bool = False,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict:
     """Paste a message into a terminal and name the turn it starts.
 
     ``dispatch_boundary`` is ``status_monitor.output_generation()`` sampled inside
     the dispatch, after the monitor is armed and the rolling buffer cleared but
-    before any key reaches the pane. A client that must know whether a later
+    before any key reaches the pane. It counts output that changed the screen, in the
+    same units as ``status_generation`` and the ``output_generation`` on
+    ``GET /terminals/{id}``. A client that must know whether a later
     reading describes THIS send compares it against the ``status_generation`` on
     ``GET /terminals/{id}``: only a status earned at a strictly greater generation
     is evidence for this turn. Without it a caller cannot distinguish the previous
@@ -6063,14 +6790,25 @@ async def send_terminal_input(
         #
         # Called instead of the ``send_input`` bool wrapper purely to keep the
         # boundary it computes; the behaviour is identical.
-        boundary: Optional[int] = await asyncio.to_thread(
-            terminal_service.dispatch_input,
-            terminal_id,
-            message,
-            registry=get_plugin_registry(request),
-            sender_id=sender_id,
-            orchestration_type=orchestration_type,
-        )
+        if refuse_if_waiting:
+            boundary: Optional[int] = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+                refuse_if_waiting=True,
+            )
+        else:
+            boundary = await asyncio.to_thread(
+                terminal_service.dispatch_input,
+                terminal_id,
+                message,
+                registry=get_plugin_registry(request),
+                sender_id=sender_id,
+                orchestration_type=orchestration_type,
+            )
         # Event-inbox backends (herdr) never advance the output generation, so
         # dispatch_input's boundary is always the meaningless int 0 for them —
         # naming it would make the CLI skip its 3-second grace sleep while
@@ -6080,6 +6818,11 @@ async def send_terminal_input(
             boundary = None
         return {"success": True, "dispatch_boundary": boundary}
     except TerminalInputBlockedError as e:
+        if refuse_if_waiting and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"kind": "terminal_waiting_for_answer", "message": str(e)},
+            )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -6141,7 +6884,9 @@ async def get_terminal_output(
         # terminal and the route both resolved -- only the response marker was
         # missing from the scrollback -- so this is a server-side extraction
         # failure, not a bad terminal reference. Keep it a 500, not a 404
-        # (issue #570), and a plain-string detail like the run-step arm.
+        # (issue #570), with a plain-string detail. Unlike run-step, which since
+        # issue #1261 sends a structured ``extraction_failed`` detail, this route
+        # has no worker to name.
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -6194,6 +6939,35 @@ async def get_terminal_output_range(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to read output range: {str(e)}",
+        )
+
+
+@app.post("/terminals/{terminal_id}/reattach")
+async def reattach_terminal(
+    terminal_id: TerminalId,
+    adopt: bool = False,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Re-attach a live terminal's output pipeline without restarting the server (#663).
+
+    For a terminal whose window survived (or was recreated by an operator)
+    but whose FIFO reader / ``pipe-pane`` is gone: status then stays UNKNOWN
+    and inbox messages to it stay pending. ``adopt=true`` stamps the terminal
+    id on a recreated window that carries none. 409 when the re-attach is
+    refused (no pipe-pane backend, ineligible row, unprovable identity).
+    """
+    try:
+        return await asyncio.to_thread(
+            lambda: terminal_service.reattach_terminal(terminal_id, adopt=adopt)
+        )
+    except TerminalReattachError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-attach terminal: {str(e)}",
         )
 
 
@@ -6288,21 +7062,28 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
     TERMINALS_RUN_STEP_ROUTE,
     response_model=RunStepResponse,
     # This drops the two #1225 keep fields when unset, so every response body without
-    # a keep stays byte-identical to the one before #1225. ``terminal_id`` can be None
-    # only on a replay, and the replay branch builds its own body to keep it as null.
+    # a keep stays byte-identical to the one before #1225; ``waited_seconds`` drops
+    # the same way, so a waiting-unaware caller's body is unchanged too.
+    # ``terminal_id`` can be None only on a replay, and the replay branch builds its
+    # own body to keep it as null.
     response_model_exclude_none=True,
     summary="Run one agent step (shared substrate)",
     description=(
         "Failure contract: a non-2xx body is a structured object "
         "`{message, kind, terminal_id}`. **`kind` is authoritative** — "
         '`kind="error"` means the worker CRASHED (terminal reached ERROR), '
-        '`kind="timeout"` means it RAN LONG, and `kind="provider_error"` means '
+        '`kind="timeout"` means the completion budget or cumulative user-wait cap '
+        'was reached, `kind="provider_error"` means '
         "the provider refused in band (the CLI exited cleanly with an error "
-        "payload sitting where the answer belongs). The HTTP status mirrors "
-        "`kind` (502 = crashed or provider refusal, 504 = ran long) for "
+        'payload sitting where the answer belongs), and `kind="produces_failed"` means '
+        "a file declared in `produces` is missing, empty or unchanged, or could not be checked. "
+        "The HTTP status mirrors `kind` (502 = crashed, provider refusal or failed file "
+        "check, 504 = completion or waiting timeout) for "
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
-        "status code. `terminal_id` names the live terminal (read it as a field; "
-        "never regex-scrape `message`)."
+        "status code. `terminal_id` names the step's terminal and can be null (read it as a "
+        "field; never regex-scrape `message`). After `provider_error` and `produces_failed` "
+        "the server has already tried to delete a terminal that the step created, unless the "
+        "request set `teardown` to false. A reused terminal is never deleted."
     ),
 )
 async def run_step(
@@ -6334,21 +7115,32 @@ async def run_step(
     out, not just inferable from the handler):
 
     - A failed step returns a STRUCTURED detail object
-      ``{"message": str, "kind": "timeout"|"error"|"provider_error",
+      ``{"message": str, "kind": "timeout"|"error"|"provider_error"|"produces_failed",
       "terminal_id": str|None}``.
     - ``kind`` is the AUTHORITATIVE discriminator. ``kind="error"`` => the worker
       CRASHED (the terminal reached ``TerminalStatus.ERROR``); ``kind="timeout"``
-      => the worker RAN LONG (readiness/completion wait elapsed);
+      => the readiness, completion, or cumulative user-wait budget elapsed;
       ``kind="provider_error"`` => the provider refused in band (issue #638: a
-      model/API error printed where the model's answer belongs). The HTTP status
-      is derived FROM ``kind`` (``error``/``provider_error`` -> 502 Bad Gateway,
-      ``timeout`` -> 504 Gateway Timeout) as a convenience for transport-layer
+      model/API error printed where the model's answer belongs);
+      ``kind="produces_failed"`` => a file in ``produces`` is missing, empty or
+      unchanged, or could not be checked (issue #639). The HTTP status
+      is derived FROM ``kind`` (``timeout`` -> 504 Gateway Timeout, the others ->
+      502 Bad Gateway) as a convenience for transport-layer
       consumers — a client that can read the body MUST branch on ``kind``, not the
       status code.
-    - ``terminal_id`` names the live terminal the step ran on (when known) so a
-      caller can report/clean it up without regex-scraping ``message``.
-    - A bad terminal reference -> 404; any other failure -> 500 (plain-string
-      detail, no ``kind`` — these are not step-execution outcomes).
+    - ``terminal_id`` names the terminal the step ran on (when known) so a
+      caller can report/clean it up without regex-scraping ``message``. After
+      ``provider_error`` and ``produces_failed`` the server has already tried to delete
+      a terminal that the step created, unless the request set ``teardown=False``. A
+      reused terminal is never deleted.
+    - An output-extraction failure (the step ran on a known worker, but no
+      usable answer could be read from it) -> 500 with the structured detail
+      ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
+      (issue #1261). ``terminal_id`` names that worker.
+    - A bad terminal reference -> 404; any other unclassified failure (the
+      catch-all) -> 500 (plain-string detail, no ``kind``, no worker known —
+      these are not step-execution outcomes). A client never reads a terminal
+      id out of a 5xx message.
 
     The plugin registry is threaded so teardown's ``post_kill_terminal`` hooks
     fire (parity with the DELETE endpoint).
@@ -6365,6 +7157,17 @@ async def run_step(
     a ``job_id`` behave exactly as before (no persistence overhead).
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
+    if body.memory_pack is not None and body.reuse_terminal_id is not None:
+        raise HTTPException(
+            status_code=400, detail="memory_pack cannot be combined with reuse_terminal_id"
+        )
+    if body.memory_pack is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        try:
+            check_memory_pack(body.memory_pack)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
     # Issue #829: a run token serves its own run and nothing else. The request
     # must name the run and generation the token was minted for; a request that
@@ -6428,7 +7231,12 @@ async def run_step(
     # shared ScriptRunRecord's step_states as soon as it exists, so U4's orphan sweep
     # can tear it down if the subprocess dies mid-call. No-op for YAML/handoff
     # callers (no run/step env or no script record in the registry).
-    from cli_agent_orchestrator.services import script_runner, step_replay, workflow_service
+    from cli_agent_orchestrator.services import (
+        ephemeral_service,
+        script_runner,
+        step_replay,
+        workflow_service,
+    )
     from cli_agent_orchestrator.services.launch_guard import PlanInputsChangedError
     from cli_agent_orchestrator.services.script_runner import (
         OrphanedScriptRunError,
@@ -6444,6 +7252,16 @@ async def run_step(
         ReplayDivergenceError,
     )
     from cli_agent_orchestrator.services.workflow_service import StaleGenerationError
+
+    agent_key: Optional[str] = None
+    if body.agent_spec is not None:
+        try:
+            spec = ephemeral_service.validate_shape(body.agent_spec)
+        except EphemeralPolicyError as error:
+            raise HTTPException(status_code=error.status_code, detail=error.as_detail()) from None
+        agent_key = (
+            "ephemeral:" + hashlib.sha256(ephemeral_service.canonical_spec_bytes(spec)).hexdigest()
+        )
 
     # Issue #583, unit ``settlement-rewire``: the recorder now also publishes the
     # step's call fingerprint (computed inside ``run_agent_step``, in the one window
@@ -6478,6 +7296,7 @@ async def run_step(
         last_message: Optional[str] = None,
         response_status: Optional[str] = None,
         error_kind: Optional[str] = None,
+        waited_seconds: Optional[float] = None,
     ) -> None:
         # ``last_message`` is the step's own text result and defaults to None because
         # every FAILURE arm below has none to give: the step never produced one. Only
@@ -6490,7 +7309,9 @@ async def run_step(
         if terminal_id is None:
             terminal_id = request_terminal_id
         try:
-            on_step_settled(terminal_id, error, last_message, response_status, error_kind)
+            on_step_settled(
+                terminal_id, error, last_message, response_status, error_kind, waited_seconds
+            )
         except Exception:  # noqa: BLE001 — step bookkeeping is best-effort; never fail the step
             logger.warning("run_step: script step completion bookkeeping failed", exc_info=True)
 
@@ -6593,7 +7414,7 @@ async def run_step(
             compute(
                 StepCallFields(
                     provider=body.provider,
-                    agent=body.agent,
+                    agent=cast(str, agent_key if agent_key is not None else body.agent),
                     prompt=body.prompt,
                     model=body.model,
                     # ``StepCallFields.engine`` is the enum's ``value`` by contract —
@@ -6612,12 +7433,28 @@ async def run_step(
                     # hardcoded so it stays correct if that ever changes.
                     reused_terminal=body.reuse_terminal_id is not None,
                     timeout=body.timeout,
+                    timeout_excludes_waiting=body.timeout_excludes_waiting,
+                    max_waiting=body.max_waiting,
+                    produces=tuple(body.produces or ()),
                 )
             ),
         )
 
     launch_plan: LaunchPlan | None = None
     try:
+        if body.agent_spec is not None:
+            from cli_agent_orchestrator.models.workflow_runtime import RunState
+
+            if body.model is not None:
+                raise EphemeralPolicyError(
+                    "model_override_not_allowed", "set model_tier in the spec"
+                )
+            declared_step = script_runner.script_step_of(body.env_vars)
+            if (
+                declared_step is None
+                or script_runner.run_registry[declared_step[0]].state != RunState.RUNNING
+            ):
+                raise EphemeralPolicyError("agent_spec_requires_script_step")
         # The branch sits AFTER the generation fence and BEFORE ``run_agent_step``,
         # and both directions are load-bearing (BR-1). After the fence: a
         # stale-generation zombie must get the fence's 409 rather than a cached
@@ -6676,6 +7513,9 @@ async def run_step(
                     last_message=envelope.last_message,
                     status=envelope.status,
                     replayed=True,
+                    waited_seconds=(
+                        envelope.waited_seconds if body.timeout_excludes_waiting else None
+                    ),
                 )
                 return JSONResponse(
                     content={
@@ -6707,8 +7547,10 @@ async def run_step(
             # EXECUTE falls through — the step runs normally.
 
         owner = launch_owner("run_step", body)
-        if body.reuse_terminal_id is None and (
-            body.orchestration_type is not None or owner == WORKFLOW_STEP
+        if (
+            body.agent_spec is None
+            and body.reuse_terminal_id is None
+            and (body.orchestration_type is not None or owner == WORKFLOW_STEP)
         ):
             launch_plan = await _prepare_delegation(
                 DelegationRequest(
@@ -6755,42 +7597,115 @@ async def run_step(
 
             keep_hook = _keep_handoff_worker
 
-        result = await run_agent_step(
-            keep_on_success=keep_hook,
-            provider=body.provider,
-            agent=body.agent,
-            prompt=body.prompt,
-            description=body.description,
-            session_name=body.session_name,
-            reuse_terminal_id=body.reuse_terminal_id,
-            teardown=body.teardown,
-            timeout=body.timeout,
-            # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
-            # ``run_agent_step``'s own ``working_directory is None and caller_id is
-            # not None`` guard simply does not fire and the resolution never runs
-            # twice. Identical to ``body.working_directory`` for every
-            # non-script-tier call.
-            working_directory=effective_working_directory,
-            caller_id=body.caller_id,
-            allowed_tools=body.allowed_tools,
-            engine=body.engine,
-            registry=get_plugin_registry(request),
-            env_vars=body.env_vars,
-            on_step_terminal_ready=(
-                _on_step_terminal_ready if on_step_terminal_ready is not None else None
-            ),
-            model=body.model,
-            use_worktree=body.use_worktree,
-            job_id=job_id,
-            claim_id=body.claim_id,
-            **_launch_options(launch_plan),
-            caller_ceiling=body.caller_ceiling,
-            # Script-tier step: bounded by the ceiling of the terminal that started
-            # the run, read from the live ScriptRunRecord the generation-fenced run
-            # id names (never from anything the script subprocess asserts). None for
-            # handoff/YAML/operator callers, whose own paths carry the bound.
-            delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
-        )
+        step_agent = body.agent
+        step_provider = body.provider
+        step_claim = body.claim_id
+        if body.agent_spec is not None:
+            assert replay_run_id is not None and replay_step_id is not None
+            created = await asyncio.to_thread(
+                ephemeral_service.create_ephemeral_agent,
+                body.agent_spec,
+                body.caller_id,
+                workflow_step=(replay_run_id, replay_step_id),
+                workflow_provider=body.provider,
+            )
+            step_agent = created["name"]
+            step_provider = created["provider"]
+            step_claim = created["claim_id"]
+            if ephemeral_service._declares_auto(spec):
+                try:
+                    policy = ephemeral_service.read_settings()
+                    fields = {
+                        point: "auto"
+                        for point, selected in (
+                            ("provider.route", spec.provider),
+                            ("model.route", spec.model_tier),
+                            ("effort.route", spec.effort),
+                        )
+                        if selected == "auto"
+                    }
+                    options = (
+                        ProviderOptions(
+                            (step_provider,),
+                            {step_provider: ephemeral_service.enforcement_label(step_provider)},
+                        )
+                        if spec.provider == "auto"
+                        else None
+                    )
+                    launch_plan = await prepare_launch(
+                        DelegationRequest(
+                            kind="handoff",
+                            provider=step_provider,
+                            agent_profile=step_agent,
+                            model=None,
+                            message=body.prompt,
+                            use_worktree=body.use_worktree,
+                            owner=WORKFLOW_STEP,
+                            target_kind=TargetKind.EPHEMERAL,
+                            field_states=fields,
+                            policy=ephemeral_service.policy_bounds(policy),
+                            purpose=spec.purpose,
+                            description=spec.description,
+                            provider_options=options,
+                            launch_tier=created["model_tier"],
+                            network_granted="web_fetch" in created["effective_tools"],
+                        )
+                    )
+                    if launch_plan is not None:
+                        ephemeral_service.record_decided(
+                            step_agent, step_claim, launch_plan.record_ids
+                        )
+                except BaseException:
+                    await asyncio.to_thread(ephemeral_service.end_claim, step_agent, step_claim)
+                    raise
+        try:
+            result = await run_agent_step(
+                keep_on_success=keep_hook,
+                provider=step_provider,
+                agent=cast(str, step_agent),
+                prompt=body.prompt,
+                memory_pack=body.memory_pack,
+                description=body.description,
+                session_name=body.session_name,
+                reuse_terminal_id=body.reuse_terminal_id,
+                teardown=body.teardown,
+                timeout=body.timeout,
+                timeout_excludes_waiting=body.timeout_excludes_waiting,
+                max_waiting=body.max_waiting,
+                produces=body.produces,
+                # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
+                # ``run_agent_step``'s own ``working_directory is None and caller_id is
+                # not None`` guard simply does not fire and the resolution never runs
+                # twice. Identical to ``body.working_directory`` for every
+                # non-script-tier call.
+                working_directory=effective_working_directory,
+                caller_id=body.caller_id,
+                allowed_tools=body.allowed_tools,
+                engine=body.engine,
+                registry=get_plugin_registry(request),
+                env_vars=body.env_vars,
+                on_step_terminal_ready=(
+                    _on_step_terminal_ready if on_step_terminal_ready is not None else None
+                ),
+                model=body.model,
+                use_worktree=body.use_worktree,
+                job_id=job_id,
+                claim_id=step_claim,
+                fingerprint_agent=agent_key,
+                **_launch_options(launch_plan),
+                caller_ceiling=body.caller_ceiling,
+                # Script-tier step: bounded by the ceiling of the terminal that started
+                # the run, read from the live ScriptRunRecord the generation-fenced run
+                # id names (never from anything the script subprocess asserts). None for
+                # handoff/YAML/operator callers, whose own paths carry the bound.
+                delegating_terminal_id=step_delegating_terminal_id(body.env_vars),
+                # A remote handoff becomes ``remote_handoff`` in create_terminal (caller_ceiling).
+                spawn_primitive="workflow_step" if owner == WORKFLOW_STEP else "handoff",
+            )
+        except BaseException:
+            if body.agent_spec is not None and step_agent is not None and step_claim is not None:
+                await asyncio.to_thread(ephemeral_service.end_claim, step_agent, step_claim)
+            raise
         # Success -> transition the script step RUNNING->COMPLETED (no-op for
         # non-script callers). Before building the response so a settle failure
         # is logged, not raised. ``last_message`` is passed here and nowhere else:
@@ -6798,7 +7713,14 @@ async def run_step(
         response_status = (
             result.status.value if hasattr(result.status, "value") else str(result.status)
         )
-        _settle_step(result.terminal_id, None, result.last_message, response_status)
+        waited_seconds = result.waited_seconds if body.timeout_excludes_waiting else None
+        _settle_step(
+            result.terminal_id,
+            None,
+            result.last_message,
+            response_status,
+            waited_seconds=waited_seconds,
+        )
         keep_outcome = keep_outcomes[0] if keep_outcomes else keep_service.NOT_APPLICABLE
         _schedule_elastic_terminal_ended(
             background_tasks,
@@ -6820,6 +7742,10 @@ async def run_step(
             status=response_status,
             # False for a kept worker: it was not torn down (#1203 / #1225).
             torn_down=result.torn_down,
+            memory_briefing=result.memory_briefing,
+            memory_written=result.memory_written,
+            memory_receipt_error=result.memory_receipt_error,
+            waited_seconds=waited_seconds,
             kept_until=keep_outcome.kept_until if keep_outcome.kept else None,
             keep_note=keep_outcome.note,
         )
@@ -6877,7 +7803,7 @@ async def run_step(
         # that will never answer.
         code = (
             status.HTTP_502_BAD_GATEWAY
-            if e.kind in ("error", KIND_PROVIDER_ERROR)
+            if e.kind in ("error", KIND_PROVIDER_ERROR, "produces_failed")
             else status.HTTP_504_GATEWAY_TIMEOUT
         )
         raise HTTPException(
@@ -6938,12 +7864,24 @@ async def run_step(
     except OutputExtractionError as e:
         # Also ordered before the ValueError arm it subclasses. The terminal and
         # the route both resolved and the step ran -- only the response marker
-        # was missing -- so this is not a bad terminal reference. 500 per this
-        # endpoint's documented contract above ("any other failure -> 500",
-        # plain-string detail, no ``kind``), not 404 (issue #570).
-        _settle_step(None, str(e))
-        await _record_job_state(job_id, "error", error_message=str(e))
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+        # was missing -- so this is not a bad terminal reference: 500, not 404
+        # (issue #570). The detail is structured like the 502/504 arms, so the
+        # worker run_agent_step set on the error is a field the client reads, not
+        # an id it scrapes out of the message (issue #1261). The worker is also
+        # persisted, as the StepExecutionError arm does, so a caller that reads the
+        # job after a transport timeout learns which worker failed.
+        raw_worker_id = getattr(e, "terminal_id", None)
+        worker_id = raw_worker_id if isinstance(raw_worker_id, str) and raw_worker_id else None
+        _settle_step(worker_id, str(e))
+        await _record_job_state(job_id, "error", terminal_id=worker_id, error_message=str(e))
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "message": str(e),
+                "kind": "extraction_failed",
+                "terminal_id": worker_id,
+            },
+        )
     except TerminalLimitError as e:
         # The node is at its tracked-terminal cap (CAO_MAX_TERMINALS) — surfaced
         # as 429 so a step scheduler can retry on a different node instead of
@@ -7567,6 +8505,7 @@ _background_drives: "set[asyncio.Task]" = set()
 # import time, which is not necessarily the loop the app runs on (notably under
 # TestClient, which creates a fresh loop per client).
 _drive_semaphore: "Optional[asyncio.Semaphore]" = None
+_QUEUED_CLAIM_WAIT_SECONDS = 30.0
 
 
 def _get_drive_semaphore() -> asyncio.Semaphore:
@@ -7666,6 +8605,10 @@ async def _run_in_background(
             settled = workflow_journal.settle_run_state_if_running(
                 run_id, RunState.FAILED.value, workflow_service._now()
             )
+            active_record = workflow_service.run_registry.get(run_id)
+            if settled and active_record is record and active_record is not None:
+                active_record.state = RunState.FAILED
+                active_record.finished_at = workflow_service._now()
             if not settled:
                 # BR-2b: the engine already settled this row. Logged explicitly —
                 # an unobservable no-op is indistinguishable from a broken guard
@@ -7684,14 +8627,71 @@ async def _run_in_background(
                 exc_info=True,
             )
 
+    queued_generation = record.generation if tier == "script" else None
     try:
         async with _get_drive_semaphore():
             if tier == "yaml":
                 await workflow_service.start_run_prepared(record)
             else:
+                script_record = cast(script_runner.ScriptRunRecord, record)
+                claim_deadline = asyncio.get_running_loop().time() + _QUEUED_CLAIM_WAIT_SECONDS
+                # No await may intervene from the claim loop's final check to the prepared drive's add.
+                while (
+                    run_id in workflow_service._active_drives
+                    and workflow_service.run_registry.get(run_id) is record
+                    and script_record.generation == queued_generation
+                    and script_record.state == RunState.RUNNING
+                    and not script_record.cancelled
+                ):
+                    if asyncio.get_running_loop().time() >= claim_deadline:
+                        logger.warning(
+                            "background workflow run '%s' resume claim wait timed out; "
+                            "releasing background capacity without settling the run",
+                            run_id,
+                        )
+                        return
+                    await asyncio.sleep(0.05)
+                try:
+                    row = workflow_journal.get_run(run_id)
+                except Exception:  # noqa: BLE001 — a transient read must not lose an admitted run
+                    logger.warning(
+                        "background workflow run '%s' journal recheck failed", run_id, exc_info=True
+                    )
+                    row = None
+                    journal_unavailable = True
+                else:
+                    journal_unavailable = False
+                # A queued cancel or resume can supersede this attempt before capacity frees (#745).
+                if record.cancelled:
+                    reason = "cancelled"
+                elif record.state != RunState.RUNNING:
+                    reason = "record no longer running"
+                elif record.generation != queued_generation:
+                    reason = "generation superseded"
+                elif workflow_service.run_registry.get(run_id) is not record:
+                    reason = "record superseded"
+                elif run_id in workflow_service._active_drives:
+                    reason = "resume already driving"
+                elif not journal_unavailable and (
+                    row is None or row.state != RunState.RUNNING.value
+                ):
+                    reason = "journal row no longer running"
+                elif (
+                    not journal_unavailable
+                    and row is not None
+                    and row.generation != queued_generation
+                ):
+                    reason = "journal generation superseded"
+                else:
+                    reason = None
+                if reason is not None:
+                    logger.info(
+                        "background workflow run '%s' skipped queued spawn: %s", run_id, reason
+                    )
+                    return
                 env = script_runner.build_env(run_id, "1", inputs)
                 await script_runner.run_script_workflow_prepared(
-                    record,
+                    cast(script_runner.ScriptRunRecord, record),
                     source=spec.source,
                     env=env,
                     working_directory=working_directory,
@@ -7707,6 +8707,11 @@ async def _run_in_background(
         # BR-2: the engine's own write-through normally settles the terminal state;
         # this only fires if the exception escaped before the engine settled the row.
         _failed_backstop("drive raised")
+    finally:
+        if tier == "script":
+            from cli_agent_orchestrator.services import frozen_run_memory
+
+            frozen_run_memory.clear_admission(run_id)
 
 
 class PlanApprovalRequest(BaseModel):
@@ -7853,9 +8858,12 @@ async def get_workflow_run_plan_endpoint(
 # -> run -> observe", and that centre link was not executable before this. Three facts composed into
 # a dead end:
 #
-#   1. A refused start writes NO run row -- ``ensure_plan_approved`` runs at ``script_runner``:1183
-#      and ``insert_run`` at :1215, deliberately, because "every first run of every new plan is
-#      refused by design, so recording them would durably record runs that never happened".
+#   1. A refused start writes NO run row -- ``approval_gate.ensure_plan_approved_recorded`` runs in
+#      ``script_runner`` before ``workflow_journal.insert_run`` is called, deliberately, because
+#      "every first run of every new plan is refused by design, so recording them would durably
+#      record runs that never happened".
+#      (Since issue #1669 the refusal itself is remembered in ``workflow_plan_request``, one row
+#      per plan, so ``GET /needs-you`` can list it. That is not a run row and not an approval.)
 #   2. So ``workflow_plan_approval(run_id)`` -- the only surface that reports a ``plan_id`` as a
 #      FIELD -- has nothing to read on the first run of a new plan. It works from the SECOND run
 #      onward, i.e. never when the sequence needs it.
@@ -7927,6 +8935,16 @@ def _approval_refusal_detail(error: approval_gate.PlanApprovalRequiredError) -> 
 def _script_root(value: Optional[str]) -> str:
     """Resolve one canonical script-run root without disclosing refused paths."""
     root = os.path.realpath(value if value is not None else os.getcwd())
+    # Containment guard BEFORE the first filesystem touch (CodeQL py/path-injection):
+    # realpath() of a request value is still a request value, and ``isdir`` is the
+    # first thing that reads the disk with it. After realpath() the guard is always
+    # true, so it changes no answer; it is the same check resolve_and_validate_path
+    # makes, here placed ahead of the existence probe.
+    if not root.startswith("/"):
+        raise HTTPException(
+            status_code=422,
+            detail="working_directory must name an existing directory",
+        )
     if not os.path.isdir(root):
         raise HTTPException(
             status_code=422,
@@ -7965,6 +8983,7 @@ async def start_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.services import (
         script_runner,
@@ -7982,6 +9001,10 @@ async def start_workflow_run_endpoint(
     except FileNotFoundError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
@@ -8113,6 +9136,7 @@ async def submit_workflow_run_endpoint(
         ScriptSpec,
         StepParamError,
         TierCollisionError,
+        UpgradeRequired,
     )
     from cli_agent_orchestrator.models.workflow_runtime import RunState, StepState
     from cli_agent_orchestrator.services import (
@@ -8162,6 +9186,10 @@ async def submit_workflow_run_endpoint(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TierCollisionError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    except UpgradeRequired as e:
+        # The file is valid in an older YAML format: it runs once it is upgraded.
+        # A ValueError subclass, so this arm precedes the bare one.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
@@ -8210,6 +9238,10 @@ async def submit_workflow_run_endpoint(
             inputs=resolved,
             cwd=root,
         )
+        from cli_agent_orchestrator.services import frozen_run_memory
+
+        admitted_memory = await asyncio.to_thread(frozen_run_memory.resolve_at_admission, root)
+        memory_digest = frozen_run_memory.digest(admitted_memory)
         manifest_json = frozen.manifest_json
         try:
             # Keep the admission snapshot even if the profile set changes during
@@ -8228,10 +9260,11 @@ async def submit_workflow_run_endpoint(
                 )
             except approval_gate.PlanIdentityUnavailableError as exc:
                 capture_error = exc
-            approval_gate.ensure_plan_approved(
+            await approval_gate.ensure_plan_approved_recorded(
                 tier="script",
                 manifest_json=manifest_json,
                 unavailable_reason=frozen.unavailable_reason or "internal",
+                workflow_name=spec.name,
             )
             if capture_error is not None:
                 raise capture_error
@@ -8280,6 +9313,7 @@ async def submit_workflow_run_endpoint(
                 # on it; reusing it rather than rebuilding is what makes checked-equals-stored true.
                 manifest_json,
                 **_workflow_caller_kwargs(body.caller_id),
+                memory_digest=memory_digest,
             )
         except sqlite3.IntegrityError:
             # TOCTOU (PR #525 review): step 0's uniqueness check and this insert are
@@ -8299,6 +9333,7 @@ async def submit_workflow_run_endpoint(
                 detail=f"failed to durably record run '{run_id}': {e}",
             )
         # Step 6 — the live script record.
+        frozen_run_memory.hold_admission(run_id, admitted_memory)
         record = script_runner.ScriptRunRecord(
             run_id=run_id,
             workflow_name=spec.name,
@@ -8327,8 +9362,10 @@ async def submit_workflow_run_endpoint(
         # The reserved step-call guard, beside it for the same reason: the blocking
         # path refuses an ``assign`` / ``send_message`` step in ``start_run``, and this
         # path must refuse it before the insert below, so no row exists for it.
+        # Likewise a reserved step field (the loop fields).
         try:
             workflow_service._refuse_reserved_calls(spec)
+            workflow_service._refuse_reserved_step_fields(spec)
         except NotBuiltYetError as e:
             raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
         # Step params against the params each step's profile declares, beside the
@@ -9501,7 +10538,8 @@ def _durable_error_kind(steps: List[Any]) -> Optional[str]:
     fallback after run state and the run-level kind. A reader who believed the
     old docstring would conclude the fallback runs on inference alone.
 
-    Persistors emit ``error``, ``timeout``, ``cancelled`` and ``provider_error``. A provider refusal
+    Persistors emit ``error``, ``timeout``, ``cancelled``, ``provider_error`` and
+    ``produces_failed``. A provider refusal
     remains recognised even though its diagnostic slug is not persisted.
 
     Reading via ``getattr(step, "error_kind", None)`` is kept rather than a direct attribute
@@ -9569,7 +10607,7 @@ def _resolve_error_kind(row: Any, steps: List[Any]) -> Optional[str]:
 #: ``artifact_defect`` default AND logs, because an unrecognised kind is exactly the case where a
 #: confident answer would be unearned. See ``_classify_failure``.
 _TRANSIENT_ERROR_KINDS = frozenset({"timeout"})
-_ARTIFACT_DEFECT_ERROR_KINDS = frozenset({"error", "provider_error"})
+_ARTIFACT_DEFECT_ERROR_KINDS = frozenset({"error", "provider_error", "produces_failed"})
 
 #: The three classifications this surface can emit. ``diverged`` and ``decision_required`` belong to the
 #: same vocabulary but are NOT here: both are live-call kinds returned as a 409 from the ``run_step``
@@ -9588,7 +10626,7 @@ def _classify_failure(row: Any, error_kind: Optional[str]) -> Optional[str]:
 
     ``error_kind`` IS A CAUSE TAXONOMY AND THIS IS A NEXT-ACTION TAXONOMY, which is the whole reason
     the function exists rather than the endpoint simply surfacing ``error_kind``. Production persistors
-    emit ``error``, ``provider_error``, ``timeout``, or ``cancelled``; ``transient`` and ``artifact_defect`` describe what
+    emit ``error``, ``provider_error``, ``produces_failed``, ``timeout``, or ``cancelled``; ``transient`` and ``artifact_defect`` describe what
     to do about those causes, and the mapping between them is a judgement rather than a rename.
 
     THE CANCELLED CHECK PRECEDES THE KIND, AND THE ORDER IS THE RULE. A run cancelled while a step was
@@ -10023,12 +11061,20 @@ async def cancel_workflow_run_endpoint(
 
     if getattr(record, "tier", "yaml") == "script":
         record_state = getattr(record, "state", None)
-        if record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED):
+        # A run that has ended (teardown or journal write in flight) is terminal for
+        # cancel even while ``state`` still reads RUNNING, or the cancel would overwrite
+        # the terminal row being written and leave the run resumable, which re-runs the
+        # script (issues #1514 P1-1 and #1659).
+        settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
+        if settled or script_runner.script_run_is_settling(
+            cast(script_runner.ScriptRunRecord, record)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
                     f"run '{run_id}' is already "
-                    f"{getattr(record_state, 'value', record_state)}; cannot cancel"
+                    f"{getattr(record_state, 'value', record_state) if settled else 'finishing'}"
+                    "; cannot cancel"
                 ),
             )
         await script_runner.cancel_script_run(
@@ -10175,6 +11221,10 @@ async def resume_workflow_run_endpoint(
         # 422 by literal code: the ``status`` alias name differs across Starlette
         # versions in the CI matrix; the integer is stable and warning-free.
         raise HTTPException(status_code=422, detail=str(e))
+    except workflow_service.NotBuiltYetError as e:
+        # A snapshot that sets a reserved step field (a loop field) is refused as a new
+        # run would be, before anything is re-driven.
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except workflow_service.WorkflowEngineError as e:
@@ -10266,6 +11316,96 @@ async def _project_graph_with_timeout(
                 "provider": provider,
                 "metadata": {"graph_projection_timeout": True},
             },
+        )
+
+
+def _upgrade_conflict(error: Exception, kind: str) -> HTTPException:
+    """A 409 from the upgrade routes, as ``{message, kind}``.
+
+    Three refusals share 409, and only ``stale_hash`` (the file changed after its
+    preview) is fixed by reading the upgrade again. ``tier_collision`` (a ``.py``
+    file with the same stem) and ``write_conflict`` (the file is not directly in the
+    workflows folder) are not, so clients branch on ``kind`` instead of the message.
+    """
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT, detail={"message": str(error), "kind": kind}
+    )
+
+
+# Declared after every ``/workflows/runs/...`` route: ``/workflows/{name}/upgrade`` would
+# otherwise capture ``GET /workflows/runs/upgrade``, the inspection of a run named "upgrade".
+@app.get("/workflows/{name}/upgrade")
+async def preview_workflow_upgrade(
+    name: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Show a YAML workflow's upgrade to the current format, without writing it.
+
+    The body carries the file text and the upgraded text, both format numbers, the keys
+    the upgrade removes, whether the file has comments (the upgraded text cannot keep
+    them), and the ``content_hash`` that ``POST /workflows/{name}/upgrade`` requires.
+    """
+    from cli_agent_orchestrator.models.workflow import TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return workflow_spec_service.upgrade_preview(name)
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.post("/workflows/{name}/upgrade")
+async def apply_workflow_upgrade(
+    name: str,
+    body: WorkflowUpgradeRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict:
+    """Write a YAML workflow's upgrade to the current format, as the preview showed it.
+
+    The server recomputes the upgraded text from the file on disk. ``expected_hash``
+    must be the preview's ``content_hash``, so a file edited since the preview is
+    refused with 409 rather than upgraded unseen. The write goes through the same
+    service function as ``PUT /workflows/{name}``. ``StaleSpecError`` and
+    ``WorkflowWriteConflictError`` are ``ValueError`` subclasses, so their arms come first.
+    """
+    from cli_agent_orchestrator.models.workflow import StaleSpecError, TierCollisionError
+    from cli_agent_orchestrator.services import workflow_spec_service
+
+    try:
+        return _yaml_write_body(workflow_spec_service.apply_upgrade(name, body.expected_hash))
+    except (KeyError, workflow_spec_service.WorkflowNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"unknown workflow '{name}'"
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except StaleSpecError as e:
+        raise _upgrade_conflict(e, "stale_hash")
+    except TierCollisionError as e:
+        raise _upgrade_conflict(e, "tier_collision")
+    except workflow_spec_service.WorkflowWriteConflictError as e:
+        raise _upgrade_conflict(e, "write_conflict")
+    except workflow_spec_service.SpecPathRefusedError:
+        logger.error("workflow upgrade refused unsafe spec path", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_WORKFLOW_AUTHORING_PATH_REFUSED_DETAIL,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except OSError:
+        logger.error("workflow upgrade storage failed", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_WORKFLOW_AUTHORING_STORAGE_DETAIL,
         )
 
 
@@ -10552,6 +11692,7 @@ async def create_inbox_message_endpoint(
             sender_id,
             receiver_id,
             message,
+            orchestration_type="send_message",
         )
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
@@ -10677,6 +11818,29 @@ _INBOX_DELIVERY_VALUES = {
 }
 
 
+@app.post("/terminals/{terminal_id}/inbox/messages/read")
+async def mark_inbox_messages_read_endpoint(
+    request: Request,
+    terminal_id: TerminalId,
+    body: MarkInboxReadBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Mark messages that are pending for this terminal as read, so they are never typed.
+
+    ``marked`` lists the ids this call marked. ``working`` is false when the
+    terminal was not in the middle of a turn: then nothing was marked, and the
+    messages are typed as usual. Repeating a call is harmless.
+    """
+    if await asyncio.to_thread(get_terminal_metadata, terminal_id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Terminal '{terminal_id}' not found"
+        )
+    marked = await asyncio.to_thread(
+        inbox_service.mark_read, terminal_id, body.ids, get_plugin_registry(request)
+    )
+    return {"marked": marked or [], "working": marked is not None}
+
+
 @app.get("/terminals/{terminal_id}/inbox/messages")
 async def get_inbox_messages_endpoint(
     terminal_id: TerminalId,
@@ -10691,6 +11855,12 @@ async def get_inbox_messages_endpoint(
     sender_id: Optional[str] = Query(
         default=None, description="Return only messages from this sender"
     ),
+    after_id: Optional[int] = Query(
+        default=None,
+        ge=0,
+        le=2**63 - 1,
+        description="Return only messages with a higher id; order=asc then sorts by id",
+    ),
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> List[Dict]:
     """Get inbox messages for a terminal.
@@ -10701,9 +11871,11 @@ async def get_inbox_messages_endpoint(
         status_param: Optional filter by message status ('pending', 'delivered', 'failed')
         order: Sort by created_at, 'asc' (default, oldest first) or 'desc' (newest first)
         sender_id: Optional filter returning only messages from this sender
+        after_id: Optional cursor: only messages with a higher id, 'asc' then sorts by id
 
     Returns:
-        List of inbox messages with sender_id, message, created_at, status
+        List of inbox messages with id, sender_id, message, created_at, status and
+        is_system_notice (true for a notice CAO itself wrote)
     """
     try:
         # Convert status filter if provided
@@ -10731,6 +11903,7 @@ async def get_inbox_messages_endpoint(
             status=status_filter,
             sender_id=sender_id,
             newest_first=order == "desc",
+            after_id=after_id,
         )
 
         # Convert to response format
@@ -10744,6 +11917,7 @@ async def get_inbox_messages_endpoint(
                     "message": msg.message,
                     "status": msg.status.value,
                     "created_at": msg.created_at.isoformat() if msg.created_at else None,
+                    "is_system_notice": msg.is_system_notice,
                 }
             )
 
@@ -11553,20 +12727,26 @@ def _get_memory_service():
     return MemoryService()
 
 
-def _memory_partial_write_response(error: Any) -> JSONResponse:
+def _memory_partial_write_response(error: Any, *, include_superseded: bool = True) -> JSONResponse:
     """Preserve the typed partial-write contract across the HTTP boundary."""
+    partial_write = {
+        "key": error.key,
+        "scope": error.scope,
+        "scope_id": error.scope_id,
+        "file_path": error.file_path,
+        "completed_phases": error.completed_phases,
+    }
+    if error.repair_command:
+        partial_write["repair_command"] = error.repair_command
+    if include_superseded and error.superseded:
+        partial_write["superseded"] = [item.model_dump(mode="json") for item in error.superseded]
+    if error.reverse_undo is not None:
+        partial_write["reverse_undo"] = error.reverse_undo
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
             "error_kind": error.error_kind,
-            "partial_write": {
-                "key": error.key,
-                "scope": error.scope,
-                "scope_id": error.scope_id,
-                "file_path": error.file_path,
-                "completed_phases": error.completed_phases,
-                "repair_command": error.repair_command,
-            },
+            "partial_write": partial_write,
         },
     )
 
@@ -11593,6 +12773,7 @@ class InternalMemoryStoreRequest(BaseModel):
     # broke working callers. See LenientMemoryKey.
     key: Optional[LenientMemoryKey] = None
     tags: str = ""
+    kind: Optional[Literal["fact", "ruling", "state"]] = None
     terminal_context: Optional[InternalMemoryContext] = None
 
 
@@ -11606,6 +12787,24 @@ class InternalMemoryRecallRequest(BaseModel):
     sort_by: Optional[str] = None
     include_related: bool = False
     record_access: bool = True
+    detail: Literal["full", "snippet"] = "full"
+    include_v2_fields: Optional[bool] = None
+
+
+class InternalMemoryGetRequest(BaseModel):
+    key: LenientMemoryKey
+    scope: Optional[MemoryScope] = None
+    include_history: bool = False
+    max_chars: int = Field(default=8000, ge=1, le=100_000)
+    record_access: bool = True
+    terminal_context: Optional[InternalMemoryContext] = None
+
+
+class InternalMemoryRestoreRequest(BaseModel):
+    key: LenientMemoryKey  # see InternalMemoryStoreRequest.key
+    scope: MemoryScope = MemoryScope.PROJECT
+    version: Optional[str] = Field(default=None, max_length=256)
+    terminal_context: Optional[InternalMemoryContext] = None
 
 
 class InternalMemoryRelatedRequest(BaseModel):
@@ -11614,6 +12813,14 @@ class InternalMemoryRelatedRequest(BaseModel):
     depth: int = Field(default=1, ge=1)
     types: Optional[List[str]] = None
     direction: str = "both"
+    limit: int = Field(default=20, ge=1, le=100)
+    terminal_context: Optional[InternalMemoryContext] = None
+
+
+class InternalMemoryMapRequest(BaseModel):
+    scope: Optional[str] = None
+    entity_id: Optional[str] = None
+    kind: Optional[str] = None
     limit: int = Field(default=20, ge=1, le=100)
     terminal_context: Optional[InternalMemoryContext] = None
 
@@ -11627,6 +12834,9 @@ class InternalMemoryForgetRequest(BaseModel):
 class InternalMemoryInjectionRequest(BaseModel):
     terminal_context: InternalMemoryContext
     budget_chars: int = Field(default=3000, ge=0, le=20000)
+    mode: str = Field(default="v1", pattern="^(v1|v2)$")
+    task_description: str = Field(default="", max_length=1000)
+    include_session_scope: bool = True
 
 
 @app.post("/internal/memory/store")
@@ -11636,27 +12846,38 @@ async def internal_memory_store(
 ) -> Any:
     """Store memory on this node for a remote CAO worker."""
     from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+    from cli_agent_orchestrator.services.memory_similar import find_similar
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
     try:
-        memory = await _get_memory_service().store(
+        memory = await service.store(
             content=body.content,
             scope=body.scope.value,
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            kind=body.kind,
+            receipt_source_verified=False,
+            terminal_context=terminal_context,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
-    return {
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
     }
+    if memory.superseded:
+        result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+    similar = await find_similar(service, memory, terminal_context)
+    if similar:
+        result["similar"] = [item.model_dump(mode="json") for item in similar]
+    return result
 
 
 @app.post("/internal/memory/recall")
@@ -11666,22 +12887,119 @@ async def internal_memory_recall(
 ) -> Dict[str, Any]:
     """Recall memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    memories = await _get_memory_service().recall(
+    from cli_agent_orchestrator.services.memory_gateway import record_served
+    from cli_agent_orchestrator.services.settings_service import (
+        is_memory_recall_v2_fields_enabled,
+    )
+
+    include_v2_fields = (
+        is_memory_recall_v2_fields_enabled()
+        if body.include_v2_fields is None
+        else body.include_v2_fields
+    )
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    memories = await service.recall(
         query=body.query,
         scope=body.scope.value if body.scope else None,
         memory_type=body.memory_type.value if body.memory_type else None,
         limit=body.limit,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
+        terminal_context=terminal_context,
         search_mode=body.search_mode,
         sort_by=body.sort_by,
         include_related=body.include_related,
         record_access=body.record_access,
+        detail=body.detail,
+        include_v2_fields=include_v2_fields,
     )
+
     # One serializer for both recall surfaces (this route and the MCP
     # memory_recall tool); see models/memory.py.
-    return {"memories": [recall_wire_dict(memory) for memory in memories]}
+    reply = {
+        "memories": [
+            recall_wire_dict(
+                memory,
+                detail=body.detail,
+                include_v2_fields=include_v2_fields,
+            )
+            for memory in memories
+        ]
+    }
+    if body.record_access:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_served(
+            service,
+            memories,
+            reply,
+            terminal_context,
+            origin="remote",
+            query=body.query,
+            mode=body.search_mode,
+            detail=body.detail,
+        )
+    return reply
+
+
+@app.post("/internal/memory/get")
+async def internal_memory_get(
+    body: InternalMemoryGetRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    """Read one exact memory for a remote CAO worker."""
+    from cli_agent_orchestrator.services.memory_gateway import opened_note_sink, record_opened
+    from cli_agent_orchestrator.services.memory_service import (
+        MemoryAmbiguousScopeError,
+        MemoryDisabledError,
+        MemoryNotFoundError,
+    )
+
+    _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
+    # A non-accessing read is an inspection, not an agent opening a note.
+    opened = opened_note_sink() if body.record_access else None
+    try:
+        memory = await service.get_memory(
+            key=body.key,
+            scope=body.scope.value if body.scope else None,
+            include_history=body.include_history,
+            max_chars=body.max_chars,
+            record_access=body.record_access,
+            terminal_context=terminal_context,
+            **({} if opened is None else {"opened": opened}),
+        )
+    except MemoryAmbiguousScopeError as error:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error_kind": error.error_kind,
+                "error": f"memory key {error.key!r} exists in scopes: {', '.join(error.scopes)}",
+                "key": error.key,
+                "scopes": error.scopes,
+            },
+        )
+    except MemoryNotFoundError as error:
+        return JSONResponse(
+            status_code=status.HTTP_404_NOT_FOUND,
+            content={
+                "error_kind": error.error_kind,
+                "error": f"memory not found: {error.key!r}",
+                "key": error.key,
+            },
+        )
+    except MemoryDisabledError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
+        )
+    reply = {"memory": memory}
+    if opened is not None:
+        # The terminal id is the caller's claim, so the receipt is marked remote.
+        await record_opened(service, opened, reply, terminal_context, origin="remote")
+    return reply
 
 
 @app.post("/internal/memory/related")
@@ -11736,6 +13054,67 @@ async def internal_memory_related(
     return result
 
 
+@app.post("/internal/memory/map")
+async def internal_memory_map(
+    body: InternalMemoryMapRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    _require_memory_enabled()
+    try:
+        return await _get_memory_service().entity_map(
+            scope=body.scope,
+            entity_id=body.entity_id,
+            kind=body.kind,
+            limit=body.limit,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "error_kind": "invalid_argument",
+                "error": "invalid memory map argument",
+            },
+        )
+
+
+@app.post("/internal/memory/restore")
+async def internal_memory_restore(
+    body: InternalMemoryRestoreRequest,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Any:
+    """Undo an automatic supersede for a remote CAO worker (#1335)."""
+    _require_memory_enabled()
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+
+    try:
+        return cast(
+            Dict[str, Any],
+            await _get_memory_service().restore(
+                body.key,
+                scope=body.scope.value,
+                version=body.version,
+                terminal_context=(
+                    body.terminal_context.model_dump(exclude_none=True)
+                    if body.terminal_context
+                    else None
+                ),
+                receipt_source_verified=False,
+            ),
+        )
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except MemoryPartialWriteError as error:
+        return _memory_partial_write_response(error)
+
+
 @app.post("/internal/memory/forget")
 async def internal_memory_forget(
     body: InternalMemoryForgetRequest,
@@ -11743,13 +13122,18 @@ async def internal_memory_forget(
 ) -> Dict[str, Any]:
     """Forget memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    deleted = await _get_memory_service().forget(
-        key=body.key,
-        scope=body.scope.value,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
-    )
+    try:
+        deleted = await _get_memory_service().forget(
+            key=body.key,
+            scope=body.scope.value,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"deleted": deleted}
 
 
@@ -11760,10 +13144,17 @@ async def internal_memory_context(
 ) -> Dict[str, str]:
     """Build the startup memory block for a terminal owned by another node."""
     _require_memory_enabled()
-    context = _get_memory_service().get_memory_context(
-        body.terminal_context.model_dump(exclude_none=True),
-        budget_chars=body.budget_chars,
-    )
+    service = _get_memory_service()
+    terminal_context = body.terminal_context.model_dump(exclude_none=True)
+    if body.mode == "v2":
+        context = service.get_memory_context_v2(terminal_context, body.task_description)
+    else:
+        context = service.get_memory_context(
+            terminal_context,
+            budget_chars=body.budget_chars,
+            include_session_scope=body.include_session_scope,
+            include_agent_scope=body.include_session_scope,
+        )
     return {"context": context}
 
 
@@ -11995,8 +13386,10 @@ class RelationshipCreateRequest(BaseModel):
     scope_id: Optional[str] = None
     source_key: str
     target_key: str
-    type: str
-    origin: str
+    type: str = Field(description="relates_to, contradiction, supersedes, derived_from, or part_of")
+    origin: str = Field(
+        description="compiler, content_link, wiki_lint, human, legacy_related_keys, external_import, vault, or dream"
+    )
     status: str = "active"
     confidence: Optional[float] = None
     rank: Optional[int] = None
@@ -12221,6 +13614,8 @@ async def delete_memory_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -12569,9 +13964,10 @@ async def create_lesson_endpoint(
             key=body.key,
             tags=body.tags,
             terminal_context=lesson_context,
+            receipt_source_verified=False,
         )
     except MemoryPartialWriteError as error:
-        return _memory_partial_write_response(error)
+        return _memory_partial_write_response(error, include_superseded=False)
     except MemoryDisabledError:
         # Race: the gate passed and memory was switched off before the write
         # landed. LEARNING_DISABLED_MESSAGE rather than the memory message so
@@ -12793,6 +14189,200 @@ async def fleet_worker_endpoint(
             ),
             detail=e.format_message(),
         )
+
+
+from cli_agent_orchestrator.models.task import (
+    ApprovalInput,
+    TaskDependencies,
+    TaskInput,
+    WorkerReport,
+)
+
+
+def _tasks_enabled() -> None:
+    from cli_agent_orchestrator.services.settings_service import is_tasks_enabled
+
+    if not is_tasks_enabled():
+        raise HTTPException(status_code=404, detail="tasks disabled")
+
+
+def _task_read_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
+def _task_write_enabled(
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> None:
+    _tasks_enabled()
+
+
+def _task_caller(caller_id: Optional[str]) -> str:
+    if not caller_id or get_terminal_metadata(caller_id) is None:
+        raise HTTPException(status_code=403, detail="active caller terminal required")
+    return caller_id
+
+
+_TaskResult = TypeVar("_TaskResult")
+
+
+def _task_action(action: Callable[[], _TaskResult]) -> _TaskResult:
+    try:
+        return action()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="task not found") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class _NoTaskPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+@app.get("/tasks", dependencies=[Depends(_task_read_enabled)])
+def list_task_records() -> list[dict]:
+    from cli_agent_orchestrator.services import task_service
+
+    return task_service.list_tasks()
+
+
+@app.post("/tasks", dependencies=[Depends(_task_write_enabled)], status_code=201)
+def create_task_record(
+    body: TaskInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    terminal = get_terminal_metadata(actor)
+    terminal_root = terminal.get("working_directory") if terminal else None
+    try:
+        if not terminal_root:
+            raise ValueError("caller terminal has no working directory")
+        root = os.path.realpath(terminal_root)
+        if root in {os.path.sep, os.path.realpath(os.path.expanduser("~"))}:
+            raise ValueError("unbounded caller directory")
+        candidate = os.path.realpath(body.working_directory)
+        if candidate == root:
+            checked = root
+        elif candidate.startswith(root + os.sep):
+            checked = candidate
+        else:
+            raise ValueError("task directory outside caller directory")
+        if not os.path.isdir(checked):
+            raise ValueError("task directory does not exist")
+    except (ValueError, OSError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="task working_directory must be inside the caller terminal's directory",
+        ) from exc
+    return _task_action(
+        lambda: task_service.create(
+            **{**body.model_dump(), "working_directory": checked}, actor=actor
+        )
+    )
+
+
+@app.get("/tasks/{task_id}", dependencies=[Depends(_task_read_enabled)])
+def get_task_record(
+    task_id: str,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.get(task_id))
+
+
+@app.post("/tasks/{task_id}/approve", dependencies=[Depends(_task_write_enabled)])
+def approve_task_record(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.approve(task_id, actor=actor, check=body.check, version=body.version)
+    )
+
+
+@app.post("/tasks/{task_id}/dependencies", dependencies=[Depends(_task_write_enabled)])
+def change_task_dependencies(
+    task_id: str,
+    body: TaskDependencies,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.change_dependencies(task_id, actor=actor, **body.model_dump())
+    )
+
+
+@app.post("/tasks/{task_id}/status", dependencies=[Depends(_task_write_enabled)])
+def report_task_status(
+    task_id: str,
+    body: WorkerReport,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    actor = _task_caller(caller_id)
+    return _task_action(
+        lambda: task_service.report_status(task_id, actor=actor, **body.model_dump())
+    )
+
+
+@app.post("/tasks/{task_id}/evaluate", dependencies=[Depends(_task_write_enabled)])
+def evaluate_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.evaluate(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/hold", dependencies=[Depends(_task_write_enabled)])
+def hold_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.hold(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/cancel", dependencies=[Depends(_task_write_enabled)])
+def cancel_task_record(
+    task_id: str,
+    body: Optional[_NoTaskPayload] = None,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(lambda: task_service.cancel(task_id, actor=_task_caller(caller_id)))
+
+
+@app.post("/tasks/{task_id}/check-change", dependencies=[Depends(_task_write_enabled)])
+def request_task_check_change(
+    task_id: str,
+    body: ApprovalInput,
+    caller_id: Optional[str] = None,
+) -> dict:
+    from cli_agent_orchestrator.services import task_service
+
+    return _task_action(
+        lambda: task_service.request_check_change(
+            task_id, actor=_task_caller(caller_id), check=body.check
+        )
+    )
 
 
 # Static file serving for built web UI.

@@ -69,7 +69,8 @@ class EphemeralCapability:
 _REFUSED = EphemeralCapability(REFUSED, frozenset(), False, None)
 
 CAPABILITIES: dict[str, EphemeralCapability] = {
-    # --disallowedTools; the MCP config holds only cao-mcp-server.
+    # --disallowedTools; the strict MCP config holds cao-mcp-server, or nothing for a
+    # workflow step declared without it.
     "claude_code": EphemeralCapability(
         HARD, frozenset(TOOL_ATOMS), True, ("claudeConfig", "effort"), routable=True
     ),

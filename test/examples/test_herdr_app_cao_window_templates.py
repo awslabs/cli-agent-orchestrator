@@ -1,6 +1,6 @@
 """The New workflow templates of the CAO window validate against the real route.
 
-``examples/herdr-app-cao-window/mods/cao-window-panel/templates.js`` holds the two starting points the
+``examples/ui/herdr-app-cao-window/mods/cao-window-panel/templates.js`` holds the two starting points the
 window offers: a Python script and a sequential YAML spec (spec ``cao-window-workflows``, "New
 workflow and edit"). Each is posted to ``POST /workflows/validate`` in its source form, with its tier,
 so the window cannot ship a template the server refuses (task 11.4).
@@ -28,6 +28,7 @@ from cli_agent_orchestrator.api.main import app
 PANEL_DIR = (
     Path(__file__).resolve().parents[2]
     / "examples"
+    / "ui"
     / "herdr-app-cao-window"
     / "mods"
     / "cao-window-panel"

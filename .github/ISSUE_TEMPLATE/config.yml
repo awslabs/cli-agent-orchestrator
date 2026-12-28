@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/awslabs/cli-agent-orchestrator/security/policy
+    about: Report vulnerabilities privately as described in SECURITY.md, not in a public issue.
+  - name: Ask a question
+    url: https://github.com/awslabs/cli-agent-orchestrator/discussions
+    about: Ask and answer questions in GitHub Discussions.

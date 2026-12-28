@@ -8,6 +8,8 @@ total runtime is hard-capped by ``provider_init_timeout``.
 Covers: ClaudeCodeProvider, KimiCliProvider, AntigravityCliProvider.
 """
 
+from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
+from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -75,19 +77,19 @@ class TestClaudeCodeIdleGap:
             # continues past the old 20s total window...
             35.0,  # iter2 now: gap=35-18=17<20, trust prompt → handled
             35.0,  # last_prompt_time reset to 35 — trust no longer ends the loop
-            36.0,  # iter3 now: gap=1<20, version banner → return
+            36.0,  # iter3 now: gap=1<20, composer drawn → return
         ]
         # A third frame is required because accepting trust no longer returns: the
         # model-upgrade nudge can render AFTER the trust dialog, so the handler keeps
-        # polling until it sees the version banner. Live startups do exactly this.
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        # polling until it sees the empty composer. Live startups do exactly this.
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
-        ]
+            READY_SCREEN,
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass at t=18 (Down + Enter) and the late trust prompt at t=35 (Enter)
         # are both handled — proving the idle-gap reset kept the loop polling past
@@ -148,14 +150,14 @@ class TestClaudeCodeIdleGap:
             35.0,  # iter1 now: no prompt handled yet -> idle-gap check skipped ->
             # trust prompt found in output -> handled -> continue
             35.0,  # last_prompt_time reset to 35 — trust no longer ends the loop
-            36.0,  # iter2 now: gap=1<20, version banner -> return
+            36.0,  # iter2 now: gap=1<20, composer drawn -> return
         ]
         # side_effect rather than return_value: accepting trust no longer returns
         # (a model-upgrade nudge can follow it), so the loop needs a second frame
         # that ends it. A constant return_value would spin until the idle gap.
         mock_backend.get_history.side_effect = [
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
+            READY_SCREEN,
         ]
 
         p = self._make()
@@ -186,12 +188,10 @@ class TestClaudeCodeIdleGap:
             61.0,  # iter3 now >= 60 outer_deadline → return (outer cap)
         ]
         # Output always has bypass prompt (handled once, then ignored)
-        mock_backend.get_history.return_value = (
-            "WARNING: Bypass Permissions\n1. No\n2. Yes, I accept\n"
-        )
+        mock_backend.get_history.return_value = DIALOG
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass accepted once
         mock_backend.send_keys.assert_not_called()
@@ -212,16 +212,16 @@ class TestClaudeCodeIdleGap:
             # loop continues
             8.0,  # iter2: gap=8-3=5<20, trust prompt → handled
             8.0,  # last_prompt_time reset to 8 — trust no longer ends the loop
-            9.0,  # iter3: gap=1<20, version banner → return
+            9.0,  # iter3: gap=1<20, composer drawn → return
         ]
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
-        ]
+            READY_SCREEN,
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Bypass: special-key Down + Enter. Trust: special-key Enter.
         assert mock_backend.send_keys.call_count == 0
@@ -245,16 +245,16 @@ class TestClaudeCodeIdleGap:
             # continues
             22.0,  # iter2: gap=22-5=17<20, trust prompt → handled
             22.0,  # last_prompt_time reset to 22 — trust no longer ends the loop
-            23.0,  # iter3: gap=1<20, version banner → return
+            23.0,  # iter3: gap=1<20, composer drawn → return
         ]
-        mock_backend.get_history.side_effect = [
-            "WARNING: Bypass\n1. No\n2. Yes, I accept\n",
+        mock_backend.get_history.side_effect = frames(
+            DIALOG,
             "Yes, I trust this folder",
-            "Welcome to Claude Code v2.1.235",
-        ]
+            READY_SCREEN,
+        )
 
         p = self._make()
-        await p._handle_startup_prompts()
+        await p._handle_startup_prompts(command=ASKS_FOR_BYPASS)
 
         # Both prompts handled
         assert mock_backend.send_keys.call_count == 0

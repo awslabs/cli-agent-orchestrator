@@ -10,7 +10,7 @@ import stat
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 
 from cli_agent_orchestrator.clients import database as db_mod
 
@@ -34,6 +34,32 @@ def isolated_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 class TestDbPermissions:
+    def test_init_db_entities_disabled_has_no_tables(self, isolated_db, monkeypatch):
+        from cli_agent_orchestrator.services import settings_service
+
+        monkeypatch.setattr(
+            settings_service,
+            "get_memory_settings",
+            lambda: {"enabled": True, "entities": {"enabled": False}},
+        )
+        db_mod.init_db()
+        assert "memory_mentions" not in inspect(db_mod.engine).get_table_names()
+        assert "memory_entities" not in inspect(db_mod.engine).get_table_names()
+
+    def test_init_db_invalid_entity_alias_does_not_raise(self, isolated_db, monkeypatch):
+        from cli_agent_orchestrator.services import settings_service
+
+        monkeypatch.setattr(
+            settings_service,
+            "get_memory_settings",
+            lambda: {
+                "enabled": True,
+                "entities": {"enabled": True, "aliases": {"host:a": "repo:b"}},
+            },
+        )
+        db_mod.init_db()
+        assert "memory_mentions" not in inspect(db_mod.engine).get_table_names()
+
     def test_init_db_sets_dir_0700_and_file_0600(self, isolated_db):
         db_dir, db_file = isolated_db
         db_mod.init_db()

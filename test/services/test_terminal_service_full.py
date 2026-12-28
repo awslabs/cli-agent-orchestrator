@@ -1,11 +1,12 @@
 """Full tests for terminal service."""
 
 import asyncio
+import logging
 import os
 import threading
 import time
 from datetime import datetime
-from unittest.mock import AsyncMock, MagicMock, call, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
@@ -71,6 +72,7 @@ class TestCreateTerminal:
         mock_delete_terminals_by_session,
         registry_bound,
         description,
+        caplog,
     ):
         """Test creating terminal with new session."""
         mock_gen_id.return_value = "test1234"
@@ -85,13 +87,30 @@ class TestCreateTerminal:
         mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
 
         mock_db_create.return_value = {"ephemeral": registry_bound}
-        result = await create_terminal(
-            "kiro_cli",
-            "developer",
-            new_session=True,
-            description=description,
-            metadata={"ephemeral": not registry_bound},
-        )
+        with caplog.at_level(logging.INFO, logger=terminal_service.__name__):
+            result = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                description=description,
+                metadata={"ephemeral": not registry_bound, "purpose": "private purpose"},
+                initial_message="private sentinel brief",
+            )
+        created = [
+            record.getMessage()
+            for record in caplog.records
+            if "Created terminal:" in record.getMessage()
+        ]
+        assert created == [
+            "Created terminal: test1234 in session: cao-session (new_session=True)"
+            + (" ephemeral=true" if registry_bound else "")
+        ]
+        for record in caplog.records:
+            assert "private sentinel brief" not in record.getMessage()
+            assert "private purpose" not in record.getMessage()
+            if description:
+                assert description not in record.getMessage()
+            assert "Developer" not in record.getMessage()
         from cli_agent_orchestrator.utils.description import normalize_description
 
         expected_description = normalize_description(description, truncate=True)
@@ -107,6 +126,61 @@ class TestCreateTerminal:
         )
         mock_tmux.create_session.assert_called_once()
         mock_provider.initialize.assert_called_once()
+
+    @pytest.mark.asyncio
+    @patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session")
+    @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
+    @patch("cli_agent_orchestrator.services.terminal_service.fifo_manager")
+    @patch("cli_agent_orchestrator.services.terminal_service.FIFO_DIR")
+    @patch("cli_agent_orchestrator.services.terminal_service.provider_manager")
+    @patch("cli_agent_orchestrator.services.terminal_service.db_create_terminal")
+    @patch("cli_agent_orchestrator.backends.registry._backend")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_window_name")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_session_name")
+    @patch("cli_agent_orchestrator.services.terminal_service.generate_terminal_id")
+    @patch("cli_agent_orchestrator.services.terminal_service.agent_profiles.load_agent_profile")
+    async def test_create_terminal_enrolls_fifo_liveness_probes(
+        self,
+        mock_load_profile,
+        mock_gen_id,
+        mock_gen_session,
+        mock_gen_window,
+        mock_tmux,
+        mock_db_create,
+        mock_provider_manager,
+        mock_fifo_dir,
+        mock_fifo_manager,
+        mock_status_monitor,
+        mock_delete_terminals_by_session,
+    ):
+        """The FIFO liveness watchdog gets all four probes, and the two
+        FIFO-side closures read StatusMonitor bound to the created terminal."""
+        mock_gen_id.return_value = "test1234"
+        mock_gen_session.return_value = "cao-session"
+        mock_gen_window.return_value = "developer-abcd"
+        mock_tmux.session_exists.return_value = False
+        mock_tmux.supports_event_inbox.return_value = False
+        mock_load_profile.return_value = AgentProfile(name="developer", description="Developer")
+        mock_provider = AsyncMock()
+        mock_provider.initialize.return_value = True
+        mock_provider.identity_verified = True
+        mock_provider_manager.create_provider.return_value = mock_provider
+        mock_fifo_dir.__truediv__ = MagicMock(return_value="fake.fifo")
+
+        await create_terminal("kiro_cli", "developer", new_session=True)
+
+        kwargs = mock_fifo_manager.create_reader.call_args.kwargs
+        assert set(kwargs) == {
+            "pane_probe",
+            "rearm",
+            "fifo_buffer_probe",
+            "fifo_screen_probe",
+            "cold_start_check",
+        }
+        kwargs["fifo_buffer_probe"]()
+        mock_status_monitor.get_buffer.assert_called_once_with("test1234")
+        kwargs["fifo_screen_probe"]()
+        mock_status_monitor.get_screen_display.assert_called_once_with("test1234")
 
     @pytest.mark.asyncio
     @patch("cli_agent_orchestrator.services.terminal_service.delete_terminals_by_session")
@@ -2312,6 +2386,7 @@ class TestIdempotencyKeyRequestFingerprint:
             ("initial_message", "a different task"),
             ("initial_message_orchestration_type", OrchestrationType.HANDOFF),
             ("inject_memory_at_start", True),
+            ("stop_hook_workplace", "demo"),
         ],
     )
     @pytest.mark.asyncio
@@ -2620,6 +2695,65 @@ class TestKeyedRequestsDoNotRevealKeyUse:
         yield mocks
         for p in patchers:
             p.stop()
+
+    @pytest.mark.asyncio
+    async def test_keyed_create_distinguishes_memory_packs(self, real_create):
+        first_pack = {"keys": ["first"], "query": "", "access": "read_write"}
+        second_pack = {"keys": ["second"], "query": "", "access": "read_write"}
+        with (
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.settings_service.is_memory_briefing_enabled",
+                return_value=True,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_gateway.remote_memory_url",
+                return_value=None,
+            ),
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.attach_briefing",
+                new_callable=AsyncMock,
+                return_value={"briefed": [], "dropped": [], "digest": "a" * 64},
+            ),
+        ):
+            first = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=first_pack,
+            )
+            second = await create_terminal(
+                "kiro_cli",
+                "developer",
+                new_session=True,
+                idempotency_key="job-brief",
+                memory_pack=second_pack,
+            )
+            assert first.id != second.id
+            assert real_create["providers"].create_provider.call_count == 2
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=first_pack,
+                )
+            ).id == first.id
+            assert (
+                await create_terminal(
+                    "kiro_cli",
+                    "developer",
+                    new_session=True,
+                    idempotency_key="job-brief",
+                    memory_pack=second_pack,
+                )
+            ).id == second.id
+            assert real_create["providers"].create_provider.call_count == 2
 
     @pytest.mark.asyncio
     async def test_keyed_create_for_a_key_held_by_another_request_creates_fresh(self, real_create):
@@ -3308,6 +3442,7 @@ class TestSendInput:
             enter_count=2,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -3509,6 +3644,7 @@ class TestSendInput:
             enter_count=1,
             force_bracketed_paste=True,
             submit_delay=0.3,
+            pre_write_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -7117,6 +7253,11 @@ class TestInitialDeliveryIsDurable:
         assert settled == ["old1234"]
         assert mock_persist_delivery.call_args.args[1] == "failed"
         assert mock_persist_delivery.call_args.kwargs["kind"] == "interrupted"
+        # The keys may have gone out before the restart, so the operator is told to look
+        # at the terminal first, not to re-send blind and run the task twice (#882 item 3).
+        message = mock_persist_delivery.call_args.kwargs["message"]
+        assert "may already have reached the worker" in message
+        assert "check the terminal before you re-send" in message
         mock_persist_failure.assert_called_once()
         assert mock_persist_failure.call_args.args == ("old1234",)
         assert mock_persist_failure.call_args.kwargs["kind"] == "interrupted_init"

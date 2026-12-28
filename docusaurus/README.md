@@ -49,6 +49,28 @@ Relevant dependency security controls include:
   scanner exemption. See [SECURITY.md](../SECURITY.md#local-dependency-mitigations)
   for source/provenance verification, the exact-version requirement, and
   conditions for returning to an official release.
+- **`css-what`** is overridden to `^8.1.0`, which fixes CVE-2026-141399,
+  CVE-2026-141400 and CVE-2026-141401: earlier releases re-emit escaped CSS
+  delimiters (`{`, `}`, `;`) raw when they stringify a selector. Four
+  consumers still declare css-what `^6`: `css-select` 5.2.2 (through
+  `cheerio` and `svgo`), `renderkid`'s own `css-select` 4.3.0,
+  `cheerio-select`, and `svgo` 3.3.5 directly. css-what 8 is ESM-only, and they
+  load it with `require()`, which is unflagged only on Node 20.19+ in the 20.x
+  line and 22.12+ after it, so `engines` is `^20.19.0 || >=22.12.0`. Checks
+  cover the re-escaped delimiters, `css-select` 5 and renderkid's `css-select` 4
+  matching, and svgo's `inlineStyles` selector pass. Keep this override until
+  `css-select`, `cheerio-select`, `renderkid` and `svgo` allow css-what 8.1.0 or
+  later themselves.
+- **`domutils`** resolves to the private CAO adapter
+  `cao-domutils-compat@4.1.2-cao.2`. The adapter installs real `domutils@4.1.2`
+  under its own name and re-exports it. `domutils` 4.1.0 fixes CVE-2026-145158
+  and CVE-2026-145164 to CVE-2026-145168. `css-select` 4 and 5 still call the
+  `domhandler` node guards and `findOneChild`, which `domutils` 4 removed. The
+  adapter adds back only those names. Checks cover every lockfile consumer, the
+  real package identity, the added names, deep documents and `cheerio`. See
+  [the vendor notes](../vendor/README.md#cao-domutils-adapter) and
+  [SECURITY.md](../SECURITY.md#cao-domutils-adapter). Remove the adapter when
+  `cheerio`, `cheerio-select` and `renderkid` accept `domutils` 4.
 - **`http-cache-semantics`** requires `^4.3.0`, outside the affected range
   currently recorded for
   [GHSA-ch52-4w7c-c8xp](https://github.com/advisories/GHSA-ch52-4w7c-c8xp).

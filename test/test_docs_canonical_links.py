@@ -43,7 +43,7 @@ _SCAN_TARGETS: Tuple[Path, ...] = (
     _REPO_ROOT / "README.md",
     _REPO_ROOT / "cao_mcp_apps" / "README.md",
     _REPO_ROOT / "skills" / "cao-mcp-apps",
-    _REPO_ROOT / "examples" / "mcp-apps",
+    _REPO_ROOT / "examples" / "ui" / "mcp-apps",
     _PACKAGE_ROOT / "ext_apps",
     _PACKAGE_ROOT / "plugins" / "builtin" / "mcp_apps.py",
 )

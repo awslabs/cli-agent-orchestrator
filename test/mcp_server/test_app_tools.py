@@ -5,12 +5,15 @@ Covers ``render_dashboard`` building a snapshot from HTTP data, correct
 and the Phase II ``submit_command`` skeleton (classification + scope pre-check).
 """
 
+import asyncio
+import threading
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from cli_agent_orchestrator.mcp_server import app_tools
+from cli_agent_orchestrator.services import event_log_service
 
 
 class _FakeMCP:
@@ -62,18 +65,394 @@ def test_render_dashboard_builds_snapshot_from_http() -> None:
     assert snap["scopes"] == ["cao:read", "cao:write", "cao:admin"]
 
 
+def _fake_history_get(
+    events: List[Dict[str, Any]],
+    recorder: List[Dict[str, Any]] | None = None,
+):
+    """Build a fake ``requests.get`` serving ``GET /events/history``."""
+
+    def _fake_get(url: str, params=None, headers=None, timeout=None):
+        if recorder is not None:
+            recorder.append({"url": url, "params": params, "headers": headers, "timeout": timeout})
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": events}
+        return resp
+
+    return _fake_get
+
+
 def test_cao_fetch_history_returns_normalized_events() -> None:
-    """History replay returns events with a kind in the closed vocabulary."""
+    """History replay reads GET /events/history and defensively re-normalizes kinds."""
 
-    from cli_agent_orchestrator.services.event_log_service import EventLog
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
 
-    log = EventLog()
-    log.append("launch", "abcd1234", "cao-foo", {"event_type": "post_create_terminal"})
-    with patch.object(app_tools, "get_event_log", return_value=log):
+    reset_event_log()
+    assert get_event_log().history() == []
+
+    server_events = [
+        {
+            "id": "ev-1",
+            "kind": "other",
+            "terminal_id": "abcd1234",
+            "session_name": "cao-foo",
+            "timestamp": "2026-12-17T00:00:00+00:00",
+            "detail": {"event_type": "post_create_terminal"},
+        },
+        {
+            "id": "ev-2",
+            "kind": "completion",
+            "terminal_id": "abcd1234",
+            "session_name": "cao-foo",
+            "timestamp": "2026-12-17T00:00:01+00:00",
+            "detail": {},
+        },
+    ]
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get(server_events, calls)):
         result = app_tools._cao_fetch_history_impl(limit=10)
 
-    assert len(result["events"]) == 1
+    assert len(calls) == 1
+    assert calls[0]["url"].endswith("/events/history")
+    assert calls[0]["params"] == {"limit": 10}
+    assert len(result["events"]) == 2
     assert result["events"][0]["kind"] == "launch"
+    assert result["events"][1]["kind"] == "completion"
+
+
+def test_cao_fetch_history_reads_server_http_when_local_log_empty() -> None:
+    """With the MCP process's own EventLog empty, HTTP history returns all three server events."""
+
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+    reset_event_log()
+    assert get_event_log().history() == []
+
+    server_events = [
+        {
+            "id": "ev-1",
+            "kind": "launch",
+            "terminal_id": "aaaa1111",
+            "session_name": "cao-a",
+            "timestamp": "2026-12-17T00:00:00+00:00",
+            "detail": {"event_type": "post_create_terminal"},
+        },
+        {
+            "id": "ev-2",
+            "kind": "handoff",
+            "terminal_id": "bbbb2222",
+            "session_name": "cao-a",
+            "timestamp": "2026-12-17T00:00:01+00:00",
+            "detail": {"event_type": "post_send_message", "orchestration_type": "handoff"},
+        },
+        {
+            "id": "ev-3",
+            "kind": "completion",
+            "terminal_id": "bbbb2222",
+            "session_name": "cao-a",
+            "timestamp": "2026-12-17T00:00:02+00:00",
+            "detail": {"event_type": "post_kill_terminal"},
+        },
+    ]
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get(server_events, calls)):
+        result = app_tools._cao_fetch_history_impl()
+
+    assert len(calls) == 1
+    assert calls[0]["url"].endswith("/events/history")
+    assert calls[0]["params"] == {"limit": 500}
+    assert [e["id"] for e in result["events"]] == ["ev-1", "ev-2", "ev-3"]
+    assert [e["kind"] for e in result["events"]] == ["launch", "handoff", "completion"]
+    assert get_event_log().history() == []
+
+
+def test_cao_fetch_history_ignores_local_event_log() -> None:
+    """Events appended only in the MCP process are ignored in favor of GET /events/history."""
+
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+    reset_event_log()
+    try:
+        get_event_log().append(
+            "launch", "local111", "cao-local", {"event_type": "post_create_terminal"}
+        )
+        server_events = [
+            {
+                "id": "srv-1",
+                "kind": "completion",
+                "terminal_id": "srv00001",
+                "session_name": "cao-srv",
+                "timestamp": "2026-12-17T00:00:05+00:00",
+                "detail": {},
+            }
+        ]
+        with patch.object(app_tools.requests, "get", _fake_history_get(server_events)):
+            result = app_tools._cao_fetch_history_impl()
+        assert [e["id"] for e in result["events"]] == ["srv-1"]
+    finally:
+        reset_event_log()
+
+
+def test_cao_fetch_history_passes_limit_and_kinds_to_endpoint() -> None:
+    """limit is clamped to [0, 500] and kinds is serialized as one comma-separated string."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        app_tools._cao_fetch_history_impl(limit=25, kinds=["launch", "completion"])
+        app_tools._cao_fetch_history_impl(limit=10, kinds=None)
+        app_tools._cao_fetch_history_impl(limit=999)
+        app_tools._cao_fetch_history_impl(limit=-5)
+        app_tools._cao_fetch_history_impl(limit=0)
+
+    assert [c["params"] for c in calls] == [
+        {"limit": 25, "kinds": "launch,completion"},
+        {"limit": 10},
+        {"limit": 500},
+        {"limit": 0},
+        {"limit": 0},
+    ]
+    assert all(c["url"].endswith("/events/history") for c in calls)
+
+
+def test_cao_fetch_history_empty_kinds_returns_no_events_and_no_http_call() -> None:
+    """kinds=[] returns [] without calling the server (old EventLog.history([]) behavior)."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=[])
+
+    assert result == {"events": []}
+    assert len(calls) == 0
+
+
+def test_cao_fetch_history_empty_strings_in_kinds_filtered_out() -> None:
+    """kinds=[''] (empty string) is treated the same as kinds=[] -> return [] without HTTP."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        result = app_tools._cao_fetch_history_impl(limit=10, kinds=[""])
+
+    assert result == {"events": []}
+    assert len(calls) == 0
+
+
+def test_cao_fetch_history_kinds_with_empty_strings_filtered_keeps_valid_ones() -> None:
+    """kinds=['launch', '', 'completion'] -> after filtering empty strings -> ['launch', 'completion']."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        app_tools._cao_fetch_history_impl(limit=10, kinds=["launch", "", "completion"])
+
+    assert len(calls) == 1
+    assert calls[0]["params"] == {"limit": 10, "kinds": "launch,completion"}
+
+
+def test_cao_fetch_history_forwards_bearer_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    """History reads go through _get_json and attach the local bearer when configured."""
+
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr(app_tools, "get_local_bearer", lambda: "history-token")
+    with patch.object(app_tools.requests, "get", _fake_history_get([], calls)):
+        app_tools._cao_fetch_history_impl(limit=5)
+
+    assert len(calls) == 1
+    assert calls[0]["headers"] == {"Authorization": "Bearer history-token"}
+
+
+def test_cao_fetch_history_propagates_connection_error() -> None:
+    """When cao-server is unreachable, RequestException propagates like other read tools."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _unreachable(url: str, params=None, headers=None, timeout=None):
+        raise app_tools.requests.ConnectionError("connection refused")
+
+    with patch.object(app_tools.requests, "get", _unreachable):
+        with pytest.raises(app_tools.requests.ConnectionError):
+            app_tools._cao_fetch_history_impl()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "kinds", "detail"),
+    [
+        (404, None, "Not Found"),
+        (400, ["bogus"], "Invalid event kind(s): bogus"),
+        (401, None, "missing bearer token"),
+        (403, None, "insufficient scope"),
+    ],
+    ids=["mcp-apps-off-404", "unknown-kind-400", "not-signed-in-401", "forbidden-403"],
+)
+def test_cao_fetch_history_propagates_http_errors(
+    status_code: int, kinds: List[str] | None, detail: str
+) -> None:
+    """404/400/401/403 from GET /events/history propagate as HTTPError (never empty list)."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+    calls: List[Dict[str, Any]] = []
+
+    def _error_get(url: str, params=None, headers=None, timeout=None):
+        calls.append({"url": url, "params": params})
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.json.return_value = {"detail": detail}
+        resp.raise_for_status.side_effect = app_tools.requests.HTTPError(
+            f"{status_code} Client Error: {detail}", response=resp
+        )
+        return resp
+
+    with patch.object(app_tools.requests, "get", _error_get):
+        with pytest.raises(app_tools.requests.HTTPError) as exc_info:
+            app_tools._cao_fetch_history_impl(kinds=kinds)
+
+    assert exc_info.value.response.status_code == status_code
+    assert len(calls) == 1
+    assert calls[0]["url"].endswith("/events/history")
+    if kinds:
+        assert calls[0]["params"] == {"limit": 500, "kinds": ",".join(kinds)}
+
+
+def test_cao_fetch_history_raises_on_non_dict_body() -> None:
+    """When GET /events/history returns a list instead of a dict, raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _list_response(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = []  # Wrong shape: a list, not a dict
+        return resp
+
+    with patch.object(app_tools.requests, "get", _list_response):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_raises_on_missing_events_key() -> None:
+    """When GET /events/history returns a dict without 'events', raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _no_events_key(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"data": []}  # Missing 'events' key
+        return resp
+
+    with patch.object(app_tools.requests, "get", _no_events_key):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_raises_on_non_list_events() -> None:
+    """When GET /events/history returns dict with 'events' as non-list, raise ValueError."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _string_events(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": "not a list"}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _string_events):
+        with pytest.raises(ValueError) as exc_info:
+            app_tools._cao_fetch_history_impl()
+
+    assert "unexpected body" in str(exc_info.value)
+    assert "expected an object with an 'events' list" in str(exc_info.value)
+
+
+def test_cao_fetch_history_accepts_empty_events_list() -> None:
+    """{'events': []} is a valid response."""
+
+    from cli_agent_orchestrator.services.event_log_service import reset_event_log
+
+    reset_event_log()
+
+    def _empty_events(url: str, params=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _empty_events):
+        result = app_tools._cao_fetch_history_impl()
+
+    assert result == {"events": []}
+
+
+def test_cao_fetch_history_round_trips_through_the_real_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool's request is served by the real ``/events/history`` route and ring."""
+
+    from urllib.parse import urlsplit
+
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api.main import app
+    from cli_agent_orchestrator.plugins import PluginRegistry
+    from cli_agent_orchestrator.services.event_log_service import get_event_log, reset_event_log
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    app.state.plugin_registry = PluginRegistry()
+    client = TestClient(app, base_url="http://localhost")
+
+    def _route_get(url: str, params=None, headers=None, timeout=None):
+        return client.get(urlsplit(url).path, params=params, headers=headers)
+
+    reset_event_log()
+    try:
+        log = get_event_log()
+        seeded = [
+            log.append("launch", "aaaa1111", "cao-a", {"event_type": "post_create_terminal"}),
+            log.append("handoff", "bbbb2222", "cao-a", {"event_type": "post_send_message"}),
+            log.append("completion", "bbbb2222", "cao-a", {"event_type": "post_kill_terminal"}),
+            log.append("launch", "cccc3333", "cao-b", {"event_type": "post_create_terminal"}),
+        ]
+        with patch.object(app_tools.requests, "get", _route_get):
+            everything = app_tools._cao_fetch_history_impl()
+            newest_two = app_tools._cao_fetch_history_impl(limit=2)
+            launches = app_tools._cao_fetch_history_impl(kinds=["launch"])
+            launches_and_completions = app_tools._cao_fetch_history_impl(
+                limit=2, kinds=["launch", "completion"]
+            )
+    finally:
+        reset_event_log()
+
+    ids = [e["id"] for e in seeded]
+    assert [e["id"] for e in everything["events"]] == ids
+    assert [e["id"] for e in newest_two["events"]] == ids[2:]
+    assert [e["id"] for e in launches["events"]] == [ids[0], ids[3]]
+    assert [e["id"] for e in launches_and_completions["events"]] == [ids[2], ids[3]]
 
 
 def test_subscribe_events_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,6 +465,16 @@ def test_subscribe_events_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
     assert desc["base_url"] == "http://127.0.0.1:9889"
     assert desc["history_tool"] == "cao_fetch_history"
     assert desc["ring_capacity"] == 500
+
+
+def test_history_clamp_matches_the_servers_ring_capacity() -> None:
+    """app_tools keeps its own copy of the ring size so it never imports the event log.
+
+    The copy must equal the server's, or the clamp would reject or cut limits the
+    endpoint accepts.
+    """
+
+    assert app_tools._HISTORY_RING_CAPACITY == event_log_service.RING_CAPACITY
 
 
 @pytest.mark.parametrize(
@@ -543,6 +932,34 @@ async def test_async_tool_wrappers_delegate_to_impls(monkeypatch: pytest.MonkeyP
         m.assert_called_once_with("send_message", {"x": 1})
 
 
+@pytest.mark.asyncio
+async def test_cao_fetch_history_http_call_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The blocking GET /events/history must not run on the MCP event loop thread."""
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    fake = _FakeMCP()
+    assert app_tools.register_app_tools(fake) is True
+    tool = fake.registered["cao_fetch_history"]["fn"]
+
+    loop_thread = threading.get_ident()
+    call_threads: List[int] = []
+
+    def _record_thread(url: str, params=None, headers=None, timeout=None):
+        call_threads.append(threading.get_ident())
+        resp = MagicMock()
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {"events": []}
+        return resp
+
+    with patch.object(app_tools.requests, "get", _record_thread):
+        assert await tool(limit=5) == {"events": []}
+
+    assert len(call_threads) == 1
+    assert call_threads[0] != loop_thread, "requests.get ran on the event loop thread"
+
+
 # ---------------------------------------------------------------------------
 # H3 — internal MCP->API auth: bearer forwarding + missing-token error.
 
@@ -791,3 +1208,92 @@ def test_operator_send_message_carries_the_post_outcome(body: Dict[str, Any]) ->
     assert result["delivery"] == body["delivery"]
     assert result["error"] == body["error"]
     assert result["kind"] == "send_message"
+
+
+# --- HTTP-backed tools must not block the MCP event loop (issue #1839) ------
+
+
+def _registered_tool(name: str):
+    """Register the app tools on a fake MCP (apps enabled) and return one tool."""
+
+    fake = _FakeMCP()
+    assert app_tools.register_app_tools(fake) is True
+    return fake.registered[name]["fn"]
+
+
+def _ok_response(payload: Any) -> MagicMock:
+    resp = MagicMock()
+    resp.raise_for_status.return_value = None
+    resp.json.return_value = payload
+    return resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_name, args, http_method",
+    [
+        ("render_dashboard", (), "get"),
+        ("render_agent_view", ("t1",), "get"),
+        ("render_graph_view", ("memory",), "get"),
+        ("submit_command", ("interrupt", {"terminal_id": "t1"}), "post"),
+    ],
+)
+async def test_app_tool_http_call_runs_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    args: tuple,
+    http_method: str,
+) -> None:
+    """Each tool's blocking requests call must not run on the event-loop thread.
+
+    Fails if a tool goes back to calling its ``_impl`` directly, because then
+    ``requests.get`` / ``requests.post`` runs on the loop thread.
+    """
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    tool = _registered_tool(tool_name)
+
+    loop_thread = threading.get_ident()
+    call_threads: List[int] = []
+
+    def _record_thread(url: str, params=None, headers=None, timeout=None):
+        call_threads.append(threading.get_ident())
+        # The /sessions routes return lists; every other route here returns a dict.
+        return _ok_response([] if "/sessions" in url else {})
+
+    monkeypatch.setattr(app_tools.requests, http_method, _record_thread)
+    await tool(*args)
+
+    assert call_threads, f"{tool_name} made no requests.{http_method} call"
+    assert all(
+        t != loop_thread for t in call_threads
+    ), f"{tool_name}: requests.{http_method} ran on the event loop thread"
+
+
+@pytest.mark.asyncio
+async def test_two_app_tools_run_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two tools under gather have their HTTP calls in flight at the same time.
+
+    Each patched request waits on a shared ``Barrier(2)``. The barrier only
+    opens when both calls are waiting at once, so it passes only if the tools
+    do not block the event loop. Run one after another (or on the loop thread)
+    the first call times out and raises ``BrokenBarrierError``.
+    """
+
+    monkeypatch.setenv("CAO_MCP_APPS_ENABLED", "true")
+    graph = _registered_tool("render_graph_view")
+    submit = _registered_tool("submit_command")
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def _meet(url: str, params=None, headers=None, timeout=None):
+        barrier.wait()
+        return _ok_response({})
+
+    monkeypatch.setattr(app_tools.requests, "get", _meet)
+    monkeypatch.setattr(app_tools.requests, "post", _meet)
+
+    await asyncio.gather(
+        graph("memory"),
+        submit("interrupt", {"terminal_id": "t1"}),
+    )

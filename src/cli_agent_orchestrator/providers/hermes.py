@@ -81,6 +81,9 @@ def _last_idle_timer(text: str) -> Optional[str]:
     return matches[-1].group(1) if matches else None
 
 
+_WAITING_BOTTOM_LINES = 8
+
+
 def _has_waiting_prompt(text: str) -> bool:
     """Detect active Hermes approval or clarify prompts near the prompt area."""
     if re.search(WAITING_PROMPT_PATTERN, text, re.IGNORECASE | re.MULTILINE):
@@ -236,7 +239,9 @@ class HermesProvider(BaseProvider):
         lines = clean_output.splitlines()
         tail_lines_text = lines[-30:]
         tail_output = "\n".join(tail_lines_text)
-        bottom_lines_text = [line for line in tail_lines_text if line.strip()][-8:]
+        bottom_lines_text = [line for line in tail_lines_text if line.strip()][
+            -_WAITING_BOTTOM_LINES:
+        ]
         bottom_output = "\n".join(bottom_lines_text)
         has_idle_prompt = any(_is_idle_line(line.strip()) for line in bottom_lines_text)
         has_stable_idle_timer = self._has_stable_idle_timer(tail_output)

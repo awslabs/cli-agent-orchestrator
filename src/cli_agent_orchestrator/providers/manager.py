@@ -28,6 +28,7 @@ from cli_agent_orchestrator.providers.mock_cli import MockCliProvider
 from cli_agent_orchestrator.providers.omp import OmpProvider
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.providers.qwen_cli import QwenCliProvider
+from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,7 @@ class ProviderManager:
             ProviderType.ANTIGRAVITY_CLI.value: AntigravityCliProvider,
             ProviderType.GROK_CLI.value: GrokCliProvider,
             ProviderType.MINIMAX_CODE.value: MiniMaxCodeProvider,
+            ProviderType.VIBE.value: VibeCliProvider,
             ProviderType.MOCK_CLI.value: MockCliProvider,
         }
         try:
@@ -79,6 +81,7 @@ class ProviderManager:
         session_id: Optional[str] = None,
         kiro_launch: Optional[KiroLaunch] = None,
         ephemeral: bool = False,
+        stop_hook_workplace: Optional[str] = None,
     ) -> BaseProvider:
         """Create and store provider instance.
 
@@ -94,6 +97,7 @@ class ProviderManager:
         terminal ephemeral, never from the profile text. Only
         ``claude_code`` accepts it; Kiro helpers are told apart by ``kiro_launch``
         and Codex helpers launch as before.
+        Only ``claude_code`` reads ``stop_hook_workplace`` (#1648).
         """
         try:
             provider: BaseProvider
@@ -138,6 +142,7 @@ class ProviderManager:
                     resume_session_id=resume_session_id,
                     session_id=session_id,
                     ephemeral=ephemeral,
+                    stop_hook_workplace=stop_hook_workplace,
                 )
             elif provider_type == ProviderType.CODEX.value:
                 provider = CodexProvider(
@@ -251,6 +256,17 @@ class ProviderManager:
                     allowed_tools,
                     skill_prompt=skill_prompt,
                     model=model,
+                )
+            elif provider_type == ProviderType.VIBE.value:
+                provider = VibeCliProvider(
+                    terminal_id,
+                    tmux_session,
+                    tmux_window,
+                    agent_profile,
+                    allowed_tools,
+                    skill_prompt=skill_prompt,
+                    model=model,
+                    effort=effort,
                 )
             # --- Credentials-free mock provider (test/CI infrastructure) ---
             elif provider_type == ProviderType.MOCK_CLI.value:
@@ -413,6 +429,18 @@ class ProviderManager:
                 logger.info(
                     "Cleaned up restored MiniMax Code provider for terminal: %s", terminal_id
                 )
+            elif metadata and metadata.get("provider") == ProviderType.VIBE.value:
+                # The agent file and the MCP overlay, which holds the servers' env.
+                restored_vibe_provider = VibeCliProvider(
+                    terminal_id,
+                    metadata["tmux_session"],
+                    metadata["tmux_window"],
+                    metadata.get("agent_profile"),
+                )
+                if restored_vibe_provider.cleanup() is False:
+                    logger.warning("Cleanup deferred for restored Vibe provider: %s", terminal_id)
+                    return False
+                logger.info("Cleaned up restored Vibe provider for terminal: %s", terminal_id)
             elif metadata and metadata.get("provider") == ProviderType.KIMI_CLI.value:
                 # Kimi Code copies the operator's credentials, MCP configuration
                 # and Kimi state into a deterministic managed home, so a restart

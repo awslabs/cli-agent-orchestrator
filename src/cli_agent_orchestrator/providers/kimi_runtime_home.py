@@ -57,17 +57,13 @@ import os
 import re
 import shutil
 import stat
+import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import tomlkit
-
-try:  # Python 3.11+
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 — tomli is a declared dependency there
-    import tomli as tomllib  # type: ignore[no-redef]
 
 from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
@@ -645,7 +641,7 @@ class KimiCodeRuntimeHomeBuilder:
         tool list into the worker's private ``KIMI_CODE_HOME/config.toml``.
 
         ``tomlkit`` performs the round-trip edit. The resulting document is
-        parsed again with ``tomllib``/``tomli`` and compared to the original
+        parsed again with ``tomllib`` and compared to the original
         semantic tree plus exactly one intended change. This keeps comments and
         formatting where possible while refusing any rewrite that changes
         unrelated configuration.

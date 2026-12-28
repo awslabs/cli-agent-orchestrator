@@ -5,6 +5,7 @@ and notifying waiting callers when a worker is deleted.
 """
 
 import threading
+from concurrent.futures import wait
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -217,8 +218,16 @@ class TestDeleteDoesNotWaitForPickup:
             return False
 
         service = InboxService()
+        deliveries = []
+        start_background_delivery = service.deliver_pending_in_background
+
+        def record_delivery(*args, **kwargs):
+            deliveries.append(start_background_delivery(*args, **kwargs))
+            return deliveries[-1]
+
         with (
             patch(f"{SVC}.inbox_service", service),
+            patch.object(service, "deliver_pending_in_background", side_effect=record_delivery),
             patch(f"{SVC}.terminal_service") as worker_pane,
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", True),
             patch("cli_agent_orchestrator.services.inbox_service.status_monitor") as monitor,
@@ -239,6 +248,21 @@ class TestDeleteDoesNotWaitForPickup:
                 assert confirmed.is_set() is False  # and the delete did not wait for pickup
             finally:
                 release.set()
+                # The delivery goes on after the confirmation returns: it writes events and settles
+                # reply edges through the module-level database functions. Wait for it here, while
+                # these patches and this test's database are in place. A delivery left running would
+                # write into the database of whichever test runs next.
+                _, unfinished = wait(deliveries, timeout=10)
+                if unfinished:
+                    pytest.fail(
+                        "the notice's background delivery was still running 10 s after release"
+                    )
+
+        # Outside the finally, so that it cannot replace a failure raised before it.
+        if not deliveries:
+            pytest.fail("the delete started no background delivery, so nothing was waited for")
+        # Every delivery has finished: join the pool's idle thread instead of leaving it to the GC.
+        service._background_pool.shutdown(wait=True)
 
         (notice,) = get_inbox_messages(CALLER)
         assert notice.message.startswith(f"[CAO worker ended] Worker {WORKER}")

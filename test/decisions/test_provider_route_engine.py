@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from dataclasses import replace
+from test.decisions._waits import wait_started
 
 import pytest
 from sqlalchemy import create_engine
@@ -515,7 +516,7 @@ async def test_a_cancel_during_the_model_ask_binds_the_applied_provider_record(
     monkeypatch.setattr(route.decider, "decide", block)
     launch = asyncio.create_task(route.engine.prepare_launch(route.req))
     try:
-        await asyncio.wait_for(started.wait(), 1)
+        await wait_started(started)
         if not cancel_from_decider:
             launch.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -596,7 +597,7 @@ def test_a_fatal_provider_decider_exception_reaches_the_owner(route, monkeypatch
         monkeypatch.setattr(route.decider, "decide", fail)
         launch = asyncio.create_task(request_task())
         if when == "cleanup":
-            await asyncio.wait_for(started.wait(), 1)
+            await wait_started(started)
             launch.cancel()
         await launch
         await asyncio.sleep(0)

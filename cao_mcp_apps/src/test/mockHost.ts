@@ -14,9 +14,39 @@
 // Each delivered message carries the *sender's* origin, so the untrusted-origin
 // guard can be exercised by delivering a frame from another origin.
 
+import {
+  checkResult,
+  checkViewFrame,
+  describeProblems,
+  INVALID_REQUEST_ERROR_CODE,
+} from "../../e2e/sdkContract.mjs";
+
+// STRICT, LIKE A REAL HOST. This peer refuses what the ext-apps SDK would refuse: a frame from the
+// View that breaks the SDK's schema (see `e2e/sdkContract.mjs`) gets a JSON-RPC -32603 error (a
+// notification is dropped), is recorded in `violations`, and the shared `afterEach` in
+// `setup.ts` fails the test unless the test itself drained it. It used to answer whatever it was
+// sent, which is how the `clientInfo` / `appInfo` mistake in `ui/initialize` went unseen.
+
+/** The ext-apps version the host announces to the View in `ui/initialize`. */
+export const HOST_PROTOCOL_VERSION = "2026-01-26";
+
+/** Every host built in this test file, so `setup.ts` can check each one at the end of a test. */
+export const hostsInThisTest: MockHost[] = [];
+
 export type ToolImpl = (
   args: Record<string, unknown>,
 ) => unknown | Promise<unknown>;
+
+/**
+ * Return this from a tool to model a server-side tool failure. FastMCP does not
+ * reject the `tools/call` request when a tool raises; it answers with a
+ * `CallToolResult` whose `isError` is true, whose `content` holds the error
+ * text, and which has no `structuredContent`. Throwing from a `ToolImpl`
+ * models something else: a JSON-RPC error response.
+ */
+export class ToolFailure {
+  constructor(readonly text: string) {}
+}
 
 type Listener = (event: { data: unknown; origin: string }) => void;
 
@@ -83,6 +113,8 @@ export class MockHost {
   readonly openedLinks: string[] = [];
   /** Display modes the View requested via `ui/request-display-mode`. */
   readonly displayModeRequests: string[] = [];
+  /** Frames the View sent that the SDK schema refuses, as one line each. A test that expects some must empty this. */
+  readonly violations: string[] = [];
   initialized = false;
 
   private tools: Record<string, ToolImpl>;
@@ -101,6 +133,7 @@ export class MockHost {
     this.hostWindow.addEventListener("message", (event) =>
       this.handle(event.data),
     );
+    hostsInThisTest.push(this);
   }
 
   /** The `target` the View posts to: routes frames into the host with the View origin. */
@@ -131,11 +164,11 @@ export class MockHost {
     this.appWindow.deliver(this.origin, { jsonrpc: "2.0", id, result });
   }
 
-  private replyError(id: unknown, message: string): void {
+  private replyError(id: unknown, message: string, code = -32000): void {
     this.appWindow.deliver(this.origin, {
       jsonrpc: "2.0",
       id,
-      error: { code: -32000, message },
+      error: { code, message },
     });
   }
 
@@ -143,11 +176,29 @@ export class MockHost {
     if (!frame || frame.jsonrpc !== "2.0") return;
     const { id, method, params } = frame;
 
+    // Refuse what a strict SDK host refuses. A reply to one of our own requests has no method.
+    const problems = checkViewFrame(frame);
+    if (problems.length) {
+      const detail = describeProblems(problems);
+      this.violations.push(`${String(method)}: ${detail}`);
+      if (id !== undefined && id !== null)
+        this.replyError(id, detail, INVALID_REQUEST_ERROR_CODE);
+      return;
+    }
+
     if (method === "ui/initialize") {
-      this.reply(id, {
+      const result = {
+        protocolVersion: HOST_PROTOCOL_VERSION,
+        hostInfo: { name: "mock-host", version: "1.0.0" },
         hostContext: this.hostContext,
         hostCapabilities: this.hostCapabilities,
-      });
+      };
+      const own = checkResult("ui/initialize", result);
+      if (own.length)
+        throw new Error(
+          `MockHost built a bad ui/initialize result: ${describeProblems(own)}`,
+        );
+      this.reply(id, result);
       return;
     }
     if (method === "ui/notifications/initialized") {
@@ -190,6 +241,13 @@ export class MockHost {
       }
       try {
         const structured = await impl(args);
+        if (structured instanceof ToolFailure) {
+          this.reply(id, {
+            content: [{ type: "text", text: structured.text }],
+            isError: true,
+          });
+          return;
+        }
         this.reply(id, this.wrapToolResult(structured));
       } catch (err) {
         this.replyError(id, err instanceof Error ? err.message : "tool failed");

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store'
+import { useModalPresence } from './useModalPresence'
 import { api, ApiError, TemplateSummary, ProfileValidationMessage, ProviderInfo } from '../api'
 import { ValidationFindings } from './ValidationFindings'
 import { CustomSelect, SelectOption } from './CustomSelect'
@@ -279,6 +280,7 @@ interface ProfileCreateModalProps {
 }
 
 export function ProfileCreateModal({ open, onClose, onCreated }: ProfileCreateModalProps) {
+  useModalPresence(open)
   const [mode, setMode] = useState<'template' | 'scratch'>('template')
 
   // --- shared state ---

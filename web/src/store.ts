@@ -12,6 +12,7 @@ import {
   RunInspection,
   WorkflowEvent,
   GapMarker,
+  WORKFLOW_RUN_PAGE_MAX,
 } from './api'
 
 // Only trigger React re-renders when data actually changed
@@ -36,15 +37,26 @@ interface Store {
   activeSession: string | null
   activeSessionDetail: SessionDetail | null
   connected: boolean
+  sessionsFetchAttempted: boolean
   snackbar: Snackbar | null
   terminalStatuses: Record<string, string>
 
   fetchSessions: () => Promise<void>
   selectSession: (name: string | null) => Promise<void>
-  createSession: (provider: string, agentProfile: string, workingDirectory?: string, sessionName?: string) => Promise<void>
+  createSession: (provider: string, agentProfile: string, workingDirectory?: string, sessionName?: string) => Promise<boolean>
   deleteSession: (name: string) => Promise<void>
   showSnackbar: (snackbar: Snackbar) => void
   hideSnackbar: () => void
+  /** The Workflows page's own message, shown in its bar under the tab row. `seq`
+      changes with every message, so the bar restarts its timer for a repeat. */
+  workflowNotice: (Snackbar & { seq: number }) | null
+  /** How many Workflows message bars are mounted. While none is, a workflow
+      message falls back to the app-wide toast, so it is never lost. */
+  workflowNoticeHosts: number
+  showWorkflowNotice: (notice: Snackbar) => void
+  hideWorkflowNotice: () => void
+  /** Called by the bar on mount; the returned function unregisters it. */
+  registerWorkflowNoticeHost: () => () => void
   /** Positive while some in-flight interaction (an authoring modal's save)
       owns navigation: App-level tab changes must be refused, because a tab
       switch unmounts the panel and its modal, discarding the draft and
@@ -52,6 +64,9 @@ interface Store {
       counter, not a boolean, so overlapping holders cannot release each
       other's lock. */
   navLockCount: number
+  modalCount: number
+  acquireModal: () => void
+  releaseModal: () => void
   acquireNavLock: () => void
   releaseNavLock: () => void
   setConnected: (connected: boolean) => void
@@ -111,8 +126,10 @@ export const useStore = create<Store>((set, get) => ({
   activeSession: null,
   activeSessionDetail: null,
   connected: false,
+  sessionsFetchAttempted: false,
   snackbar: null,
   navLockCount: 0,
+  modalCount: 0,
   terminalStatuses: {},
 
   workflowRuns: [],
@@ -132,14 +149,19 @@ export const useStore = create<Store>((set, get) => ({
       // Only skip empty responses when reconnecting (connected was false),
       // not after intentional deletions.
       if (sessions.length === 0 && prev.sessions.length > 0 && !prev.connected) {
-        set({ connected: true })
+        set({ connected: true, sessionsFetchAttempted: true })
         return
       }
       if (!prev.connected || !jsonEqual(prev.sessions, sessions)) {
-        set({ sessions, connected: true })
+        set({ sessions, connected: true, sessionsFetchAttempted: true })
+      } else if (!prev.sessionsFetchAttempted) {
+        set({ sessionsFetchAttempted: true })
       }
     } catch {
-      if (get().connected) set({ connected: false })
+      const previous = get()
+      if (previous.connected || !previous.sessionsFetchAttempted) {
+        set({ connected: false, sessionsFetchAttempted: true })
+      }
     }
   },
 
@@ -179,8 +201,10 @@ export const useStore = create<Store>((set, get) => ({
       await api.createSession(provider, agentProfile, sessionName, workingDirectory)
       get().showSnackbar({ type: 'success', message: 'Session created' })
       await get().fetchSessions()
+      return true
     } catch (e: any) {
       get().showSnackbar({ type: 'error', message: e.message || 'Failed to create session' })
+      return false
     }
   },
 
@@ -202,8 +226,28 @@ export const useStore = create<Store>((set, get) => ({
 
   showSnackbar: (snackbar) => set({ snackbar }),
   hideSnackbar: () => set({ snackbar: null }),
+  workflowNotice: null,
+  workflowNoticeHosts: 0,
+  showWorkflowNotice: (notice) => {
+    if (get().workflowNoticeHosts === 0) {
+      get().showSnackbar(notice)
+      return
+    }
+    set(state => ({ workflowNotice: { ...notice, seq: (state.workflowNotice?.seq ?? 0) + 1 } }))
+  },
+  hideWorkflowNotice: () => set({ workflowNotice: null }),
+  registerWorkflowNoticeHost: () => {
+    set(state => ({ workflowNoticeHosts: state.workflowNoticeHosts + 1 }))
+    return () =>
+      set(state => {
+        const hosts = Math.max(0, state.workflowNoticeHosts - 1)
+        return hosts === 0 ? { workflowNoticeHosts: 0, workflowNotice: null } : { workflowNoticeHosts: hosts }
+      })
+  },
   acquireNavLock: () => set(state => ({ navLockCount: state.navLockCount + 1 })),
   releaseNavLock: () => set(state => ({ navLockCount: Math.max(0, state.navLockCount - 1) })),
+  acquireModal: () => set(state => ({ modalCount: state.modalCount + 1 })),
+  releaseModal: () => set(state => ({ modalCount: Math.max(0, state.modalCount - 1) })),
   setConnected: (connected) => set({ connected }),
   setTerminalStatus: (id, status) =>
     set(state => {
@@ -224,14 +268,16 @@ export const useStore = create<Store>((set, get) => ({
   // ── Workflow run journal actions (Issue #504 / U8) ────────────────────
   fetchWorkflowRuns: async () => {
     try {
-      const runs = await api.listWorkflowRuns()
+      // The server's largest page. A full page means older runs exist that it
+      // does not hold, and the Workflows page labels its counts that way.
+      const runs = await api.listWorkflowRuns(WORKFLOW_RUN_PAGE_MAX)
       if (!jsonEqual(get().workflowRuns, runs)) set({ workflowRuns: runs })
       return null
     } catch (e: any) {
       // Surface, do not swallow: an unreachable list endpoint is a real error
       // the RunList renders. Keep any prior list so a transient blip is inert.
       const message = e?.message || 'Failed to load workflow runs'
-      get().showSnackbar({ type: 'error', message })
+      get().showWorkflowNotice({ type: 'error', message })
       // Returned (not thrown) so the caller can mirror it into an inline error
       // without every call site needing a .catch to stay rejection-safe.
       return message
@@ -283,7 +329,7 @@ export const useStore = create<Store>((set, get) => ({
       if (get().selectedRunId !== runId) return
       const message = e?.message || 'Failed to load run'
       set({ selectedRun: null, selectedRunError: message })
-      get().showSnackbar({ type: 'error', message })
+      get().showWorkflowNotice({ type: 'error', message })
     }
   },
 
@@ -308,7 +354,7 @@ export const useStore = create<Store>((set, get) => ({
         inputs,
         run_id: runId || undefined,
       })
-      get().showSnackbar({ type: 'success', message: `Started run ${ack.run_id}` })
+      get().showWorkflowNotice({ type: 'success', message: `Started run ${ack.run_id}` })
       await get().fetchWorkflowRuns()
       await get().selectWorkflowRun(ack.run_id)
       return { runId: ack.run_id }
@@ -320,7 +366,7 @@ export const useStore = create<Store>((set, get) => ({
         return { approvalPlanId: planId, message: e?.detail }
       }
       // A refused run, such as a 422 for a step param, shows every message the server sent.
-      get().showSnackbar({ type: 'error', message: errorDetailText(e) || e?.message || 'Failed to start workflow run' })
+      get().showWorkflowNotice({ type: 'error', message: errorDetailText(e) || e?.message || 'Failed to start workflow run' })
       return null
     }
   },
@@ -328,18 +374,18 @@ export const useStore = create<Store>((set, get) => ({
   cancelWorkflowRun: async (runId) => {
     try {
       await api.cancelWorkflowRun(runId)
-      get().showSnackbar({ type: 'success', message: `Cancelling ${runId}` })
+      get().showWorkflowNotice({ type: 'success', message: `Cancelling ${runId}` })
       await get().fetchWorkflowRuns()
       if (get().selectedRunId === runId) await get().selectWorkflowRun(runId)
     } catch (e: any) {
-      get().showSnackbar({ type: 'error', message: e?.detail || e?.message || 'Failed to cancel run' })
+      get().showWorkflowNotice({ type: 'error', message: e?.detail || e?.message || 'Failed to cancel run' })
     }
   },
 
   resumeWorkflowRun: async (runId) => {
     try {
       await api.resumeWorkflowRun(runId)
-      get().showSnackbar({ type: 'success', message: `Resuming ${runId}` })
+      get().showWorkflowNotice({ type: 'success', message: `Resuming ${runId}` })
       await get().fetchWorkflowRuns()
       if (get().selectedRunId === runId) await get().selectWorkflowRun(runId)
       return { runId }
@@ -349,7 +395,7 @@ export const useStore = create<Store>((set, get) => ({
       if (e?.kind === 'approval_required' && typeof planId === 'string' && planId) {
         return { approvalPlanId: planId, message: e?.detail }
       }
-      get().showSnackbar({ type: 'error', message: e?.detail || e?.message || 'Failed to resume run' })
+      get().showWorkflowNotice({ type: 'error', message: e?.detail || e?.message || 'Failed to resume run' })
       return null
     }
   },

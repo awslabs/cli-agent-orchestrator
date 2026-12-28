@@ -49,6 +49,28 @@ def _event(case: ProviderCase) -> PostCreateTerminalEvent:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.provider)
+@pytest.mark.parametrize("existing", (True, False), ids=("existing-file", "absent-file"))
+async def test_script_run_skips_project_file_write_even_with_legacy_opt_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, case: ProviderCase, existing: bool
+) -> None:
+    target = tmp_path / case.relative_target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if existing:
+        target.write_text("existing provider context\n")
+    _install_cwd(monkeypatch, case, tmp_path)
+    monkeypatch.setattr(case.module, "memory_is_enabled", lambda: True)
+    monkeypatch.setattr(case.module, "memory_injection_write_project_files_enabled", lambda: True)
+    event = _event(case)
+    event.frozen_memory_only = True
+    await case.plugin_type().on_post_create_terminal(event)
+    if existing:
+        assert target.read_text() == "existing provider context\n"
+    else:
+        assert not target.exists()
+
+
 def _install_cwd(monkeypatch: pytest.MonkeyPatch, case: ProviderCase, cwd: Path) -> None:
     monkeypatch.setattr(
         case.module,

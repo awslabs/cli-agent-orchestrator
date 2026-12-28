@@ -16,10 +16,10 @@ backend alone, with no per-step tmux/herdr branching.
 Failure contract (RD-2.1 / REL-3.3): ``run_agent_step`` returns an
 ``AgentStepResult`` ONLY on success (status COMPLETED). Every failure mode —
 the readiness/completion wait timing out, the terminal reaching
-``TerminalStatus.ERROR``, or an in-band provider refusal — RAISES a narrow
-exception. It NEVER returns a falsy or ``None`` "success". The caller (engine)
-maps the raised exception to its 3x retry policy (FR-5.3); the HTTP handler maps
-it to an ``HTTPException``.
+``TerminalStatus.ERROR``, an in-band provider refusal, or a declared file that
+fails its check — RAISES a narrow exception. It NEVER returns a falsy or
+``None`` "success". The caller (engine) maps the raised exception to its 3x retry
+policy (FR-5.3); the HTTP handler maps it to an ``HTTPException``.
 """
 
 import asyncio
@@ -38,12 +38,24 @@ from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStat
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import frozen_run_memory, launch_guard, terminal_service
-from cli_agent_orchestrator.services.provider_error_classifier import (
-    classify_provider_error,
+from cli_agent_orchestrator.services.done_checks import (
+    MAX_ARTIFACT_BYTES,
+    baseline_facts,
+    evaluate_facts,
+    read_facts,
+    validate_check,
+    with_baseline,
 )
+from cli_agent_orchestrator.services.provider_error_classifier import (
+    PROVIDER_ERROR_MAX_CHARS,
+    classify_provider_error,
+    needs_rendered_context,
+)
+from cli_agent_orchestrator.services.secret_gate import redact_secrets
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, compute
-from cli_agent_orchestrator.services.terminal_service import OutputMode
+from cli_agent_orchestrator.services.terminal_service import RAW_PANE_MARKERS, OutputMode
+from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 from cli_agent_orchestrator.utils.terminal import wait_until_status
 
 if TYPE_CHECKING:
@@ -125,9 +137,11 @@ class StepExecutionError(Exception):
     """A step failed to complete successfully.
 
     Raised for a readiness/completion timeout, a terminal that reached
-    ``TerminalStatus.ERROR``, or an in-band provider error (issue #638,
-    ``"provider_error"``). Narrow by design so the caller (engine) can map
-    it to its retry policy and the API boundary can map it to an HTTPException.
+    ``TerminalStatus.ERROR``, an in-band provider error (issue #638,
+    ``"provider_error"``), or a declared file that is missing, empty, unchanged
+    or unreadable (issue #639, ``"produces_failed"``). Narrow by design so the
+    caller (engine) can map it to its retry policy and the API boundary can map
+    it to an HTTPException.
 
     Carries two structured fields so callers never have to scrape the message:
 
@@ -137,8 +151,13 @@ class StepExecutionError(Exception):
       and, additively, from one whose provider refused the call *in band*
       (``"provider_error"``), which the step produced no answer for. A consumer
       that switches on ``kind`` must therefore not assume only two members.
-    - ``terminal_id`` is the live terminal the step ran on (when known), so a
+      ``"produces_failed"`` is a worker that settled without the files the caller
+      declared, or a declaration that could not be checked before the start.
+    - ``terminal_id`` is the terminal the step ran on (when known), so a
       failed caller can report/clean it up without regex-scraping the message.
+      The step does not delete it after ``"timeout"`` and ``"error"``. After
+      ``"provider_error"`` and ``"produces_failed"`` it has tried to delete a terminal
+      that it created, unless ``teardown=False``. It never deletes a reused one.
     """
 
     def __init__(
@@ -174,7 +193,9 @@ async def _wait_for_completion(
     cancel_event: Optional["asyncio.Event"] = None,
     *,
     prompt: Optional[str] = None,
-) -> None:
+    timeout_excludes_waiting: bool = False,
+    max_waiting: Optional[float] = None,
+) -> float:
     """Wait for a post-input step to settle, polling ``status_monitor`` (issue #409).
 
     Called strictly AFTER the prompt has been sent, so IDLE here can never be the
@@ -215,12 +236,18 @@ async def _wait_for_completion(
     in-flight — possibly hung — step becomes cancellable instead of being observed
     only at the next step boundary.
 
+    Returns the total seconds attributed to ``WAITING_USER_ANSWER`` by polling.
+    With ``timeout_excludes_waiting`` those seconds have their own optional
+    cumulative limit, ``max_waiting``, and are excluded from ``timeout``.
+
     Raises:
         StepExecutionError(kind="error"): the terminal reached ``ERROR``.
         StepExecutionError(kind="timeout"): no completion signal within ``timeout``.
         StepCancelledError: ``cancel_event`` fired while waiting.
     """
-    deadline = time.monotonic() + timeout
+    last_poll = time.monotonic()
+    deadline = last_poll + timeout
+    waited_seconds = 0.0
     observed_working = False
     consecutive_idle = 0
     redeliveries = 0
@@ -238,6 +265,20 @@ async def _wait_for_completion(
         # Off the event loop — get_status() can shell out to a real tmux capture-pane
         # subprocess (status_monitor.py's stale-PROCESSING fallback) or a herdr CLI call.
         current = await asyncio.to_thread(status_monitor.get_status, terminal_id)
+        now = time.monotonic()
+        # Attribute each interval to the status observed at its end.
+        if current == TerminalStatus.WAITING_USER_ANSWER:
+            elapsed = now - last_poll
+            waited_seconds += elapsed
+            if timeout_excludes_waiting:
+                deadline += elapsed
+            if max_waiting is not None and waited_seconds >= max_waiting:
+                raise StepExecutionError(
+                    f"step on terminal {terminal_id} reached its user-wait limit of {max_waiting}s",
+                    kind="timeout",
+                    terminal_id=terminal_id,
+                )
+        last_poll = now
         if current == TerminalStatus.ERROR:
             raise StepExecutionError(
                 f"terminal {terminal_id} reached ERROR status",
@@ -245,7 +286,7 @@ async def _wait_for_completion(
                 terminal_id=terminal_id,
             )
         if current == TerminalStatus.COMPLETED:
-            return
+            return waited_seconds
         if current == TerminalStatus.IDLE:
             # Post-input IDLE only counts once the agent has actually started
             # working — otherwise the idle-before-processing window right after
@@ -259,7 +300,7 @@ async def _wait_for_completion(
                         terminal_id,
                         consecutive_idle,
                     )
-                    return
+                    return waited_seconds
         elif current in _WORKING_STATES:
             observed_working = True
             consecutive_idle = 0
@@ -433,6 +474,61 @@ async def resolve_effective_working_directory(
     return working_directory
 
 
+_PRODUCES_UNREADABLE = (
+    f"cannot be read as a regular file of at most {MAX_ARTIFACT_BYTES // 2**20} MiB "
+    "in the step's directory"
+)
+
+
+def _snapshot_produces(
+    produces: list[str], working_directory: Optional[str]
+) -> tuple[str, list[tuple[dict, dict]]]:
+    """Read the files a step declares, before it starts (issue #639).
+
+    Each path becomes the ``artifact_present@1`` check that task records use, against
+    the files as they are when this attempt starts. Returns the directory and one
+    ``(check, baseline)`` pair per path. Blocking file I/O: run it off the loop.
+
+    Raises:
+        ValueError: the directory or a path is refused, or a file cannot be
+            read. The check could never pass, so no agent should run for it.
+    """
+    if working_directory is None:
+        raise ValueError("the step's directory is unknown; pass working_directory")
+    directory = resolve_and_validate_path(working_directory, description="Working directory")
+    snapshot = []
+    for path in produces:
+        check = {"kind": "artifact_present@1", "path": path, "min_bytes": 1}
+        try:
+            validate_check(check, directory)
+        except ValueError as exc:
+            raise ValueError(f"{path!r}: {exc}") from exc
+        baseline = baseline_facts(check, directory)
+        if baseline["exists"] is None:
+            raise ValueError(f"{path!r}: {_PRODUCES_UNREADABLE}")
+        snapshot.append((check, baseline))
+    return directory, snapshot
+
+
+def _failed_produces(directory: str, snapshot: list[tuple[dict, dict]]) -> list[str]:
+    """Name each declared file that fails its check, with the reason. Blocking file I/O."""
+    failed = []
+    for check, baseline in snapshot:
+        facts = with_baseline(check, read_facts(check, directory, None, ""), baseline)
+        if evaluate_facts(check, facts) == "pass":
+            continue
+        if facts is None:
+            reason = _PRODUCES_UNREADABLE
+        elif not facts["exists"]:
+            reason = "missing"
+        elif not facts["size"]:
+            reason = "empty"
+        else:
+            reason = "unchanged since the step began"
+        failed.append(f"{check['path']!r}: {reason}")
+    return failed
+
+
 async def run_agent_step(
     provider: str,
     agent: str,
@@ -459,6 +555,14 @@ async def run_agent_step(
     delegating_terminal_id: Optional[str] = None,
     caller_ceiling: Optional[list[str]] = None,
     keep_on_success: Optional[Callable[[str], bool]] = None,
+    memory_pack: Optional[dict[str, Any]] = None,
+    fingerprint_agent: Optional[str] = None,
+    spawn_primitive: str = "unknown",
+    lineage_run_id: Optional[str] = None,
+    *,
+    timeout_excludes_waiting: bool = False,
+    max_waiting: Optional[float] = None,
+    produces: Optional[list[str]] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
 
@@ -580,7 +684,7 @@ async def run_agent_step(
             the step has succeeded and its result is persisted; ``True`` means the
             terminal was kept, so neither the exit command nor the delete runs.
             Every other teardown in this function (cancellation, extraction
-            failure, provider error) ignores it, and so do the paths that leave
+            failure, provider error, ``produces_failed``) ignores it, and so do the paths that leave
             the terminal alive on purpose. A hook that raises is logged and read
             as ``False``. Default None = behavior unchanged; only the run-step
             route passes one, for a handoff.
@@ -593,15 +697,23 @@ async def run_agent_step(
             unchanged (no persistence). Failure-path persistence (state="error")
             remains the HTTP handler's responsibility, since only the handler
             can distinguish which exception type occurred.
+        produces: Files to write (issue #639), relative to ``working_directory``.
+            Read before the terminal is created and again after the answer.
+            The step fails with ``kind="produces_failed"`` unless each file is
+            new or changed and not empty. The run-step route rejects ``produces``
+            with ``use_worktree`` or ``reuse_terminal_id`` because the directory
+            is unknown at the first read. The default ``None`` reads no files.
 
     Returns:
         ``AgentStepResult`` with status COMPLETED — ONLY on success.
 
     Raises:
         StepExecutionError: readiness/completion wait timed out (``kind="timeout"``),
-            the terminal reached ``TerminalStatus.ERROR`` (``kind="error"``), or the
-            provider refused the call in band (``kind="provider_error"``).
-            ``terminal_id`` carries the live terminal so the caller can clean up.
+            the terminal reached ``TerminalStatus.ERROR`` (``kind="error"``), the
+            provider refused the call in band (``kind="provider_error"``), or a file in
+            ``produces`` fails its check (``kind="produces_failed"``).
+            ``terminal_id`` carries the terminal so the caller can clean up; see
+            ``StepExecutionError`` for when the step has deleted it.
         StepCancelledError: ``cancel_event`` fired during the completion wait
             (issue #409b) — a cancellation, NOT a run-failure (do not retry).
         ValueError / TimeoutError: propagated from ``terminal_service`` (e.g.
@@ -612,11 +724,30 @@ async def run_agent_step(
     launched_provider = provider
 
     if created_here:
+        try:
+            if fingerprint_agent is None:
+                await asyncio.to_thread(
+                    launch_guard.check,
+                    (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                    agent,
+                )
+            else:
+                await asyncio.to_thread(
+                    launch_guard.check,
+                    (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
+                    agent,
+                    declared_ephemeral=True,
+                )
+        except launch_guard.RunJournalUnreadableError as exc:
+            raise StepExecutionError(str(exc), kind="error") from exc
+    try:
         await asyncio.to_thread(
-            launch_guard.check,
+            frozen_run_memory.check_before_create,
             (env_vars or {}).get("CAO_WORKFLOW_RUN_ID"),
-            agent,
         )
+    except frozen_run_memory.MemoryChangedError as exc:
+        raise StepExecutionError(str(exc), kind="error") from exc
+    if created_here:
         # Inherit working directory from supervisor when not explicitly set.
         # Without this, a handoff worker starts in the cao-server process CWD
         # instead of the supervisor's project directory. Best-effort: if
@@ -655,13 +786,13 @@ async def run_agent_step(
     # itself (BR-1a/BR-5), which is CORRECT and must not be "fixed": the resolution block
     # above is inside ``if created_here:``, so on a reuse call those fields describe a
     # terminal this call did not make and the implementation discards them. The tuple is never
-    # shortened — ten components on both paths.
+    # shortened on the reuse path.
     #
     # The digest is NEVER logged, echoed or put in an exception (SR-7).
     call_fingerprint = compute(
         StepCallFields(
             provider=provider,
-            agent=agent,
+            agent=fingerprint_agent if fingerprint_agent is not None else agent,
             prompt=prompt,
             model=model,
             # ``StepCallFields.engine`` is the enum's ``value`` by contract — the CALLER
@@ -674,6 +805,9 @@ async def run_agent_step(
             use_worktree=use_worktree,
             reused_terminal=not created_here,
             timeout=timeout,
+            timeout_excludes_waiting=timeout_excludes_waiting,
+            max_waiting=max_waiting,
+            produces=tuple(produces or ()),
         )
     )
 
@@ -698,6 +832,20 @@ async def run_agent_step(
                 ready_terminal_id,
                 exc,
             )
+
+    # Read BEFORE the terminal is created: a declaration that can never pass costs no agent,
+    # and the agent cannot write before the snapshot. The ``ValueError`` is converted
+    # because the run-step route reads a bare one as an unknown terminal (404).
+    produces_snapshot = None
+    if produces:
+        try:
+            produces_snapshot = await asyncio.to_thread(
+                _snapshot_produces, produces, working_directory
+            )
+        except ValueError as exc:
+            raise StepExecutionError(
+                f"step not started, produces cannot be checked: {exc}", kind="produces_failed"
+            ) from exc
 
     if created_here:
         # When no session_name is supplied we must CREATE a fresh tmux session
@@ -731,6 +879,9 @@ async def run_agent_step(
             **launch_options,
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
+            memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            lineage_run_id=lineage_run_id,
         )
         terminal_id = terminal.id
         # #1099: a routed ephemeral launch runs another CLI than the request names; its
@@ -777,6 +928,29 @@ async def run_agent_step(
 
     assert terminal_id is not None  # for type-checkers: set in both branches
 
+    from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
+
+    receipt_enabled = is_memory_receipt_enabled()
+    receipt_after_id = 0
+    watermark_unavailable = False
+    if receipt_enabled:
+        from cli_agent_orchestrator.clients.database import SessionLocal
+        from cli_agent_orchestrator.services.memory_write_receipt import latest_event_id
+
+        def read_watermark():
+            with SessionLocal() as receipt_db:
+                return latest_event_id(receipt_db, terminal_id)
+
+        try:
+            receipt_after_id = await asyncio.to_thread(read_watermark)
+        except Exception as exc:
+            logger.warning(
+                "run_agent_step: memory receipt watermark unavailable for %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
+            watermark_unavailable = True
+
     # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
     # key sends); run it off the event loop so a slow tmux call cannot freeze
     # the whole server for other requests (same hazard as issue #382, which was
@@ -786,9 +960,9 @@ async def run_agent_step(
     # (FR-9). The run id is read from ``env_vars`` rather than taken as a new parameter, because the
     # engine already sets ``CAO_WORKFLOW_RUN_ID`` there for the worker's ``workflow_return`` routing.
     #
-    # Resolution happens HERE and nowhere earlier, which is the requirement rather than an
-    # optimisation: a run that never creates a terminal must resolve nothing, because an unresolved
-    # block is sensitive text that would be stored for no reason (NFR-1).
+    # Script runs resolve memory at admission, before the first terminal; this call reads their
+    # held admission block or the persisted manifest copy. Runs without a terminal store a digest
+    # but never persist a memory content block (NFR-1).
     #
     # ``None`` means there is no workflow manifest to honour, so use the historical live-memory path.
     # ``""`` is different: it means an existing manifest's memory fill could not persist and MUST be
@@ -830,7 +1004,14 @@ async def run_agent_step(
     # Filed separately; gating it means threading dispatch_input's boundary
     # through run_agent_step.
     try:
-        await _wait_for_completion(terminal_id, timeout, cancel_event, prompt=prompt)
+        waited_seconds = await _wait_for_completion(
+            terminal_id,
+            timeout,
+            cancel_event,
+            prompt=prompt,
+            timeout_excludes_waiting=timeout_excludes_waiting,
+            max_waiting=max_waiting,
+        )
     except StepCancelledError:
         # A cancellation is NOT a run-failure. Tear down a terminal this call
         # created (best-effort — never let cleanup mask the cancellation), then
@@ -855,7 +1036,10 @@ async def run_agent_step(
             await _best_effort_teardown(terminal_id, registry)
         if isinstance(exc, OutputExtractionError):
             # Keep rejection subtypes distinct: the prefix is context, not a retry.
-            raise type(exc)(f"terminal {terminal_id}: {exc}") from exc
+            # The id also rides as a field, which the run-step route relays (#1261).
+            prefixed = type(exc)(f"terminal {terminal_id}: {exc}")
+            prefixed.terminal_id = terminal_id
+            raise prefixed from exc
         raise
 
     # In-band provider-error classification (issue #638). The transport succeeded
@@ -874,7 +1058,14 @@ async def run_agent_step(
     # confirm the line is provider chrome rather than a marker-owned answer.
     provider_error = classify_provider_error(launched_provider, last_message)
     if provider_error is not None:
-        script_output = await asyncio.to_thread(terminal_service.get_output_context, terminal_id)
+        # A family told apart by its column needs a rendered read; cursor moves
+        # in the raw stream hide the column (Codex Daybreak).
+        read_context = (
+            terminal_service.get_rendered_output_context
+            if needs_rendered_context(launched_provider, provider_error.slug)
+            else terminal_service.get_output_context
+        )
+        script_output = await asyncio.to_thread(read_context, terminal_id)
         provider_error = classify_provider_error(
             launched_provider, last_message, script_output=script_output
         )
@@ -896,6 +1087,51 @@ async def run_agent_step(
             terminal_id=terminal_id,
         )
 
+    # The answer is only a claim: check the declared files BEFORE the result is persisted,
+    # so a step without them is never journaled as a replayable completed outcome. The
+    # ``except`` also covers a cancellation while the files are read.
+    if produces_snapshot is not None:
+        try:
+            failed_produces = await asyncio.to_thread(_failed_produces, *produces_snapshot)
+            if failed_produces:
+                # The answer often says why a file is missing, so the failure carries as much
+                # of it as a provider error can. Redacted before the cut, which could halve a
+                # secret. The end is kept: Codex can return a whole turn, conclusion last.
+                answer = redact_secrets(last_message)[0].strip()
+                quote = "The agent answered: "
+                if answer.startswith(RAW_PANE_MARKERS):
+                    # No answer was found: keep the line that says so, not the screen below it.
+                    quote, answer = "", answer.splitlines()[0]
+                if len(answer) > PROVIDER_ERROR_MAX_CHARS:
+                    answer = "[...] " + answer[-PROVIDER_ERROR_MAX_CHARS:]
+                raise StepExecutionError(
+                    f"step on terminal {terminal_id} did not produce its declared files: "
+                    + "; ".join(failed_produces)
+                    + (f". {quote}{answer}" if answer else ""),
+                    kind="produces_failed",
+                    terminal_id=terminal_id,
+                )
+        except BaseException:
+            if teardown and created_here:
+                await _best_effort_teardown(terminal_id, registry)
+            raise
+
+    memory_written = None
+    memory_receipt_error = None
+    if receipt_enabled:
+        from cli_agent_orchestrator.services.memory_gateway import remote_memory_url
+        from cli_agent_orchestrator.services.memory_write_receipt import read_receipt
+
+        try:
+            if remote_memory_url() or watermark_unavailable:
+                memory_receipt_error = "memory_receipt_unavailable"
+            else:
+                memory_written = await asyncio.to_thread(
+                    read_receipt, terminal_id, receipt_after_id
+                )
+        except Exception:
+            logger.warning("run_agent_step: memory_receipt_unavailable for %s", terminal_id)
+            memory_receipt_error = "memory_receipt_unavailable"
     # Persist BEFORE teardown (issue #447): the terminal about to be destroyed
     # is the only other place this result lives, so a crash during teardown
     # must not be able to lose it. Off the loop (sqlite I/O); best-effort — a
@@ -908,6 +1144,8 @@ async def run_agent_step(
                 "completed",
                 terminal_id=terminal_id,
                 last_message=last_message,
+                memory_written=memory_written,
+                memory_receipt_error=memory_receipt_error,
             )
         except Exception:  # noqa: BLE001 — persistence is best-effort; step already succeeded
             # Prefix only, never the whole id -- job_id is the sole retrieval
@@ -917,6 +1155,12 @@ async def run_agent_step(
                 job_id[:8],
             )
 
+    memory_briefing = None
+    if memory_pack is not None:
+        from cli_agent_orchestrator.clients.database import get_terminal_metadata
+
+        metadata = await asyncio.to_thread(get_terminal_metadata, terminal_id)
+        memory_briefing = metadata.get("memory_briefing") if metadata else None
     torn_down = False
     if teardown and created_here:
         kept = False
@@ -939,6 +1183,10 @@ async def run_agent_step(
         last_message=last_message,
         status=TerminalStatus.COMPLETED,
         torn_down=torn_down,
+        memory_briefing=memory_briefing,
+        memory_written=memory_written,
+        memory_receipt_error=memory_receipt_error,
+        waited_seconds=waited_seconds,
     )
 
 

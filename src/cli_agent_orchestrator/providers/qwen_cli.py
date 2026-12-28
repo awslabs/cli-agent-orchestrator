@@ -636,6 +636,44 @@ class QwenCliProvider(BaseProvider):
         """Return the qwen IDLE footer pattern for log-file pre-checks."""
         return IDLE_FOOTER_PATTERN_LOG
 
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read the live draft only in Qwen's rendered, ready input box.
+
+        An echoed prompt can look identical to a draft. Require the bottom
+        workspace and mode rows and the matching rails immediately above them;
+        never select a prompt from the transcript or the slash-command picker.
+        """
+        rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
+        if len(rows) < 5 or not (
+            rows[-2].startswith("  ➜ ")
+            and rows[-1].startswith("  ")
+            and rows[-1].endswith(" (shift + tab to cycle)")
+        ):
+            return None
+
+        bottom = len(rows) - 3
+        rail = rows[bottom]
+        if not re.fullmatch(SEPARATOR_PATTERN, rail):
+            return None
+        top = next((i for i in range(bottom - 1, -1, -1) if rows[i] == rail), -1)
+        if top < 0 or top + 1 == bottom:
+            return None
+
+        prompt, *continuation = rows[top + 1 : bottom]
+        if prompt not in (">", "*") and not prompt.startswith(("> ", "* ")):
+            return None
+        # Blank continuation rows have no visible indentation after capture.
+        if any(row and not row.startswith("  ") for row in continuation):
+            return None
+
+        first = prompt[2:]
+        if not continuation and first in (
+            "  Type your message or @path/to/file",
+            "  Type your request, or /usage",
+        ):
+            return ""
+        return "\n".join((first, *(row[2:] for row in continuation))).rstrip()
+
     # ------------------------------------------------------------------ #
     # Response extraction
     # ------------------------------------------------------------------ #

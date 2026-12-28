@@ -1,6 +1,7 @@
 import { RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Clipboard, Loader2, Maximize2, Minimize2, WrapText, X } from 'lucide-react'
 import { WorkflowSpec } from '../../api'
+import { useModalPresence } from '../useModalPresence'
 import { PythonToken, PythonTokenType, tokenizePython } from './pythonHighlight'
 
 interface WorkflowSpecViewerProps {
@@ -47,6 +48,7 @@ export function tokensByLine(tokens: PythonToken[]): PythonToken[][] {
 export function WorkflowSpecViewer({
   open, workflowName, spec, loading, error, onClose, returnFocusRef,
 }: WorkflowSpecViewerProps) {
+  useModalPresence(open)
   const exitRef = useRef<HTMLButtonElement>(null)
   const viewerRef = useRef<HTMLDivElement>(null)
   const codeScrollRef = useRef<HTMLDivElement>(null)

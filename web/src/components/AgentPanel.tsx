@@ -1,18 +1,20 @@
 import { useState, useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { api, AgentProfileInfo, ProviderInfo } from '../api'
-import { Bot, Play, Trash2, ChevronRight, Terminal as TermIcon, Monitor, Package, FolderOpen, Tag, Search, Mail, Plus, LogOut, Send, FileText, X } from 'lucide-react'
+import { Bot, Play, Trash2, ChevronRight, Terminal as TermIcon, Monitor, Package, FolderOpen, Tag, Search, Plus, LogOut, Send, FileText, X } from 'lucide-react'
 import { PromptPresets } from './PromptPresets'
 import { TerminalView } from './TerminalView'
 import { ConfirmModal } from './ConfirmModal'
 import { InboxPanel } from './InboxPanel'
+import { InboxButton } from './InboxButton'
 import { CustomSelect, SelectOption } from './CustomSelect'
 import { TerminalMeta } from '../api'
 import { StatusBadge } from './StatusBadge'
 import { OutputViewer } from './OutputViewer'
 import { AgentDescription } from './AgentDescription'
+import { useModalPresence } from './useModalPresence'
 
-export const FALLBACK_PROVIDERS = ['kiro_cli', 'claude_code', 'q_cli', 'codex', 'gemini_cli', 'hermes', 'kimi_cli', 'qwen_cli', 'copilot_cli', 'opencode_cli', 'cursor_cli', 'grok_cli']
+export const FALLBACK_PROVIDERS = ['kiro_cli', 'claude_code', 'q_cli', 'codex', 'gemini_cli', 'hermes', 'kimi_cli', 'qwen_cli', 'copilot_cli', 'opencode_cli', 'cursor_cli', 'grok_cli', 'vibe']
 
 const SOURCE_LABELS: Record<string, string> = {
   'built-in': 'Built-in',
@@ -22,7 +24,14 @@ const SOURCE_LABELS: Record<string, string> = {
   'opencode_cli': 'OpenCode',
 }
 
-export function AgentPanel() {
+interface AgentPanelProps {
+  /** Open the spawn dialog (the phone shell's "New agent" route). */
+  openSpawn?: boolean
+  /** Called whenever the spawn dialog closes, by cancel, backdrop, X or a successful spawn. */
+  onSpawnClose?: () => void
+}
+
+export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps = {}) {
   const { sessions, fetchSessions, activeSession, activeSessionDetail, selectSession, createSession, deleteSession, terminalStatuses, setTerminalStatus } = useStore()
   const [provider, setProvider] = useState('kiro_cli')
   const [profile, setProfile] = useState('')
@@ -88,7 +97,13 @@ export function AgentPanel() {
       ? { type: 'error', message: `Shut down ${done} session(s); failed: ${failed.join(', ')} (retry after cleanup finishes)` }
       : { type: 'success', message: `Shut down ${done} session(s)` })
   }
-  const [showSpawnModal, setShowSpawnModal] = useState(false)
+  const [showSpawnModal, setShowSpawnModal] = useState(openSpawn)
+  useModalPresence(showSpawnModal)
+  useEffect(() => { setShowSpawnModal(openSpawn) }, [openSpawn])
+  const closeSpawnModal = () => {
+    setShowSpawnModal(false)
+    onSpawnClose?.()
+  }
 
   const handleDeleteTerminal = async () => {
     if (!pendingClose) return
@@ -129,11 +144,13 @@ export function AgentPanel() {
     if (!message) return
     setSendingInput(terminalId)
     try {
-      await api.sendInput(terminalId, message)
+      await api.sendInput(terminalId, message, true)
       setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
       showSnackbar({ type: 'success', message: `Message sent to terminal ${terminalId}` })
-    } catch {
-      showSnackbar({ type: 'error', message: `Failed to send message to terminal ${terminalId}` })
+    } catch (error) {
+      const failure = error as { status?: number; kind?: string }
+      showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
+        ? 'The agent is waiting for an answer: open it to answer.' : `Failed to send message to terminal ${terminalId}` })
     }
     setSendingInput(null)
   }
@@ -173,8 +190,9 @@ export function AgentPanel() {
     creatingRef.current = true
     setCreating(true)
     try {
-      await createSession(provider, profile.trim(), workingDirectory.trim() || undefined, sessionName.trim() || undefined)
-      setShowSpawnModal(false)
+      const created = await createSession(provider, profile.trim(), workingDirectory.trim() || undefined, sessionName.trim() || undefined)
+      if (openSpawn && created === false) return
+      closeSpawnModal()
       setProfile('')
       setWorkingDirectory('')
       setSessionName('')
@@ -392,29 +410,17 @@ export function AgentPanel() {
           <div className="space-y-2">
             {activeSessionDetail.terminals.map(t => (
               <div key={t.id} className="bg-gray-900/50 border border-gray-700/30 rounded-lg p-3 space-y-2">
-                <div className="flex items-center justify-between mb-0.5">
-                  <div className="flex items-center gap-3">
+                <div className="flex items-center justify-between mb-0.5 max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-3">
+                  <div className="flex items-center gap-3 max-lg:flex-wrap">
                     <TermIcon size={14} className="text-gray-400" />
                     <span className="text-sm font-mono text-gray-300">{t.id}</span>
                     <StatusBadge status={terminalStatuses[t.id] || null} />
                     <span className="text-xs text-gray-500">{t.provider}</span>
                     {t.agent_profile && <span className="text-xs text-emerald-400">{t.agent_profile}</span>}
+                    {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setInboxTerminalId(t.id)}
-                      className="relative flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs font-medium rounded-lg transition-colors"
-                      title="View inbox"
-                      aria-label={(t.pending_inbox_count ?? 0) > 1 ? `Inbox: ${t.pending_inbox_count} pending messages` : 'Inbox'}
-                    >
-                      <Mail size={14} />
-                      Inbox
-                      {(t.pending_inbox_count ?? 0) > 1 && (
-                        <span aria-hidden="true" className="pointer-events-none absolute -top-2.5 -right-1 flex h-4 min-w-4 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white">
-                          {t.pending_inbox_count}
-                        </span>
-                      )}
-                    </button>
+                  <div className="flex items-center gap-2 max-lg:flex-wrap max-lg:gap-y-3">
+                    <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} />
                     <button
                       onClick={() => openTerminal(t.id, t.provider, t.agent_profile)}
                       className="flex items-center gap-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition-colors"
@@ -580,7 +586,7 @@ export function AgentPanel() {
       {/* Spawn Agent Modal */}
       {showSpawnModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center">
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={() => setShowSpawnModal(false)} />
+          <div className="absolute inset-0 bg-black/60 backdrop-blur-xs" onClick={() => closeSpawnModal()} />
           <div className="relative bg-gray-800 border border-gray-700 rounded-2xl shadow-2xl shadow-black/50 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
             {/* Modal header */}
             <div className="flex items-center justify-between p-5 border-b border-gray-700/50">
@@ -591,7 +597,7 @@ export function AgentPanel() {
                 </p>
               </div>
               <button
-                onClick={() => setShowSpawnModal(false)}
+                onClick={() => closeSpawnModal()}
                 className="p-1.5 text-gray-500 hover:text-gray-300 transition-colors rounded-lg hover:bg-gray-700/50"
               >
                 <X size={18} />
@@ -704,7 +710,7 @@ export function AgentPanel() {
             {/* Modal footer */}
             <div className="flex items-center justify-end gap-3 p-5 border-t border-gray-700/50">
               <button
-                onClick={() => setShowSpawnModal(false)}
+                onClick={() => closeSpawnModal()}
                 className="px-4 py-2 text-sm text-gray-400 hover:text-gray-200 transition-colors"
               >
                 Cancel

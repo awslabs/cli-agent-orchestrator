@@ -30,7 +30,7 @@ from cli_agent_orchestrator.backends.base import TerminalBackend, TerminalCleanu
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import (
     delete_terminals_by_ids,
-    get_pending_inbox_counts,
+    get_pending_inbox_summaries,
     get_session_incarnation,
     get_session_incarnations,
     list_terminals_by_session,
@@ -96,8 +96,17 @@ async def create_session(
     create_working_directory: bool = False,
     launch_plan: "LaunchPlan | None" = None,
     inject_memory_at_start: bool = False,
+    spawn_primitive: str = "operator_launch",
+    launched_from_terminal_id: str | None = None,
+    caller_id: str | None = None,
+    stop_hook_workplace: str | None = None,
 ) -> Terminal:
     """Create a new session by creating its initial terminal.
+
+    ``caller_id`` is the terminal that ran ``cao launch``. It is forwarded to
+    ``create_terminal``, which records it as the creator and bounds the new
+    terminal by that terminal's delegation ceiling. Only passed when set, so
+    an operator launch stays byte-identical.
 
     ``env_vars`` are operator-forwarded env vars from ``cao launch --env``.
     They are persisted on the session record so every worker spawned later
@@ -133,6 +142,11 @@ async def create_session(
     ``create_working_directory`` (#724): forwarded as-is to ``create_terminal``,
     which validates the directory against the path policy and creates it only
     once every check that can refuse the request has passed.
+
+    ``spawn_primitive`` / ``launched_from_terminal_id`` (Data Foundation P0):
+    forwarded to ``create_terminal`` for the launch's ``spawn_edges`` row only.
+
+    ``stop_hook_workplace`` (#1648): forwarded only when set.
     """
     if initial_message == "":
         raise ValueError("initial_message must not be empty")
@@ -151,6 +165,12 @@ async def create_session(
     # byte-identical for every existing caller (review on PR #773).
     lookup_kwargs: Dict[str, Any] = {"lookup_only": True} if lookup_only else {}
     launch_options: dict[str, Any] = {"launch_plan": launch_plan} if launch_plan is not None else {}
+    if launched_from_terminal_id is not None:
+        launch_options["launched_from_terminal_id"] = launched_from_terminal_id
+    if caller_id is not None:
+        launch_options["caller_id"] = caller_id
+    if stop_hook_workplace is not None:
+        launch_options["stop_hook_workplace"] = stop_hook_workplace
     terminal = await create_terminal(
         provider=resolved_provider,
         agent_profile=agent_profile,
@@ -176,6 +196,7 @@ async def create_session(
         create_working_directory=create_working_directory,
         **launch_options,
         caller_ceiling=caller_ceiling,
+        spawn_primitive=spawn_primitive,
     )
     if lookup_only or last_create_was_replay():
         # A lookup, or a replay of an earlier keyed request, returned a terminal
@@ -507,7 +528,7 @@ def get_session(session_name: str) -> Dict:
     ``list_terminals_by_session`` (see it): index 0 is the session's oldest
     surviving terminal, normally its conductor. Stated here because this is the
     path that reaches it over HTTP via ``GET /sessions/{name}`` --
-    ``examples/fleet/panel`` routes a user's message to ``terminals[0]``, and
+    ``examples/deploy/fleet/panel`` routes a user's message to ``terminals[0]``, and
     ``ops_mcp_server.get_session_info`` hands the array to an external
     supervisor that will read the first entry as the conductor.
     """
@@ -558,9 +579,11 @@ def get_session(session_name: str) -> Dict:
         from cli_agent_orchestrator.services.status_monitor import status_monitor
         from cli_agent_orchestrator.services.terminal_service import reported_status
 
-        pending_counts = get_pending_inbox_counts([terminal["id"] for terminal in terminals])
+        pending_inboxes = get_pending_inbox_summaries([terminal["id"] for terminal in terminals])
         for terminal in terminals:
-            terminal["pending_inbox_count"] = pending_counts.get(terminal["id"], 0)
+            count, oldest = pending_inboxes.get(terminal["id"], (0, None))
+            terminal["pending_inbox_count"] = count
+            terminal["oldest_pending_inbox_at"] = oldest.isoformat() if oldest is not None else None
             failure = failures.get(str(terminal["id"]))
             if failure is not None:
                 terminal["deferred_init_failure"] = failure
@@ -961,6 +984,10 @@ def delete_session(session_name: str, registry: PluginRegistry | None = None) ->
             "post_kill_session",
             PostKillSessionEvent(session_id=session_name, session_name=session_name),
         )
+        if cleanup_complete:
+            from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+            maybe_emit_session_ended(session_name, existed=bool(terminals) or session_still_alive)
         return result
 
     except Exception as e:

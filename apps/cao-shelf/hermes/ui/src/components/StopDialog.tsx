@@ -1,0 +1,90 @@
+import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@hermes/plugin-sdk'
+import { useState } from 'react'
+import { OUTCOME } from 'shelf-core-ui/logic/stops'
+import type { Session } from 'shelf-core-ui/types'
+import { messageOf } from '../api'
+import { useShelfCtx } from '../context'
+
+interface PlanSession {
+  name: string
+  last_active: string
+  working: boolean
+  terminals: Array<{ role: string; label?: string; id: string; status: string }>
+}
+
+export function StopDialog({ session, plan, onClose, onNotice }: {
+  session: Session
+  plan: Record<string, unknown>
+  onClose: () => void
+  onNotice: (msg: string) => void
+}) {
+  const { api } = useShelfCtx()
+  const row = ((plan.sessions as PlanSession[] | undefined) || []).find(s => s.name === session.name)
+  const [busy, setBusy] = useState(false)
+  const needAck = Boolean(row && row.working)
+  const [ack, setAck] = useState(false)
+  const confirm = () => {
+    if (!row || (needAck && !ack)) return
+    setBusy(true)
+    api.stopExecute({
+      plan_id: plan.plan_id as string,
+      sessions: [
+        needAck
+          ? { name: row.name, last_active: row.last_active, acknowledge_working: true }
+          : { name: row.name, last_active: row.last_active },
+      ],
+    })
+      .then(res => {
+        const one = (res.results || [])[0]
+        const said = one ? OUTCOME[one.outcome as keyof typeof OUTCOME] || one.outcome : 'not confirmed'
+        onNotice(`${session.name}: ${said}${one?.message ? ` (${one.message})` : ''}`)
+        onClose()
+      })
+      .catch(err => onNotice(messageOf(err)))
+      .finally(() => setBusy(false))
+  }
+  const terminals = (row && row.terminals) || []
+  return (
+    <Dialog
+      open={true}
+      onOpenChange={(open: boolean) => {
+        if (!open && !busy) onClose()
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Stop {session.name}?</DialogTitle>
+          <DialogDescription>
+            {row && row.working
+              ? 'This session is working or waiting for an answer. Stopping ends it in CAO.'
+              : 'Stopping ends this session and its terminals in CAO.'}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="text-(--ui-text-secondary)">
+          {terminals.map(t => `${t.role} ${t.label || t.id} (${t.status})`).join(', ') || 'No terminals listed.'}
+        </div>
+        {needAck ? (
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={ack}
+              disabled={busy}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAck(e.target.checked)}
+            />
+            <span>I understand this throws away work in progress.</span>
+          </label>
+        ) : null}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button
+            variant="destructive"
+            disabled={busy || !row || (needAck && !ack)}
+            onClick={confirm}
+          >
+            Stop session
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

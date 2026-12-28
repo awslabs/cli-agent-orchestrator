@@ -60,6 +60,24 @@ async function poll() {
 }
 
 describe('WorkspacePanel', () => {
+  it.each([true, false, undefined])('marks ephemeral=%s only in agent tabs and switcher rows', async ephemeral => {
+    details['cao-alpha'].terminals[0].ephemeral = ephemeral
+    details['cao-beta'].terminals[0].ephemeral = ephemeral
+    render(<WorkspacePanel />)
+    const tabs = await screen.findByRole('tablist', { name: 'Agents in cao-alpha' })
+    const tab = within(tabs).getByRole('tab', { name: /supervisor/ })
+    fireEvent.keyDown(window, { key: 'k', code: 'KeyK', altKey: true })
+    const dialog = await screen.findByRole('dialog', { name: 'Jump to agent' })
+    const option = within(dialog).getByRole('option', { name: /reviewer/ })
+    for (const row of [tab, option]) {
+      if (ephemeral === true) {
+        expect(within(row).getByText('ephemeral')).toBeInTheDocument()
+      } else {
+        expect(within(row).queryByText('ephemeral')).toBeNull()
+      }
+    }
+  })
+
   it('lists sessions, selects the first, and opens its oldest agent in the pane', async () => {
     render(<WorkspacePanel />)
     const sidebar = await screen.findByRole('complementary', { name: 'Sessions' })

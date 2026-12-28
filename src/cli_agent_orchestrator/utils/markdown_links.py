@@ -30,7 +30,7 @@ _EXCLUDED_PREFIXES = (
 _EXCLUDED_FILES = (
     # This profile contains a literal, generic README template with deliberately
     # non-repository paths such as docs/guide.md.
-    Path("examples/codex-basic/codex_documenter.md"),
+    Path("examples/basics/codex-basic/codex_documenter.md"),
 )
 # Generated agent-plugin package trees. Their ``skills/`` directories are byte
 # copies of the top-level ``skills/`` source (same reason

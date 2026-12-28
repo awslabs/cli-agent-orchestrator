@@ -9,7 +9,7 @@ Two layers, like the Dojo's other node lanes:
 * **Browser run**: ``tools/inspector-e2e.mjs`` opens the page on the published
   trace and compares every row with the ``.ndjson``, computed from the file and
   not from the page. It needs ``node`` and Playwright (``npm ci`` plus
-  ``npx playwright install chromium`` in ``examples/ag-ui/cao-dojo/tools``).
+  ``npx playwright install chromium`` in ``examples/ui/ag-ui/cao-dojo/tools``).
   It skips where either is absent. No CI job runs it yet, so it carries no
   ``must_run`` marker; the marker returns with the CI step.
 """
@@ -28,7 +28,7 @@ from typing import Any, Dict, List
 
 import pytest
 
-DOJO = Path(__file__).resolve().parents[2] / "examples" / "ag-ui" / "cao-dojo"
+DOJO = Path(__file__).resolve().parents[2] / "examples" / "ui" / "ag-ui" / "cao-dojo"
 PAGE = DOJO / "inspector.html"
 E2E = DOJO / "tools" / "inspector-e2e.mjs"
 TRACE = DOJO / "trace" / "cao-dojo-trace.ndjson"
@@ -65,7 +65,7 @@ def _records() -> List[Dict[str, Any]]:
 
 
 def test_the_page_exists_and_the_trace_has_the_records_it_must_show() -> None:
-    assert PAGE.is_file(), "examples/ag-ui/cao-dojo/inspector.html is missing"
+    assert PAGE.is_file(), "examples/ui/ag-ui/cao-dojo/inspector.html is missing"
     records = _records()
     # The counts come from the file, so re-recording the trace does not turn this red.
     assert records, "the published trace has no records"
@@ -119,7 +119,7 @@ def test_the_trace_path_is_resolved_and_held_to_this_origin() -> None:
 
 @pytest.mark.skipif(
     NODE is None or not HAS_PLAYWRIGHT or not _has_chromium(),
-    reason="needs node, `npm ci` in examples/ag-ui/cao-dojo/tools and an installed Chromium",
+    reason="needs node, `npm ci` in examples/ui/ag-ui/cao-dojo/tools and an installed Chromium",
 )
 def test_every_recorded_event_is_shown_in_order_with_type_and_timestamp(tmp_path: Path) -> None:
     env = dict(os.environ, E2E_SHOT_DIR=os.environ.get("E2E_SHOT_DIR", str(tmp_path)))

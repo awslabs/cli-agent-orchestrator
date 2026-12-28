@@ -113,7 +113,7 @@ function installedVersion(projectRoot, name) {
 }
 
 /** Packages named by `build.rollupOptions.external` (strings only; anything else throws). */
-export function externalPackages(external, projectRoot) {
+export function externalPackages(external, projectRoot, hostProvided = []) {
   if (external === undefined || external === null) return [];
   const list = Array.isArray(external) ? external : [external];
   const found = [];
@@ -126,6 +126,12 @@ export function externalPackages(external, projectRoot) {
     if (item.startsWith("node:") || item.startsWith(".") || item.startsWith("/")) continue;
     const parts = item.split("/");
     const name = item.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+    // A package the host app supplies at runtime (an import-map entry such as the Kiro Crew
+    // SDK) and that this project does not install has no version in this lockfile: none of
+    // its code comes from here. Installed, it is recorded like any other external.
+    if (hostProvided.includes(name) && !existsSync(join(projectRoot, "node_modules", name, "package.json"))) continue;
+    // `react` and `react/jsx-runtime` are one package
+    if (found.some((pkg) => pkg.name === name)) continue;
     found.push({ name, version: installedVersion(projectRoot, name) });
   }
   return found;
@@ -170,6 +176,7 @@ export function writeBundledPackages({
   packages,
   outputDir = null,
   outputs = [],
+  externals = [],
 }) {
   if (packages.length === 0) {
     throw new Error(
@@ -179,11 +186,10 @@ export function writeBundledPackages({
   const directory = join(projectRoot, ".shipped");
   mkdirSync(directory, { recursive: true });
   const file = join(directory, `bundled-packages.${config}.json`);
-  writeFileSync(
-    file,
-    `${JSON.stringify({ schema: 1, project, config, output_dir: outputDir, outputs, packages }, null, 2)}\n`,
-    "utf8",
-  );
+  // `externals` (a subset of `packages`) are loaded at runtime, not bundled: the dependency
+  // gate adds each one's locked runtime dependencies, which the bundle does not show.
+  const record = { schema: 1, project, config, output_dir: outputDir, outputs, packages, externals };
+  writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf8");
   return file;
 }
 
@@ -192,21 +198,24 @@ export function writeBundledPackages({
  * config sets a different `root` (the MCP App views build from `src/<view>`). The record is
  * written in `writeBundle`, after every other plugin (including the single-file inliner) has
  * finished, so `outputs` lists exactly the files that were emitted. Register it in
- * `worker.plugins` too: worker bundles are built in a separate pass.
+ * `worker.plugins` too: worker bundles are built in a separate pass. `repoRoot` defaults to
+ * the project's parent (web, cao_mcp_apps, docusaurus sit at the repository root); a nested
+ * project such as apps/cao-shelf/kiro-crew/ui passes it so `output_dir` stays repo-relative.
  */
-export function bundledPackagesPlugin({ project, config, projectRoot } = {}) {
+export function bundledPackagesPlugin({ project, config, projectRoot, repoRoot, hostProvided = [] } = {}) {
   let root = projectRoot;
   let outDir = null;
   let external;
   let packages = [];
+  let externals = [];
   return {
     name: "cao-bundled-packages",
     apply: "build",
     configResolved(resolved) {
       root = resolve(root ?? resolved.root);
-      const repoRoot = resolve(root, "..");
+      const repo = resolve(repoRoot ?? resolve(root, ".."));
       const out = resolve(resolved.root, resolved.build.outDir);
-      outDir = out.startsWith(`${repoRoot}/`) ? toPosix(out.slice(repoRoot.length + 1)) : null;
+      outDir = out.startsWith(`${repo}/`) ? toPosix(out.slice(repo.length + 1)) : null;
       external = (resolved.build.rolldownOptions ?? resolved.build.rollupOptions ?? {}).external;
     },
     generateBundle(_options, bundle) {
@@ -214,7 +223,8 @@ export function bundledPackagesPlugin({ project, config, projectRoot } = {}) {
       for (const output of Object.values(bundle)) {
         if (output.type === "chunk") ids.push(...Object.keys(output.modules ?? {}));
       }
-      packages = collectPackages(ids, root, externalPackages(external, root));
+      externals = externalPackages(external, root, hostProvided);
+      packages = collectPackages(ids, root, externals);
     },
     writeBundle(_options, bundle) {
       writeBundledPackages({
@@ -224,6 +234,7 @@ export function bundledPackagesPlugin({ project, config, projectRoot } = {}) {
         packages,
         outputDir: outDir,
         outputs: Object.keys(bundle).sort(),
+        externals,
       });
     },
   };

@@ -66,7 +66,7 @@ A supervisor pod in a CAO cluster already has both set, which is why
 | `CAO_INSTANCE_LABEL` | A short name for this server, shown beside the web UI's title and in the browser tab, and reported by `GET /health` as `instance_label`. Use it to tell two open UIs apart, such as a local server and a cluster supervisor. `/health` needs no token, so do not put anything private in it | *(none)* |
 | `CAO_PYTE_STATUS` | Enable pyte-rendered status detection | `true` |
 | `CAO_EAGER_INBOX_DELIVERY` | Deliver inbox messages during PROCESSING for capable providers | `false` |
-| `CAO_INBOX_SUBMIT_CONFIRMATION` | After each inbox delivery, wait for the receiver to start processing it and recover a swallowed Enter (issue #78). Adds up to 8s per recovery attempt on a dropped delivery, for that terminal only. Set `false` to restore paste-and-forget delivery | `true` |
+| `CAO_INBOX_SUBMIT_CONFIRMATION` | After each inbox delivery, wait for the receiver to start processing it and recover a swallowed Enter (issue #78). Adds up to 8s per recovery attempt on a dropped delivery, for that terminal only. Set `false` to turn this off; the next message for that terminal then waits for it to show work on the one before. After 8s without any, it goes out on the next delivery attempt, which can take up to about a minute | `true` |
 | `CAO_DELEGATION_PICKUP_TIMEOUT_SECONDS` | How long an assigned worker may stay idle with no sign of work after a message is delivered to it before its waiting caller is forwarded its last response with a warning that the message may not have been picked up | `300` |
 | `CAO_ENABLE_WORKING_DIRECTORY` | Enable `working_directory` parameter on orchestration tools | `false` |
 | `CAO_ENABLE_SENDER_ID_INJECTION` | Auto-append supervisor terminal ID to assign messages | `true` |
@@ -77,11 +77,13 @@ These are set by CAO on each terminal's environment and used for routing/identif
 
 | Env Var | Purpose |
 |---------|---------|
-| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set by tmux session env) |
+| `CAO_TERMINAL_ID` | Unique 8-char hex ID for this terminal (set in each terminal's own window or pane environment, not in the tmux session env) |
 | `CAO_SESSION_NAME` | Name of the parent CAO session (herdr backend only; the default tmux backend sets just `CAO_TERMINAL_ID`) |
 | `CAO_WORKFLOW_RUN_ID` | Workflow run identifier (when executing a workflow) |
 | `CAO_WORKFLOW_STEP_ID` | Current workflow step identifier |
 | `CAO_WORKFLOW_GENERATION` | Run generation, incremented on resume |
+
+The one exception to not touching these: a tmux session created by an older CAO keeps its first terminal's `CAO_TERMINAL_ID` in the session env, so a window you open there inherits it and `cao launch` in that window acts as that terminal. Run `unset CAO_TERMINAL_ID` in such a window before `cao launch`, or recreate the session.
 
 ## Provider-Specific
 
@@ -106,4 +108,6 @@ cao env list
 cao env unset MY_API_KEY
 ```
 
-Variables in the `.env` file can be referenced in agent profiles using `${VAR}` syntax. Flow prompts use a separate mechanism: `[[key]]` placeholders filled from the flow script's JSON `output` object.
+A variable name cannot be empty, start with a single quote or a byte order mark, or contain `=`, `#`, whitespace or a lone surrogate.
+
+Variables in the `.env` file can be referenced in agent profiles using `${VAR}` syntax. A value is used as written: a `${VAR}` inside a value is not replaced. Flow prompts use a separate mechanism: `[[key]]` placeholders filled from the flow script's JSON `output` object.

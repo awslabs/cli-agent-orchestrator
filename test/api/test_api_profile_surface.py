@@ -389,6 +389,46 @@ class TestValidateAgentProfileEndpoint:
         assert body["valid"] is True
         assert body["messages"] == []
 
+    def test_model_rejects_float_concurrency(self, client) -> None:
+        content = "---\nname: agent\nkimiSwarmMaxConcurrency: 1.0\n---\n"
+        response = client.post("/agents/profiles/validate", json={"content": content})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["valid"] is False
+        assert any(
+            m["severity"] == "error"
+            and "valid integer" in m["message"]
+            and m["path"] == "kimiSwarmMaxConcurrency"
+            for m in body["messages"]
+        )
+
+    def test_non_finite_mcp_extra_matches_loader(self, client, tmp_path) -> None:
+        """An untyped MCP option must follow the loader on both surfaces."""
+        from click.testing import CliRunner
+        from pydantic import ValidationError
+
+        from cli_agent_orchestrator.cli.commands.profile import profile
+        from cli_agent_orchestrator.utils.agent_profiles import parse_agent_profile_text
+
+        content = "---\nname: agent\nmcpServers:\n  foo:\n    command: run\n    extra: {deep: -.inf}\n---\n"
+        path = tmp_path / "agent.md"
+        path.write_text(content, encoding="utf-8")
+        result = CliRunner().invoke(profile, ["validate", str(path)])
+        response = client.post("/agents/profiles/validate", json={"content": content})
+        assert response.status_code == 200
+        body = response.json()
+        try:
+            parse_agent_profile_text(content, "agent")
+        except ValidationError as exc:
+            message = exc.errors()[0]["msg"]
+            assert result.exit_code == 1
+            assert message in result.output
+            assert body["valid"] is False
+            assert any(m["message"] == message for m in body["messages"])
+        else:
+            assert result.exit_code == 0
+            assert body["valid"] is True
+
     def test_schema_violation_is_an_error_with_a_path(self, client) -> None:
         """JSON-Schema failures must be error severity and carry the field path."""
         content = "---\nname: test-agent\nengine: v4\n---\n\nBody.\n"

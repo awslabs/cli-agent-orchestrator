@@ -41,8 +41,9 @@ from cli_agent_orchestrator.models.workflow import WorkflowSpec, WorkflowStep
 from cli_agent_orchestrator.services import workflow_journal, workflow_service
 
 _SPEC = WorkflowSpec(
+    version=2,
     name="wf",
-    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+    steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)],
 )
 
 # CRITICAL — what "off the loop" must be measured AGAINST.

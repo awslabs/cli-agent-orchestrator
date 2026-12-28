@@ -258,6 +258,8 @@ class MemoryGraphProvider(GraphProvider):
             "relates_to": EdgeType.RELATES_TO,
             "contradiction": EdgeType.CONTRADICTION,
             "supersedes": EdgeType.SUPERSEDES,
+            "derived_from": EdgeType.DERIVED_FROM,
+            "part_of": EdgeType.PART_OF,
         }
 
         issues = []

@@ -94,6 +94,7 @@ _REQUIRED_RUN_COLUMNS = frozenset(
         # ``test_workflow_journal_connection_posture.py::test_the_required_column_sets_match_what_the_migrators_produce``
         # exists to catch.
         "manifest_json",
+        "memory_digest",
         "error",
         "kind",
     }
@@ -136,6 +137,7 @@ class RunRow:
     # same shape ``StepRow``'s docstring describes for U1's nullable fields: a row written before this
     # (or by a YAML run, which never freezes) reads back observably identical to its previous shape.
     manifest_json: Optional[str] = None
+    memory_digest: Optional[str] = None
     # Issue #753: redacted, bounded script-level failure diagnostic.
     error: Optional[str] = None
     # PR #849 review: run-level terminal verdict persisted independently of the
@@ -403,6 +405,7 @@ def insert_run(
     generation: str = "1",
     manifest_json: Optional[str] = None,
     caller_id: Optional[str] = None,
+    memory_digest: Optional[str] = None,
 ) -> None:
     """INSERT the ``workflow_run`` row at ``start_run`` (lifecycle table, E1).
 
@@ -427,8 +430,8 @@ def insert_run(
             "INSERT INTO workflow_run "
             "(run_id, workflow_name, spec_snapshot, inputs_json, state, "
             " current_step_id, started_at, finished_at, tier, generation, manifest_json, "
-            " caller_id) "
-            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)",
+            " caller_id, memory_digest) "
+            "VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?)",
             (
                 run_id,
                 workflow_name,
@@ -440,6 +443,7 @@ def insert_run(
                 generation,
                 manifest_json,
                 caller_id,
+                memory_digest,
             ),
         )
 
@@ -642,6 +646,17 @@ def update_run_state(
             "kind = ? WHERE run_id = ?",
             (state, finished_at, error, kind, run_id),
         )
+
+
+def restore_generation_if_cancelled(run_id: str, previous: str, bumped: str) -> bool:
+    """Undo an unspawned journal-only resume bump after a concurrent cancel."""
+    with closing_transaction(_connect()) as conn:
+        cursor = conn.execute(
+            "UPDATE workflow_run SET generation = ? "
+            "WHERE run_id = ? AND state = ? AND generation = ?",
+            (previous, run_id, "cancelled", bumped),
+        )
+        return cursor.rowcount == 1
 
 
 def settle_run_state_if_running(run_id: str, state: str, finished_at: Optional[str]) -> bool:
@@ -944,7 +959,7 @@ def get_run(run_id: str) -> Optional[RunRow]:
         row = conn.execute(
             "SELECT run_id, workflow_name, spec_snapshot, inputs_json, state, "
             "current_step_id, started_at, finished_at, tier, generation, manifest_json, error, "
-            "kind, caller_id FROM workflow_run WHERE run_id = ?",
+            "kind, caller_id, memory_digest FROM workflow_run WHERE run_id = ?",
             (run_id,),
         ).fetchone()
     if row is None:
@@ -966,6 +981,7 @@ def get_run(run_id: str) -> Optional[RunRow]:
         error=row[11],
         kind=row[12],
         caller_id=row[13],
+        memory_digest=row[14],
     )
 
 

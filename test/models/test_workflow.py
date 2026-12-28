@@ -6,6 +6,8 @@ reserved-construct honesty invariant (BR-3) that guards the cross-Bolt
 WORKFLOW_SHIPPED_UNITS flag flip.
 """
 
+import re
+
 import pytest
 
 from cli_agent_orchestrator.models.workflow import (
@@ -13,10 +15,13 @@ from cli_agent_orchestrator.models.workflow import (
     ValidationResult,
     WorkflowSpec,
     is_reserved,
+    parse_condition,
+    spec_from_snapshot,
     validate_only,
 )
 
 _SEQ_YAML = """\
+version: 2
 name: my-workflow
 description: a simple sequential flow
 steps:
@@ -24,19 +29,38 @@ steps:
     provider: kiro_cli
     agent: developer
     prompt: implement the feature
+    next: step2
   - id: step2
     provider: kiro_cli
     agent: reviewer
     prompt: review the change
+    next:
 """
+
+
+def _chain(steps):
+    """Give every step that omits ``next`` the id of the step below it (the last: end).
+
+    Format 2 requires ``next`` on every step; chaining declaration order is exactly the
+    sequential run these fixtures described before ``next`` existed. A step that already
+    declares ``next`` (a branch a test means to express) is left alone.
+    """
+    for i, step in enumerate(steps):
+        if not isinstance(step, dict) or "next" in step:
+            continue
+        below = steps[i + 1] if i + 1 < len(steps) else None
+        step["next"] = below.get("id") if isinstance(below, dict) else None
+    return steps
 
 
 def _spec_kwargs(**overrides):
     base = {
+        "version": 2,
         "name": "wf",
         "steps": [{"id": "s1", "provider": "kiro_cli", "agent": "dev", "prompt": "go"}],
     }
     base.update(overrides)
+    _chain(base["steps"])
     return base
 
 
@@ -58,20 +82,24 @@ class TestNameValidation:
         """Bad spec name + bad step id + duplicate id are reported TOGETHER
         (BR-1/BR-7: never fail-on-first)."""
         yaml_text = """\
+version: 2
 name: "bad name!"
 steps:
   - id: ok_id
     provider: p
     agent: a
     prompt: x
+    next: ok_id
   - id: ok_id
     provider: p
     agent: a
     prompt: y
+    next: "bad id!"
   - id: "bad id!"
     provider: p
     agent: a
     prompt: z
+    next:
 """
         result = validate_only(yaml_text)
         assert result.status == "fail"
@@ -93,18 +121,21 @@ steps:
 
 def _spec_yaml_with_name(name: str) -> str:
     return f"""\
+version: 2
 name: "{name}"
 steps:
   - id: s1
     provider: p
     agent: a
     prompt: x
+    next:
 """
 
 
 class TestTypedInputs:
     def test_default_type_mismatch_fails(self):
         result = validate_only("""\
+version: 2
 name: wf
 inputs:
   count:
@@ -115,6 +146,7 @@ steps:
     provider: p
     agent: a
     prompt: x
+    next:
 """)
         assert result.status == "fail"
         assert any("default" in e and "count" in e for e in result.errors)
@@ -128,6 +160,7 @@ steps:
         # Pydantic Literal rejects the unknown type before validate_grammar; the
         # service still returns a structured fail (never raises).
         result = validate_only("""\
+version: 2
 name: wf
 inputs:
   x:
@@ -137,6 +170,7 @@ steps:
     provider: p
     agent: a
     prompt: x
+    next:
 """)
         assert result.status == "fail"
 
@@ -158,12 +192,14 @@ class TestOutputSchema:
     def test_malformed_output_schema_rejected(self):
         """{'type': 123} is not valid JSON-Schema -> fail (BR-6/SD-3.1)."""
         result = validate_only("""\
+version: 2
 name: wf
 steps:
   - id: s1
     provider: p
     agent: a
     prompt: x
+    next:
     output_schema:
       type: 123
 """)
@@ -207,16 +243,19 @@ def _yaml_with_schema(schema) -> str:
     import yaml as _yaml
 
     doc = {
+        "version": 2,
         "name": "wf",
-        "steps": [
-            {
-                "id": "s1",
-                "provider": "p",
-                "agent": "a",
-                "prompt": "x",
-                "output_schema": schema,
-            }
-        ],
+        "steps": _chain(
+            [
+                {
+                    "id": "s1",
+                    "provider": "p",
+                    "agent": "a",
+                    "prompt": "x",
+                    "output_schema": schema,
+                }
+            ]
+        ),
     }
     return _yaml.safe_dump(doc)
 
@@ -225,12 +264,14 @@ class TestLoopGuards:
     def test_loop_missing_guard_fails(self):
         """A step with a loop field but not all three guards fails (BR-4)."""
         result = validate_only("""\
+version: 2
 name: wf
 steps:
   - id: s1
     provider: p
     agent: a
     prompt: x
+    next:
     until: done
 """)
         assert result.status == "fail"
@@ -240,12 +281,14 @@ steps:
         """All three guards present -> not a guard error (still pass_reserved
         because loop execution is N8, not shipped in Bolt 1)."""
         result = validate_only("""\
+version: 2
 name: wf
 steps:
   - id: s1
     provider: p
     agent: a
     prompt: x
+    next:
     until: done
     max_iterations: 5
     on_stall: halt
@@ -259,6 +302,7 @@ steps:
 class TestReservedConstructs:
     def test_parallel_mode_pass_reserved_with_honest_note(self):
         result = validate_only("""\
+version: 2
 name: wf
 mode: parallel
 steps:
@@ -266,6 +310,7 @@ steps:
     provider: p
     agent: a
     prompt: x
+    next:
 """)
         assert result.status == "pass_reserved"
         assert result.reserved_notes
@@ -277,6 +322,7 @@ steps:
 
     def test_loop_construct_pass_reserved(self):
         result = validate_only("""\
+version: 2
 name: wf
 mode: loop
 steps:
@@ -284,6 +330,7 @@ steps:
     provider: p
     agent: a
     prompt: x
+    next:
     until: done
     max_iterations: 5
     on_stall: halt
@@ -303,7 +350,9 @@ steps:
         # In Bolt 1, WORKFLOW_SHIPPED_UNITS is empty -> all mapped constructs reserved.
         assert is_reserved("parallel") is True
         assert is_reserved("loop") is True
-        assert is_reserved("when") is True
+        assert is_reserved("until") is True
+        # ``when`` runs: it left the registry, so it is not reserved.
+        assert is_reserved("when") is False
         # An unknown construct is not reserved (not in registry).
         assert is_reserved("totally-unknown") is False
 
@@ -322,7 +371,7 @@ class TestServiceSurfaceNeverRaises:
 
     def test_oversized_spec_fails_pre_parse(self):
         # Exceed WORKFLOW_MAX_SPEC_BYTES (256 KiB) with valid-ish YAML padding.
-        big = "name: wf\ndescription: " + ("x" * (256 * 1024 + 10)) + "\nsteps: []\n"
+        big = "version: 2\nname: wf\ndescription: " + ("x" * (256 * 1024 + 10)) + "\nsteps: []\n"
         result = validate_only(big)
         assert result.status == "fail"
         assert any("byte cap" in e for e in result.errors)
@@ -331,6 +380,17 @@ class TestServiceSurfaceNeverRaises:
         """A YAML mapping with a non-string key (``123: foo``) makes
         ``WorkflowSpec(**data)`` raise TypeError on ``**``-unpacking; that must
         be caught and returned as fail, never escape (FR-1.3 never-raise)."""
+        result = validate_only("version: 2\n123: foo\nname: wf\nsteps: []\n")
+        assert isinstance(result, ValidationResult)
+        assert result.status == "fail"
+        assert result.errors
+
+    def test_format_1_non_string_key_returns_fail_not_raise(self):
+        """A FORMAT-1 spec (no ``version``) with a non-string top-level key must still
+        return fail, not raise. The 1->2 upgrade strips the unknown key into
+        ``removed_keys`` (``List[str]``); a raw non-string key there once raised a
+        ``pydantic.ValidationError`` out of ``validate_only`` (FR-1.3 never-raise),
+        reachable from ``POST /workflows/validate`` on any pre-existing format-1 file."""
         result = validate_only("123: foo\nname: wf\nsteps: []\n")
         assert isinstance(result, ValidationResult)
         assert result.status == "fail"
@@ -350,10 +410,19 @@ class TestServiceSurfaceNeverRaises:
             cur["a"] = child
             cur = child
         spec_doc = {
+            "version": 2,
             "name": "wf",
-            "steps": [
-                {"id": "s1", "provider": "p", "agent": "a", "prompt": "x", "output_schema": nested}
-            ],
+            "steps": _chain(
+                [
+                    {
+                        "id": "s1",
+                        "provider": "p",
+                        "agent": "a",
+                        "prompt": "x",
+                        "output_schema": nested,
+                    }
+                ]
+            ),
         }
         result = validate_only(yaml.dump(spec_doc))
         assert isinstance(result, ValidationResult)
@@ -386,16 +455,18 @@ class TestSizeCaps:
     def test_too_many_steps_fails(self):
         from cli_agent_orchestrator.constants import WORKFLOW_MAX_STEPS
 
-        steps = [
-            {"id": f"s{i}", "provider": "p", "agent": "a", "prompt": "x"}
-            for i in range(WORKFLOW_MAX_STEPS + 1)
-        ]
+        steps = _chain(
+            [
+                {"id": f"s{i}", "provider": "p", "agent": "a", "prompt": "x"}
+                for i in range(WORKFLOW_MAX_STEPS + 1)
+            ]
+        )
         with pytest.raises(ValueError, match="steps"):
-            WorkflowSpec(name="wf", steps=steps)
+            WorkflowSpec(version=2, name="wf", steps=steps)
 
     def test_empty_steps_fails(self):
         with pytest.raises(ValueError):
-            WorkflowSpec(name="wf", steps=[])
+            WorkflowSpec(version=2, name="wf", steps=[])
 
 
 class TestNotBuiltYetError:
@@ -478,12 +549,23 @@ class TestBolt3AdditiveModelChanges:
         assert {s.value for s in RunState} == {"running", "completed", "failed", "cancelled"}
 
 
+_FIRST_ID_RE = re.compile(r"\bid:\s*([A-Za-z0-9_.-]+)")
+
+
 def _step_yaml(step_extra: str = "", *, second_step: str = "") -> str:
-    """A one-step spec with extra step keys appended (each line pre-indented by 4)."""
+    """A one-step spec with extra step keys appended (each line pre-indented by 4).
+
+    s1's ``next`` is the first id declared in ``second_step``, or empty when there is
+    none, so the spec runs in declaration order exactly as it did before format 2.
+    Steps inside ``second_step`` declare their own ``next``.
+    """
+    match = _FIRST_ID_RE.search(second_step)
     return (
+        "version: 2\n"
         "name: wf\n"
         "steps:\n"
         "  - id: s1\n"
+        f"    next: {match.group(1) if match else ''}\n"
         "    provider: p\n"
         "    agent: a\n"
         "    prompt: x\n" + step_extra + second_step
@@ -531,9 +613,11 @@ class TestStepCall:
         assert result.errors == []
 
     def test_reserved_call_notes_are_listed_once_in_step_order(self):
+        calls = ["send_message", "handoff", "assign", "send_message"]
         steps = "".join(
-            f"  - {{id: s{i}, provider: p, agent: a, prompt: x, call: {call}}}\n"
-            for i, call in enumerate(["send_message", "handoff", "assign", "send_message"], 2)
+            f"  - {{id: s{i}, provider: p, agent: a, prompt: x, call: {call}, "
+            f"next: {f's{i + 1}' if i < len(calls) + 1 else ''}}}\n"
+            for i, call in enumerate(calls, 2)
         )
         result = validate_only(_step_yaml(second_step=steps))
         assert result.reserved_notes == [
@@ -678,7 +762,10 @@ class TestStepParams:
 
     def test_param_errors_aggregate_with_every_other_grammar_error(self):
         """One ValueError carries all of them (BR-7), not just the first field error."""
-        second = "  - {id: s1, provider: p, agent: a, prompt: y, params: {bad key: v, n: 7}}\n"
+        second = (
+            "  - {id: s1, provider: p, agent: a, prompt: y, next: , "
+            "params: {bad key: v, n: 7}}\n"
+        )
         result = validate_only(_step_yaml(_params_yaml({"ok": "v"}), second_step=second))
         assert result.status == "fail"
         assert "duplicate step id 's1'" in result.errors
@@ -707,7 +794,10 @@ class TestStepParams:
 class TestSnapshotCompatibility:
     """Run journals store ``spec.model_dump_json()``; old snapshots must still load."""
 
-    # The step shape every run journaled before ``call``/``params`` existed carries.
+    # The step shape every run journaled before ``call``/``params`` existed carries. It
+    # has no ``version`` and no ``next``, so it is a format-1 snapshot and reaches the
+    # model through ``spec_from_snapshot``, which upgrades it in memory. That is what
+    # keeps a run journaled under format 1 resumable.
     _OLD_SNAPSHOT = (
         '{"name":"wf","description":"","mode":"sequential","inputs":{},"steps":[{"id":"s1",'
         '"provider":"claude_code","agent":"dev","prompt":"go","engine":null,"output_schema":null,'
@@ -716,14 +806,18 @@ class TestSnapshotCompatibility:
     )
 
     def test_an_old_snapshot_without_the_new_keys_loads(self):
-        spec = WorkflowSpec.model_validate_json(self._OLD_SNAPSHOT)
+        spec = spec_from_snapshot(self._OLD_SNAPSHOT)
         assert spec.steps[0].call is None
         assert spec.steps[0].params is None
+        # Its one step ends the run, exactly as the sequential order it was journaled in.
+        assert spec.steps[0].next is None
 
     def test_a_new_snapshot_appends_call_and_params_after_the_old_keys(self):
-        spec = WorkflowSpec.model_validate_json(self._OLD_SNAPSHOT)
+        spec = spec_from_snapshot(self._OLD_SNAPSHOT)
         assert spec.model_dump_json() == (
-            self._OLD_SNAPSHOT[: -len("}]}")] + ',"call":null,"params":null}]}'
+            '{"version":2,'
+            + self._OLD_SNAPSHOT[len("{") : -len("}]}")]
+            + ',"call":null,"params":null,"next":null}]}'
         )
 
     def test_params_survive_a_snapshot_round_trip_in_order(self):
@@ -739,3 +833,267 @@ class TestSnapshotCompatibility:
         rebuilt = WorkflowSpec.model_validate_json(spec.model_dump_json())
         assert list(rebuilt.steps[0].params.items()) == [("z", "1"), ("a", "2")]
         assert rebuilt.steps[0].call == "handoff"
+
+
+# ---------------------------------------------------------------------------
+# ``when``: one comparison against a field of an earlier step's answer
+# ---------------------------------------------------------------------------
+_CHECK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+        "count": {"type": "integer"},
+        "ok": {"type": "boolean"},
+        "loose": {},
+        "pair": {"type": ["string", "null"]},
+        "extra": {"type": "string"},
+        "response": {"type": "string"},
+    },
+    "required": ["verdict", "count", "ok", "loose", "pair", "response"],
+}
+
+
+def _when_yaml(when: str, *, on_first: bool = False) -> str:
+    """check declares an answer, and next has ``when`` (or check has it, with on_first)."""
+    import yaml as _yaml
+
+    check = {
+        "id": "check",
+        "provider": "p",
+        "agent": "a",
+        "prompt": "x",
+        "output_schema": _CHECK_SCHEMA,
+    }
+    nxt = {"id": "next", "provider": "p", "agent": "a", "prompt": "x"}
+    (check if on_first else nxt)["when"] = when
+    return _yaml.safe_dump(
+        {"version": 2, "name": "wf", "steps": _chain([check, nxt])}, sort_keys=False
+    )
+
+
+class TestWhen:
+    @pytest.mark.parametrize(
+        "text, parsed",
+        [
+            ("steps.check.output.verdict == 'pass'", ("check", "verdict", "==", "pass", "'pass'")),
+            ('steps.check.output.verdict != "fail"', ("check", "verdict", "!=", "fail", '"fail"')),
+            ("steps.check.output.count == -3", ("check", "count", "==", -3, "-3")),
+            ("steps.check.output.ok==true", ("check", "ok", "==", True, "true")),
+            ("  steps.check.output.ok != false  ", ("check", "ok", "!=", False, "false")),
+            ("steps.a-1.output.b_2 == ''", ("a-1", "b_2", "==", "", "''")),
+            (
+                "steps.check.output.response contains 'stuck'",
+                ("check", "response", "contains", "stuck", "'stuck'"),
+            ),
+            (
+                'steps.check.output.response  !contains  "ok" ',
+                ("check", "response", "!contains", "ok", '"ok"'),
+            ),
+            ("steps.check.output.contains == 'x'", ("check", "contains", "==", "x", "'x'")),
+            ("steps.check.output.n > 1", ("check", "n", ">", 1, "1")),
+            ("steps.check.output.n >= 10", ("check", "n", ">=", 10, "10")),
+            ("steps.check.output.n < -3", ("check", "n", "<", -3, "-3")),
+            ("steps.check.output.n <= 0", ("check", "n", "<=", 0, "0")),
+        ],
+    )
+    def test_parses_one_comparison(self, text, parsed):
+        c = parse_condition(text)
+        assert c is not None
+        assert (c.step_id, c.field, c.op, c.value, c.literal) == parsed
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "false",
+            "",
+            "steps.check.output.verdict == pass",
+            "steps.check.output.verdict === 'pass'",
+            "steps.check.output.count == 1.5",
+            "steps.check.output.count == 1234567890123456789",
+            "steps.check.output.verdict == 'it''s'",
+            "{{steps.check.output.verdict}} == 'pass'",
+            "steps.check.output.verdict == 'pass' and steps.check.output.ok == true",
+            "steps.check.verdict == 'pass'",
+            "inputs.region == 'us'",
+            "steps.check.output.ok == True",
+            # A word operator needs a space on each side, and is lower case.
+            "steps.check.output.response contains'stuck'",
+            "steps.check.output.response!contains 'ok'",
+            "steps.check.output.response CONTAINS 'stuck'",
+            "steps.check.output.response not contains 'ok'",
+        ],
+    )
+    def test_nothing_else_parses(self, text):
+        assert parse_condition(text) is None
+
+    @pytest.mark.parametrize(
+        "text, answer, holds",
+        [
+            ("steps.c.output.f == 'pass'", "pass", True),
+            ("steps.c.output.f == 'pass'", "PASS", False),
+            ("steps.c.output.f != 'pass'", "fail", True),
+            ("steps.c.output.f == 3", 3, True),
+            ("steps.c.output.f == 3", 3.0, True),  # JSON-Schema accepts 3.0 as an integer
+            ("steps.c.output.f == 1", True, False),  # bool is an int in Python, never here
+            ("steps.c.output.f == true", 1, False),
+            ("steps.c.output.f == 1", "1", False),
+            ("steps.c.output.f != 1", "1", True),
+            ("steps.c.output.f == false", False, True),
+            # contains and !contains look for the text and ignore case.
+            ("steps.c.output.f contains 'stuck'", "3 orders are STUCK", True),
+            ("steps.c.output.f contains 'stuck'", "all fine", False),
+            ("steps.c.output.f contains 'strasse'", "Die Straße", True),
+            ("steps.c.output.f !contains 'ok'", "Not OK", False),
+            ("steps.c.output.f !contains 'ok'", "fine", True),
+            ("steps.c.output.f contains '1'", 1, False),
+            # whole-number comparisons
+            ("steps.c.output.f > 1", 2, True),
+            ("steps.c.output.f > 1", 1, False),
+            ("steps.c.output.f >= 2", 2, True),
+            ("steps.c.output.f < 5", 4, True),
+            ("steps.c.output.f <= 5", 6, False),
+            ("steps.c.output.f > 1", 2.0, True),  # a whole-number float is the integer it is
+            ("steps.c.output.f > 1", True, False),  # bool is never a number here
+            ("steps.c.output.f > 1", "2", False),  # a non-number answer never holds
+        ],
+    )
+    def test_compares_with_types_never_mixed(self, text, answer, holds):
+        assert parse_condition(text).holds(answer) is holds
+
+    @pytest.mark.parametrize(
+        "when",
+        [
+            "steps.check.output.verdict == 'pass'",
+            'steps.check.output.verdict != "fail"',
+            "steps.check.output.count == 3",
+            "steps.check.output.ok == true",
+            "steps.check.output.response contains 'stuck'",
+            "steps.check.output.response !contains 'ok'",
+            "steps.check.output.verdict contains 'pa'",
+            "steps.check.output.verdict !contains 'FAIL'",
+        ],
+    )
+    def test_a_spec_that_uses_when_validates_as_pass_not_reserved(self, when):
+        result = validate_only(_when_yaml(when))
+        assert (result.status, result.errors, result.reserved_notes) == ("pass", [], [])
+
+    @pytest.mark.parametrize(
+        "when, error",
+        [
+            (
+                "false",
+                "step 'next': when must be one comparison, steps.<id>.output.<field>, then ==, "
+                "!=, >, >=, <, <=, contains or !contains, then a value: a quoted string, a "
+                "whole number, true or false (got 'false')",
+            ),
+            (
+                "steps.ghost.output.verdict == 'pass'",
+                "step 'next': when names step 'ghost', which is not an earlier step",
+            ),
+            (
+                "steps.next.output.verdict == 'pass'",
+                "step 'next': when names step 'next', which is not an earlier step",
+            ),
+            (
+                "steps.check.output.nope == 1",
+                "step 'next': when reads steps.check.output.nope, but the output_schema of "
+                "step 'check' has no property 'nope'",
+            ),
+            (
+                "steps.check.output.extra == 'x'",
+                "step 'next': when reads steps.check.output.extra, but the output_schema of "
+                "step 'check' does not list 'extra' under required",
+            ),
+            (
+                "steps.check.output.loose == 1",
+                "step 'next': when reads steps.check.output.loose, which must declare one "
+                "type: string, integer or boolean",
+            ),
+            (
+                "steps.check.output.pair == 'x'",
+                "step 'next': when reads steps.check.output.pair, which must declare one "
+                "type: string, integer or boolean",
+            ),
+            (
+                "steps.check.output.count == 'three'",
+                "step 'next': when compares steps.check.output.count, an integer, with "
+                "'three', a string",
+            ),
+            (
+                "steps.check.output.ok == 1",
+                "step 'next': when compares steps.check.output.ok, a boolean, with 1, an integer",
+            ),
+            (
+                "steps.check.output.verdict == 'maybe'",
+                "step 'next': when compares steps.check.output.verdict with 'maybe', which is "
+                'not one of its enum values ("pass", "fail")',
+            ),
+            (
+                "steps.check.output.count contains 'x'",
+                "step 'next': when uses contains on steps.check.output.count, which is an "
+                "integer, not a string",
+            ),
+            (
+                "steps.check.output.response contains 3",
+                "step 'next': contains needs a quoted string, not 3",
+            ),
+            (
+                "steps.check.output.response !contains true",
+                "step 'next': !contains needs a quoted string, not true",
+            ),
+            (
+                "steps.check.output.response contains ''",
+                "step 'next': when looks for an empty string, which every answer contains",
+            ),
+            (
+                "steps.check.output.verdict contains 'maybe'",
+                "step 'next': when looks for 'maybe' in steps.check.output.verdict, but none "
+                'of its enum values ("pass", "fail") contains it',
+            ),
+            (
+                "steps.check.output.verdict > 1",
+                "step 'next': when uses > on steps.check.output.verdict, which is a string, "
+                "not a whole number",
+            ),
+            (
+                "steps.check.output.count > 'x'",
+                "step 'next': > needs a whole number, not 'x'",
+            ),
+        ],
+    )
+    def test_validation_rejects_with_one_message_naming_the_step(self, when, error):
+        # validate_spec_text splits the aggregated grammar error on "; ", so an exact
+        # single-message match also proves no message holds one.
+        result = validate_only(_when_yaml(when))
+        assert (result.status, result.errors) == ("fail", [error])
+
+    def test_the_first_step_has_no_earlier_step_to_read(self):
+        result = validate_only(_when_yaml("steps.check.output.verdict == 'pass'", on_first=True))
+        assert result.errors == [
+            "step 'check': when names step 'check', which is not an earlier step"
+        ]
+
+    def test_a_named_step_without_an_output_schema_has_no_property(self):
+        result = validate_only(
+            _step_yaml(
+                second_step=(
+                    "  - id: s2\n    next:\n    provider: p\n    agent: a\n    prompt: x\n"
+                    "    when: \"steps.s1.output.verdict == 'pass'\"\n"
+                )
+            )
+        )
+        assert result.errors == [
+            "step 's2': when reads steps.s1.output.verdict, but the output_schema of step "
+            "'s1' has no property 'verdict'"
+        ]
+
+    def test_a_when_error_aggregates_with_the_others(self):
+        text = _when_yaml("steps.ghost.output.verdict == 'pass'").replace(
+            "name: wf", "name: bad name"
+        )
+        result = validate_only(text)
+        assert result.status == "fail"
+        assert len(result.errors) == 2
+        assert (
+            result.errors[1] == "step 'next': when names step 'ghost', which is not an earlier step"
+        )

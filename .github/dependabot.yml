@@ -31,9 +31,9 @@ updates:
   - package-ecosystem: "uv"
     directories:
       - "/"
-      - "/examples/fleet/panel"
-      - "/examples/robotics/cross-zone-transport"
-      - "/examples/robotics/hierarchical-factory"
+      - "/examples/deploy/fleet/panel"
+      - "/examples/showcases/robotics/cross-zone-transport"
+      - "/examples/showcases/robotics/hierarchical-factory"
     schedule:
       interval: "weekly"
     cooldown:
@@ -47,12 +47,12 @@ updates:
       - "/web"
       - "/cao_mcp_apps"
       - "/docusaurus"
-      - "/examples/ag-ui/ag-ui-construct-demos/tools"
-      - "/examples/ag-ui/ag-ui-eventsource-viewer/tools"
-      - "/examples/ag-ui/ag-ui-operator-dashboard"
-      - "/examples/ag-ui/ag-ui-stock-client-live"
-      - "/examples/ag-ui/cao-dojo/tools"
-      - "/examples/agent-plugins/agent-plugins-dogfood/tools"
+      - "/examples/ui/ag-ui/ag-ui-construct-demos/tools"
+      - "/examples/ui/ag-ui/ag-ui-eventsource-viewer/tools"
+      - "/examples/ui/ag-ui/ag-ui-operator-dashboard"
+      - "/examples/ui/ag-ui/ag-ui-stock-client-live"
+      - "/examples/ui/ag-ui/cao-dojo/tools"
+      - "/examples/integrations/agent-plugins/agent-plugins-dogfood/tools"
       - "/.github/pr-review/copilot"
     schedule:
       interval: "weekly"
@@ -80,8 +80,8 @@ updates:
 
   - package-ecosystem: "bun"
     directories:
-      - "/examples/aidlc-portfolio"
-      - "/examples/aidlc-portfolio/skills/aidlc-portfolio"
+      - "/examples/showcases/aidlc-portfolio"
+      - "/examples/showcases/aidlc-portfolio/skills/aidlc-portfolio"
     schedule:
       interval: "weekly"
     cooldown:

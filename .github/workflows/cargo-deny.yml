@@ -29,8 +29,7 @@ name: cargo-deny
 # Linux-only Docker action alone.
 
 on:
-  pull_request:
-    branches: [main]
+  pull_request: # every pull request, whatever its base branch
   merge_group:
   schedule:
     # Mondays 07:30 UTC — half an hour after secret-scan.yml's 07:00 gitleaks sweep, so the
@@ -98,7 +97,7 @@ jobs:
       # No `exit-code`-style input is needed: cargo-deny exits non-zero on any error, and the
       # action surfaces that directly (measured locally: exit 2 with a banned crate present,
       # exit 0 on the clean graph). The job is a hard gate by default.
-      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
           arguments: --locked

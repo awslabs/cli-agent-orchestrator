@@ -10,6 +10,9 @@ separate things can cause that, and each has its own test here:
 The second was the cause. ``regenerate-agent-plugin`` used the implicit ``success()``,
 which is false when any ancestor job was skipped, and a ``pypi`` dispatch skips
 ``smoke-test``. So the publish succeeded and the repin was skipped (run 39339505140).
+The job now lives in ``repin-agent-plugin.yml``, started by ``workflow_run`` when a
+publish run completes (review on #1460, F1), and asks whether that run's PyPI job
+succeeded, whatever else it skipped.
 
 What this does NOT assert is ``committed == pyproject``. ``release.yml`` bumps
 ``pyproject.toml`` on ``main`` before the publish, so strict equality would redden
@@ -33,7 +36,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import build_agent_plugin as bap  # noqa: E402
 
-WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish-to-pypi.yml"
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+PUBLISH_WORKFLOW = WORKFLOWS / "publish-to-pypi.yml"
+REPIN_WORKFLOW = WORKFLOWS / "repin-agent-plugin.yml"
 
 
 def _json(path: Path) -> Dict[str, Any]:
@@ -94,33 +99,53 @@ class TestPackagesAgreeOnOneVersion:
 
 
 class TestTheRepinJobRunsAfterEveryPublish:
-    """The cause of #1384, asserted on the parsed workflow like R3 in the boundedness tests."""
+    """The cause of #1384, asserted on the parsed workflows like R3 in the boundedness tests."""
 
     @pytest.fixture
-    def jobs(self) -> Dict[str, Any]:
-        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    def publish_jobs(self) -> Dict[str, Any]:
+        return yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
-    EXPECTED_IF = "!cancelled() && needs.publish-pypi.result == 'success'"
+    @pytest.fixture
+    def repin(self) -> Dict[str, Any]:
+        return yaml.safe_load(REPIN_WORKFLOW.read_text(encoding="utf-8"))
 
-    def test_the_condition_is_exactly_not_cancelled_and_a_successful_publish(self, jobs):
-        """No ``if`` means the implicit ``success()``, false when an ancestor was skipped.
-
-        ``!cancelled()`` rather than ``always()``: both run after a skipped ancestor, but
-        ``always()`` also runs when the workflow is cancelled, and once ``publish-pypi`` has
-        passed a cancel could then not stop the push to ``main``.
-
-        Compared whole, after stripping the optional ``${{ }}`` wrapper and collapsing
-        whitespace, so ``always() || ...`` or a negation cannot pass a substring check.
-        """
-        raw = str(jobs["regenerate-agent-plugin"].get("if", ""))
+    def test_the_condition_is_exactly_the_gate_saying_published(self, repin):
+        """Compared whole, after stripping the optional ``${{ }}`` wrapper and collapsing
+        whitespace, so ``always() || ...`` or a negation cannot pass a substring check."""
+        raw = str(repin["jobs"]["regenerate-agent-plugin"].get("if", ""))
         condition = " ".join(raw.replace("${{", "").replace("}}", "").split())
-        assert condition == self.EXPECTED_IF, raw
+        assert condition == "needs.published.outputs.published == 'true'", raw
 
-    def test_it_still_depends_only_on_the_publish_job(self, jobs):
-        assert jobs["regenerate-agent-plugin"]["needs"] == "publish-pypi"
+    def test_it_depends_only_on_the_gate(self, repin):
+        assert repin["jobs"]["regenerate-agent-plugin"]["needs"] == "published"
 
-    def test_an_ancestor_is_skipped_on_the_path_that_failed(self, jobs):
-        """Why the condition matters: publish-pypi itself runs with smoke-test skipped."""
-        publish = jobs["publish-pypi"]
+    def test_the_gate_asks_about_the_pypi_job_not_the_run_or_its_ancestors(
+        self, repin, publish_jobs
+    ):
+        """A `pypi` dispatch skips ``smoke-test``; the gate must still see the publish.
+
+        It reads the PyPI job's own conclusion from the finished run, so no skipped
+        ancestor can turn a successful publish into a skipped repin."""
+        (step,) = repin["jobs"]["published"]["steps"]
+        script = str(step["run"])
+        name = publish_jobs["publish-pypi"]["name"]
+        assert f'select(.name == "{name}")' in script
+        assert '[ "$conclusion" = "success" ]' in script
+        assert "workflow_run.conclusion" not in yaml.safe_dump(repin)
+
+    def test_every_completed_publish_run_starts_it(self, repin, publish_jobs):
+        """``completed``, not filtered on the run's conclusion: the gate decides."""
+        publish = yaml.safe_load(PUBLISH_WORKFLOW.read_text(encoding="utf-8"))
+        assert repin[True]["workflow_run"] == {
+            "workflows": [publish["name"]],
+            "types": ["completed"],
+        }
+        assert "if" not in repin["jobs"]["published"] or "workflow_run" not in str(
+            repin["jobs"]["published"]["if"]
+        )
+
+    def test_an_ancestor_is_skipped_on_the_path_that_failed(self, publish_jobs):
+        """Why the gate asks the job: publish-pypi itself runs with smoke-test skipped."""
+        publish = publish_jobs["publish-pypi"]
         assert "smoke-test" in publish["needs"]
         assert "needs.smoke-test.result == 'skipped'" in str(publish["if"])

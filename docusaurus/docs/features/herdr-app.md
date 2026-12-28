@@ -49,7 +49,7 @@ Use your `terminal.herdr_app_session` value in place of `cao` if you changed it.
 
 If you add CAO as a machine in your main window, its sessions mix with your own work. The repository has an example of a second Herdr window with its own app home and its own herdr-core session, so the window lists only CAO. It shows a list of CAO sessions, the agents of the selected session as a tree of who started whom, top-bar tabs for the agents it shows, and a sidebar for schedules and workflows (CAO flows). It is a macOS setup: the Herdr app 0.1.16 or later, `jq`, and `hc` 0.1.21 or later on the Mac, and a cao-server on the `herdr-app` backend with no auth token.
 
-![The CAO window: the Sessions list, the Agents tree of one session with a conductor and its workers, the top-bar tabs, and the status bar counts](../../static/img/herdr-app-cao-window.png)
+![The CAO window: the Sessions list, the Agents tree of one session with a conductor and its workers, the top-bar tab, and the status bar counts](../../static/img/herdr-app-cao-window.png)
 
 *The window with demo data on a scratch server. The terminals are stand-ins, not real agents.*
 
@@ -61,7 +61,7 @@ sh install.sh --cao-ssh-host HOST      # ... or on HOST, which `ssh HOST` reache
 ~/.local/bin/herdr-cao                 # open the window (the launcher the installer wrote)
 ```
 
-The installer never changes your main window's app home. `sh uninstall.sh` removes what it made. Prerequisites, options, the other topologies, and troubleshooting are in the README of the [herdr-app-cao-window example](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/herdr-app-cao-window).
+The installer never changes your main window's app home. `sh uninstall.sh` removes what it made. Prerequisites, options, the other topologies, and troubleshooting are in the README of the [herdr-app-cao-window example](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/ui/herdr-app-cao-window).
 
 ## Role and Waiting Labels
 
@@ -71,11 +71,11 @@ Every terminal carries `cao.managed`, `cao.terminal_id`, `cao.session`, `cao.win
 |-------|-------|--------------------|
 | `cao.profile` | The agent profile name | A terminal that CAO creates for an agent |
 | `cao.caller` | The supervisor's terminal id | A worker that `assign` or `handoff` creates from a supervisor on the same node |
-| `cao.waiting` | The number of open delegation edges | A terminal that waits for workers; absent when the count is 0 |
+| `cao.waiting` | The number of workers it waits for | A terminal that waits for workers; absent when the count is 0 |
 
 A root terminal (for example one from `cao launch`) has no `cao.caller`. Neither does a worker that a supervisor on another node places with `target_host`: `GET /terminals/{terminal_id}` returns that supervisor's id as `callback_terminal_id` instead, until cao-server restarts. A plain window that `cao terminal restore` recreates has neither `cao.profile` nor `cao.caller`, and neither do terminals created before CAO added them. For those, read `agent_profile` and `caller_id` from `GET /terminals/{terminal_id}`. The tmux and herdr TUI backends have no labels.
 
-`cao.waiting` counts one edge per `assign` with a callback (the default) and one per `send_message` that expects a reply or goes to a terminal the sender created, until a reply, an auto-forward, or the worker's end closes it. A `handoff` sets nothing. CAO updates the label when an edge opens or closes and re-checks every terminal of the server every 30 seconds. Only the `herdr-app` backend writes it, and a caller cannot set it through `extra_labels`.
+`cao.waiting` counts each worker that the terminal waits for, once. It waits for a worker after an `assign` with a callback (the default), or after a `send_message` that expects a reply or goes to a terminal the sender created, until a reply, an auto-forward, or the worker's end closes that delegation edge. A `handoff` sets nothing. CAO updates the label when an edge opens or closes and re-checks every terminal of the server every 30 seconds. Only the `herdr-app` backend writes it, and a caller cannot set it through `extra_labels`.
 
 `cao.home` identifies the cao-server: the first 16 hex digits of the SHA-256 of its resolved CAO home directory (`CAO_HOME_DIR`). Several cao-servers with different homes can share one core, and each one sees, reconciles, and kills only the terminals with its own `cao.home`.
 

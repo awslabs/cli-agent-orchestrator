@@ -44,6 +44,53 @@ def make_provider(
     )
 
 
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        ("empty", ""),
+        ("draft", "CAO record this retained draft only once"),
+        ("transcript_only", ""),
+        ("transcript_and_draft", "CAO record this retained draft only once"),
+        ("multiline", "第一行 retained draft\n\nsecond line with literal spacing"),
+        ("slash_picker", None),
+        ("launch_empty", ""),
+        ("launch_draft", "CAO launch mode retains this draft once."),
+        (
+            "launch_wrapped",
+            "CAO wrap probe: keep the retained draft when a single input line\n"
+            "wraps across visible rows; confirm the trailing marker 82174\n"
+            "exactly once.",
+        ),
+    ],
+)
+def test_current_composer_reads_only_the_live_qwen_box(fixture, expected):
+    pane = load_fixture(f"qwen_cli_composer_{fixture}.txt")
+    assert make_provider().extract_current_composer(pane) == expected
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    ["qwen_cli_idle.txt", "qwen_cli_0_28_completed.txt"],
+)
+def test_current_composer_recognizes_captured_qwen_empty_placeholders(fixture):
+    from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+    assert (
+        make_provider().extract_current_composer(strip_terminal_escapes(load_fixture(fixture)))
+        == ""
+    )
+
+
+def test_current_composer_rejects_incomplete_or_unrecognized_chrome():
+    pane = load_fixture("qwen_cli_composer_draft.txt")
+    rows = pane.splitlines()
+    provider = make_provider()
+    assert provider.extract_current_composer("\n".join(rows[1:])) is None
+    assert provider.extract_current_composer("\n".join(rows[:-1])) is None
+    assert provider.extract_current_composer("\n".join([*rows[:2], rows[2][1:], *rows[3:]])) is None
+    assert provider.extract_current_composer(pane.replace("> CAO", "❯ CAO", 1)) is None
+
+
 # --------------------------------------------------------------------------- #
 # Status detection (against captured live qwen TUI fixtures)
 # --------------------------------------------------------------------------- #

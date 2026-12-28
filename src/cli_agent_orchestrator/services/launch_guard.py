@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any, Dict, Mapping, Optional
 
 from cli_agent_orchestrator.services import approval_gate, settings_service, workflow_journal
 from cli_agent_orchestrator.utils import agent_profiles, git_baseline
 
+logger = logging.getLogger(__name__)
+
 
 class PlanInputsChangedError(Exception):
     """An agent profile or the memory setting changed after approval."""
+
+
+class RunJournalUnreadableError(Exception):
+    """The run journal could not be read, so the launch state could not be checked (#828).
+
+    Not a ``PlanInputsChangedError``: nothing is known to have changed, and the route answers that one
+    with a 409 that records no step and says "start a new run". ``agent_step`` maps this one to
+    ``StepExecutionError(kind="error")``, the same failed step a ``frozen_run_memory`` journal-read
+    refusal gives, so one retry command (``--decide <step_id>=rerun``) covers both.
+    """
 
 
 GUARD_SCHEME = "launch-guard-v2"
@@ -141,7 +154,7 @@ def capture(
         ) from exc
 
 
-def check(run_id: Optional[str], agent: str) -> None:
+def check(run_id: Optional[str], agent: str, *, declared_ephemeral: bool = False) -> None:
     posture = settings_service.resolve_workflow_approval_posture()
     if posture.source == settings_service.GATE_SOURCE_READ_FAILURE:
         # CAO's own settings writers publish atomically; retry once for an
@@ -151,7 +164,20 @@ def check(run_id: Optional[str], agent: str) -> None:
         return
     if not run_id:
         return
-    row = workflow_journal.get_run(run_id)
+    try:
+        row = workflow_journal.get_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "run journal unreadable at the launch guard for run %s (%s)",
+            run_id,
+            type(exc).__name__,
+        )
+        raise RunJournalUnreadableError(
+            "This run's launch state could not be checked: the run journal could not be read; "
+            "no terminal was created. "
+            f"Run `cao workflow resume {run_id} --decide <step_id>=rerun` to retry the step; "
+            "if it keeps failing, start a new run."
+        ) from exc
     if row is None:
         # A live script record still requires its durable admission state.
         # Import lazily: script_runner and workflow_service share the registry.
@@ -190,16 +216,29 @@ def check(run_id: Optional[str], agent: str) -> None:
         raise
     except (TypeError, KeyError, AttributeError):
         raise PlanInputsChangedError(_UNREADABLE_MESSAGE) from None
-    current = _current_for(scheme, agent)
-    if current is None:
-        raise PlanInputsChangedError(
-            f"Agent profile '{agent}' was not recorded at this run's approval check or "
-            "cannot be read now; start a new run."
-        )
-    if profiles.get(agent) != current:
-        raise PlanInputsChangedError(
-            f"Agent profile '{agent}' changed after this run was approved; start a new run."
-        )
+    if declared_ephemeral:
+        from cli_agent_orchestrator.clients import database
+
+        claim_row = database.get_ephemeral_agent(agent)
+        if (
+            claim_row is None
+            or claim_row["owner_kind"] != "workflow_step"
+            or not claim_row["owner_id"].startswith(run_id + "/")
+        ):
+            raise PlanInputsChangedError(
+                "Declared ephemeral profile has no matching workflow owner"
+            )
+    else:
+        current = _current_for(scheme, agent)
+        if current is None:
+            raise PlanInputsChangedError(
+                f"Agent profile '{agent}' was not recorded at this run's approval check or "
+                "cannot be read now; start a new run."
+            )
+        if profiles.get(agent) != current:
+            raise PlanInputsChangedError(
+                f"Agent profile '{agent}' changed after this run was approved; start a new run."
+            )
     if memory_enabled != settings_service.is_memory_enabled():
         raise PlanInputsChangedError(
             "The memory setting changed after this run was approved; start a new run."

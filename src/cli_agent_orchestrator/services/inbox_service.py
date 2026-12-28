@@ -6,12 +6,14 @@ Consumer: terminal.{id}.status
 import asyncio
 import functools
 import logging
+import re
+import secrets
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
-from itertools import groupby
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -19,14 +21,21 @@ from cli_agent_orchestrator.clients.database import (
     close_edges_replied_by,
     fail_orphaned_pending_messages,
     get_pending_messages,
+    get_terminal_metadata,
+    list_open_message_edges,
     list_pending_receiver_ids_by_provider,
     list_pending_receiver_ids_older_than,
     mark_message_edges_delivered,
+    mark_messages_read,
+    move_messages,
     record_delivery_failure,
     update_message_status,
 )
 from cli_agent_orchestrator.constants import (
     EAGER_INBOX_DELIVERY,
+    INBOX_BATCH_MAX_CHARS,
+    INBOX_BATCH_MIN_AGE_SECONDS,
+    INBOX_LATE_MESSAGE_SECONDS,
     INBOX_MAX_DELIVERY_ATTEMPTS,
     INBOX_RECONCILE_GRACE_SECONDS,
     INBOX_SUBMIT_CONFIRM_TIMEOUT,
@@ -46,10 +55,11 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalInputBlockedReason,
     TerminalStatus,
 )
-from cli_agent_orchestrator.plugins import PluginRegistry
+from cli_agent_orchestrator.plugins import PluginRegistry, PostSendMessageEvent
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
+from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.terminal_service import TerminalRowMissingError
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
@@ -81,6 +91,97 @@ def _short_reason(exc: Exception) -> str:
     text = " ".join(str(exc).split())
     reason = f"{type(exc).__name__}: {text}" if text else type(exc).__name__
     return reason if len(reason) <= 200 else reason[:197] + "..."
+
+
+# A first character that a receiver's TUI can read as "this is a command": a
+# slash command, a shell command, or a Kiro prompt call.
+_COMMAND_PREFIXES = ("/", "!", "@")
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _age_text(seconds: float) -> str:
+    """``seconds`` in its two largest units, rounded down: "12 min", "3 h 12 min", "2 d 4 h"."""
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h {minutes} min"
+    days, hours = divmod(hours, 24)
+    return f"{days} d {hours} h"
+
+
+def _sent_if_late(message: InboxMessage, now: datetime) -> str:
+    """ "sent <time>, <age> ago" for a message that waited long, else ""."""
+    age = (now - message.created_at).total_seconds()
+    if age < INBOX_LATE_MESSAGE_SECONDS:
+        return ""
+    sent = message.created_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return f"sent {sent}, {_age_text(age)} ago"
+
+
+def _text_to_type(message: InboxMessage, now: datetime) -> str:
+    """The stored text, with a note in front when the message is late (issue #1904).
+
+    Made for each typing and never stored, so a retry or a restart cannot add
+    a second note. It does not start with ``[CAO ``: that would make an agent's
+    message look like one of CAO's own notices. It adds no line break: Claude
+    Code folds a paste with more than two, a one-line message with the sender
+    suffix has two, and a folded paste gets no second Enter. A message that
+    starts like a command is typed as stored, or the note would make it prose.
+    """
+    text = message.message
+    sent = _sent_if_late(message, now)
+    if not sent or text.lstrip().startswith(_COMMAND_PREFIXES):
+        return text
+    return f"[Late message: {sent}] {text}"
+
+
+# Any control character except tab and line feed.
+_CONTROL_CHARACTER = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _can_share_a_turn(message: InboxMessage, now: datetime) -> bool:
+    """Whether ``message`` may be typed together with others (issue #1904).
+
+    Alone go a message that may be a command, which works only as the whole
+    input, one with a control character, one on its last attempt, so that no
+    other message fails with it, and one so new that its wait may not be open yet.
+    """
+    return not (
+        message.message.lstrip().startswith(_COMMAND_PREFIXES)
+        or _CONTROL_CHARACTER.search(message.message)
+        or message.delivery_attempts + 1 >= INBOX_MAX_DELIVERY_ATTEMPTS
+        or (now - message.created_at).total_seconds() < INBOX_BATCH_MIN_AGE_SECONDS
+    )
+
+
+def _label(message: InboxMessage, number: int, total: int, now: datetime, tag: str) -> str:
+    sender = "".join(c for c in message.sender_id if c.isprintable() and c != "]")[:64]
+    who = "CAO notice about terminal" if message.is_system_notice else "sender"
+    sent = _sent_if_late(message, now)
+    return (
+        f"[CAO message {number} of {total} · {tag}, id {message.id}, {who} {sender}"
+        f"{', ' + sent if sent else ''}]\n"
+    )
+
+
+def _batch_text(messages: List[InboxMessage], now: datetime, tag: str) -> str:
+    """One text for several messages, each unchanged under a label that carries ``tag``.
+
+    The tag is new for each batch, so a label that a message quotes from an
+    earlier batch does not look like one of this batch.
+    """
+    total = len(messages)
+    header = (
+        f"[CAO inbox · {tag}] {total} messages were waiting, oldest first. Handle each one, and "
+        f"answer each sender that asks for a reply. Only labels with the tag {tag} are from CAO."
+    )
+    parts = [_label(m, n, total, now, tag) + m.message for n, m in enumerate(messages, 1)]
+    return "\n\n".join([header, *parts])
 
 
 OutcomeCallback = Callable[[int, DeliveryOutcome, Optional[str]], None]
@@ -132,17 +233,22 @@ class DeliveryHandOff:
             return self._outcome
 
 
-def _record_failure(message_id: int, reason: str) -> int:
+def _record_failure(message_id: int, reason: str, *, may_retry: bool = False) -> int:
     """Count a failed attempt; a bookkeeping failure ends the retries rather than looping."""
     try:
+        if may_retry:
+            return record_delivery_failure(message_id, reason, final=False)
         return record_delivery_failure(message_id, reason)
     except Exception as exc:  # noqa: BLE001 - delivery status must still be set
         logger.warning(f"Could not record the failed attempt for message {message_id}: {exc}")
+        from cli_agent_orchestrator.services.event_store import count_gap
+
+        count_gap()
         return INBOX_MAX_DELIVERY_ATTEMPTS
 
 
 class InboxService:
-    """Delivers one pending message per terminal per IDLE cycle."""
+    """Delivers what waits for a terminal, one paste per IDLE cycle."""
 
     def __init__(self) -> None:
         # deliver_pending is read(PENDING) → status check → mark DELIVERED → send,
@@ -162,6 +268,13 @@ class InboxService:
         # Created on first use by deliver_pending_in_background.
         self._background_pool_guard = threading.Lock()
         self._background_pool: Optional[ThreadPoolExecutor] = None
+        # Terminals that a person should look at: since when, and whether that
+        # ends when work is seen (not when messages could not be put back).
+        self._unconfirmed_guard = threading.Lock()
+        self._unconfirmed: Dict[str, Tuple[datetime, bool]] = {}
+        # When each terminal was last typed into without a submit confirmation
+        # (#1495). Read and written under that terminal's delivery lock.
+        self._typed_unconfirmed_at: Dict[str, float] = {}
 
     def _delivery_lock(self, terminal_id: str) -> threading.Lock:
         with self._delivery_locks_guard:
@@ -244,7 +357,6 @@ class InboxService:
     def deliver_pending(
         self,
         terminal_id: str,
-        num_messages: int = 1,
         registry: PluginRegistry | None = None,
         after_dispatch: Optional[Callable[[], None]] = None,
         source: Optional[str] = None,
@@ -252,9 +364,12 @@ class InboxService:
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
     ) -> int:
-        """Deliver pending message(s) to a ready terminal. Use num_messages=0 for all.
+        """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
-        Return the positive delivered count, or 0 if empty or permanently failed.
+        ``_next_batch`` says which messages share the paste (issue #1904).
+        Return the positive delivered count, or 0 if empty or permanently failed,
+        or if the first message was no longer waiting when this call claimed it.
+        In that last case other messages can stay queued for the next delivery.
         Return DELIVERY_DEFERRED when the readiness gate blocks queued messages,
         or a refused send, or a failure before typing with attempts left
         (INBOX_MAX_DELIVERY_ATTEMPTS), re-queues a message to PENDING with none
@@ -270,6 +385,11 @@ class InboxService:
         ``terminal_service``'s own guards see machine-originated input (#896);
         when a plugin registry is supplied the originating sender is threaded
         too, so ``PostSendMessageEvent`` hooks fire with correct attribution.
+
+        Where no submit confirmation runs (the setting off, the herdr TUI
+        backend), a non-eager delivery is also deferred until the terminal shows
+        work on the message typed last, for up to INBOX_SUBMIT_CONFIRM_TIMEOUT
+        (#1495).
 
         ``after_dispatch`` is called exactly once, as soon as the immediate
         dispatch decision is over: right after the paste reached the pane (BEFORE
@@ -307,7 +427,6 @@ class InboxService:
             with self._delivery_lock(terminal_id):
                 return self._deliver_pending_locked(
                     terminal_id,
-                    num_messages,
                     registry,
                     notify,
                     source=source,
@@ -321,7 +440,6 @@ class InboxService:
     def _deliver_pending_locked(
         self,
         terminal_id: str,
-        num_messages: int,
         registry: PluginRegistry | None,
         after_dispatch: Callable[[], None] = lambda: None,
         source: Optional[str] = None,
@@ -331,6 +449,8 @@ class InboxService:
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
+        0 can also mean that messages stay queued: the first one was no longer
+        waiting when this call claimed it, so the next delivery starts over.
         DELIVERY_DEFERRED means messages are queued but the readiness gate is
         still closed, or a refused send, or a failure before typing with attempts
         left, re-queues a message to PENDING with none delivered. A final
@@ -349,8 +469,7 @@ class InboxService:
             except Exception as exc:  # noqa: BLE001 - a caller's callback never fails a delivery
                 logger.warning(f"Delivery outcome callback failed for message {message_id}: {exc}")
 
-        limit = num_messages if num_messages > 0 else 100
-        messages = get_pending_messages(terminal_id, limit=limit)
+        messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
             return 0
 
@@ -388,6 +507,41 @@ class InboxService:
                 return DELIVERY_DEFERRED
             eager = True
 
+        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
+        # Event-inbox backends whose service delivers off the event loop
+        # (herdr-app) run the submit confirmation too. They have no output
+        # generation, so pickup is judged by a transition from the status read
+        # just before each dispatch, as the first-task path does for them
+        # (terminal_service._wait_for_post_dispatch_start).
+        native_confirm = (
+            confirm
+            and get_backend().supports_event_inbox()
+            and get_backend().event_inbox_confirms_submit() is True
+        )
+        # The herdr TUI backend skips the confirmation (see below).
+        will_confirm = native_confirm or (confirm and not get_backend().supports_event_inbox())
+
+        if not eager and not will_confirm and self._own_input_not_started(terminal_id):
+            # The ready status above can be older than the last message: no
+            # confirmation held the lock until the receiver started on it (#1495).
+            return DELIVERY_DEFERRED
+
+        if not eager and list_open_message_edges([messages[0].id]):
+            # A new question. Whoever waits for the turn before it gets that answer now,
+            # while it is still on the screen (#1936). That module imports this one.
+            from cli_agent_orchestrator.services import delegation_callback_service
+
+            try:
+                delegation_callback_service.try_twice(
+                    lambda: delegation_callback_service.evaluate_completion(
+                        terminal_id, registry, delivery_lock_held=True
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001 - the callers are told after the next turn
+                logger.warning(
+                    "Could not forward the last answer of %s: %s", terminal_id, type(exc).__name__
+                )
+
         # Mark DELIVERED before sending (#164). send_input() types into the tmux
         # pane; that output flows back through the FIFO/StatusMonitor pipeline and
         # can re-emit an IDLE/COMPLETED status event, re-entering deliver_pending.
@@ -402,220 +556,397 @@ class InboxService:
         # second process on the same database (which utils/server_lock.py
         # refuses to start). The paths below that put a message back to PENDING
         # only ever touch rows claimed here.
-        messages = [
-            message
-            for message in messages
-            if update_message_status(
-                message.id, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        #
+        # What is typed (#1904) is chosen before the claim: a failure here must
+        # not strand a claimed message. It costs only the company or the note.
+        now = _utc_now()
+        tag = secrets.token_hex(3)
+        batch = messages[:1]
+        typed = combined = batch[0].message
+        try:
+            typed = _text_to_type(batch[0], now)
+            if confirm:
+                batch = self._next_batch(terminal_id, batch[0], now, tag)
+        except Exception as exc:  # noqa: BLE001 - the stored text is still deliverable
+            logger.warning(f"Could not prepare what waits for {terminal_id}: {exc}")
+        if len(batch) > 1:
+            # One commit: a claim that fails half way leaves every message PENDING.
+            claimed = move_messages(
+                [m.id for m in batch], MessageStatus.PENDING, MessageStatus.DELIVERED
             )
-        ]
-        if not messages:
+            batch = [m for m in batch if m.id in claimed]
+        elif batch and not update_message_status(
+            batch[0].id, MessageStatus.DELIVERED, expected_status=MessageStatus.PENDING
+        ):
             return 0
-
-        # Event-inbox backends whose service delivers off the event loop
-        # (herdr-app) run the submit confirmation too. They have no output
-        # generation, so pickup is judged by a transition from the status read
-        # just before each dispatch, as the first-task path does for them
-        # (terminal_service._wait_for_post_dispatch_start).
-        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
-        native_confirm = (
-            confirm
-            and get_backend().supports_event_inbox()
-            and get_backend().event_inbox_confirms_submit() is True
-        )
-
-        # Deliver in contiguous runs of the same sender. With the default
-        # num_messages=1 this is a single run; when draining all pending messages
-        # (num_messages=0) a batch can span multiple senders, so each run is sent
-        # separately to keep PostSendMessageEvent attribution correct — otherwise
-        # every message would be attributed to messages[0].sender_id.
-        for sender_id, group in groupby(messages, key=lambda m: m.sender_id):
-            batch = list(group)
+        if not batch:
+            return 0
+        # Only the first is left when the others were marked as read or got a wait just now.
+        together = len(batch) > 1
+        if together:  # cannot fail: ``_next_batch`` made every label already
             combined = "\n".join(m.message for m in batch)
-            try:
-                pre_dispatch_status = (
-                    status_monitor.get_status(terminal_id) if native_confirm else None
-                )
-                # Taken from dispatch_input's return value -- sampled AFTER the
-                # monitor is armed and the rolling buffer cleared, before any key
-                # reaches the pane (terminal_service.py:4008-4022). That is the
-                # only correct boundary: anything sampled earlier (e.g. a plain
-                # output_generation() call before send_input) can be exceeded by
-                # unrelated output that lands in the window before send_input
-                # does its provider work and clears the buffer, which would let a
-                # swallowed Enter read as confirmed -- the exact failure this
-                # gate exists to catch.
-                if registry is None:
-                    # Still tagged send_message (#896) so dispatch_input's
-                    # WAITING_USER_ANSWER guard sees machine-originated input on
-                    # this path too; only the plugin attribution differs (no
-                    # registry means no PostSendMessageEvent, so sender_id has
-                    # nothing to attribute and is left off).
-                    boundary = terminal_service.dispatch_input(
-                        terminal_id,
-                        combined,
-                        orchestration_type=OrchestrationType.SEND_MESSAGE,
-                    )
-                else:
-                    boundary = terminal_service.dispatch_input(
-                        terminal_id,
-                        combined,
-                        registry=registry,
-                        sender_id=sender_id,
-                        orchestration_type=OrchestrationType.SEND_MESSAGE,
-                    )
-                # Name the trigger when the caller supplied one: an event-driven
-                # delivery and a reconciliation-sweep delivery are otherwise
-                # indistinguishable here, which is exactly how a dead event path
-                # (herdr 0.9.x pane.updated) went unnoticed.
-                logger.info(
-                    "Delivered %d message(s) to terminal %s%s",
-                    len(batch),
+            typed = _batch_text(batch, now, tag)
+
+        self.unconfirmed_since()  # this input replaces the one that it asks about
+
+        # What is typed differs from the stored text only for a late message and
+        # for messages typed together (#1904); any other dispatch is exactly the
+        # call it was before.
+        typed_text = typed if typed != combined else None
+        extra: Dict[str, Any] = {} if typed_text is None else {"typed_text": typed_text}
+        try:
+            pre_dispatch_status = status_monitor.get_status(terminal_id) if native_confirm else None
+            # Taken from dispatch_input's return value -- sampled AFTER the
+            # monitor is armed and the rolling buffer cleared, before any key
+            # reaches the pane (terminal_service.py:4008-4022). That is the
+            # only correct boundary: anything sampled earlier (e.g. a plain
+            # output_generation() call before send_input) can be exceeded by
+            # unrelated output that lands in the window before send_input
+            # does its provider work and clears the buffer, which would let a
+            # swallowed Enter read as confirmed -- the exact failure this
+            # gate exists to catch.
+            if registry is None:
+                # Still tagged send_message (#896) so dispatch_input's
+                # WAITING_USER_ANSWER guard sees machine-originated input on
+                # this path too; only the plugin attribution differs (no
+                # registry means no PostSendMessageEvent, so sender_id has
+                # nothing to attribute and is left off).
+                boundary = terminal_service.dispatch_input(
                     terminal_id,
-                    f" (trigger: {source})" if source else "",
+                    combined,
+                    orchestration_type=OrchestrationType.SEND_MESSAGE,
+                    **extra,
                 )
-                delivered_count += len(batch)
-                for message in batch:
-                    report(message.id, DeliveryOutcome.DELIVERED, None)
-                # The text is typed: nothing below can make it undelivered. A
-                # failure in the caller's callback or in the confirmation is
-                # logged, and the batch stays DELIVERED, armed and settled.
-                try:
-                    # The paste is in the pane: the immediate-delivery caller may
-                    # answer now. Everything below is confirmation and recovery.
-                    after_dispatch()
-                    # Delegation edges opened by this batch are armed only after the
-                    # submit confirmation has run. An edge armed on the paste alone
-                    # could be evaluated while the receiver's screen still holds
-                    # the previous answer, before it shows the new turn. They are armed even
-                    # when the confirmation gives up, because pickup can lag
-                    # delivery by more than that wait. The evaluator's own check
-                    # that the receiver started on its last input keeps an
-                    # unpicked delivery from forwarding the previous answer, and
-                    # its pickup timeout tells the caller if it never starts.
-                    if confirm:
-                        if get_backend().supports_event_inbox() and not native_confirm:
-                            # The herdr TUI backend pushes live-event delivery
-                            # inline on its single asyncio event loop thread
-                            # (herdr_inbox_service.py's _event_loop -> _deliver). The
-                            # settle-retry path is offloaded via asyncio.to_thread,
-                            # but this on-event path is not, so _confirm_submitted's
-                            # blocking time.sleep() here would stall that whole
-                            # session's event processing for up to
-                            # INBOX_SUBMIT_CONFIRM_TIMEOUT * (1 + INBOX_SUBMIT_MAX_RESUBMITS)
-                            # seconds. Skip confirmation there until the live-event
-                            # path is driven off-loop too (tracked as a follow-up to
-                            # the delivery-ready-signal work) -- the drop stays
-                            # undetected on herdr, same as before this fix, instead
-                            # of freezing the session.
-                            logger.debug(
-                                "Skipping inbox submit confirmation for terminal %s: "
-                                "event-inbox backend delivery runs on the API event loop",
-                                terminal_id,
-                            )
-                        else:
-                            # Still holding the per-terminal delivery lock,
-                            # deliberately: the pile-up in #78 ({MSG1}{MSG2} in one
-                            # composer) is a second delivery landing while the first
-                            # sits unsubmitted. The lock only DELAYS that second
-                            # delivery until this confirmation ends; what prevents
-                            # the pile-up is a recovery that submits the first paste
-                            # (bare Enter), which needs the provider to read its
-                            # composer -- see _confirm_submitted. Other terminals
-                            # are not held: each delivery runs on its own thread.
-                            # Eager delivery is excluded because its receiver was
-                            # already PROCESSING -- "left the ready state" proves
-                            # nothing there.
-                            self._confirm_submitted(
-                                terminal_id,
-                                combined,
-                                boundary,
-                                registry=registry,
-                                sender_id=sender_id,
-                                native=native_confirm,
-                                pre_dispatch_status=pre_dispatch_status,
-                            )
-                except Exception as exc:  # noqa: BLE001 - the paste already landed
-                    logger.warning(
-                        f"Delivered {len(batch)} message(s) to terminal {terminal_id}, "
-                        f"but the step after the paste failed: {exc}"
-                    )
-                self._arm_message_edges(terminal_id, batch)
-                self._settle_reply_edges(terminal_id, batch)
-            except TerminalNotFoundError as e:
-                requeued_pending = True
-                # Pane not resolvable yet (e.g. a herdr pane that isn't mapped
-                # for this window). Treat as transient: reset to PENDING so the
-                # reconcile sweep retries rather than marking FAILED. These were
-                # optimistically set to DELIVERED above. (#271 semantic.)
-                for message in batch:
-                    update_message_status(message.id, MessageStatus.PENDING)
+            else:
+                if together:
+                    extra["published"] = [(m.sender_id, m.message) for m in batch]
+                boundary = terminal_service.dispatch_input(
+                    terminal_id,
+                    combined,
+                    registry=registry,
+                    sender_id=batch[0].sender_id,
+                    orchestration_type=OrchestrationType.SEND_MESSAGE,
+                    **extra,
+                )
+            if not eager and not will_confirm:
+                self._typed_unconfirmed_at[terminal_id] = time.monotonic()
+            # Name the trigger when the caller supplied one: an event-driven
+            # delivery and a reconciliation-sweep delivery are otherwise
+            # indistinguishable here, which is exactly how a dead event path
+            # (herdr 0.9.x pane.updated) went unnoticed.
+            logger.info(
+                "Delivered %d message(s) to terminal %s%s",
+                len(batch),
+                terminal_id,
+                f" (trigger: {source})" if source else "",
+            )
+            delivered_count += len(batch)
+            for message in batch:
+                report(message.id, DeliveryOutcome.DELIVERED, None)
+            # The text is typed: nothing below can make it undelivered. A
+            # failure in the caller's callback or in the confirmation is
+            # logged, and the batch stays DELIVERED, armed and settled.
+            seen = True
+            try:
+                # The paste is in the pane: the immediate-delivery caller may
+                # answer now. Everything below is confirmation and recovery.
+                after_dispatch()
+                # Delegation edges opened by this batch are armed only after the
+                # submit confirmation has run. An edge armed on the paste alone
+                # could be evaluated while the receiver's screen still holds
+                # the previous answer, before it shows the new turn. They are armed even
+                # when the confirmation gives up, because pickup can lag
+                # delivery by more than that wait. The evaluator's own check
+                # that the receiver started on its last input keeps an
+                # unpicked delivery from forwarding the previous answer, and
+                # its pickup timeout tells the caller if it never starts.
+                if confirm:
+                    if not will_confirm:
+                        # The herdr TUI backend pushes live-event delivery
+                        # inline on its single asyncio event loop thread
+                        # (herdr_inbox_service.py's _event_loop -> _deliver). The
+                        # settle-retry path is offloaded via asyncio.to_thread,
+                        # but this on-event path is not, so _confirm_submitted's
+                        # blocking time.sleep() here would stall that whole
+                        # session's event processing for up to
+                        # INBOX_SUBMIT_CONFIRM_TIMEOUT * (1 + INBOX_SUBMIT_MAX_RESUBMITS)
+                        # seconds. Skip confirmation there until the live-event
+                        # path is driven off-loop too (tracked as a follow-up to
+                        # the delivery-ready-signal work) -- the drop stays
+                        # undetected on herdr, same as before this fix, instead
+                        # of freezing the session.
+                        logger.debug(
+                            "Skipping inbox submit confirmation for terminal %s: "
+                            "event-inbox backend delivery runs on the API event loop",
+                            terminal_id,
+                        )
+                    else:
+                        # Still holding the per-terminal delivery lock,
+                        # deliberately: the pile-up in #78 ({MSG1}{MSG2} in one
+                        # composer) is a second delivery landing while the first
+                        # sits unsubmitted. The lock only DELAYS that second
+                        # delivery until this confirmation ends; what prevents
+                        # the pile-up is a recovery that submits the first paste
+                        # (bare Enter), which needs the provider to read its
+                        # composer -- see _confirm_submitted. Other terminals
+                        # are not held: each delivery runs on its own thread.
+                        # Eager delivery is excluded because its receiver was
+                        # already PROCESSING -- "left the ready state" proves
+                        # nothing there.
+                        seen = False
+                        seen = self._confirm_submitted(
+                            terminal_id,
+                            combined,
+                            boundary,
+                            # A batch typed again must not send its events again.
+                            registry=None if together else registry,
+                            sender_id=batch[0].sender_id,
+                            native=native_confirm,
+                            pre_dispatch_status=pre_dispatch_status,
+                            typed_text=typed_text,
+                            enter_on_paste_token=together,
+                        )
+            except Exception as exc:  # noqa: BLE001 - the paste already landed
                 logger.warning(
-                    f"Pane not resolvable for terminal {terminal_id}; leaving "
-                    f"{len(batch)} message(s) pending for retry: {e}"
+                    f"Delivered {len(batch)} message(s) to terminal {terminal_id}, "
+                    f"but the step after the paste failed: {exc}"
                 )
-            except TerminalInputBlockedError as e:
-                # send_input's own guard refused. For a dialog this is transient
-                # -- the terminal flipped to WAITING_USER_ANSWER between the
-                # status gate above and the paste, and a human will answer it --
-                # so reset to PENDING for the reconcile sweep rather than FAILED,
-                # which would strand the message permanently (#896). The other
-                # raise site (provider process gone, status ERROR) is terminal:
-                # keep FAILED there, since no later sweep can ever deliver it.
-                #
-                # Branch on the exception's own reason, not a second status read:
-                # on herdr, status_monitor.get_status() shells out to the herdr CLI
-                # and returns UNKNOWN on any error, which would misclassify a
-                # provably-transient dialog refusal as FAILED and strand it anyway.
-                #
-                # A Kiro terminal this server is still initializing has not passed
-                # its identity check yet (#1074); that is transient too, and the
-                # reconcile sweep delivers once the check has been recorded.
-                if e.reason in (
-                    TerminalInputBlockedReason.WAITING_USER_ANSWER,
-                    TerminalInputBlockedReason.IDENTITY_PENDING,
-                ):
-                    requeued_pending = True
-                    for message in batch:
-                        update_message_status(message.id, MessageStatus.PENDING)
-                    logger.warning(
-                        f"Terminal {terminal_id} cannot take input yet; leaving "
-                        f"{len(batch)} message(s) pending for retry: {e}"
-                    )
-                else:
-                    # Refused before typing, and no later attempt can succeed.
-                    # Nothing goes back to PENDING, so this never defers.
-                    self._fail_batch(
-                        terminal_id,
-                        batch,
-                        e,
-                        not_sent=True,
-                        retryable=False,
-                        report_to_sender=report_to_sender,
-                        hand_off=hand_off,
-                        report=report,
-                        registry=registry,
-                        reason="the terminal refused input"
-                        + (f" ({e.reason.value})" if e.reason else ""),
-                    )
-            except Exception as e:
-                if self._fail_batch(
+            if together and not seen:
+                self._list_unconfirmed(terminal_id, batch, "no work was seen", now)
+            self._arm_message_edges(terminal_id, batch)
+            from cli_agent_orchestrator.services.event_store import emit
+
+            for message in batch:
+                emit(
+                    "message.delivered",
+                    subject_type="message",
+                    subject_id=str(message.id),
+                    payload={"inbox_id": message.id, "attempts": message.delivery_attempts + 1},
+                )
+            self._settle_reply_edges(terminal_id, batch)
+        except TerminalNotFoundError as e:
+            # Pane not resolvable yet (e.g. a herdr pane that isn't mapped
+            # for this window). Treat as transient: reset to PENDING so the
+            # reconcile sweep retries rather than marking FAILED. These were
+            # optimistically set to DELIVERED above. (#271 semantic.)
+            requeued_pending = self._put_back(terminal_id, batch, report)
+            logger.warning(
+                f"Pane not resolvable for terminal {terminal_id}; leaving "
+                f"{len(batch)} message(s) {'pending for retry' if requeued_pending else 'lost'}: {e}"
+            )
+        except TerminalInputBlockedError as e:
+            # send_input's own guard refused. For a dialog this is transient
+            # -- the terminal flipped to WAITING_USER_ANSWER between the
+            # status gate above and the paste, and a human will answer it --
+            # so reset to PENDING for the reconcile sweep rather than FAILED,
+            # which would strand the message permanently (#896). The other
+            # raise site (provider process gone, status ERROR) is terminal:
+            # keep FAILED there, since no later sweep can ever deliver it.
+            #
+            # Branch on the exception's own reason, not a second status read:
+            # on herdr, status_monitor.get_status() shells out to the herdr CLI
+            # and returns UNKNOWN on any error, which would misclassify a
+            # provably-transient dialog refusal as FAILED and strand it anyway.
+            #
+            # A Kiro terminal this server is still initializing has not passed
+            # its identity check yet (#1074); that is transient too, and the
+            # reconcile sweep delivers once the check has been recorded.
+            if e.reason in (
+                TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                TerminalInputBlockedReason.IDENTITY_PENDING,
+            ):
+                requeued_pending = self._put_back(terminal_id, batch, report)
+                # WARNING, except for a pane-check hold already logged
+                # once (#896): this retry repeats while the dialog is open.
+                logger.log(
+                    logging.DEBUG if e.repeat_of_logged_hold else logging.WARNING,
+                    f"Terminal {terminal_id} cannot take input yet; leaving "
+                    f"{len(batch)} message(s) {'pending for retry' if requeued_pending else 'lost'}: {e}",
+                )
+            else:
+                # Refused before typing, and no later attempt can succeed.
+                # Nothing goes back to PENDING, so this never defers.
+                self._fail_batch(
                     terminal_id,
                     batch,
                     e,
-                    not_sent=isinstance(e, InputNotSentError),
-                    # A terminal with no row cannot take a later attempt either.
-                    retryable=not isinstance(e, TerminalRowMissingError),
+                    not_sent=True,
+                    retryable=False,
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
                     report=report,
                     registry=registry,
-                ):
-                    requeued_pending = True
+                    reason="the terminal refused input"
+                    + (f" ({e.reason.value})" if e.reason else ""),
+                )
+        except Exception as e:
+            if self._fail_batch(
+                terminal_id,
+                batch,
+                e,
+                not_sent=isinstance(e, InputNotSentError),
+                # A terminal with no row cannot take a later attempt either.
+                retryable=not isinstance(e, TerminalRowMissingError),
+                report_to_sender=report_to_sender,
+                hand_off=hand_off,
+                report=report,
+                registry=registry,
+            ):
+                requeued_pending = True
 
         if delivered_count == 0 and requeued_pending:
             return DELIVERY_DEFERRED
         return delivered_count
+
+    def _own_input_not_started(self, terminal_id: str) -> bool:
+        """Whether the terminal may still be about to start on what was typed here unconfirmed.
+
+        False once INBOX_SUBMIT_CONFIRM_TIMEOUT has passed: a lost paste or a
+        swallowed Enter never shows work, and must not block the inbox for good.
+        Only reads, never waits: the herdr TUI backend delivers on its event
+        loop. Caller holds the terminal's delivery lock.
+        """
+        typed_at = self._typed_unconfirmed_at.get(terminal_id)
+        if typed_at is None or status_monitor.started_on_last_input(terminal_id) is not False:
+            return False
+        sent_at = status_monitor.last_input_at(terminal_id)
+        if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
+            return False
+        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
+
+    @staticmethod
+    def _next_batch(
+        terminal_id: str, first: InboxMessage, now: datetime, tag: str
+    ) -> List[InboxMessage]:
+        """The oldest waiting messages that may share one paste; ``first`` alone if none may.
+
+        In order, without a gap: the batch ends before the first message that
+        has to go alone (``_can_share_a_turn``) or that would take the text past
+        INBOX_BATCH_MAX_CHARS. The claim (``move_messages``) ends it before a
+        question too: CAO reads a plain-text answer from the screen, one per
+        turn (#1936), so a question has a turn of its own.
+
+        Only where captures show the input box, and only into an empty one: then
+        a lost Enter can be told from a draft that was there before.
+        """
+        if not _can_share_a_turn(first, now) or get_backend().batches_inbox_messages() is not True:
+            return [first]
+        if not getattr(provider_manager.get_provider(terminal_id), "batches_inbox_messages", False):
+            return [first]
+        waiting = get_pending_messages(terminal_id, limit=100)
+        if [m.id for m in waiting[:1]] != [first.id]:
+            return []  # another one is the first now: the next delivery starts over
+        batch: List[InboxMessage] = []
+        size = len(_batch_text([], now, tag))
+        for message in waiting:
+            if not _can_share_a_turn(message, now):
+                break
+            size += len(_label(message, 100, 100, now, tag)) + len(message.message) + 4
+            if size > INBOX_BATCH_MAX_CHARS:
+                break
+            batch.append(message)
+        if len(batch) < 2 or terminal_service.input_box_is_empty(terminal_id) is not True:
+            return [first]
+        return batch
+
+    def _put_back(
+        self, terminal_id: str, messages: List[InboxMessage], report: OutcomeCallback
+    ) -> bool:
+        """Return claimed messages to PENDING, several in one commit. False if that failed twice.
+
+        They then stay DELIVERED although nothing was typed, so a person has to know.
+        """
+        from cli_agent_orchestrator.services.delegation_callback_service import try_twice
+
+        ids = [m.id for m in messages]
+        try:
+            if len(ids) == 1:
+                try_twice(lambda: update_message_status(ids[0], MessageStatus.PENDING))
+            else:
+                try_twice(
+                    lambda: move_messages(ids, MessageStatus.DELIVERED, MessageStatus.PENDING)
+                )
+            return True
+        except Exception as exc:  # noqa: BLE001 - the delivery must end in order
+            reason = f"not typed, and could not be queued again: {_short_reason(exc)}"
+            self._list_unconfirmed(terminal_id, messages, reason, _utc_now(), ends=False)
+            for message_id in ids:
+                report(message_id, DeliveryOutcome.FAILED, reason)
+            return False
+
+    def _list_unconfirmed(
+        self, terminal_id: str, messages: List[InboxMessage], why: str, now: datetime, ends=True
+    ) -> None:
+        """Log messages that may not have arrived, and list their terminal for a person."""
+        ids = [m.id for m in messages]
+        logger.error("Messages %s to %s may not have arrived: %s", ids, terminal_id, why)
+        with self._unconfirmed_guard:
+            if not ends or terminal_id not in self._unconfirmed:
+                self._unconfirmed[terminal_id] = (now, ends)
+
+    def unconfirmed_since(self) -> Dict[str, datetime]:
+        """Terminals whose messages may not have arrived, and since when (``GET /needs-you``).
+
+        One that has shown work since is forgotten here, unless its messages
+        could not be put back. Safe from any thread.
+        """
+        with self._unconfirmed_guard:
+            for terminal_id, (_, ends) in list(self._unconfirmed.items()):
+                if ends and status_monitor.started_on_last_input(terminal_id) is True:
+                    del self._unconfirmed[terminal_id]
+            return {terminal_id: since for terminal_id, (since, _) in self._unconfirmed.items()}
+
+    def mark_read(
+        self, terminal_id: str, message_ids: List[int], registry: PluginRegistry | None = None
+    ) -> Optional[List[int]]:
+        """Mark ``terminal_id``'s own pending messages as read, so they are never typed.
+
+        Waits settle as if the messages had been typed now. Returns the ids
+        this call marked; ids that are not the terminal's or not pending are
+        ignored. Returns None, with nothing marked, unless the terminal is
+        PROCESSING: a pending message is what holds back an idle terminal's own
+        "went idle" notice, so marking it there would send the terminal's
+        previous answer to its caller.
+
+        Takes no delivery lock: a delivery and this call both change a row only
+        while it is PENDING, so exactly one of them gets it. Blocking; safe
+        from any thread.
+        """
+        if status_monitor.get_status(terminal_id) != TerminalStatus.PROCESSING:
+            return None
+        marked = mark_messages_read(terminal_id, message_ids)
+        if not marked:
+            return []
+        self._settle_reply_edges(terminal_id, marked)
+        ids = [message.id for message in marked]
+        logger.info(f"Terminal {terminal_id} marked inbox message(s) as read: {ids}")
+        from cli_agent_orchestrator.services.event_store import emit
+
+        for message in marked:
+            emit(
+                "message.read",
+                subject_type="message",
+                subject_id=str(message.id),
+                payload={"inbox_id": message.id},
+            )
+        # Typing a message tells the plugins about it; these are never typed.
+        try:
+            session = (get_terminal_metadata(terminal_id) or {}).get("tmux_session")
+            for message in marked:
+                dispatch_plugin_event(
+                    registry,
+                    "post_send_message",
+                    PostSendMessageEvent(
+                        session_id=session,
+                        sender=message.sender_id,
+                        receiver=terminal_id,
+                        message=message.message,
+                        orchestration_type=OrchestrationType.SEND_MESSAGE,
+                    ),
+                )
+        except Exception as exc:  # noqa: BLE001 - the messages are marked; the caller must hear it
+            logger.warning(f"Could not tell plugins what {terminal_id} read: {exc}")
+        return ids
 
     def deliver_pending_in_background(
         self, terminal_id: str, registry: PluginRegistry | None = None
@@ -683,7 +1014,8 @@ class InboxService:
         PENDING until INBOX_MAX_DELIVERY_ATTEMPTS attempts have failed. The
         message whose outcome goes back to its sender (``report_to_sender``),
         a message that may have been typed, and a permanent refusal are failed
-        at once. Every failed attempt is counted on its message.
+        at once. Every failed attempt is counted on its message. If several
+        messages may have been typed, the terminal is listed for a person.
 
         Args:
             terminal_id: The receiver.
@@ -706,27 +1038,43 @@ class InboxService:
         final_outcome = DeliveryOutcome.FAILED if not_sent else DeliveryOutcome.UNCERTAIN
         final: List[InboxMessage] = []
         reported_ids: Set[int] = set()
-        requeued = False
+        if len(batch) > 1 and not not_sent:
+            self._list_unconfirmed(terminal_id, batch, reason, _utc_now())
+        back: List[InboxMessage] = []
         for message in batch:
             reported = message.id == report_to_sender and (
                 hand_off is None or hand_off.offer(final_outcome, reason)
             )
             if reported:
                 reported_ids.add(message.id)
-            attempts = _record_failure(message.id, reason)
+            attempts = _record_failure(
+                message.id,
+                reason,
+                may_retry=not_sent
+                and retryable
+                and not reported
+                and message.delivery_attempts + 1 < INBOX_MAX_DELIVERY_ATTEMPTS,
+            )
             if not_sent and retryable and not reported and attempts < INBOX_MAX_DELIVERY_ATTEMPTS:
-                update_message_status(message.id, MessageStatus.PENDING)
-                requeued = True
-                report(message.id, DeliveryOutcome.RETRYING, reason)
+                back.append(message)
                 logger.warning(
                     f"Message {message.id} to {terminal_id} not delivered "
                     f"(attempt {attempts} of {INBOX_MAX_DELIVERY_ATTEMPTS}), retrying: {reason}"
                 )
                 continue
-            logger.error(f"Failed to deliver message {message.id} to {terminal_id}: {error}")
-            update_message_status(message.id, MessageStatus.FAILED)
-            report(message.id, final_outcome, reason)
             final.append(message)
+        # First the way back, so that an error with a failed message strands no other.
+        requeued = bool(back) and self._put_back(terminal_id, back, report)
+        for message in back if requeued else []:
+            report(message.id, DeliveryOutcome.RETRYING, reason)
+        for message in final:
+            logger.error(f"Failed to deliver message {message.id} to {terminal_id}: {error}")
+            try:
+                update_message_status(message.id, MessageStatus.FAILED)
+            except Exception as exc:  # noqa: BLE001 - it stays DELIVERED, so a person has to know
+                why = f"{reason}; could not be marked as failed: {_short_reason(exc)}"
+                self._list_unconfirmed(terminal_id, [message], why, _utc_now(), ends=False)
+            report(message.id, final_outcome, reason)
         if final:
             self._report_failed_messages(
                 terminal_id,
@@ -852,6 +1200,7 @@ class InboxService:
         agent to start, so a short turn can be over before the wait begins.
         """
         deadline = time.monotonic() + INBOX_SUBMIT_CONFIRM_TIMEOUT
+        pending_generation = None
         while True:
             observation = status_monitor.status_observation(terminal_id)
             if native:
@@ -868,7 +1217,19 @@ class InboxService:
                 and observation.output_generation is not None
                 and observation.output_generation > boundary
             ):
-                return True
+                if observation.status != TerminalStatus.PROCESSING:
+                    return True
+                # A draft repaint can earn PROCESSING without a submit.
+                # Read a visible draft at most once per stamp. Recovery rechecks
+                # the live composer after the usual timeout before it sends Enter.
+                if observation.output_generation != pending_generation:
+                    pending = terminal_service.inbox_draft_pending(terminal_id)
+                    if pending is False:
+                        return True
+                    # Read an unreadable box again on the next poll. A running
+                    # spinner can keep the same stamp for seconds.
+                    if pending:
+                        pending_generation = observation.output_generation
             if time.monotonic() >= deadline:
                 return False
             time.sleep(_SUBMIT_CONFIRM_POLL_INTERVAL)
@@ -883,6 +1244,8 @@ class InboxService:
         sender_id: str | None,
         native: bool = False,
         pre_dispatch_status: TerminalStatus | None = None,
+        typed_text: str | None = None,
+        enter_on_paste_token: bool = False,
     ) -> bool:
         """Confirm the receiver began processing this delivery; re-submit if not.
 
@@ -893,7 +1256,9 @@ class InboxService:
         is bare Enter when the text is still visible in the receiver's composer
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
-        probe-capable, and nothing at all otherwise.
+        probe-capable, and nothing at all otherwise. Providers that opt into
+        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a
         direct status probe there is no way to tell "paste dropped" from "the
@@ -915,6 +1280,11 @@ class InboxService:
         already working), False when it stayed unconfirmed. The message is left
         DELIVERED either way: it HAS been typed into the pane, so reverting it to
         PENDING would let the reconcile sweep paste it a second time.
+
+        ``typed_text`` is what was typed when that was not ``message`` (a late
+        message, or several together): the composer is compared with it.
+        ``enter_on_paste_token`` is for messages typed together: one paste token
+        of exactly their size, in a box that was empty, gets one bare Enter.
         """
 
         def picked_up(since: int) -> bool:
@@ -947,6 +1317,9 @@ class InboxService:
                         registry=registry,
                         sender_id=sender_id,
                         orchestration_type=OrchestrationType.SEND_MESSAGE,
+                        typed_text=typed_text,
+                        enter_on_paste_token=enter_on_paste_token,
+                        exact_paste_token=True,
                     )
                 )
             except Exception:

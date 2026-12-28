@@ -43,6 +43,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import build_agent_plugin as bap  # noqa: E402
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish-to-pypi.yml"
+#: The repin left ``publish-to-pypi.yml`` for a workflow that runs from ``main`` (review on
+#: #1460, F1); ``workflow_run`` starts it when a publish run completes.
+REPIN_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "repin-agent-plugin.yml"
 
 #: Captured before any fixture can replace it, so the one test that serves itself a
 #: ``file://`` sdist can opt back in to a REAL opener without reaching the network.
@@ -519,8 +522,8 @@ class TestCommittedPackageVersion:
         assert bap.run_check() == 1
 
 
-def _workflow_document() -> dict:
-    """Parse the publish workflow, defusing PyYAML's ``on:`` → ``True`` mapping.
+def _workflow_document(path: Path = WORKFLOW) -> dict:
+    """Parse a release workflow, defusing PyYAML's ``on:`` → ``True`` mapping.
 
     PyYAML 1.1-style booleans mean the bare key ``on:`` loads as the Python object
     ``True``, not the string ``"on"``. Left implicit, ``doc.get("on", {})`` returns
@@ -528,7 +531,7 @@ def _workflow_document() -> dict:
     is precisely the class of silent test that let the dead ``if`` ship in the first
     place. So the trap is asserted rather than tolerated.
     """
-    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert "on" not in document, (
         "PyYAML no longer folds `on:` to True; update _workflow_triggers, do not "
         "let the trigger assertions silently read an empty mapping"
@@ -537,8 +540,8 @@ def _workflow_document() -> dict:
     return document
 
 
-def _workflow_triggers() -> dict:
-    return _workflow_document()[True]
+def _workflow_triggers(path: Path = WORKFLOW) -> dict:
+    return _workflow_document(path)[True]
 
 
 def _job_script(job: dict) -> str:
@@ -564,11 +567,15 @@ class TestTheRegenerationJobCanActuallyRun:
 
     @pytest.fixture
     def job(self) -> dict:
-        return _workflow_document()["jobs"]["regenerate-agent-plugin"]
+        return _workflow_document(REPIN_WORKFLOW)["jobs"]["regenerate-agent-plugin"]
 
     def test_it_depends_on_a_successful_pypi_publish(self, job):
-        """The real gate, and the reason the event guard was redundant."""
-        assert job["needs"] == "publish-pypi"
+        """The real gate, and the reason the event guard was redundant: the gate job asks
+        whether the finished run's PyPI job succeeded."""
+        assert job["needs"] == "published"
+        (step,) = _workflow_document(REPIN_WORKFLOW)["jobs"]["published"]["steps"]
+        name = _workflow_document()["jobs"]["publish-pypi"]["name"]
+        assert f'select(.name == "{name}")' in str(step["run"])
 
     def test_it_has_no_event_name_condition(self, job):
         """The G1a regression guard, stated on the job as a whole.
@@ -580,6 +587,11 @@ class TestTheRegenerationJobCanActuallyRun:
         condition = str(job.get("if", ""))
         assert "event_name" not in condition
         assert "github.event" not in condition
+        # Nor may the gate filter on how the publish run was started: a release event and
+        # a dispatch both publish.
+        gate = _workflow_document(REPIN_WORKFLOW)["jobs"]["published"]
+        assert "workflow_run.event" not in yaml.safe_dump(gate)
+        assert "if" not in gate or "event" not in str(gate["if"])
 
     def test_the_workflow_still_answers_both_triggers(self):
         """Removing the job guard must not have touched the workflow's triggers.
@@ -590,6 +602,9 @@ class TestTheRegenerationJobCanActuallyRun:
         triggers = _workflow_triggers()
         assert "release" in triggers
         assert "workflow_dispatch" in triggers
+        assert _workflow_triggers(REPIN_WORKFLOW)["workflow_run"]["workflows"] == [
+            _workflow_document()["name"]
+        ]
 
     def test_the_publish_job_it_depends_on_exists(self):
         """``needs:`` naming a job that does not exist is a workflow that never runs."""

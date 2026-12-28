@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import socket
 import sys
 from pathlib import Path
@@ -76,36 +77,30 @@ class TestDriftGuard:
     def test_check_fails_on_a_hash_mismatch(self, monkeypatch, tmp_path):
         import vendor_agent_plugins_schemas as vendor
 
-        # Copy the pin and schemas into a scratch tree, then tamper with one byte.
-        scratch = tmp_path / "1.0.0"
-        scratch.mkdir(parents=True)
-        for name in (PLUGIN_SCHEMA_FILENAME, MCP_SCHEMA_FILENAME):
-            (scratch / name).write_bytes((SCHEMA_DIR / name).read_bytes())
-        (scratch / "PIN.json").write_bytes(PIN_PATH.read_bytes())
-        (scratch / PLUGIN_SCHEMA_FILENAME).write_text("{}", encoding="utf-8")
+        # Copy the pins and schemas into a scratch tree, then tamper with one byte.
+        scratch = tmp_path / "agent_plugins"
+        shutil.copytree(SCHEMA_DIR.parent, scratch)
+        (scratch / "1.0.0" / PLUGIN_SCHEMA_FILENAME).write_text("{}", encoding="utf-8")
 
-        monkeypatch.setattr(vendor, "SCHEMA_DIR", scratch)
-        monkeypatch.setattr(vendor, "PIN_PATH", scratch / "PIN.json")
+        monkeypatch.setattr(vendor, "SCHEMA_ROOT", scratch)
 
         assert vendor.main(["--check"]) == 1
 
     def test_check_fails_when_a_schema_is_missing(self, monkeypatch, tmp_path):
         import vendor_agent_plugins_schemas as vendor
 
-        scratch = tmp_path / "1.0.0"
-        scratch.mkdir(parents=True)
-        (scratch / "PIN.json").write_bytes(PIN_PATH.read_bytes())
+        scratch = tmp_path / "agent_plugins"
+        shutil.copytree(SCHEMA_DIR.parent, scratch)
+        (scratch / "1.0.0" / MCP_SCHEMA_FILENAME).unlink()
 
-        monkeypatch.setattr(vendor, "SCHEMA_DIR", scratch)
-        monkeypatch.setattr(vendor, "PIN_PATH", scratch / "PIN.json")
+        monkeypatch.setattr(vendor, "SCHEMA_ROOT", scratch)
 
         assert vendor.main(["--check"]) == 1
 
     def test_check_fails_when_the_pin_itself_is_missing(self, monkeypatch, tmp_path):
         import vendor_agent_plugins_schemas as vendor
 
-        monkeypatch.setattr(vendor, "SCHEMA_DIR", tmp_path)
-        monkeypatch.setattr(vendor, "PIN_PATH", tmp_path / "PIN.json")
+        monkeypatch.setattr(vendor, "SCHEMA_ROOT", tmp_path)
 
         assert vendor.main(["--check"]) == 1
 

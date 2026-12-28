@@ -764,6 +764,69 @@ class TestWaitForInitialDelivery:
         assert "waiting_user_answer" in str(excinfo.value)
         assert "parked on a prompt" in str(excinfo.value)
 
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "interrupted",
+            "interrupted_init",
+            "task_not_started",
+            "provider_exited_after_dispatch",
+            "provider_error_after_delivery",
+            "provider_init_error",
+            "waiting_user_answer",
+            "a_kind_added_later",
+        ],
+    )
+    def test_failed_delivery_that_may_have_reached_the_agent_reads_not_confirmed(self, kind):
+        """The task was or may have been typed, so the CLI must not say it was
+        not delivered (#882). A kind the CLI does not know reads the same way."""
+        import click
+
+        from cli_agent_orchestrator.utils.terminal import wait_for_initial_delivery
+
+        failed = {
+            "status": "idle",
+            "initial_delivery": {
+                "state": "failed",
+                "kind": kind,
+                "message": "The message may already have reached the worker.",
+            },
+        }
+        with patch(
+            "cli_agent_orchestrator.utils.terminal.api_http.get",
+            return_value=self._resp(failed),
+        ):
+            with pytest.raises(click.ClickException) as excinfo:
+                wait_for_initial_delivery("t1", timeout=5)
+        text = str(excinfo.value)
+        assert f"terminal t1 was not confirmed ({kind})" in text
+        assert "was not delivered" not in text
+        assert "may already have reached the worker" in text
+
+    def test_failed_delivery_before_anything_was_typed_reads_not_delivered(self):
+        """``provider_exited`` is written only when the first send was refused."""
+        import click
+
+        from cli_agent_orchestrator.utils.terminal import wait_for_initial_delivery
+
+        failed = {
+            "status": "error",
+            "initial_delivery": {
+                "state": "failed",
+                "kind": "provider_exited",
+                "message": "nothing was typed into the pane.",
+            },
+        }
+        with patch(
+            "cli_agent_orchestrator.utils.terminal.api_http.get",
+            return_value=self._resp(failed),
+        ):
+            with pytest.raises(click.ClickException) as excinfo:
+                wait_for_initial_delivery("t1", timeout=5)
+        text = str(excinfo.value)
+        assert "Initial message was not delivered to terminal t1 (provider_exited)" in text
+        assert "was not confirmed" not in text
+
     def test_error_status_before_a_verdict_raises_with_the_failure_detail(self):
         import click
 
@@ -1008,3 +1071,25 @@ class TestOnPollIsNotATransientPollFailure:
             )
 
         assert mock_monitor.get_status.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "value, sent",
+    [
+        ("a1b2c3d4", "a1b2c3d4"),
+        (None, None),
+        ("", None),
+        ("t" * 65, None),  # would be a 422 on POST /sessions and fail the launch
+        ("A1B2C3D4", None),
+        ("a1b2c3d4e", None),
+    ],
+)
+def test_lineage_terminal_id_from_env_sends_only_a_terminal_id(monkeypatch, value, sent):
+    """Data Foundation P0: the lineage hint never fails a launch on a stale shell var."""
+    from cli_agent_orchestrator.utils.terminal import lineage_terminal_id_from_env
+
+    if value is None:
+        monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
+    else:
+        monkeypatch.setenv("CAO_TERMINAL_ID", value)
+    assert lineage_terminal_id_from_env() == sent

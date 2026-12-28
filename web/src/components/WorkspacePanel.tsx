@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bell, Bot, CircleAlert, Columns2, Grid2x2, Search, Square, SquareTerminal, X } from 'lucide-react'
 import { TerminalMeta } from '../api'
 import { useStore } from '../store'
+import { useModalPresence } from './useModalPresence'
 import { StatusBadge } from './StatusBadge'
 import { STATUS_CONFIG, UNKNOWN_CONFIG } from '../status.generated'
 import { createXtermSession } from './terminal/xtermSession'
@@ -157,6 +158,7 @@ function QuickSwitcher({ items, onPick, onClose }: {
   onPick: (item: SwitcherItem, split: boolean) => void
   onClose: () => void
 }) {
+  useModalPresence()
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -216,6 +218,7 @@ function QuickSwitcher({ items, onPick, onClose }: {
             >
               <StatusDot status={item.status} />
               <span className="text-gray-200">{agentLabel(item.terminal)}</span>
+              {item.terminal.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
               <span className="text-xs font-mono text-gray-500">{item.terminal.id}</span>
               <span className="ml-auto text-xs text-gray-500 font-mono">{item.session}</span>
               {item.flag && <AttentionBadge flag={item.flag} />}
@@ -417,6 +420,7 @@ export function WorkspacePanel() {
                       <StatusDot status={ws.statuses[t.id]} />
                       <Bot size={12} className="shrink-0" />
                       <span className={flag ? 'font-semibold text-white' : ''}>{agentLabel(t)}</span>
+                      {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                       {flag && <AttentionBadge flag={flag} />}
                     </button>
                   )

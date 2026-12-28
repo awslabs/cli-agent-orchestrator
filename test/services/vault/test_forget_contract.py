@@ -48,6 +48,13 @@ def test_forget_result_preserves_bool_contract() -> None:
     assert bool(ForgetResult("absent", "native", "global/missing.md")) is False
 
 
+@pytest.mark.parametrize("tags", ["provider-import", "PROVIDER-IMPORT"])
+def test_vault_store_rejects_reserved_import_tag(tmp_path, monkeypatch, tags) -> None:
+    service, _fixture, _session = _vault_service(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="reserved"):
+        asyncio.run(service.store("vault body", scope="global", key="vtopic", tags=tags))
+
+
 def test_forget_deindexes_vault_note_without_unlinking(tmp_path, monkeypatch) -> None:
     service, fixture, Session = _vault_service(tmp_path, monkeypatch)
 

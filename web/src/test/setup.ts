@@ -1,3 +1,4 @@
+import { afterEach } from 'vitest'
 import '@testing-library/jest-dom'
 import type { TestingLibraryMatchers } from '@testing-library/jest-dom/matchers'
 
@@ -20,3 +21,11 @@ for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
     ;(globalThis as any)[name] = class {}
   }
 }
+
+// The app keeps its current screen in the URL hash (src/router.ts) and resumes
+// it on load. jsdom keeps one location per test file, so reset it after each
+// test; otherwise a test that switched tabs would start the next one there.
+afterEach(() => {
+  window.history.replaceState(null, '', '/')
+  sessionStorage.clear()
+})

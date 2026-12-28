@@ -26,7 +26,7 @@ import os
 import re
 import tarfile
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple
@@ -39,6 +39,7 @@ from cli_agent_orchestrator.services.memory_archive.base import (
     ImportReport,
     MemoryArchiveBackend,
 )
+from cli_agent_orchestrator.services.memory_kind import read_kind, validate_kind
 from cli_agent_orchestrator.services.secret_gate import redact_secrets, scan_for_secrets
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 
@@ -86,6 +87,7 @@ class _Topic:
     scope_id: Optional[str]  # set only for nested (session/agent) scopes
     nested: bool
     memory_type: str
+    kind: Optional[str]
     tags: List[str]
     description: str
     created_iso: str
@@ -97,6 +99,17 @@ class _Topic:
     def rel_path(self) -> str:
         """Bundle-relative topic path (index.md link target)."""
         return f"{self.scope_id}/{self.key}.md" if self.nested else f"{self.key}.md"
+
+
+@dataclass
+class OkfImportReport(ImportReport):
+    warnings: Dict[str, str] = field(default_factory=dict)
+    # Lossy by design (docs/issues/345-okf-export-import/design.md:133 and
+    # :277-278), counted so the loss is not silent (#1859): topics whose
+    # ``created`` differs from the ``timestamp`` import carries, and
+    # ``history/`` files the import never reads.
+    created_not_carried: int = 0
+    history_not_imported: int = 0
 
 
 class OkfArchiveBackend(MemoryArchiveBackend):
@@ -192,7 +205,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict] = None,
-    ) -> ImportReport:
+    ) -> OkfImportReport:
         """Import an OKF directory bundle into ``target_scope`` (D5 inbound).
 
         Every file is untrusted input: filename stems must round-trip the
@@ -223,11 +236,17 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 "project identity. Pass terminal_context with 'cwd' set."
             )
 
-        report = ImportReport(target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run)
+        report = OkfImportReport(
+            target_scope=target_scope, target_scope_id=scope_id, dry_run=dry_run
+        )
 
         for path in sorted(src_real.rglob("*.md")):
             rel = path.relative_to(src_real).as_posix()
-            if path.name in _RESERVED_FILES or rel.split("/", 1)[0] == _HISTORY_DIR:
+            if path.name in _RESERVED_FILES:
+                continue
+            if rel.split("/", 1)[0] == _HISTORY_DIR:
+                if path.is_file():
+                    report.history_not_imported += 1
                 continue
             # rglob follows symlinks; a bundle entry linking outside src_real
             # would let untrusted content pull arbitrary readable files into
@@ -257,7 +276,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         logger.info(
             "okf_import_completed scope=%s scope_id=%s dry_run=%s imported=%d "
             "replaced=%d merged=%d skipped_conflict=%d rejected=%d "
-            "see_also_dropped=%d bodies_escaped=%d timestamps_clamped=%d",
+            "see_also_dropped=%d bodies_escaped=%d timestamps_clamped=%d "
+            "created_not_carried=%d history_not_imported=%d",
             target_scope,
             scope_id,
             dry_run,
@@ -269,6 +289,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.see_also_dropped,
             report.bodies_escaped,
             report.timestamps_clamped,
+            report.created_not_carried,
+            report.history_not_imported,
         )
         return report
 
@@ -281,7 +303,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         conflict_policy: str,
         dry_run: bool,
         terminal_context: Optional[dict],
-        report: ImportReport,
+        report: OkfImportReport,
     ) -> None:
         """Run one bundle file through the D5 inbound pipeline.
 
@@ -296,6 +318,11 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             sanitized = None
         if sanitized != key:
             self._reject(report, rel, "filename stem fails key sanitizer round-trip")
+            return
+        try:
+            self._svc._require_writable_key(key)
+        except ValueError as error:
+            self._reject(report, rel, str(error))
             return
 
         try:
@@ -321,9 +348,32 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             memory_type = MemoryType(str(raw_type)).value
         except ValueError:
             memory_type = MemoryType.REFERENCE.value
+        raw_kind = meta.get("kind")
+        if raw_kind is not None and not isinstance(raw_kind, str):
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
+        try:
+            kind = validate_kind(raw_kind)
+        except ValueError:
+            self._reject(report, rel, "invalid kind; expected fact, ruling, or state")
+            return
 
         tags = self._coerce_tags(meta.get("tags"))
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            has_provider_import_tag,
+            is_provider_import,
+        )
+
+        stripped_import_tag = has_provider_import_tag(tags)
+        if stripped_import_tag:
+            tags = ",".join(
+                tag.strip() for tag in tags.split(",") if tag.strip().lower() != "provider-import"
+            )
         occurred_at = self._coerce_timestamp(meta.get("timestamp"), key)
+        # Import passes only ``timestamp`` to store(); a different ``created``
+        # is reset to it (design.md:133). Counted once the topic is written.
+        created = self._coerce_timestamp(meta.get("created"), key)
+        created_dropped = created is not None and created != occurred_at
 
         # Body pipeline, in order: strip See-Also (export-only in PR 1),
         # escape structural markers, drop the leading H1 (store() writes
@@ -357,11 +407,50 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.skipped_conflict += 1
             return
 
+        try:
+            self._svc._validate_store_request(
+                body, target_scope, memory_type, key, tags, terminal_context
+            )
+            self._svc._assert_no_cross_tier_collision(
+                key, target_scope, scope_id, target_source_kind="native"
+            )
+        except (ValueError, PermissionError) as error:
+            self._reject(report, rel, str(error))
+            return
+
+        if stripped_import_tag:
+            retains_import = False
+            if exists and conflict_policy == "merge":
+                from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                with self._svc._get_db_session() as db:
+                    row = (
+                        db.query(MemoryMetadataModel)
+                        .filter_by(
+                            key=key, scope=target_scope, scope_id=scope_id, source_kind="native"
+                        )
+                        .first()
+                    )
+                    retains_import = bool(
+                        row
+                        and row.source_provider == "claude_code"
+                        and is_provider_import(row.tags, wiki_path.read_text(encoding="utf-8"))
+                    )
+                if not retains_import:
+                    preamble = wiki_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+                    retains_import = is_provider_import(
+                        preamble.split("tags: ", 1)[-1].split(" -->", 1)[0], preamble
+                    )
+            if not retains_import:
+                report.warnings[rel] = "reserved provider-import tag removed"
+
         if dry_run:
             # No store()/forget() calls — replicate store()'s D5 clamp rule
             # so the dry-run report matches what a real run would count.
             if self._would_clamp(occurred_at, wiki_path, exists, conflict_policy):
                 report.timestamps_clamped += 1
+            if created_dropped:
+                report.created_not_carried += 1
             if exists and conflict_policy == "replace":
                 report.replaced += 1
             elif exists:  # merge
@@ -369,6 +458,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             else:
                 report.imported += 1
             return
+
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
 
         try:
             if exists and conflict_policy == "replace":
@@ -386,13 +477,15 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     content=body,
                     scope=target_scope,
                     memory_type=memory_type,
+                    kind=kind,
                     key=key,
                     tags=tags,
                     terminal_context=terminal_context,
                     occurred_at=occurred_at,
+                    _background_compile=False,  # this loop ends with the save
                 )
             )
-        except ValueError as e:
+        except (ValueError, MemoryNoteBusyError) as e:
             # store()'s own validation (incl. its federated gate) — the
             # message carries pattern names / field names only, no content.
             logger.warning("okf_import_store_rejected key=%s", key)
@@ -401,6 +494,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         if memory.timestamp_clamped:
             report.timestamps_clamped += 1
+        if created_dropped:
+            report.created_not_carried += 1
         if exists and conflict_policy == "replace":
             report.replaced += 1
         elif exists:  # merge
@@ -620,6 +715,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     scope_id=entry_scope_id if scope in _NESTED_SCOPES else None,
                     nested=scope in _NESTED_SCOPES and entry_scope_id is not None,
                     memory_type=memory.memory_type,
+                    kind=read_kind(file_content),
                     tags=[t for t in (memory.tags or "").split(",") if t],
                     description=self._derive_description(latest_text),
                     created_iso=memory.created_at.strftime(_ISO_FORMAT),
@@ -639,6 +735,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         Imported locally: memory_service ↔ okf would otherwise be a cycle
         once the service grows an archive entry point.
         """
+        from cli_agent_orchestrator.services.memory_role_family import is_family_scope_id
         from cli_agent_orchestrator.services.memory_service import MemoryService
 
         try:
@@ -649,6 +746,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         if (
             entry_scope_id is not None
             and MemoryService._sanitize_scope_id(entry_scope_id) != entry_scope_id
+            and not is_family_scope_id(entry_scope_id)
         ):
             return False
         return True
@@ -704,11 +802,14 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         Headings and link-list lines (the See-Also shape, ``- [key](...)``)
         are skipped: the description is derived pre-normalization, and raw
         ``../<scope_id>/`` link targets must never leak into frontmatter or
-        index.md.
+        index.md. A line with no word character (a stray ``)`` or ``...``)
+        is skipped too, so the description is always a real line (#1859).
         """
         for line in body.splitlines():
             stripped = line.strip()
             if not stripped or stripped.startswith("#") or stripped.startswith("- ["):
+                continue
+            if not re.search(r"\w", stripped):
                 continue
             match = re.match(r"(.+?[.!?])(?:\s|$)", stripped)
             return (match.group(1) if match else stripped)[:200]
@@ -762,6 +863,8 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         run-varying.
         """
         lines = ["---", f"type: {topic.memory_type}", f"title: {topic.key}"]
+        if topic.kind is not None:
+            lines.append(f"kind: {topic.kind}")
         if topic.description:
             # json.dumps yields a double-quoted, escape-safe YAML scalar.
             lines.append(f"description: {json.dumps(topic.description)}")

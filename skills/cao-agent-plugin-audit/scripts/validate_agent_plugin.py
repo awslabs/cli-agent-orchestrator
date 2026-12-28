@@ -45,6 +45,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -209,8 +210,84 @@ def _read_json(path: Path) -> Tuple[Optional[Any], Optional[str]]:
         return None, f"not UTF-8: {exc}"
     except ValueError as exc:
         return None, f"not valid JSON: {exc}"
+    except RecursionError:
+        # CAO catches this beside a parse error, for plugin.json (validation.py) and for
+        # mcp.json (mcp_mapping.py), and reports an invalid-JSON finding instead of failing.
+        return None, "nested too deeply to read"
     except OSError as exc:
         return None, f"unreadable: {exc}"
+
+
+def _non_finite_segments(value: Any, seen: set) -> Optional[List[str]]:
+    """Return the path segments to the first non-finite float in ``value``, deepest first.
+
+    The path is built on the way back out of the recursion, only once there is a hit, so
+    memory during the walk is O(depth) rather than one growing path string per active
+    frame. ``None`` means no hit; ``[]`` means ``value`` itself is the hit.
+    """
+    if isinstance(value, float):
+        return None if math.isfinite(value) else []
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for key, item in value.items():
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f".{key}")
+                return found
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for index, item in enumerate(value):
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f"[{index}]")
+                return found
+    return None
+
+
+def _first_non_finite_number(value: Any, path: str, seen: set) -> Optional[str]:
+    """Return the key path of the first non-finite float in ``value``, or ``None``.
+
+    A port of ``_first_non_finite_number`` in CAO's ``models/agent_profile.py``, written
+    out here rather than imported: this script is standalone (``uv run --script`` with
+    three declared dependencies, no CAO install), so an import would fail wherever the
+    audit is most useful. ``json.loads`` reads ``NaN``, ``Infinity`` and ``-Infinity``,
+    which are not JSON, and reads ``1e400`` as ``inf``; a parse hook cannot see the
+    last, so the parsed document is walked, as CAO does.
+    """
+    segments = _non_finite_segments(value, seen)
+    if segments is None:
+        return None
+    return path + "".join(reversed(segments))
+
+
+UNTRUSTED_TEXT_LIMIT = 200
+
+
+def _escape_and_cap(text: str, limit: int = UNTRUSTED_TEXT_LIMIT) -> str:
+    """Escape the non-printable characters of a key path, and cap its length.
+
+    A port of ``escape_and_cap`` in CAO's ``agent_plugins/untrusted_text.py``, written out
+    here for the same reason as ``_first_non_finite_number``: the script cannot import CAO.
+    Every character ``str.isprintable()`` rejects is written as a backslash escape: the C0
+    and C1 controls and DEL, U+2028 and U+2029, the bidirectional overrides and isolates,
+    the zero-width and format characters (U+200B-200F, U+FEFF, ...), non-ASCII spaces, lone
+    surrogates, private-use and unassigned code points. Printable text is returned byte for
+    byte. At most ``limit`` rendered characters are kept, then a marker with the original
+    length; an escape is never cut in half.
+    """
+    rendered: List[str] = []
+    used = 0
+    for char in text:
+        piece = char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        if used + len(piece) > limit:
+            return "".join(rendered) + f"... [cut here; {len(text)} characters in all]"
+        rendered.append(piece)
+        used += len(piece)
+    return "".join(rendered)
 
 
 def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Optional[Dict[str, Any]]:
@@ -284,6 +361,28 @@ def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
             "mcp.invalid_json",
             "mcp.json",
             f"{problem}; CAO disables MCP for this package and still loads its skills",
+        )
+        return
+    # CAO refuses the whole file at the read site, before any schema check, so no
+    # server of the plugin is delivered: the same code and the same key path.
+    try:
+        bad_path = _first_non_finite_number(data, "mcp.json", set())
+    except RecursionError:
+        report.finding(
+            SKIPPED,
+            "mcp.invalid_json",
+            "mcp.json",
+            "nested too deeply to read; CAO disables MCP for this package and still loads its skills",
+        )
+        return
+    if bad_path is not None:
+        report.finding(
+            SKIPPED,
+            "mcp.invalid_json",
+            "mcp.json",
+            f"mcp.json holds a non-finite number at {_escape_and_cap(bad_path)}; CAO skips the "
+            "plugin's MCP configuration, so none of its servers are delivered, and still loads "
+            "the skills",
         )
         return
     errors = _schema_errors(schema, data)

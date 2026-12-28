@@ -63,6 +63,22 @@ _PARSER_CALLS = frozenset({"ast.parse", "ast.literal_eval", "compile", "exec", "
 # with no length bound in front of it -- add the bound first, then the row.
 _ALLOWED_PARSER_CALLS: Dict[Tuple[str, str, str], Tuple[str, str]] = {
     (
+        "cli_agent_orchestrator/services/ephemeral_service.py",
+        "validate_static_specs",
+        "ast.parse",
+    ): (
+        "SCRIPT_LINT_MAX_SOURCE_CHARS",
+        "the preflight refuses oversized source before parsing any declared spec",
+    ),
+    (
+        "cli_agent_orchestrator/services/ephemeral_service.py",
+        "validate_static_specs",
+        "ast.literal_eval",
+    ): (
+        "SCRIPT_LINT_MAX_SOURCE_CHARS",
+        "literal arguments are nodes of the already size-bounded parsed source",
+    ),
+    (
         "cli_agent_orchestrator/services/script_lint.py",
         "lint_script",
         "ast.parse",
@@ -421,7 +437,7 @@ def test_lint_cap_is_pinned_and_clears_the_largest_shipped_script() -> None:
         "3.10 (the child probe's step 4 does so on every run) and update the numbers "
         "recorded at the constant (#969)"
     )
-    largest = _REPO_ROOT / "examples" / "workflows" / "pr-health" / "pr_health.py"
+    largest = _REPO_ROOT / "examples" / "showcases" / "pr-health" / "pr_health.py"
     assert largest.is_file(), largest
     assert SCRIPT_LINT_MAX_SOURCE_CHARS > len(largest.read_text(encoding="utf-8")), (
         "the cap must stay above the largest workflow script shipped in this repo, or the "

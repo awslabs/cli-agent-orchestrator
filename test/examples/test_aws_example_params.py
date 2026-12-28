@@ -1,6 +1,6 @@
 """The AWS examples declare their params from their template schemas (contract section 4).
 
-Each ``examples/aws/<name>/<name>-agent.md`` declares ``params`` taken from
+Each ``examples/integrations/aws/<name>/<name>-agent.md`` declares ``params`` taken from
 ``templates/aws/<name>/schema.json``: the property keys (also the ``config.json`` keys),
 ``required`` from the schema's list, the description, ``integer`` as ``int``, the enum
 without ``""``, and the default unless it is ``""``. ``pattern``, ``minimum``,
@@ -21,7 +21,7 @@ from cli_agent_orchestrator.services.profile_validator import validate_profile_t
 from cli_agent_orchestrator.utils.agent_profiles import parse_agent_profile_text
 
 ROOT = Path(__file__).resolve().parents[2]
-EXAMPLES = ROOT / "examples" / "aws"
+EXAMPLES = ROOT / "examples" / "integrations" / "aws"
 TEMPLATES = ROOT / "src" / "cli_agent_orchestrator" / "templates" / "aws"
 NAMES = sorted(path.name for path in TEMPLATES.iterdir() if (path / "schema.json").is_file())
 

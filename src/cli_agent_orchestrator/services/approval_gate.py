@@ -51,11 +51,12 @@ is FR-8's property and is worth having on its own terms. Documenting it as stron
 be the actual defect.
 """
 
+import asyncio
 import json
 import logging
 from typing import Optional
 
-from cli_agent_orchestrator.services import approval_store
+from cli_agent_orchestrator.services import approval_store, plan_requests
 from cli_agent_orchestrator.services.settings_service import is_workflow_approval_required
 from cli_agent_orchestrator.utils.git_baseline import normalize_unavailable_reason
 
@@ -177,10 +178,13 @@ def ensure_plan_approved(
 ) -> None:
     """Refuse missing approval or an unavailable approval store before execution.
 
-    Returns ``None`` on every permitted path. Called from three places — the async start arm, the
-    blocking start arm, and resume admission — as ONE function rather than three inline checks,
-    because three copies of an authorisation check is three chances for one to drift, and both start
-    arms must agree or a run's approvability would depend on which route started it.
+    Returns ``None`` on every permitted path. Its only caller in ``src/`` is
+    :func:`ensure_plan_approved_recorded`. The three gate sites (the async start arm, the blocking
+    start arm, and resume admission) call that wrapper and never this function, so a new gate site
+    must call the wrapper too: calling this one directly would refuse a plan without remembering it
+    for ``GET /needs-you``. It is ONE function rather than three inline checks, because three
+    copies of an authorisation check is three chances for one to drift, and both start arms must
+    agree or a run's approvability would depend on which route started it.
 
     Raises :class:`PlanIdentityUnavailableError` when the manifest carries no readable identifier,
     :class:`PlanApprovalRequiredError` when the identifier is unapproved, and
@@ -232,3 +236,57 @@ def ensure_plan_approved(
         + "is refused by design.",
         plan_id=plan_id,
     )
+
+
+async def ensure_plan_approved_recorded(
+    *,
+    tier: str,
+    manifest_json: Optional[str],
+    workflow_name: str,
+    unavailable_reason: Optional[str] = None,
+) -> None:
+    """:func:`ensure_plan_approved`, remembering a genuine "needs approval" refusal (issue #1669).
+
+    The ONE wrapper all three call sites share (the async start in ``api/main.py``, the blocking
+    start and the resume in ``services/script_runner.py``), so what is recorded cannot depend on
+    which route refused. A refused start writes no run row and an approval gets a row only once it
+    is granted, so without this a plan that waits for a person leaves no trace for ``GET
+    /needs-you``. The row is in ``workflow_plan_request`` and is NOT an approval: the gate never
+    reads it.
+
+    Writes only for a genuine :class:`PlanApprovalRequiredError` that carries a ``plan_id``.
+    :class:`PlanIdentityUnavailableError` (CAO's own freeze failed, there is no plan to approve) and
+    :class:`PlanApprovalUnavailableError` (the store could not be read) write nothing. The identity
+    clause is kept to say so in the code, and comes first because ``except`` matches in order and
+    that type is a subclass. It is NOT what keeps that case out today: the type always carries
+    ``plan_id=None`` (see its ``__init__``), so the ``if plan_id`` guard would stop it alone. The
+    clause is the second line of defence if that type ever starts carrying an id.
+
+    The caller gets exactly the refusal the gate raised. The write runs off the event loop, and a
+    failed write is logged and swallowed, so a locked database can never turn a 403 into something
+    else. If the CALLER is cancelled during the write, ``CancelledError`` replaces the refusal, as
+    it would for any await; ``asyncio.to_thread`` cannot be cancelled, so the row is still written.
+
+    EVERY genuine refusal leaves its row, at all three call sites. A refused RESUME is the one place
+    that had a promise to leave nothing behind, and that promise now means the RUN: the run row and
+    its generation are untouched, because the gate sits before the generation bump, and only this
+    plan-level row is added.
+    """
+    try:
+        ensure_plan_approved(
+            tier=tier, manifest_json=manifest_json, unavailable_reason=unavailable_reason
+        )
+    except PlanIdentityUnavailableError:
+        raise
+    except PlanApprovalRequiredError as refusal:
+        plan_id = refusal.plan_id
+        if plan_id:
+            try:
+                await asyncio.to_thread(plan_requests.record_refusal, plan_id, workflow_name)
+            except Exception as exc:  # noqa: BLE001 — a failed record must not change the refusal
+                logger.warning(
+                    "Could not record the plan request for plan_id %s: %s",
+                    plan_id,
+                    type(exc).__name__,
+                )
+        raise

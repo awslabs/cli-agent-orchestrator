@@ -23,6 +23,8 @@ from unittest.mock import patch
 
 from sqlalchemy import create_engine
 
+from cli_agent_orchestrator.services.memory_eval_scoring import first_rank, precision_at
+
 if TYPE_CHECKING:
     from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -174,10 +176,7 @@ async def build_memory_home(home: Path, settings: dict[str, Any]) -> MemoryServi
 
 
 def _rank(keys: list[str], gold: set[str]) -> int | None:
-    for position, key in enumerate(keys, start=1):
-        if key in gold:
-            return position
-    return None
+    return first_rank(keys, gold)
 
 
 @contextmanager
@@ -261,16 +260,11 @@ async def _arm_metrics(
         for ascending, descending in zip(ascending_current_first, descending_current_first)
     ]
 
-    def precision_at(wording: str, limit: int) -> float:
-        return sum(rank is not None and rank <= limit for rank in ranks[wording]) / len(
-            ranks[wording]
-        )
-
     return {
-        "kw_p1": precision_at("kw", 1),
-        "kw_p3": precision_at("kw", 3),
-        "nl_p1": precision_at("nl", 1),
-        "nl_p3": precision_at("nl", 3),
+        "kw_p1": precision_at(ranks["kw"], 1),
+        "kw_p3": precision_at(ranks["kw"], 3),
+        "nl_p1": precision_at(ranks["nl"], 1),
+        "nl_p3": precision_at(ranks["nl"], 3),
         "multihop_full": sum(full) / len(full),
         "multihop_coverage": sum(coverage) / len(coverage),
         "current_first": sum(current_first) / len(current_first),

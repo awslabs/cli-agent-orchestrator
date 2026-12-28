@@ -56,13 +56,15 @@ PLACEHOLDER = (
 def _spec_yaml(params: dict, *, name: str = "orders-check", agent: str = "orders-agent") -> str:
     lines = "".join(f"      {json.dumps(k)}: {json.dumps(v)}\n" for k, v in params.items())
     return (
+        "version: 2\n"
         f"name: {name}\n"
         "description: Order table check\n"
         "steps:\n"
         "  - id: read-orders\n"
         "    provider: claude_code\n"
         f"    agent: {agent}\n"
-        "    prompt: Read the newest order.\n" + (f"    params:\n{lines}" if params else "")
+        "    prompt: Read the newest order.\n"
+        "    next:\n" + (f"    params:\n{lines}" if params else "")
     )
 
 
@@ -122,7 +124,13 @@ class TestValidate:
         resp = FORMS[form](client, spec_dir, _spec_yaml(LACKS_TABLE))
 
         assert resp.status_code == 200, resp.text
-        assert resp.json() == {"status": "fail", "reserved_notes": [], "errors": [MISSING_TABLE]}
+        assert resp.json() == {
+            "status": "fail",
+            "reserved_notes": [],
+            "errors": [MISSING_TABLE],
+            "format_version": 2,
+            "removed_keys": [],
+        }
 
     @pytest.mark.parametrize("form", list(FORMS))
     def test_values_of_the_wrong_shape_fail(self, client, store, spec_dir, form) -> None:
@@ -140,7 +148,13 @@ class TestValidate:
     def test_a_step_that_fits_passes(self, client, store, spec_dir, form) -> None:
         resp = FORMS[form](client, spec_dir, _spec_yaml(FITS))
 
-        assert resp.json() == {"status": "pass", "reserved_notes": [], "errors": []}
+        assert resp.json() == {
+            "status": "pass",
+            "reserved_notes": [],
+            "errors": [],
+            "format_version": 2,
+            "removed_keys": [],
+        }
 
     @pytest.mark.parametrize("form", list(FORMS))
     def test_a_profile_that_is_not_installed_gives_no_findings(

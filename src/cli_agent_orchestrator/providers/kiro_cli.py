@@ -30,7 +30,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine, resolve_kiro_engine
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.providers.kiro_attest import (
     KiroAttestationError,
     McpServerRow,
@@ -147,9 +147,10 @@ TUI_SEPARATOR_PATTERN = r"^[─]{20,}$"
 # regex can anchor on the raw ─── characters.
 _NON_SGR_CSI = re.compile(r"\x1b\[[0-9;?]*[^m]")
 
-# TUI Credits line marks response completion. Two shapes so far:
+# TUI Credits line marks response completion. Three shapes so far:
 #   up to 2.2x:  "▸ Credits: 0.20 • Time: 29s"
 #   2.25.0:      "▸ Credits: turn 0.20 • session 0.20 | Time: 29s"
+#   3.10.3:      "  turn 0.49 credits · session 0.49 credits · 2s"
 # The 2.25 form put the word "turn" between "Credits:" and the number, which
 # the old pattern did not accept: every turn on 2.25 then fell through to the
 # separator fallback, and that fails too because the new "Trust All Tools
@@ -157,13 +158,33 @@ _NON_SGR_CSI = re.compile(r"\x1b\[[0-9;?]*[^m]")
 # content. Result was IDLE forever after a finished task (never COMPLETED),
 # reproduced against a live 2.25.0 pane on 2026-09-29. Accept an optional
 # "turn" (and any other single word) before the first number.
-TUI_CREDITS_PATTERN = r"▸\s*Credits:\s*(?:[A-Za-z]+\s+)?[\d.]+"
+#
+# 3.10.3 (still current in 3.12.1, v2 engine) dropped the "▸ Credits:" prefix
+# and moved the unit after each number, which brought the same IDLE-forever
+# symptom back, plus a reply read as the "Trust All Tools active" band. The
+# 3.10 form is matched on "turn N credits · session", without a line anchor:
+# in the SGR-stripped buffer get_status reads, the row still starts with an
+# erase-line sequence. The match stops at "session" because a narrow pane
+# (40 columns) wraps the rest of the footer onto the next row, and the
+# extractor reads one row at a time.
+#
+# The extractor does anchor the 3.10 form at the row start
+# (TUI_CREDITS_ROW_PATTERN): its capture rows start with spaces, and a reply
+# that quotes the footer mid-row ("The footer reads: turn 0.49 credits ·
+# session ...") would otherwise be read as the previous turn's footer, which
+# hides the reply row.
+_TUI_LEGACY_CREDITS = r"▸\s*Credits:\s*(?:[A-Za-z]+\s+)?[\d.]+"
+_TUI_310_CREDITS = r"turn\s+[\d.]+\s+credits\s+·\s+session\b"
+_TUI_310_CREDITS_ROW = rf"^\s*{_TUI_310_CREDITS}"
+TUI_CREDITS_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS})"
+TUI_CREDITS_ROW_PATTERN = rf"(?:{_TUI_LEGACY_CREDITS}|{_TUI_310_CREDITS_ROW})"
 
 # 2.25's turn/session form is adopted because that release also moved the
 # assistant text onto a bullet-prefixed line. Unlike the pre-2.25 layout, the
 # reply is not reliably separated from the echoed prompt by a blank line, so
 # extraction uses the credits anchors and the bullet line as the reply start.
-TUI_225_CREDITS_PATTERN = r"▸\s*Credits:\s*turn\s+[\d.]+"
+# 3.10's footer keeps that bullet layout, so it takes the same extractor.
+TUI_225_CREDITS_PATTERN = rf"(?:▸\s*Credits:\s*turn\s+[\d.]+|{_TUI_310_CREDITS_ROW})"
 # A colored capture: bullet rows that carry a truecolor SGR.
 TUI_225_COLORED_BULLET_PATTERN = r"\x1b\[38;2;\d+;\d+;\d+m•"
 # A row at column 0 that starts with a bullet: a reply, a tool row, or a
@@ -644,6 +665,10 @@ class KiroCliProvider(BaseProvider):
         second submits the message. Older kiro versions only needed 1.
         """
         return 2
+
+    @property
+    def batches_inbox_messages(self) -> bool:  # type: ignore[override]
+        return self._engine == KiroEngine.V2  # v3 has no captures
 
     @property
     def paste_submit_delay(self) -> float:
@@ -1532,8 +1557,11 @@ class KiroCliProvider(BaseProvider):
         2. No IDLE prompt visible → PROCESSING (agent is generating response)
         3. Error indicators present → ERROR
         4. Permission prompt visible → WAITING_USER_ANSWER
-        5. Green arrow + prompt visible → COMPLETED (response ready)
-        6. Only prompt visible → IDLE (waiting for input)
+        5. Kiro's last OSC 7501 report is state=working from kiro-cli, and nothing after it
+           ends it (no idle prompt or placeholder, no return to the shell, no permission
+           dialog) → PROCESSING, even with a prompt or green arrow earlier in the buffer
+        6. Green arrow + prompt visible → COMPLETED (response ready)
+        7. Only prompt visible → IDLE (waiting for input)
 
         Native (herdr): if the backend can report a native agent_status, trust it
         and skip buffer parsing. On herdr the pipe-pane buffer is never fed, so
@@ -1589,6 +1617,9 @@ class KiroCliProvider(BaseProvider):
         # report. Dialog text still in the buffer is then stale, so the
         # screen-text permission checks below are skipped.
         kiro_reports_unblocked = False
+        # Kiro's last report when it says kiro-cli is working. Checked at Check 3a, after every
+        # check that can return WAITING_USER_ANSWER or ERROR.
+        kiro_reports_working: Optional[re.Match[str]] = None
         if reports:
             last, fields = reports[-1]
             # Approving the prompt (Yes / Trust) leaves no new report: the blocked
@@ -1613,6 +1644,8 @@ class KiroCliProvider(BaseProvider):
             kiro_reports_unblocked = fields.get("app") == "kiro-cli" and (
                 fields["state"] != "blocked" or answered_prompt_resumed
             )
+            if fields.get("app") == "kiro-cli" and fields["state"] == "working":
+                kiro_reports_working = last
 
         # Check 0b: TUI startup — Kiro emits "● Initializing..." or
         # "0 of N mcp servers initialized. ctrl-c to start chatting now"
@@ -1746,6 +1779,25 @@ class KiroCliProvider(BaseProvider):
             if idle_lines <= 1:
                 return TerminalStatus.WAITING_USER_ANSWER
 
+        # Check 3a: Kiro's own last report says it is working. Kiro takes a pasted message and
+        # reports state=working before it draws "Thinking..." or "Kiro is working", and the
+        # "ask a question or describe a task" placeholder is still above the report in that window.
+        # Without this the buffer falls through to COMPLETED or the IDLE default. It sits after every
+        # check that can return WAITING_USER_ANSWER or ERROR, so it only ever turns IDLE or COMPLETED
+        # into PROCESSING. A placeholder or legacy prompt drawn after the report, a later report of
+        # any other state, a pane back at the shell, or an open permission dialog drawn after the
+        # report (which the permission check above skips once a report says "working") ends the rule.
+        if (
+            kiro_reports_working is not None
+            and not any(
+                m.start() > kiro_reports_working.end()
+                for m in old_idle_matches + new_tui_idle_matches
+            )
+            and not (self._initialized and self.shell_baseline and self._exited_to_shell())
+            and not self._permission_dialog_open_after(clean_output, kiro_reports_working.end())
+        ):
+            return TerminalStatus.PROCESSING
+
         # Check 4: Look for completed response (green arrow indicates agent output)
         # Must verify that an idle prompt appears AFTER the response
         green_arrows = list(re.finditer(GREEN_ARROW_PATTERN, clean_output, re.MULTILINE))
@@ -1770,7 +1822,8 @@ class KiroCliProvider(BaseProvider):
 
         # Check 5: TUI completion — Credits marker + idle prompt after it.
         # In pure TUI mode, there are no green arrows. Completion is indicated
-        # by "▸ Credits:" followed by the idle prompt.
+        # by a credits line (TUI_CREDITS_PATTERN: "▸ Credits: …", or from 3.10.3
+        # "turn N credits · session …") followed by the idle prompt.
         credits_matches = list(re.finditer(TUI_CREDITS_PATTERN, clean_output))
         if credits_matches:
             last_credits_pos = credits_matches[-1].end()
@@ -1839,10 +1892,12 @@ class KiroCliProvider(BaseProvider):
     # The TUI's live prompt row: "› " then the first row of the text, or the
     # placeholder / status text the TUI shows there when nothing is typed.
     _COMPOSER_PROMPT_RE = re.compile(r"^\s*›(?:\s(.*)|\s*)$")
-    # Text the TUI itself paints in the prompt row; none of it is user input.
+    # A prompt row the TUI itself paints: its own words first, then only its own
+    # tail (`` ↵`` or `` · 3s · Type to steer``). The same words anywhere else in the
+    # row are a draft, or a paste that quotes them, not an empty box.
     _COMPOSER_CHROME_RE = re.compile(
-        rf"{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
-        r"|type to queue a message|Type to steer"
+        rf"(?:{NEW_TUI_IDLE_PATTERN}|{TUI_PROCESSING_PATTERN}|{TUI_INITIALIZING_PATTERN}"
+        r"|type to queue a message|Type to steer)(?:\s*↵|\s+·.*)?"
     )
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
@@ -1884,9 +1939,12 @@ class KiroCliProvider(BaseProvider):
             return None
         match = self._COMPOSER_PROMPT_RE.match(rows[prompt_index])
         first = ((match.group(1) if match else None) or "").strip()
-        if self._COMPOSER_CHROME_RE.search(first):
+        if self._COMPOSER_CHROME_RE.fullmatch(first):
             return ""
         continuation = [row.strip() for row in rows[prompt_index + 1 :] if row.strip()]
+        token = re.fullmatch(r"(\d+) lines ▸(?:\s+Press Tab to expand)?", first)
+        if token and not continuation:
+            return ComposerPasteToken(first, int(token.group(1)), "lines")
         return "\n".join([first] + continuation).strip()
 
     def extract_last_message_from_script(self, script_output: str) -> str:
@@ -1973,7 +2031,7 @@ class KiroCliProvider(BaseProvider):
         """
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2042,7 +2100,7 @@ class KiroCliProvider(BaseProvider):
         # Find the last Credits line
         credits_idx = None
         for i in range(len(lines) - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 credits_idx = i
                 break
 
@@ -2115,7 +2173,7 @@ class KiroCliProvider(BaseProvider):
         # This ensures we find the outer TUI separator, not one inside the agent's output.
         prev_credits_idx = -1
         for i in range(credits_idx - 1, -1, -1):
-            if re.search(TUI_CREDITS_PATTERN, lines[i]):
+            if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                 prev_credits_idx = i
                 break
 
@@ -2130,7 +2188,7 @@ class KiroCliProvider(BaseProvider):
         if separator_idx is None:
             next_credits_idx = len(lines)
             for i in range(credits_idx + 1, len(lines)):
-                if re.search(TUI_CREDITS_PATTERN, lines[i]):
+                if re.search(TUI_CREDITS_ROW_PATTERN, lines[i]):
                     next_credits_idx = i
                     break
             for i in range(credits_idx + 1, next_credits_idx):

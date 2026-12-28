@@ -7,16 +7,18 @@ import codecs
 import errno
 import logging
 import os
+import re
 import selectors
 import stat
 import threading
 import time
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from cli_agent_orchestrator.constants import (
     FIFO_DIR,
     PIPE_LIVENESS_CHECK_INTERVAL_S,
     PIPE_LIVENESS_COLD_START_GRACE_S,
+    PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED,
     PIPE_LIVENESS_MAX_COLD_START_ATTEMPTS,
     PIPE_LIVENESS_MAX_PROBE_FAILURES,
     PIPE_LIVENESS_MAX_REARM_FAILURES,
@@ -49,12 +51,227 @@ _COALESCE_WINDOW = 0.05
 # of ~16 back-to-back reads is fine.
 _COALESCE_MAX_BYTES = 64 * 1024
 
+# Most characters kept of what the pipe carried since the liveness baseline.
+# Only the end is compared, with at most one captured pane tail.
+_CARRIED_MAX_CHARS = 64 * 1024
+
 # Type of the per-terminal callbacks the pipe-pane liveness watchdog needs.
 # Kept as injected callables so FifoManager stays backend-agnostic (it knows
 # nothing about tmux sessions/windows or the backend) and unit-testable with
 # fakes. terminal_service wires the real backend calls at create_reader time.
 PaneProbe = Callable[[], str]  # returns the live pane content (tmux capture-pane tail)
 RearmPipe = Callable[[], None]  # re-attaches pipe-pane (stop then start, NOT a bare toggle)
+FifoBufferProbe = Callable[[], str]  # returns the FIFO-fed StatusMonitor buffer tail
+# returns the FIFO side already rendered through the same pyte screen the
+# status pipeline composites, or None when that screen is not active
+FifoScreenProbe = Callable[[], Optional[str]]
+
+# CSI/OSC/other escape sequences as tmux pipe-pane emits them (SGR runs,
+# cursor movement, erase-line redraws, window-title changes). The CSI
+# parameter range is the full ECMA-48 parameter-byte class 0x30-0x3F, so
+# private-parameter prefixes like xterm modifyOtherKeys ("\x1b[>4;1m",
+# emitted by kiro-cli) are stripped too, plus the unbracketed nF/Fe/Fs forms
+# real terminals emit (ESC 7/8, ESC =/>, ESC ( B).
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[ -/]*[0-~]"
+)
+# C0 controls other than \t\n\r: \x0f (SI) is TERM=screen's sgr0.
+_C0_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+# EL (erase-in-line) sequences: a bare CR directly before one of these is a
+# same-line redraw, not a wrap continuation.
+_EL_AFTER_CR = re.compile(r"\x1b\[[0-9;]*K")
+
+
+def _normalize_stream_text(text: str) -> str:
+    """Reduce raw pipe-pane bytes toward the pane's rendered text shape.
+
+    Approximate by design: on a static pane a mismatch only withholds a
+    re-baseline, so the worst case is a stall caught one cycle later. On a
+    moving pane a persistent mismatch withholds re-baselines for as long as
+    bytes keep arriving, so the stall check runs only once the FIFO goes
+    silent — never against a delivering pipe.
+
+    A bare CR is a same-line redraw only when an erase follows it (an EL
+    sequence like ``\\x1b[2K``): the pre-CR fragment was overwritten, so only
+    the post-CR fragment survives the row. Every other bare CR is a wrap
+    continuation — readline's autowrap workaround at the pane width emits
+    ``" \\r"`` at the last column — so both fragments are kept as separate
+    rows and the row comparison can align with the pane's wrapped rows.
+    """
+    rows: List[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        start = 0
+        pos = 0
+        while True:
+            cr = line.find("\r", pos)
+            if cr == -1:
+                rows.append(line[start:])
+                break
+            # match(line, pos) instead of slicing: a CR-dense line (progress
+            # bars, spinners) would otherwise copy the whole tail per CR,
+            # O(N^2) on the single watchdog thread serving every terminal.
+            if _EL_AFTER_CR.match(line, cr + 1):
+                # Redraw: the row starts at the redrawn text.
+                start = cr + 1
+            else:
+                # Wrap continuation: the fragment before the CR is its own row.
+                rows.append(line[start:cr])
+                start = cr + 1
+            pos = cr + 1
+    normalized = [_C0_RE.sub("", _ANSI_ESCAPE_RE.sub("", row)).rstrip() for row in rows]
+    while normalized and not normalized[-1]:
+        normalized.pop()
+    return "\n".join(normalized)
+
+
+def _strip_ws(text: str) -> str:
+    return "".join(text.split())
+
+
+def _frame_rows(text: str) -> List[str]:
+    """Rendered tail as rows: escapes stripped, rows right-trimmed, trailing
+    blank rows (pyte's padded grid, capture-pane's blank viewport rows)
+    dropped."""
+    rows = [row.rstrip() for row in _ANSI_ESCAPE_RE.sub("", text).replace("\r\n", "\n").split("\n")]
+    while rows and not rows[-1]:
+        rows.pop()
+    return rows
+
+
+def _strip_reattach_seed(seed_text: str, pane_text: str) -> str:
+    """Drop the pane rows already visible when a surviving pipe re-attached.
+
+    A re-attached pipe-pane never carried pre-restart lines, so comparing the
+    full pane tail against the new FIFO stream rejects a working pipe after
+    even one new line (issue #1997). Only exact leading context rows (plus the
+    matching prefix of the boundary row) are stripped; every post-reattach row
+    remains subject to ``_fifo_reached_frame``'s stall checks.
+
+    ``_new_output_was_carried`` uses it with the current baseline as the seed.
+    """
+    seed_rows = _frame_rows(seed_text)
+    pane_rows = _frame_rows(pane_text)
+    if not seed_rows or not pane_rows:
+        return pane_text
+    context = seed_rows[:-1]
+    boundary = seed_rows[-1]
+    for offset in range(len(context) + 1):
+        prefix = context[offset:]
+        # When pre-reattach context exists, require at least one exact context
+        # row after top scroll-off so a lone matching prompt cannot strip new
+        # output; for a one-row seed (offset == 0), callers check the full pane
+        # first before falling back to stripping.
+        if offset > 0 and not prefix:
+            continue
+        prefix_len = len(prefix)
+        if prefix_len >= len(pane_rows) or pane_rows[:prefix_len] != prefix:
+            continue
+        row = pane_rows[prefix_len]
+        tail = pane_rows[prefix_len + 1 :]
+        if row == boundary:
+            remaining = tail
+        elif row.startswith(boundary):
+            remainder = row[len(boundary) :].lstrip()
+            remaining = [remainder, *tail] if remainder else tail
+        else:
+            remaining = pane_rows[prefix_len:]
+        # Never collapse a pane that still equals the seed to empty, or
+        # _fifo_reached_frame would return True for any stale FIFO side.
+        return "\n".join(remaining) if remaining else pane_text
+    return pane_text
+
+
+def _fifo_reached_frame(
+    screen_text: Optional[str],
+    pane_text: str,
+    fifo_buffer: str = "",
+    *,
+    require_two_row_anchor: bool = False,
+) -> bool:
+    """Has the FIFO side reached the live pane's current frame?
+
+    Row-anchored on the pane's TRAILING rows only — the last
+    ``min(pane rows, side rows)`` of each side must be equal, in order. The
+    pane can legitimately hold rows above that window which the FIFO side
+    never saw and must not be vetoed by: pipe-pane attaches after the shell
+    has already drawn its first prompt, so the capture tail starts with a
+    row the rolling buffer lacks; and a cleared pyte grid holds no scrollback
+    while ``capture-pane -S`` still returns history. The attach nudge's
+    Enter echo leaves a blank leading row on the FIFO side, which is dropped
+    for the same reason. A pane appends at the
+    bottom (in-place TUI repaints aside), so a frame the FIFO has not
+    reached must show inside the trailing window: a stalled buffer's last
+    rows are the pre-stall rows, not the pane's newest ones.
+
+    When the two sides wrap the same content differently — tmux soft-wraps
+    the pane at its width while the raw stream line and the wider pyte grid
+    stay unwrapped — a whitespace-folded suffix match decides instead,
+    trusted only above ``PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED``.
+
+    The exact-row match is trusted only when its window carries real
+    evidence: either it covers the pane's every row (after a ``clear`` both
+    sides legitimately collapse to the same single prompt row), or it
+    anchors at least two non-blank rows. A one-row window anchored on the
+    pane's last row alone is no proof at all — a redrawn bottom prompt row
+    coincides with a stalled side no matter how much never-piped output
+    sits above it, and latching that frame would hide the exact stall this
+    watchdog exists to catch.
+
+    When ``require_two_row_anchor`` is True (the reattach-seed-stripped fallback),
+    even a window covering the whole pane must anchor at least two non-blank
+    rows; a stripped single prompt row cannot claim the ``clear`` exemption.
+
+    A False here never strikes a delivering pipe: the caller only uses it to
+    decide whether a byte-arrived interval may re-baseline.
+    """
+    pane_rows = _frame_rows(pane_text)
+    if not pane_rows:
+        return True
+    if screen_text is not None:
+        side_rows = _frame_rows(screen_text)
+    else:
+        side_rows = _normalize_stream_text(fifo_buffer).split("\n")
+        while side_rows and not side_rows[-1]:
+            side_rows.pop()
+    # The attach nudge's Enter echo renders blank leading rows on the FIFO
+    # side whichever form it is read in — the raw buffer's head, or the
+    # pyte grid's first rows — and no pane row corresponds to them. With
+    # equal row counts one blank row would occupy the anchor window and
+    # mask the match, and several would shift it entirely.
+    first_non_blank = next((i for i, row in enumerate(side_rows) if row), len(side_rows))
+    side_rows = side_rows[first_non_blank:]
+    if not side_rows:
+        return False
+    k = min(len(pane_rows), len(side_rows))
+    window = pane_rows[-k:]
+    anchored = sum(1 for row in window if row)
+    if side_rows[-k:] == window and (
+        anchored >= 2 or (not require_two_row_anchor and k == len(pane_rows))
+    ):
+        return True
+    if require_two_row_anchor and anchored < 2:
+        return False
+    folded_window = _strip_ws("\n".join(window))
+    if len(folded_window) < PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED:
+        return False
+    return _strip_ws("\n".join(side_rows)).endswith(folded_window)
+
+
+def _new_output_was_carried(baseline: str, pane_text: str, carried: str) -> bool:
+    """Did all that the pane shows since ``baseline`` come through the pipe?
+
+    ``_fifo_reached_frame`` pairs whole rows, which a working pipe can fail:
+    a row that was half drawn before is carried only from its middle ("echo hi"
+    for the pane's "$ echo hi"), bash ends bracketed paste with a bare CR that
+    reads as a blank row, and every input clears the StatusMonitor buffer. Here
+    only the text after the baseline has to be there, without whitespace.
+
+    ``carried`` must hold only what arrived after the baseline. A pipe that died
+    since then has not carried the pane's newest text, so it still fails, unless
+    the lost text only repeats the end of what was carried.
+    """
+    new = _strip_ws("".join(_frame_rows(_strip_reattach_seed(baseline, pane_text))))
+    return bool(new) and _strip_ws(_normalize_stream_text(carried)).endswith(new)
 
 
 def _ensure_fifo(fifo_path) -> None:
@@ -109,7 +326,10 @@ class FifoManager:
     it self-heals by re-arming the pipe. The baseline is pinned across checks
     (not just the previous one) so a stall that settles into a new static frame
     right after the burst — instead of staying visibly in flux — is still caught
-    (harness-control#148).
+    (harness-control#148). A delivering interval never strikes: whether it may
+    re-baseline past a frame is decided by ``_fifo_reached_frame``, which
+    requires the FIFO side to have actually reached the pane's trailing rows
+    (issue #711).
 
     Also runs a separate cold-start check (harness-control#93): the
     divergence logic above can only ever catch a pipe that WAS delivering
@@ -170,10 +390,19 @@ class FifoManager:
         # register these; herdr and callers that pass none are never watched).
         self._pane_probe: Dict[str, PaneProbe] = {}
         self._rearm: Dict[str, RearmPipe] = {}
+        self._fifo_buffer_probe: Dict[str, FifoBufferProbe] = {}
+        self._fifo_screen_probe: Dict[str, FifoScreenProbe] = {}
+        # Pre-reattach pane snapshot for survivors (cold_start_check=False) so
+        # lines printed before restart are excluded from _fifo_reached_frame
+        # comparisons (issue #1997).
+        self._reattach_seed: Dict[str, str] = {}
         # Per-terminal watchdog bookkeeping: (last_pane_content, last_check_monotonic,
         # consecutive_diverging_checks). The full tail string (not a hash) is
         # stored so an accidental hash collision can never mask a real stall.
         self._liveness: Dict[str, Tuple[str, float, int]] = {}
+        # What the pipe carried since that baseline (its last _CARRIED_MAX_CHARS).
+        # Not the StatusMonitor buffer: every input clears that one.
+        self._carried: Dict[str, str] = {}
         # Consecutive re-arm *failures* per terminal (rearm() raised). Reset on
         # any successful re-arm; once it hits PIPE_LIVENESS_MAX_REARM_FAILURES
         # the terminal is dropped from the watchdog instead of retrying forever.
@@ -194,6 +423,8 @@ class FifoManager:
         terminal_id: str,
         pane_probe: Optional[PaneProbe] = None,
         rearm: Optional[RearmPipe] = None,
+        fifo_buffer_probe: Optional[FifoBufferProbe] = None,
+        fifo_screen_probe: Optional[FifoScreenProbe] = None,
         *,
         cold_start_check: bool = True,
     ) -> bool:
@@ -203,12 +434,15 @@ class FifoManager:
         (tmux) callers. When both are given, the terminal is enrolled in the
         liveness watchdog (issue #388). Callers that omit them (or backends
         without pipe-pane) get exactly the old behavior — no watchdog.
+        ``fifo_buffer_probe``/``fifo_screen_probe`` refine the health
+        comparison in ``_fifo_reached_frame``.
 
         When ``cold_start_check=False`` (e.g., re-attaching a surviving pane
         after a server restart), ``_ever_delivered`` is seeded ``True`` so an
         idle pane with pre-existing content does not trigger cold-start tail
-        replays or get dropped from the watchdog; the divergence check still
-        protects against real stalls.
+        replays or get dropped from the watchdog, and the current pane snapshot
+        is recorded so pre-restart rows are excluded from frame-reach checks
+        (issue #1997); the divergence check still protects against real stalls.
 
         Returns ``True`` if a new reader was created, or ``False`` if a reader
         already existed for ``terminal_id``.
@@ -216,6 +450,25 @@ class FifoManager:
         fifo_path = FIFO_DIR / f"{terminal_id}.fifo"
 
         enroll = pane_probe is not None and rearm is not None
+
+        with self._lock:
+            if terminal_id in self._readers:
+                return False
+
+        # Capture the pre-reattach pane outside self._lock before starting the
+        # reader so a redundant attach never probes and slow tmux calls never
+        # block other terminals.
+        reattach_seed: Optional[str] = None
+        if not cold_start_check and pane_probe is not None:
+            try:
+                reattach_seed = pane_probe()
+            except Exception:
+                logger.debug(
+                    "reattach seed probe for %s failed; skipping seed capture",
+                    terminal_id,
+                    exc_info=True,
+                )
+                reattach_seed = None
 
         with self._lock:
             if terminal_id in self._readers:
@@ -241,6 +494,12 @@ class FifoManager:
             if pane_probe is not None and rearm is not None:
                 self._pane_probe[terminal_id] = pane_probe
                 self._rearm[terminal_id] = rearm
+            if fifo_buffer_probe is not None:
+                self._fifo_buffer_probe[terminal_id] = fifo_buffer_probe
+            if fifo_screen_probe is not None:
+                self._fifo_screen_probe[terminal_id] = fifo_screen_probe
+            if reattach_seed:
+                self._reattach_seed[terminal_id] = reattach_seed
             thread.start()
 
         if enroll:
@@ -275,7 +534,11 @@ class FifoManager:
             # the watchdog stops probing a gone pane.
             self._pane_probe.pop(terminal_id, None)
             self._rearm.pop(terminal_id, None)
+            self._fifo_buffer_probe.pop(terminal_id, None)
+            self._fifo_screen_probe.pop(terminal_id, None)
+            self._reattach_seed.pop(terminal_id, None)
             self._liveness.pop(terminal_id, None)
+            self._carried.pop(terminal_id, None)
             self._last_data_at.pop(terminal_id, None)
             self._rearm_failures.pop(terminal_id, None)
             self._registered_at.pop(terminal_id, None)
@@ -447,6 +710,13 @@ class FifoManager:
                 ):
                     text = decoder.decode(pending)
                     if text:
+                        with self._lock:
+                            if (
+                                self._readers.get(terminal_id) is stop_flag
+                                and terminal_id in self._pane_probe
+                            ):
+                                carried = self._carried.get(terminal_id, "") + text
+                                self._carried[terminal_id] = carried[-_CARRIED_MAX_CHARS:]
                         bus.publish(topic, {"data": text})
                     pending.clear()
         except Exception as e:
@@ -512,6 +782,15 @@ class FifoManager:
                 except Exception:
                     logger.exception("pipe-pane liveness check failed for terminal %s", terminal_id)
 
+    def _take_baseline_locked(
+        self, terminal_id: str, content: str, now: float, carried_before: int
+    ) -> None:
+        """Pin ``content`` as the healthy baseline and forget what was carried
+        before it. Text that arrived during the check stays: the pane may have
+        been captured without it. Caller holds the lock."""
+        self._liveness[terminal_id] = (content, now, 0)
+        self._carried[terminal_id] = self._carried.get(terminal_id, "")[carried_before:]
+
     def _check_pipe_liveness(self, terminal_id: str) -> None:
         """One liveness check for a terminal: re-arm a stalled pipe-pane forwarder.
 
@@ -519,10 +798,30 @@ class FifoManager:
         read, exactly like an idle terminal). The only ground truth is tmux's own
         live pane content, which keeps rendering through the stall. So:
 
-        - pane content has diverged from the last known-healthy baseline AND the
-          FIFO has delivered no bytes since        -> the pipe is stalled: re-arm.
-        - pane content matches the baseline                        -> idle: do nothing.
-        - FIFO delivered bytes since the last check       -> healthy: re-baseline.
+        - FIFO delivered bytes since the last check AND its side reached the
+          live pane frame AND the capture is not blank
+                                    -> healthy: re-baseline to the live
+          frame (a blank capture mid-``clear`` would seed a baseline the
+          next silent check diverges from).
+          It also counts as reached when all that the pane shows since the
+          baseline came through the pipe (``_new_output_was_carried``).
+        - FIFO delivered bytes but its side has NOT reached the live frame
+                                      -> delivering: never a strike (a
+          normalization mismatch on a busy pane must not re-arm a healthy
+          pipe), and no re-baseline either — that would latch a frame the FIFO
+          never showed (#711). The sticky baseline survives, so a stall that
+          follows is caught against the pre-stall baseline once the FIFO goes
+          silent.
+        - FIFO silent AND pane content matches the baseline
+                                      -> idle: do nothing.
+        - FIFO silent AND pane content diverged from the baseline
+                                      -> stall: strike; re-arm after
+          ``PIPE_LIVENESS_STALL_CHECKS`` consecutive checks.
+
+        Strikes reset on ANY byte arrival, so a genuinely partial stall whose
+        pipe trickles one byte per interval is never caught — inherent to the
+        bytes/no-bytes signal, and no worse than the #388 watchdog this
+        extends.
 
         The baseline is pinned to the pane content last observed while the FIFO
         was confirmed delivering data (or the first-ever observation) — NOT to
@@ -557,6 +856,14 @@ class FifoManager:
         rearm = self._rearm.get(terminal_id)
         if probe is None or rearm is None:
             return
+        fifo_buffer_probe = self._fifo_buffer_probe.get(terminal_id)
+        fifo_screen_probe = self._fifo_screen_probe.get(terminal_id)
+
+        # Clock BEFORE the probes: a burst landing inside them counts toward
+        # the next interval instead of striking a healthy pipe.
+        now = time.monotonic()
+        with self._lock:
+            carried_before = len(self._carried.get(terminal_id, ""))
 
         # probe() is a slow tmux `capture-pane` call — deliberately made
         # without holding self._lock so it never blocks stop_reader() (or
@@ -582,7 +889,11 @@ class FifoManager:
                 if failures >= PIPE_LIVENESS_MAX_PROBE_FAILURES:
                     self._pane_probe.pop(terminal_id, None)
                     self._rearm.pop(terminal_id, None)
+                    self._fifo_buffer_probe.pop(terminal_id, None)
+                    self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
+                    self._carried.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
                     self._ever_delivered.pop(terminal_id, None)
@@ -607,11 +918,13 @@ class FifoManager:
                     PIPE_LIVENESS_MAX_PROBE_FAILURES,
                 )
             return
-        now = time.monotonic()
-
-        do_rearm = False
-        cold_start = False
-        cold_start_give_up = False
+        # Phase 1 (short lock): read the state this check decides on. The FIFO
+        # probes and the frame comparison are expensive (a pyte render under
+        # StatusMonitor's lock, regex passes over the whole buffer), so they
+        # run outside self._lock and only when their result can change the
+        # decision: a delivering interval always compares, a silent interval
+        # only when the pane diverged from the baseline (#717 F9/F10), and an
+        # idle or first-observation check never does.
         with self._lock:
             # stop_reader() may have unenrolled this terminal while probe()
             # was in flight above. Re-check membership before touching any
@@ -627,6 +940,88 @@ class FifoManager:
             # transient must never accumulate across recoveries into a false drop.
             self._probe_failures.pop(terminal_id, None)
             last_data_at = self._last_data_at.get(terminal_id, 0.0)
+            prev = self._liveness.get(terminal_id)
+            ever_delivered = self._ever_delivered.get(terminal_id, True)
+            registered_at = self._registered_at.get(terminal_id)
+            reattach_seed = self._reattach_seed.get(terminal_id)
+            carried = self._carried.get(terminal_id, "")
+            baseline_content: Optional[str] = None
+            last_check_at = 0.0
+            strikes = 0
+            diverged = False
+            bytes_arrived = False
+            if prev is not None:
+                baseline_content, last_check_at, strikes = prev
+                diverged = content != baseline_content
+                bytes_arrived = last_data_at >= last_check_at
+            need_frame_evidence = prev is not None and (
+                bytes_arrived
+                or (diverged and (fifo_screen_probe is not None or fifo_buffer_probe is not None))
+            )
+
+        # Phase 2 (no lock): both FIFO-side probes take StatusMonitor's lock
+        # (and the screen probe may render a pyte grid) and the frame
+        # comparison regexes the whole buffer — all outside self._lock so
+        # they never block stop_reader() or a reader thread's liveness
+        # write. The screen tier decides alone; the rolling buffer is read
+        # only when there is no screen. None means "no usable evidence".
+        frame_reached: Optional[bool] = None
+        screen_text = None
+        fifo_buffer: Optional[str] = None
+        if need_frame_evidence:
+            if fifo_screen_probe is not None:
+                try:
+                    screen_text = fifo_screen_probe()
+                except Exception:
+                    logger.debug(
+                        "fifo screen probe for %s failed; using raw-buffer comparison",
+                        terminal_id,
+                        exc_info=True,
+                    )
+                    screen_text = None
+            if screen_text is not None:
+                frame_reached = _fifo_reached_frame(screen_text, content)
+            elif fifo_buffer_probe is not None:
+                try:
+                    fifo_buffer = fifo_buffer_probe()
+                except Exception:
+                    logger.debug(
+                        "fifo buffer probe for %s failed; skipping its evidence this check",
+                        terminal_id,
+                        exc_info=True,
+                    )
+                    fifo_buffer = None
+                if fifo_buffer is not None:
+                    frame_reached = _fifo_reached_frame(None, content, fifo_buffer)
+            if frame_reached is False and reattach_seed:
+                # Check the unstripped pane first so a one-row seed never strips
+                # a prompt the FIFO already carries after `clear`. A stripped
+                # pane must anchor at least two non-blank rows so a repeated
+                # prompt cannot pass the #711 one-row guard.
+                frame_pane = _strip_reattach_seed(reattach_seed, content)
+                if frame_pane != content:
+                    frame_reached = (
+                        _fifo_reached_frame(screen_text, frame_pane, require_two_row_anchor=True)
+                        if screen_text is not None
+                        else _fifo_reached_frame(
+                            None, frame_pane, fifo_buffer or "", require_two_row_anchor=True
+                        )
+                    )
+
+            # Not while the StatusMonitor buffer shows nothing: an input has emptied it,
+            # and without a replay a dead pipe would leave the status stuck.
+            buffer_is_blank = fifo_buffer is not None and not _normalize_stream_text(fifo_buffer)
+            if frame_reached is False and baseline_content is not None and not buffer_is_blank:
+                frame_reached = _new_output_was_carried(baseline_content, content, carried)
+
+        do_rearm = False
+        cold_start = False
+        cold_start_give_up = False
+        with self._lock:
+            if terminal_id not in self._pane_probe:
+                return
+            last_data_at = self._last_data_at.get(terminal_id, 0.0)
+            bytes_arrived = prev is not None and last_data_at >= last_check_at
 
             # ---- cold-start check (harness-control#93) ----
             # `.get(..., True)` / `registered_at is None` default to "not a
@@ -663,7 +1058,11 @@ class FifoManager:
                     cold_start_give_up = True
                     self._pane_probe.pop(terminal_id, None)
                     self._rearm.pop(terminal_id, None)
+                    self._fifo_buffer_probe.pop(terminal_id, None)
+                    self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
+                    self._carried.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
                     self._ever_delivered.pop(terminal_id, None)
@@ -683,23 +1082,48 @@ class FifoManager:
                     # the divergence check starts clean on the next tick
                     # instead of possibly re-triggering off a baseline
                     # captured before rearm.
-                    self._liveness[terminal_id] = (content, now, 0)
+                    self._take_baseline_locked(terminal_id, content, now, carried_before)
             else:
-                prev = self._liveness.get(terminal_id)
                 if prev is None:
                     # First observation: establish a baseline, never act on it.
-                    self._liveness[terminal_id] = (content, now, 0)
+                    self._take_baseline_locked(terminal_id, content, now, carried_before)
                 else:
-                    baseline_content, last_check_at, strikes = prev
+                    baseline_content, _last_check_at, strikes = prev
 
-                    # Did the reader deliver anything since the previous check?
-                    fifo_advanced = last_data_at >= last_check_at
-
-                    if fifo_advanced:
-                        # Healthy: the pipe is confirmed delivering. Re-baseline
-                        # to the current pane content and clear strikes.
-                        self._liveness[terminal_id] = (content, now, 0)
-                    else:
+                    if bytes_arrived and frame_reached is not False and content.strip():
+                        # Healthy: the FIFO reached the live pane frame, or
+                        # there is no FIFO-side evidence and the #388
+                        # bytes-arrived heuristic decides (a caller enrolled
+                        # without probes re-baselines on byte arrival). A
+                        # blank capture (mid-`clear`) would seed a baseline
+                        # the next silent check diverges from.
+                        self._take_baseline_locked(terminal_id, content, now, carried_before)
+                    elif bytes_arrived:
+                        # Delivering, so never a strike, and the byte arrival
+                        # itself is evidence of life: strikes reset, exactly
+                        # as any byte arrival did before this watchdog grew a
+                        # frame check. Re-baselining here would latch a frame
+                        # the FIFO never showed (#711), so the sticky
+                        # baseline stays; a stall that follows is caught once
+                        # the FIFO goes silent.
+                        self._liveness[terminal_id] = (baseline_content, now, 0)
+                    elif diverged and frame_reached:
+                        # frame_reached is True only from real probe evidence
+                        # here: None (no evidence) took the healthy branch
+                        # above via the #388 bytes-arrived heuristic.
+                        # The pipe is silent but the FIFO side has caught up
+                        # to the live pane (the reader's coalesce window and
+                        # the StatusMonitor queue can lag the read that set
+                        # last_data_at): the frame WAS delivered, so this is
+                        # a reconcile, not a stall — advance the baseline and
+                        # leave strikes alone rather than striking a pipe
+                        # that just delivered (#717 panel F1). A blank pane
+                        # lands here too (nothing on it is undelivered):
+                        # striking it would re-arm a terminal that stays
+                        # blank every few checks, forever. A stall behind the
+                        # blank frame still diverges once the pane draws.
+                        self._take_baseline_locked(terminal_id, content, now, carried_before)
+                    elif diverged:
                         # FIFO silent since the last check. Compare against the
                         # STICKY baseline (last known-healthy content), not the
                         # previous check's content — see docstring for why this
@@ -722,14 +1146,9 @@ class FifoManager:
                         # idle pipe plus one snapshot replay), and it's the
                         # unavoidable price of catching a stall that settles
                         # into a new static frame — accepted deliberately.
-                        diverged_from_baseline = content != baseline_content
-
-                        if diverged_from_baseline:
-                            strikes += 1
-                            if strikes >= PIPE_LIVENESS_STALL_CHECKS:
-                                do_rearm = True
-                                strikes = 0
-                        else:
+                        strikes += 1
+                        if strikes >= PIPE_LIVENESS_STALL_CHECKS:
+                            do_rearm = True
                             strikes = 0
 
                         # Baseline is intentionally left unchanged (not reset
@@ -738,6 +1157,9 @@ class FifoManager:
                         # baseline across checks where the now-static content
                         # no longer changes.
                         self._liveness[terminal_id] = (baseline_content, now, strikes)
+                    else:
+                        # Idle: pane unchanged and the FIFO silent.
+                        self._liveness[terminal_id] = (baseline_content, now, 0)
 
         if cold_start_give_up:
             logger.error(
@@ -783,7 +1205,9 @@ class FifoManager:
         over it — meaning status detection can stay broken after the very
         re-arm meant to fix it. Replaying with "\\r\\n" makes pyte treat it as
         a real newline, matching what a real terminal does with tmux's own
-        capture-pane output.
+        capture-pane output. The replay additionally starts on a fresh line
+        when the stale buffer tail ends mid-line, so the replayed content
+        cannot splice onto it.
         """
         logger.warning(
             "pipe-pane forwarder for terminal %s appears %s — re-arming",
@@ -791,7 +1215,7 @@ class FifoManager:
             (
                 "never started forwarding (cold-start, harness-control#93)"
                 if cold_start
-                else "stalled (pane advanced, no FIFO data)"
+                else "stalled (the FIFO side never reached the live pane frame)"
             ),
         )
         try:
@@ -807,7 +1231,11 @@ class FifoManager:
                 if give_up:
                     self._pane_probe.pop(terminal_id, None)
                     self._rearm.pop(terminal_id, None)
+                    self._fifo_buffer_probe.pop(terminal_id, None)
+                    self._fifo_screen_probe.pop(terminal_id, None)
+                    self._reattach_seed.pop(terminal_id, None)
                     self._liveness.pop(terminal_id, None)
+                    self._carried.pop(terminal_id, None)
                     self._rearm_failures.pop(terminal_id, None)
                     self._registered_at.pop(terminal_id, None)
                     self._ever_delivered.pop(terminal_id, None)
@@ -829,7 +1257,19 @@ class FifoManager:
                 )
             return
 
+        # A stale tail ending mid-line would splice onto the first replayed
+        # line ("sh-4.2$printf") and strike into another re-arm; a tail
+        # already at a line terminator needs no extra blank line.
+        buffer_tail = ""
+        buffer_probe = self._fifo_buffer_probe.get(terminal_id)
+        if buffer_probe is not None:
+            try:
+                buffer_tail = buffer_probe()
+            except Exception:
+                buffer_tail = ""
         replay = content.replace("\n", "\r\n")
+        if buffer_tail and not buffer_tail.endswith(("\n", "\r")):
+            replay = "\r\n" + replay
         with self._lock:
             if terminal_id not in self._pane_probe:
                 return

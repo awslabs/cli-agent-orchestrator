@@ -32,7 +32,7 @@ Everything else sits behind the conductor, and [CAO](https://github.com/awslabs/
 
 That's what I mean by a dark factory: a factory that runs with the lights off. I put it to the agent in one line: "This super agent is a piece of art, turn my daily coding work into a code dark-factory. Request/task in, quality code out."
 
-The whole setup is in the CAO repo as a sample, [`examples/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/super-agent): the agent profiles, their playbooks, the scripts and the poll loop, with my names and paths taken out.
+The whole setup is in the CAO repo as a sample, [`examples/showcases/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/super-agent): the agent profiles, their playbooks, the scripts and the poll loop, with my names and paths taken out.
 
 ## Remote Herdr with Telegram bot
 
@@ -212,7 +212,7 @@ You don't need the whole kit to feel the shift. Add one piece at a time:
 2. Add a pause switch that survives a restart.
 3. Only then add a shepherd, or a bot that reviews pull requests, and start it in observe mode.
 
-Each piece is in [`examples/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/super-agent), with a quick start. Its standing OKs ship as placeholders, and the shepherd starts in observe mode.
+Each piece is in [`examples/showcases/super-agent`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/showcases/super-agent), with a quick start. Its standing OKs ship as placeholders, and the shepherd starts in observe mode.
 
 ## Links
 

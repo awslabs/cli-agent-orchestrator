@@ -18,7 +18,7 @@ Requires:
 - Running CAO server
 - Authenticated CLI tools
 - Agent profiles installed: analysis_supervisor, data_analyst, report_generator
-  (install with: cao install examples/assign/analysis_supervisor.md)
+  (install with: cao install examples/basics/assign/analysis_supervisor.md)
 
 Run:
     uv run pytest -m e2e test/e2e/test_supervisor_orchestration.py -v -o "addopts="
@@ -830,14 +830,14 @@ class TestCursorCliSupervisorOrchestration:
     Validates that a Cursor CLI supervisor agent can autonomously drive
     the assign + handoff + send_message flow via the cao-mcp-server
     tools — the canonical multi-agent e2e test from the
-    ``examples/assign/`` scenario.
+    ``examples/basics/assign/`` scenario.
 
     Requires the ``agent`` (or legacy ``cursor-agent``) binary on PATH
     and the agent profiles installed for cursor_cli::
 
-        cao install examples/assign/analysis_supervisor.md --provider cursor_cli
-        cao install examples/assign/data_analyst.md --provider cursor_cli
-        cao install examples/assign/report_generator.md --provider cursor_cli
+        cao install examples/basics/assign/analysis_supervisor.md --provider cursor_cli
+        cao install examples/basics/assign/data_analyst.md --provider cursor_cli
+        cao install examples/basics/assign/report_generator.md --provider cursor_cli
     """
 
     def test_supervisor_handoff(self, require_cursor):
@@ -851,7 +851,7 @@ class TestCursorCliSupervisorOrchestration:
     def test_supervisor_assign_three_analysts(self, require_cursor):
         """Cursor CLI supervisor assigns 3 analysts, receives callbacks, finalizes report.
 
-        The canonical ``examples/assign/`` smoke test: parallel assign
+        The canonical ``examples/basics/assign/`` smoke test: parallel assign
         of three data analysts, sequential handoff to report generator,
         inbox delivery of worker results, supervisor final assembly
         without doing the analysis work itself.
@@ -1022,3 +1022,27 @@ class TestQwenCliSupervisorOrchestration:
             )
 
         _run_supervisor_assign_three_analysts_test(provider="qwen_cli", result_check=check)
+
+
+# ---------------------------------------------------------------------------
+# Mistral Vibe provider
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e2e
+class TestVibeSupervisorOrchestration:
+    """E2E MCP orchestration tests for Mistral Vibe.
+
+    Vibe 3.2 runs MCP tool calls inside ``run_typescript``, which ends a synchronous
+    ``handoff`` from a Vibe supervisor after 60 seconds (docs/vibe-cli.md, Known
+    limitations). The handoff cases pass only with a model that finishes the worker's task
+    within that time.
+    """
+
+    def test_supervisor_handoff(self, require_vibe):
+        """A Vibe supervisor delegates report creation through handoff."""
+        _run_supervisor_handoff_test(provider="vibe")
+
+    def test_supervisor_assign_and_handoff(self, require_vibe):
+        """A Vibe supervisor combines asynchronous assign with blocking handoff."""
+        _run_supervisor_assign_test(provider="vibe")

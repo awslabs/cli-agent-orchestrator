@@ -31,9 +31,7 @@ import shutil
 import socket
 import stat
 import subprocess
-import sys
 import tempfile
-import textwrap
 
 try:
     import tomllib
@@ -1331,48 +1329,6 @@ class TestKimiCodeRuntimeToolPolicy:
         result = KimiCodeRuntimeHomeBuilder(source, tmp_path / "temp").build(tool_allowlist=["*"])
 
         assert (result.home / "config.toml").read_text() == original
-
-    def test_tomllib_fallback_binds_tomli_on_python_310(self):
-        """Python 3.10 has no ``tomllib``; the module must import ``tomli``.
-
-        The fallback is proven in a subprocess by hiding ``tomllib`` behind a
-        finder that raises and standing the real parser in for ``tomli``, so the
-        ``except ModuleNotFoundError`` branch actually executes.
-        """
-
-        script = textwrap.dedent("""
-            import sys
-            try:
-                import tomllib as real
-            except ModuleNotFoundError:
-                import tomli as real
-
-            sys.modules["tomli"] = real
-
-            class _NoTomllib:
-                def find_spec(self, name, path=None, target=None):
-                    if name == "tomllib":
-                        raise ModuleNotFoundError("No module named 'tomllib'")
-                    return None
-
-            sys.meta_path.insert(0, _NoTomllib())
-            for name in list(sys.modules):
-                if name == "tomllib" or name.startswith("tomllib."):
-                    del sys.modules[name]
-
-            import cli_agent_orchestrator.providers.kimi_runtime_home as krh
-
-            assert krh.tomllib is real, "fallback did not bind tomli"
-            print("fallback-ok")
-            """)
-        result = subprocess.run(
-            [sys.executable, "-c", script],
-            capture_output=True,
-            text=True,
-        )
-
-        assert result.returncode == 0, result.stderr
-        assert "fallback-ok" in result.stdout
 
 
 # =============================================================================

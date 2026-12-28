@@ -148,9 +148,9 @@ tool cards, advisor chrome, and footer/status rows. Prose such as `Error:`,
 Install the three profiles, start CAO, then launch the supervisor:
 
 ```bash
-cao install examples/assign/data_analyst.md --provider omp
-cao install examples/assign/report_generator.md --provider omp
-cao install examples/assign/analysis_supervisor.md --provider omp
+cao install examples/basics/assign/data_analyst.md --provider omp
+cao install examples/basics/assign/report_generator.md --provider omp
+cao install examples/basics/assign/analysis_supervisor.md --provider omp
 uv run cao-server
 cao launch --agents analysis_supervisor --provider omp --auto-approve
 ```

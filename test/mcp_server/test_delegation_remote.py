@@ -162,7 +162,7 @@ class TestWorkflowToolsForwardCaller:
     def test_workflow_run_sends_caller_id(self, mock_post, _denied):
         mock_post.return_value = _response(200, {"run_id": "r1", "state": "completed"})
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": "a1b2c3d4"}):
-            asyncio.run(workflow_run("wf", inputs={}))
+            asyncio.run(workflow_run("wf", inputs={}, working_directory="/repo"))
         assert mock_post.call_args.kwargs["json"]["caller_id"] == "a1b2c3d4"
 
     @patch(f"{_MCP}._tool_denied_reason", return_value=None)
@@ -170,7 +170,7 @@ class TestWorkflowToolsForwardCaller:
     def test_workflow_start_sends_caller_id(self, mock_post, _denied):
         mock_post.return_value = _response(202, {"run_id": "r1", "links": {}})
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": "a1b2c3d4"}):
-            asyncio.run(workflow_start("wf", inputs={}))
+            asyncio.run(workflow_start("wf", inputs={}, working_directory="/repo"))
         assert mock_post.call_args.kwargs["json"]["caller_id"] == "a1b2c3d4"
 
     @patch(f"{_MCP}._tool_denied_reason", return_value=None)

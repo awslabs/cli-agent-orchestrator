@@ -1,6 +1,7 @@
 """Tests for skill utilities."""
 
 import logging
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -398,6 +399,47 @@ class TestDefaultBundledSkills:
         assert "assign" in worker_content
         assert "handoff" in worker_content
         assert "send_message" in worker_content
+
+    def test_supervisor_skill_keeps_the_comprehension_gate_contract(self):
+        """Pins the supervisor side of the cao-code-coach gate as whole lines.
+
+        Each report word in those lines must be a whole word of the coach skill, so that a
+        renamed report field or status fails here as well.
+        """
+        supervisor = self.bundled_skills_dir / "cao-supervisor-protocols" / "SKILL.md"
+        coach_text = (self.bundled_skills_dir / "cao-code-coach" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        coach = set(re.findall(r"\b[A-Z][A-Z_]+\b", coach_text))
+        gate_rules = (
+            "Some workflows pause after each Reviewer report until the user understands the slice. For this gate, assign a worker that loads the `cao-code-coach` skill, with a profile that has `role: reviewer` and no rules to use memory tools or to write output files. The built-in `reviewer` profile has both kinds of rule, which conflict with coach Hard Rules 1-2. On providers with soft enforcement, the prompt is all that keeps the worker read-only.",
+            "1. Keep each slice to at most about 80-120 changed code lines, and split a larger slice into several gates, with each Reviewer finding in exactly one of them. In the assign message, identify the part by `SLICE_REF` (a diff file, or files with line ranges). Give your own terminal ID and the Reviewer report with only this part's findings, numbered as in the review. For a reviewed part with no findings, send `REVIEWER_FINDINGS: NONE`. Never infer this from a missing review.",
+            "2. `COACH_READY` only means that the gate opened. Unlike step 4 of the Practical Workflow, tell the user the coach terminal ID (the `terminal_id` of the `assign` result, or the ID in the automatic `[Message from terminal <id>. ...` suffix), then end the turn and wait for the result.",
+            "3. The delivered `COACH_READY` ends your wait for the coach's reply, so CAO sends no `[CAO worker ended]` notice if the coach terminal closes early. If you or the user confirm that the active coach terminal has ended or is gone before `GATE_STATUS`, treat the attempt as `STOPPED_BEFORE_MASTERY`. Keep the last valid report for this part unchanged. The failed attempt adds no decisions or evidence. Without a prior report, every finding is undecided.",
+            "4. The final report closes the gate. It starts with `GATE_STATUS`, and its status is `MASTERY_CERTIFIED`, `SKIPPED_MECHANICAL`, or `STOPPED_BEFORE_MASTERY`. Accept only the first report from the active coach with the matching `SLICE_REF`.",
+            "5. On `STOPPED_BEFORE_MASTERY`, route nothing yet and do not continue as if the user were certified. If the reason is `slice too large`, assign each part of the user's split as its own gate, as in step 1. For any other reason, ask the user whether to waive the gate or to resume it.",
+            "   To resume, repeat step 1 with the same `SLICE_REF` and its original review inputs. Include this part's latest cumulative `STOPPED_BEFORE_MASTERY` report with `MASTERY_EVIDENCE`, `ACCEPTED_EDITS`, `REJECTED_FINDINGS` with reasons and `UNDECIDED_FINDINGS`. Start fresh only if this part has no valid report.",
+            "6. Route the slice only after every part is certified (`MASTERY_CERTIFIED`), skipped (`SKIPPED_MECHANICAL`), or waived by the user.",
+            "   For each part, use only its latest valid cumulative `GATE_STATUS` report, even on waiver. It replaces all earlier reports for that part, including user requests. If the part has no valid report, put all its findings in `UNDECIDED_FINDINGS` and assume no edits or rejections.",
+            "   Send each `ACCEPTED_EDITS` entry once to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.",
+        )
+        gate = supervisor.read_text(encoding="utf-8").split("## Optional Comprehension Gate\n")[1]
+        lines = gate.split("\n## ", 1)[0].splitlines()
+        assert [line for line in lines if line] == list(gate_rules)
+        words = re.findall(r"`([A-Z][A-Z_]+)`", "\n".join(gate_rules))
+        assert words and [word for word in words if word not in coach] == []
+        assert "`REVIEWER_FINDINGS: NONE`" in coach_text
+        assert "STOPPED_BEFORE_MASTERY (slice too large:" in coach_text
+
+    def test_docs_list_the_coach_and_refresh_both_gate_skills(self) -> None:
+        """Upgrades keep old instructions until both sides of the gate are refreshed."""
+        docs = Path(__file__).resolve().parents[2] / "docs" / "skills.md"
+        text = docs.read_text(encoding="utf-8")
+        assert "| `cao-code-coach` |" in text
+        assert (
+            "\ncao skills remove cao-code-coach\ncao skills remove cao-supervisor-protocols\ncao init\n"
+            in text
+        )
 
     def test_memory_skill_covers_core_memory_tools(self):
         memory_content = (self.bundled_skills_dir / "cao-memory" / "SKILL.md").read_text()

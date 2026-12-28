@@ -15,7 +15,7 @@ independent guards: only the FIRST non-empty line is tested; any output longer t
 provider adapters that emit that chrome; the pattern must consume the WHOLE line;
 and raw adapter context, when available, must show a provider-NATIVE error signal
 rather than an ordinary marker-owned answer. That signal is the CLI's own error
-chrome where it has one (Codex's ``■`` / ``⚠️ stream error``), and — for the ONE
+chrome where it has one (Codex's ``■`` / ``⚠️ stream error`` / ``ⓘ`` notice cell), and — for the ONE
 family with upstream evidence that it renders on the response bullet — the narrow
 ``API Error: <4xx/5xx>`` text Claude Code prints. Common words, status-code values,
 or error vocabulary in another adapter's ordinary prose are therefore answers, not
@@ -85,6 +85,12 @@ _ROWS = (
     (
         "unexpected_status",
         r"(?:\u25a0|\u26a0\ufe0f?)\s*(?:stream error\s*:\s*)?unexpected status\s+[45]\d{2}\b.*",
+        ("codex",),
+    ),
+    # Codex Daybreak / content-filter refusal, drawn on its own ``ⓘ`` info cell.
+    (
+        "content_filtered",
+        r"\u24d8[^\S\n]+This content can['\u2019]t be shown\b.*",
         ("codex",),
     ),
     # Model rejection, with or without the leading HTTP status code.
@@ -158,6 +164,11 @@ _ASSISTANT_MARKERS = {
 # and a marked occurrence stays an ordinary answer. Every non-Claude adapter also keeps
 # the marker veto, where a marker-owned occurrence is an ordinary answer.
 _ERRORS_RENDERED_ON_ASSISTANT_MARKER = frozenset({("claude_code", "api_error")})
+# Signatures whose chrome Codex always draws at column 0. An indented copy, such
+# as a reply quoting the notice, is not provider chrome. The column only shows
+# on a rendered screen, so these need a rendered ``script_output``
+# (needs_rendered_context), not the raw stream.
+_COLUMN_ZERO_OWNED_ERRORS = frozenset({("codex", "content_filtered")})
 _CONTEXT_UNSET: Any = object()
 
 
@@ -193,6 +204,7 @@ def _provider_owns_error_line(
         return False
 
     errors_on_marker = (provider, slug) in _ERRORS_RENDERED_ON_ASSISTANT_MARKER
+    requires_column_zero = (provider, slug) in _COLUMN_ZERO_OWNED_ERRORS
     found = False
     assistant_owned = False
     for raw_line in strip_terminal_escapes(script_output).splitlines():
@@ -208,7 +220,7 @@ def _provider_owns_error_line(
             continue
         if line == error_line:
             found = True
-            assistant_owned = False
+            assistant_owned = requires_column_zero and raw_line.rstrip() != error_line
     return found and not assistant_owned
 
 
@@ -250,10 +262,20 @@ def classify_provider_error(
     return None
 
 
+def needs_rendered_context(provider: str, slug: str) -> bool:
+    """Whether this family's ownership must be read from a rendered capture.
+
+    The raw stream moves the cursor instead of writing a row's indent, so it
+    doesn't show the column.
+    """
+    return (provider, slug) in _COLUMN_ZERO_OWNED_ERRORS
+
+
 __all__ = [
     "KIND_PROVIDER_ERROR",
     "PROVIDER_ERROR_MAX_CHARS",
     "ProviderErrorMatch",
     "ProviderErrorSignature",
     "classify_provider_error",
+    "needs_rendered_context",
 ]

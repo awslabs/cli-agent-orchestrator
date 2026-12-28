@@ -65,8 +65,8 @@ cao install developer --provider opencode_cli
 cao install reviewer --provider opencode_cli
 
 # Custom or example profiles
-cao install examples/assign/data_analyst.md --provider opencode_cli
-cao install examples/assign/report_generator.md --provider opencode_cli
+cao install examples/basics/assign/data_analyst.md --provider opencode_cli
+cao install examples/basics/assign/report_generator.md --provider opencode_cli
 ```
 
 ### 2. Start the CAO server
@@ -308,8 +308,8 @@ longer declares `mcpServers` withdraws CAO's grants for it, and drops the
 
 ```bash
 # Install profiles first
-cao install examples/assign/data_analyst.md --provider opencode_cli
-cao install examples/assign/report_generator.md --provider opencode_cli
+cao install examples/basics/assign/data_analyst.md --provider opencode_cli
+cao install examples/basics/assign/report_generator.md --provider opencode_cli
 cao install developer --provider opencode_cli
 
 # Start CAO server

@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -31,7 +32,18 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    NamedTuple,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import requests
 from pydantic import ValidationError
@@ -51,6 +63,8 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import delete_terminals_by_session  # noqa: F401  # isort: skip  # fmt: skip
 from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
+    SPAWN_PRIMITIVES,
+    SpawnEdgeInput,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -65,10 +79,13 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.clients.database import (
     finalize_launch_records as db_finalize_launch_records,
 )
+from cli_agent_orchestrator.clients.database import get_idempotency_record, get_kept_terminal
+from cli_agent_orchestrator.clients.database import get_run_trace_id as db_get_run_trace_id
+from cli_agent_orchestrator.clients.database import get_session_incarnation
 from cli_agent_orchestrator.clients.database import (
-    get_idempotency_record,
-    get_kept_terminal,
-    get_session_incarnation,
+    get_spawn_parent_info as db_get_spawn_parent_info,
+)
+from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
     list_pending_deferred_init_external_owner_terminal_ids,
@@ -125,6 +142,7 @@ from cli_agent_orchestrator.plugins import (
 from cli_agent_orchestrator.providers import kiro_launch_home
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
 )
@@ -275,6 +293,166 @@ def _dialog_blocks_orchestrated_input(
     )
 
 
+class _PaneDialogCheck(NamedTuple):
+    """What :func:`_check_pane_for_unreported_dialog` found.
+
+    ``held``: a dialog is on screen and the input must not be sent.
+    ``repeat``: this hold continues an episode whose start was already logged,
+    so the caller logs its own refusal at DEBUG too. Never True without ``held``.
+    """
+
+    held: bool
+    repeat: bool = False
+
+
+_NO_PANE_HOLD = _PaneDialogCheck(held=False)
+
+# Terminals the native-status pane check is currently holding (#896). Delivery
+# is re-attempted on every herdr event while a dialog stays open, as often as
+# every 3 seconds and for as long as the dialog does, which can be overnight.
+# One hold episode is logged when it starts and when it ends; the attempts in
+# between are refused the same way and logged at DEBUG.
+#
+# An episode starts when the check finds a dialog for a terminal not in this
+# set, and ends when a later check for that terminal reads the pane and finds
+# none. A check that could not read the pane, or that did not apply (operator
+# input, another backend), leaves the set alone. Checks run on delivery worker
+# threads, hence the lock. ``dismantle_terminal_runtime`` drops the entry.
+_pane_check_holding: set[str] = set()
+_pane_check_holding_lock = threading.Lock()
+
+# Why a pane-check refusal does not point at answer_user_prompt, in the words
+# every message about one repeats. The tool reads the terminal's reported
+# status and refuses unless it is waiting_user_answer; the pane check holds
+# only when it is not.
+_PANE_CHECK_ANSWER_USER_PROMPT_NOTE = (
+    "answer_user_prompt cannot answer it: that tool acts only on a terminal whose "
+    "reported status is waiting_user_answer."
+)
+
+
+def _pane_shows_dialog_native_status_missed(
+    terminal_id: str,
+    provider: Any,
+    orchestration_type: "Optional[OrchestrationType]",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """:func:`_check_pane_for_unreported_dialog` as a plain yes or no.
+
+    For a caller that does not log per attempt and so has no use for ``repeat``.
+    """
+    return _check_pane_for_unreported_dialog(
+        terminal_id, provider, orchestration_type, metadata
+    ).held
+
+
+def _provider_can_see_dialogs(provider: Any) -> bool:
+    """False only when ``provider`` inherits ``BaseProvider.shows_user_answer_dialog``.
+
+    The inherited method answers False for every pane, so reading one for it
+    buys nothing. Anything else, a stand-in object included, is asked.
+    """
+    return (
+        getattr(type(provider), "shows_user_answer_dialog", None)
+        is not BaseProvider.shows_user_answer_dialog
+    )
+
+
+def _check_pane_for_unreported_dialog(
+    terminal_id: str,
+    provider: Any,
+    orchestration_type: "Optional[OrchestrationType]",
+    metadata: Optional[Dict[str, Any]] = None,
+) -> _PaneDialogCheck:
+    """Whether the pane shows a user-answer dialog the backend's status did not report.
+
+    #896 case 2. On a backend that supplies native agent status (herdr), the
+    status the guard above acts on was never read off the screen, and herdr has
+    reported ``idle`` and ``done`` with a Claude Code dialog open. So for the
+    input ``_dialog_blocks_orchestrated_input`` would refuse had the status said
+    WAITING_USER_ANSWER, read the visible screen once, here, and ask the provider.
+
+    ``supports_event_inbox()`` is the signal for "status is native": it is the
+    same test ``status_monitor.get_status`` uses to derive status from the
+    backend instead of the pane. On tmux it is False, so nothing is captured and
+    nothing changes. A provider that inherits the base
+    ``shows_user_answer_dialog`` cannot answer, so its pane is not read at all
+    (``_provider_can_see_dialogs``). The ``is True`` tests keep a stand-in
+    object's truthy non-answer out.
+
+    Fails open on purpose: a pane read that raises or comes back empty returns
+    False and the send proceeds as it did before this check existed. This is a
+    backstop for a wrong status, and a herdr CLI hiccup must not become an inbox
+    that never drains.
+
+    Logging: the first hold of an episode is one INFO line, the holds that
+    follow while the dialog stays open are the same line at DEBUG and come back
+    with ``repeat=True``, and the first successful read that finds no dialog is
+    one INFO line saying the hold was released. See ``_pane_check_holding``. A
+    read that fails neither starts nor ends an episode.
+    """
+    # Same provider and input condition as the status guard, by construction.
+    if not _dialog_blocks_orchestrated_input(
+        provider, orchestration_type, TerminalStatus.WAITING_USER_ANSWER
+    ):
+        return _NO_PANE_HOLD
+    if not _provider_can_see_dialogs(provider):
+        return _NO_PANE_HOLD
+    try:
+        backend = get_backend()
+        if backend.supports_event_inbox() is not True:
+            return _NO_PANE_HOLD
+        if metadata is None:
+            metadata = get_terminal_metadata(terminal_id)
+        if not metadata:
+            return _NO_PANE_HOLD
+        # The same bounded read the composer check uses: the current screen,
+        # escapes stripped. The dialog is drawn at the bottom of it.
+        pane_text = backend.get_history(
+            metadata["tmux_session"],
+            metadata["tmux_window"],
+            strip_escapes=True,
+            visible_only=True,
+        )
+        if not isinstance(pane_text, str) or not pane_text.strip():
+            logger.warning(
+                "Could not read the pane of %s to check for an open dialog (empty read); "
+                "sending on the backend's status alone",
+                terminal_id,
+            )
+            return _NO_PANE_HOLD
+        if provider.shows_user_answer_dialog(pane_text) is not True:
+            with _pane_check_holding_lock:
+                released = terminal_id in _pane_check_holding
+                _pane_check_holding.discard(terminal_id)
+            if released:
+                logger.info(
+                    "Native-status pane check released %s: no dialog on screen any more",
+                    terminal_id,
+                )
+            return _NO_PANE_HOLD
+        with _pane_check_holding_lock:
+            repeat = terminal_id in _pane_check_holding
+            _pane_check_holding.add(terminal_id)
+        # One line that only this check writes, so a hold by it can be told
+        # apart from a hold by the status guard. The pane itself is not logged.
+        logger.log(
+            logging.DEBUG if repeat else logging.INFO,
+            "Native-status pane check held input to %s: a user-answer dialog is open "
+            "on screen that the backend's status did not report",
+            terminal_id,
+        )
+        return _PaneDialogCheck(held=True, repeat=repeat)
+    except Exception as exc:
+        logger.warning(
+            "Could not read the pane of %s to check for an open dialog (%s); "
+            "sending on the backend's status alone",
+            terminal_id,
+            exc,
+        )
+        return _NO_PANE_HOLD
+
+
 _DEFERRED_INIT_FAILURE_MESSAGE_MAX = 4096
 _DEFERRED_INIT_FAILURE_SCAN_MAX = 16384
 _DEFERRED_INIT_FAILURE_PERSIST_ATTEMPTS = 3
@@ -308,10 +486,15 @@ class IdempotentCreateFailed(Exception):
     ``terminal_id`` is set when that rollback kept the failed terminal's row
     because its provider deferred cleanup (issue #943): the row is then the
     only handle an operator has to find and delete it.
+
+    ``detail`` is the caller-facing message, kept as its own field so the 424
+    reads exactly what was built for the caller rather than the exception's
+    string form.
     """
 
     def __init__(self, message: str, terminal_id: Optional[str] = None) -> None:
         super().__init__(message)
+        self.detail = message
         self.terminal_id = terminal_id
 
 
@@ -420,6 +603,18 @@ def _classify_launch_target_kind(
 _UNSTAMPED_TEARDOWN_END_REASON = "stale_cleanup"
 
 
+def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
+    """The ``parent`` object of a ``terminal.created`` event (``TerminalParent``)."""
+    return {
+        "version": 1,
+        "terminal_id": edge.parent_terminal_id,
+        "launch_id": edge.parent_launch_id,
+        "run_id": edge.run_id,
+        "primitive": edge.primitive,
+        "source": edge.parent_source,
+    }
+
+
 def _record_launch_best_effort(**values: Any) -> Optional[int]:
     """Write issue #1082's content-free launch record. Never raises or blocks.
 
@@ -448,6 +643,128 @@ def _record_launch_best_effort(**values: Any) -> Optional[int]:
         logger.warning("Launch record create failed", exc_info=True)
         return None
     return record_id if isinstance(record_id, int) else None
+
+
+def _new_trace_id() -> str:
+    return secrets.token_hex(16)
+
+
+def _new_span_id() -> str:
+    return secrets.token_hex(8)
+
+
+def _spawn_root_reason(spawn_primitive: str, caller_ceiling: Optional[list[str]]) -> str:
+    # A ceiling asserted by a client is a cross-node inbound create (#948); it
+    # wins over the primitive because an operator-shaped remote create has no
+    # local operator.
+    if caller_ceiling is not None:
+        return "remote_inbound"
+    if spawn_primitive in ("operator_launch", "operator_add"):
+        return "operator"
+    if spawn_primitive == "scheduled_flow":
+        return "scheduled_flow"
+    return "unknown"
+
+
+def _resolve_spawn_parent(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
+) -> SpawnEdgeInput:
+    """Resolve one launch's lineage edge (Data Foundation P0). Never raises.
+
+    Fallback order: ``caller_id`` -> ``delegating_terminal_id`` -> the workflow
+    run in ``CAO_WORKFLOW_RUN_ID`` -> ``launched_from_terminal_id`` (only when it
+    names a local terminal row) -> an explicit root with a reason. The result
+    is lineage only: nothing here routes a callback or bounds a tool.
+    """
+    try:
+        return _resolve_spawn_parent_unguarded(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
+    except Exception:
+        logger.warning("Spawn parent resolution failed; recording a root edge", exc_info=True)
+        return SpawnEdgeInput(
+            primitive=spawn_primitive if spawn_primitive in SPAWN_PRIMITIVES else "unknown",
+            parent_source="root",
+            parent_terminal_id=None,
+            parent_launch_id=None,
+            root_reason="unknown",
+            run_id=None,
+            trace_id=_new_trace_id(),
+            span_id=_new_span_id(),
+            parent_span_id=None,
+        )
+
+
+def _resolve_spawn_parent_unguarded(
+    *,
+    caller_id: Optional[str],
+    delegating_terminal_id: Optional[str],
+    env_vars: Optional[dict[str, str]],
+    launched_from_terminal_id: Optional[str],
+    spawn_primitive: str,
+    caller_ceiling: Optional[list[str]],
+    lineage_run_id: Optional[str] = None,
+) -> SpawnEdgeInput:
+    primitive = spawn_primitive
+    if primitive not in SPAWN_PRIMITIVES:
+        logger.warning(
+            f"spawn_primitive {primitive!r} is not one of SPAWN_PRIMITIVES; recording 'unknown'"
+        )
+        primitive = "unknown"
+    # An inbound create on a worker node: its parent lives on another node.
+    if caller_ceiling is not None and primitive in ("handoff", "assign"):
+        primitive = f"remote_{primitive}"
+    # ``lineage_run_id`` names the real run when ``CAO_WORKFLOW_RUN_ID`` is only a
+    # private execution key (a single-step replay's nonced output slot).
+    run_id = lineage_run_id or (env_vars or {}).get("CAO_WORKFLOW_RUN_ID") or None
+
+    parent_terminal_id: Optional[str] = None
+    parent_source = "root"
+    if caller_id:
+        parent_terminal_id, parent_source = caller_id, "caller"
+    elif delegating_terminal_id:
+        parent_terminal_id, parent_source = delegating_terminal_id, "delegating"
+    elif run_id:
+        parent_source = "workflow_run"
+    elif launched_from_terminal_id:
+        info = db_get_spawn_parent_info(launched_from_terminal_id)
+        if info.terminal_exists:
+            parent_terminal_id, parent_source = launched_from_terminal_id, "shell_env"
+
+    parent_launch_id: Optional[int] = None
+    trace_id: Optional[str] = None
+    parent_span_id: Optional[str] = None
+    if parent_terminal_id is not None:
+        info = db_get_spawn_parent_info(parent_terminal_id)
+        parent_launch_id, trace_id, parent_span_id = info.launch_id, info.trace_id, info.span_id
+    elif parent_source == "workflow_run" and run_id:
+        trace_id = db_get_run_trace_id(run_id)
+    return SpawnEdgeInput(
+        primitive=primitive,
+        parent_source=parent_source,
+        parent_terminal_id=parent_terminal_id,
+        parent_launch_id=parent_launch_id,
+        root_reason=(
+            _spawn_root_reason(primitive, caller_ceiling) if parent_source == "root" else None
+        ),
+        run_id=run_id,
+        trace_id=trace_id or _new_trace_id(),
+        span_id=_new_span_id(),
+        parent_span_id=parent_span_id,
+    )
 
 
 def _close_launch_if_row_gone_best_effort(record_id: int) -> None:
@@ -734,6 +1051,22 @@ def inject_memory_context(
             return first_message
         _memory_injected_terminals.add(terminal_id)
 
+    from cli_agent_orchestrator.services.memory_briefing import take_briefing_block
+    from cli_agent_orchestrator.services.settings_service import is_memory_enabled
+
+    briefing = take_briefing_block(terminal_id)
+    if briefing and not is_memory_enabled():
+        briefing = ""
+    if briefing:
+        return _inject_start_memory(first_message, terminal_id, frozen_memory, briefing)
+
+    return _inject_start_memory(first_message, terminal_id, frozen_memory)
+
+
+def _inject_start_memory(
+    first_message: str, terminal_id: str, frozen_memory: str | None, briefing: str = ""
+) -> str:
+
     if frozen_memory is not None:
         # "" is a SUPPLIED block, not an absent one: it means the original run
         # resolved no memory, so prepend nothing — and, crucially, do NOT fall
@@ -743,7 +1076,7 @@ def inject_memory_context(
         # an empty block would pick up memories written after it, which is the
         # drift FR-9 exists to prevent.
         if not frozen_memory:
-            return first_message
+            return briefing + "\n\n" + first_message if briefing else first_message
         # The operator's kill switch binds this path too. Skipping MemoryService
         # would otherwise skip its is_memory_enabled() check, and a workflow run
         # would paste memory into the context of someone who turned memory off.
@@ -760,9 +1093,18 @@ def inject_memory_context(
         # so the only thing a guard could swallow is a programming error — and
         # swallowing it would silently downgrade a replay to live memory, which
         # is a wrong answer wearing a right answer's clothes.
-        return frozen_memory + "\n\n" + first_message
+        return (
+            frozen_memory + "\n\n" + briefing + "\n\n" + first_message
+            if briefing
+            else frozen_memory + "\n\n" + first_message
+        )
 
     try:
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        v2 = get_memory_injection_v2_settings()["mode"] == "v2"
         if remote_memory_url():
             # The operator's local kill switch (#1071) is enforced inside
             # memory_context_for_terminal itself, which is the single choke
@@ -770,7 +1112,11 @@ def inject_memory_context(
             # three provider memory plugins — so there is nothing to check here.
             context = memory_context_for_terminal(
                 terminal_id,
-                task_description=first_message[:200],
+                task_description=first_message[:1000] if v2 else first_message[:200],
+            )
+        elif v2:
+            context = MemoryService().get_memory_context_v2_for_terminal(
+                terminal_id, first_message[:1000]
             )
         else:
             context = MemoryService().get_curated_memory_context(
@@ -778,19 +1124,23 @@ def inject_memory_context(
                 task_description=first_message[:200],
             )
         if context:
-            return context + "\n\n" + first_message
+            return (
+                context + "\n\n" + briefing + "\n\n" + first_message
+                if briefing
+                else context + "\n\n" + first_message
+            )
     except Exception as e:
         logger.warning(f"Failed to inject memory context for terminal {terminal_id}: {e}")
-    return first_message
+    return briefing + "\n\n" + first_message if briefing else first_message
 
 
 def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optional[str]:
     """Add memory to an interactive provider's launch prompt exactly once.
 
-    A configured context manager needs the real first task, so those terminals
-    stay on ``inject_memory_context``.  Uncurated interactive launches have no
+    In v1 a configured context manager needs the real first task, so those
+    terminals stay on ``inject_memory_context``. Interactive launches have no
     CAO-delivered first message; their provider start prompt is the only
-    available injection seam.
+    available injection seam for v2.
     """
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -801,7 +1151,15 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     try:
         terminal_context = service._get_terminal_context(terminal_id)
         session_name = (terminal_context or {}).get("session_name")
-        if session_name and service._find_context_manager_terminal(session_name):
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+        )
+
+        if (
+            session_name
+            and get_memory_injection_v2_settings()["mode"] != "v2"
+            and service._find_context_manager_terminal(session_name)
+        ):
             return skill_prompt
     except Exception as e:
         logger.warning(f"Failed to check memory manager for terminal {terminal_id}: {e}")
@@ -824,6 +1182,12 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     if not context:
         return skill_prompt
     return f"{context}\n\n{skill_prompt}" if skill_prompt else context
+
+
+# ``get_output`` starts with one of these when it found no answer. The raw pane follows the line.
+_NO_RESPONSE = "[NO RESPONSE"
+_PARTIAL_RESPONSE = "[PARTIAL RESPONSE"
+RAW_PANE_MARKERS = (_NO_RESPONSE, _PARTIAL_RESPONSE)
 
 
 class OutputMode(str, Enum):
@@ -851,6 +1215,7 @@ RUNTIME_SKILL_PROMPT_PROVIDERS = {
     ProviderType.OMP.value,
     ProviderType.GROK_CLI.value,
     ProviderType.MINIMAX_CODE.value,
+    ProviderType.VIBE.value,
 }
 
 # Providers that cannot enforce a restricted tool policy natively: either the
@@ -1500,6 +1865,8 @@ def _request_fingerprint(
     caller_ceiling: Optional[List[str]] = None,
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> str:
     """Fingerprint the create-terminal request an idempotency key stands for.
 
@@ -1669,7 +2036,7 @@ def _request_fingerprint(
     # `engine` is: the enum member's repr is not stable across versions.
     #
     # Note this does NOT change the handoff CLI path, where the message is sent
-    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result`
+    # AFTER creation by `_send_direct_input_handoff`/`_run_step_and_build_result_sync`
     # rather than passed here -- `initial_message` is None on both attempts, so
     # a handoff retry still reuses its worker. That asymmetry is the honest one:
     # these endpoints own delivery and can therefore distinguish on it; the handoff
@@ -1709,6 +2076,10 @@ def _request_fingerprint(
         parts.extend(["delegating_terminal_id", delegating_terminal_id])
     if inject_memory_at_start:
         parts.extend(["inject_memory_at_start", "1"])
+    if memory_pack is not None:
+        parts.extend(["memory_pack", json.dumps(memory_pack, sort_keys=True)])
+    if stop_hook_workplace is not None:
+        parts.extend(["stop_hook_workplace", stop_hook_workplace])
     return hashlib.sha256(
         "\x00".join(_fingerprint_component(part) for part in parts).encode("utf-8")
     ).hexdigest()
@@ -2015,6 +2386,20 @@ def _keep_kiro_home_out_of_session(session_name: str, kiro_launch: Optional[Kiro
         )
 
 
+def _keep_terminal_id_out_of_session(session_name: str, terminal_id: str) -> None:
+    """Keep the first terminal's ``CAO_TERMINAL_ID`` out of the session it creates.
+
+    tmux's ``new-session -e`` makes the first window's env the session's own, so
+    every window a person later opens in the session would start with the first
+    terminal's id. Every CLI that reads ``CAO_TERMINAL_ID`` would then act as
+    that terminal there: ``cao launch`` would record it as the creator of what
+    it launches and bound the launch by its ceiling. CAO's own windows set their
+    id explicitly, so none relies on the inherited value. Called inside the
+    create's rollback guard, like ``_keep_kiro_home_out_of_session``.
+    """
+    get_backend().restore_session_env(session_name, "CAO_TERMINAL_ID", terminal_id)
+
+
 def _role_labels(agent_profile: str, caller_id: Optional[str]) -> dict[str, str]:
     """Labels written with a terminal: its profile and, for a worker, its caller.
 
@@ -2058,6 +2443,11 @@ async def create_terminal(
     caller_ceiling: Optional[list[str]] = None,
     *,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
 ) -> Terminal:
     """Create a new terminal with an initialized CLI agent.
 
@@ -2106,6 +2496,17 @@ async def create_terminal(
             terminal is bounded by it exactly as by a stored ceiling. The
             client sends its own stored ceiling and refuses to place on a node
             that does not advertise ``delegation_ceiling`` in ``/health``.
+        spawn_primitive: Data Foundation P0. Which ``SPAWN_PRIMITIVES`` member
+            this launch is; recorded on its ``spawn_edges`` row only. Every
+            in-process caller passes it (``test_spawn_edges_paths.py``).
+        launched_from_terminal_id: Data Foundation P0, lineage only. The
+            ``CAO_TERMINAL_ID`` of the shell that asked for this launch. It is
+            the parent only when no stronger key resolves one and it names a
+            local terminal row; it never reaches ``caller_id``, never bounds a
+            ceiling and never routes a callback.
+        lineage_run_id: Data Foundation P0, lineage only. The workflow run this
+            launch belongs to when ``CAO_WORKFLOW_RUN_ID`` in ``env_vars`` is a
+            private execution key instead (single-step replay).
         engine: Explicit Kiro engine. For Kiro, it must agree with the selected
             profile's engine when both are present; omitted resolves to v2.
         kiro_capability_probe: Optional test seam for the bounded wrapper probe.
@@ -2272,11 +2673,11 @@ async def create_terminal(
                point the two requests are the same request by every property
                the server can observe, and reuse is the defensible answer.
                This is a REAL case rather than a hypothetical one, and
-               specifically on the fresh-session path: ``caller_id`` is a
-               caller parameter on ``POST /sessions/{name}/terminals`` ONLY --
-               ``POST /sessions`` does not expose it -- so every keyed
-               fresh-session create arrives with ``caller_id=None`` and this
-               residual is the norm there, not the exception.
+               specifically on the fresh-session path: ``POST /sessions``
+               takes an optional ``caller_id`` only from ``cao launch`` run
+               inside a CAO terminal, so every keyed operator launch arrives
+               with ``caller_id=None`` and this residual is the norm there,
+               not the exception.
             2. The DELIVERED PROMPT is not hashed, so two same-shape requests
                carrying different messages reuse one terminal. This is
                deliberate and must not be "fixed" by adding the prompt -- a
@@ -2313,6 +2714,10 @@ async def create_terminal(
             server.max_terminals; unset = unlimited) is already reached
         TimeoutError: If provider initialization times out
     """
+    if memory_pack is not None:
+        from cli_agent_orchestrator.services.memory_briefing import check_memory_pack
+
+        memory_pack = check_memory_pack(memory_pack)
     state = _EphemeralLaunchState()
     try:
         return await _create_terminal_unguarded(
@@ -2344,6 +2749,11 @@ async def create_terminal(
             delegating_terminal_id=delegating_terminal_id,
             caller_ceiling=caller_ceiling,
             inject_memory_at_start=inject_memory_at_start,
+            memory_pack=memory_pack,
+            spawn_primitive=spawn_primitive,
+            launched_from_terminal_id=launched_from_terminal_id,
+            lineage_run_id=lineage_run_id,
+            stop_hook_workplace=stop_hook_workplace,
             ephemeral_state=state,
         )
     except BaseException as exc:
@@ -2389,6 +2799,11 @@ async def _create_terminal_unguarded(
     caller_ceiling: Optional[list[str]] = None,
     *,
     inject_memory_at_start: bool = False,
+    memory_pack: Optional[dict[str, Any]] = None,
+    spawn_primitive: str = "unknown",
+    launched_from_terminal_id: Optional[str] = None,
+    lineage_run_id: Optional[str] = None,
+    stop_hook_workplace: Optional[str] = None,
     ephemeral_state: _EphemeralLaunchState,
 ) -> Terminal:
     """Create body; the caller compensates an unbound claim or a cancelled bind."""
@@ -2426,6 +2841,8 @@ async def _create_terminal_unguarded(
             caller_ceiling=caller_ceiling,
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
+            memory_pack=memory_pack,
+            stop_hook_workplace=stop_hook_workplace,
         )
         # Issue #944: look up, store and delete under the fingerprint-scoped
         # key, never the bare one. A different request under the same key
@@ -3022,6 +3439,8 @@ async def _create_terminal_unguarded(
             sync_init_waiter = _SyncInitWaiter()
             _pending_sync_inits[terminal_id] = sync_init_waiter
         if source is agent_profiles.ProfileSource.EPHEMERAL:
+            from cli_agent_orchestrator.services.script_runner import script_step_of
+
             ephemeral_service.bind_ephemeral_agent(
                 agent_profile,
                 terminal_id,
@@ -3031,6 +3450,7 @@ async def _create_terminal_unguarded(
                 allowed_tools,
                 idempotency_key,
                 launched_provider=provider,
+                workflow_step=(script_step_of(env_vars) if env_vars is not None else None),
             )
             ephemeral_state.bound_terminal_id = terminal_id
 
@@ -3239,6 +3659,8 @@ async def _create_terminal_unguarded(
             and ephemeral_state.bound_terminal_id == terminal_id
         ):
             provider_launch_options["ephemeral"] = True
+        if stop_hook_workplace is not None:
+            provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This
@@ -3417,6 +3839,7 @@ async def _create_terminal_unguarded(
                 try:
                     if created_session:
                         _keep_kiro_home_out_of_session(session_name, kiro_launch)
+                        _keep_terminal_id_out_of_session(session_name, terminal_id)
                         # Drop rows a previous incarnation of this session name
                         # left behind. Inside the lock, so it can never race the
                         # row write of a concurrent create for the same name.
@@ -3595,6 +4018,12 @@ async def _create_terminal_unguarded(
                 _memory_start_prompt, skill_prompt, terminal_id
             )
 
+        memory_briefing = None
+        if memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import attach_briefing
+
+            memory_briefing = await attach_briefing(terminal_id, memory_pack)
+
         # The provider owns the helper's home now: its cleanup removes it.
         ephemeral_state.kiro_home = None
 
@@ -3696,6 +4125,7 @@ async def _create_terminal_unguarded(
             identity_verified=(
                 (not defer_init) if provider == ProviderType.KIRO_CLI.value else None
             ),
+            memory_briefing=memory_briefing,
             status=initial_status,
             last_active=datetime.now(timezone.utc),
             launch_notes=(
@@ -3705,7 +4135,51 @@ async def _create_terminal_unguarded(
 
         logger.info(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
+            f"{' ephemeral=true' if terminal.ephemeral else ''}"
         )
+        # Data Foundation P0: the parent is resolved once, for both the
+        # terminal.created event and the spawn_edges row written below.
+        spawn_edge = _resolve_spawn_parent(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
+        from cli_agent_orchestrator.services.event_store import emit
+
+        if new_session:
+            emit("session.created", subject_type="session", subject_id=session_name, payload={})
+        emit(
+            "terminal.created",
+            subject_type="terminal",
+            subject_id=terminal_id,
+            payload={
+                "provider": provider,
+                "agent_profile": terminal.agent_profile,
+                "caller_id": caller_id,
+                "parent": _terminal_parent_payload(spawn_edge),
+            },
+        )
+        from cli_agent_orchestrator.services import workflow_journal
+
+        workflow_run_id = (env_vars or {}).get("CAO_WORKFLOW_RUN_ID")
+        frozen_memory_only = False
+        if workflow_run_id:
+            try:
+                run_row = await asyncio.to_thread(workflow_journal.get_run, workflow_run_id)
+                if run_row is None:
+                    from cli_agent_orchestrator.services.workflow_service import run_registry
+
+                    frozen_memory_only = (
+                        getattr(run_registry.get(workflow_run_id), "tier", None) == "script"
+                    )
+                else:
+                    frozen_memory_only = run_row.tier == "script"
+            except Exception:  # noqa: BLE001
+                frozen_memory_only = True
         dispatch_plugin_event(
             registry,
             "post_create_terminal",
@@ -3714,6 +4188,7 @@ async def _create_terminal_unguarded(
                 terminal_id=terminal.id,
                 agent_name=terminal.agent_profile,
                 provider=provider,
+                frozen_memory_only=frozen_memory_only,
             ),
         )
 
@@ -3751,6 +4226,7 @@ async def _create_terminal_unguarded(
             provider_session_id=resume_session_id or fresh_claude_session_id,
             record_ids=launch_plan.record_ids if launch_plan is not None else (),
             caller_id=caller_id,
+            spawn_edge=spawn_edge,
         )
         # A teardown does not wait for a create: one that deleted the row
         # before the record existed (during init, or between the row commit
@@ -3761,9 +4237,24 @@ async def _create_terminal_unguarded(
             _close_launch_if_row_gone_best_effort(launch_record_id)
         if sync_init_waiter is not None:
             sync_init_waiter.settle()
+        if memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import persist_briefing_record
+
+            try:
+                persist_briefing_record(terminal_id)
+            except Exception:
+                logger.warning(
+                    "Failed to persist worker briefing audit for terminal %s",
+                    terminal_id,
+                    exc_info=True,
+                )
         return terminal
 
     except Exception as e:
+        if terminal_id is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
         # A delegation-ceiling refusal (#948, Steps 0c/0d) is raised before
         # anything is allocated: the launch was refused, not attempted.
         _bind_decision_launch(
@@ -3798,6 +4289,12 @@ async def _create_terminal_unguarded(
         finally:
             if sync_init_waiter is not None:
                 sync_init_waiter.settle(e)
+        raise
+    except BaseException:
+        if terminal_id is not None and memory_pack is not None:
+            from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+            discard_briefing_block(terminal_id)
         raise
     finally:
         # Every exit, including cancellation, settles the waiter so no replay
@@ -4231,6 +4728,13 @@ def should_retain_deferred_failure_tombstone(
     return False
 
 
+#: Providers whose stale rows are deleted only after ``provider_manager.cleanup_provider``
+#: succeeded. Only that cleanup deletes their private launch files (Grok's home, Vibe's
+#: ``tmp/vibe/<terminal-id>/`` with the MCP servers' ``env``), and after a restart the row
+#: is the only way back to those files.
+STALE_ROW_CLEANUP_PROVIDERS = frozenset({ProviderType.GROK_CLI.value, ProviderType.VIBE.value})
+
+
 def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     """Remove stale rows for a reused session name without erasing tombstones.
 
@@ -4239,7 +4743,14 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
     provider session, so a later replacement session may legitimately reuse the
     same label while those rows still carry unacknowledged failure truth.  Keep
     such rows and remove only ordinary stale records; row deletion goes through
-    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.
+    ``delete_terminal_row`` so any lifecycle sidecars are reclaimed too.  A row of a
+    provider in ``STALE_ROW_CLEANUP_PROVIDERS`` is deleted only after its provider
+    cleanup; a deferred cleanup keeps the row for a later retry.
+
+    The FIFO reader of each ordinary row is stopped first. When it does not stop, or
+    stopping it raises, the row is the only retry handle for the reader thread and its
+    FIFO file, so it is kept. Provider cleanup still runs and the ephemeral claim is
+    still released, as in ``dismantle_terminal_runtime``.
     """
 
     for terminal in list_terminals_by_session(session_name):
@@ -4251,6 +4762,33 @@ def _purge_stale_session_rows_for_recreate(session_name: str) -> None:
                 terminal_id,
                 session_name,
             )
+            continue
+        try:
+            reader_stopped = fifo_manager.stop_reader(terminal_id) is not False
+        except Exception as e:
+            logger.warning(f"Failed to stop FIFO reader for {terminal_id}: {e}")
+            reader_stopped = False
+        provider = metadata.get("provider") if metadata else None
+        if (
+            provider in STALE_ROW_CLEANUP_PROVIDERS
+            and provider_manager.cleanup_provider(terminal_id) is False
+        ):
+            logger.warning(
+                "Retaining stale %s terminal %s while recreating session %s: "
+                "cleanup is deferred",
+                provider,
+                terminal_id,
+                session_name,
+            )
+            continue
+        if not reader_stopped:
+            logger.warning(
+                "Retaining stale terminal %s while recreating session %s: "
+                "its FIFO reader did not stop",
+                terminal_id,
+                session_name,
+            )
+            ephemeral_service.release(terminal_id, "terminal_gone")
             continue
         delete_terminal_row(terminal_id, metadata, registry=None, end_reason="stale_cleanup")
 
@@ -4550,15 +5088,31 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
         if _has_deferred_init_complete_fallback(terminal_id):
             await _clear_deferred_init_external_owner(terminal_id)
             continue
+        # A row whose initial message is still ``pending`` may have had that
+        # message typed before the restart: the deferred task clears this bit
+        # only after it stores ``delivered``. ``cao launch`` rows are such rows
+        # (no caller, so the bit is set), and this sweep reaches them before
+        # recover_interrupted_initial_deliveries does. Say what that sweep
+        # says, not "Re-assign the task." (#882).
+        delivery = metadata.get("initial_delivery")
+        if isinstance(delivery, dict) and delivery.get("state") == "pending":
+            interrupted_message = (
+                f"Worker {terminal_id} deferred initialization was interrupted by "
+                "cao-server restart before its initial message was confirmed delivered. "
+                "The message may already have reached the worker, so check the terminal "
+                "before you re-send the task or re-launch."
+            )
+        else:
+            interrupted_message = (
+                f"Worker {terminal_id} deferred initialization was interrupted by "
+                "cao-server restart before completion. Re-assign the task."
+            )
         # The reclaim decision is read from the row (#1074): a Kiro row that
         # never recorded its identity check is reclaimed like a refusal.
         await _surface_deferred_init_failure(
             terminal_id,
             kind="interrupted_init",
-            message=(
-                f"Worker {terminal_id} deferred initialization was interrupted by "
-                "cao-server restart before completion. Re-assign the task."
-            ),
+            message=interrupted_message,
             exception_type="ServerRestart",
             registry=None,
             delete_on_failure=False,
@@ -4655,7 +5209,8 @@ async def recover_interrupted_initial_deliveries() -> bool:
             continue
         message = (
             f"Worker {terminal_id}'s initial message was accepted but cao-server restarted "
-            "before its delivery was confirmed. Re-send the task or re-launch."
+            "before its delivery was confirmed. The message may already have reached the worker, "
+            "so check the terminal before you re-send the task or re-launch."
         )
         try:
             settled = await asyncio.to_thread(
@@ -4736,10 +5291,18 @@ def attach_output_pipeline(
         get_backend().stop_pipe_pane(s, w)
         get_backend().pipe_pane(s, w, p)
 
+    def _fifo_buffer_tail(t: str = terminal_id) -> str:
+        return status_monitor.get_buffer(t)
+
+    def _fifo_screen_display(t: str = terminal_id) -> Optional[str]:
+        return status_monitor.get_screen_display(t)
+
     created = fifo_manager.create_reader(
         terminal_id,
         pane_probe=_probe_pane,
         rearm=_rearm_pipe,
+        fifo_buffer_probe=_fifo_buffer_tail,
+        fifo_screen_probe=_fifo_screen_display,
         cold_start_check=not replace_existing,
     )
     if created is False:
@@ -4756,6 +5319,181 @@ def attach_output_pipeline(
         raise
 
 
+class TerminalReattachError(Exception):
+    """An on-demand re-attach (#663) was refused; the message says why."""
+
+
+def _reattach_skip_reason(terminal_id: str, row: Dict[str, Any]) -> Optional[str]:
+    """Why a terminal row must not get its output pipeline re-attached, or None.
+
+    Shared by the startup pass and the on-demand re-attach so both apply the
+    same policy (#1438): deferred-init failures and their recovery, kept
+    children (#1225) and ephemeral residue (#1079) stay as they are.
+    """
+    if (
+        row.get("deferred_init_external_owner")
+        or row.get("deferred_init_runtime_reclaimed")
+        or get_deferred_init_failure(terminal_id, row.get("deferred_init_failure")) is not None
+    ):
+        return "it has a deferred-init failure or is owned by deferred-init recovery"
+    if row.get("kept_until") is not None:
+        return "it is a kept child retained for inspection"
+    if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(terminal_id):
+        return "it is ephemeral residue"
+    return None
+
+
+def _prime_status_from_pane(terminal_id: str, session_name: str, window_name: str) -> bool:
+    """Replay the live viewport into the output pipeline once (#663).
+
+    A re-attached pipe only carries output produced after it starts, and an
+    agent that is already idle produces none: its status would stay UNKNOWN
+    and its inbox (delivered only on IDLE/COMPLETED) would never drain. This
+    publishes the pane's current screen the same way the #388 watchdog replays
+    a re-armed pipe, so the StatusMonitor detects from what the pane shows.
+    Lines are joined with CRLF for the same pyte reason given there. A read
+    failure or an empty viewport publishes nothing.
+
+    Returns True when a snapshot was published.
+    """
+    try:
+        viewport = get_backend().get_history(session_name, window_name, visible_only=True)
+    except Exception as exc:  # noqa: BLE001 — priming is best-effort
+        logger.debug("Could not read viewport to prime %s: %s", terminal_id, exc)
+        return False
+    if not isinstance(viewport, str) or not viewport.strip():
+        return False
+
+    from cli_agent_orchestrator.services.event_bus import bus
+
+    # ``replay`` tells the StatusMonitor this is the current screen, not output
+    # of the last input, so a pending input is not credited with it.
+    bus.publish(
+        f"terminal.{terminal_id}.output",
+        {"data": viewport.replace("\n", "\r\n"), "replay": True},
+    )
+    return True
+
+
+def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any]:
+    """Re-attach one live terminal's output pipeline on demand (#663).
+
+    The startup pass (``reattach_surviving_terminals``) only runs when the
+    server starts. An operator who recreated a terminal's tmux window while the
+    server keeps running (or whose window predates the identity stamp) needs
+    the same thing for one terminal: a fresh FIFO reader enrolled in the
+    liveness watchdog, ``pipe-pane`` stopped and restarted, and the status
+    primed from the live viewport so pending inbox messages can be delivered.
+
+    Identity is proven with ``cleanup_terminal_exact(close=False)``. A window
+    that sits at the row's session/window but carries no terminal id (an
+    operator-recreated window) is refused unless ``adopt=True``, which stamps
+    this terminal's id on it first; the backend refuses to adopt a window that
+    carries another id, or when another object already carries this one.
+
+    Raises:
+        ValueError: No terminal row has this id.
+        TerminalReattachError: The backend has no pipe-pane, the row is not
+            eligible, or the window cannot be proven to be this terminal's.
+    """
+    backend = get_backend()
+    if backend.supports_event_inbox():
+        raise TerminalReattachError(
+            "this backend delivers output through its own events; there is no pipe to re-attach"
+        )
+
+    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    if row is None:
+        raise ValueError(f"Terminal '{terminal_id}' not found")
+    session_name = str(row.get("tmux_session") or "")
+    window_name = str(row.get("tmux_window") or "")
+    if not session_name or not window_name:
+        raise TerminalReattachError(f"terminal {terminal_id} has no tmux session/window recorded")
+    reason = _reattach_skip_reason(terminal_id, row)
+    if reason is not None:
+        raise TerminalReattachError(f"refusing to re-attach {terminal_id}: {reason}")
+
+    adopted = False
+    with session_lifecycle_lock(session_name):
+        exact = backend.cleanup_terminal_exact(terminal_id, session_name, window_name, close=False)
+        if exact.outcome == TerminalCleanupOutcome.ABSENT:
+            raise TerminalReattachError(
+                f"terminal {terminal_id} has no live window: {exact.detail}"
+            )
+        if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+            if not adopt:
+                raise TerminalReattachError(
+                    f"cannot prove window {session_name}:{window_name} belongs to "
+                    f"{terminal_id} ({exact.detail}); pass adopt=true to stamp it"
+                )
+            try:
+                backend.adopt_terminal_window(terminal_id, session_name, window_name)
+            except (ValueError, RuntimeError) as exc:
+                # RuntimeError covers NotImplementedError (a backend without
+                # adoption) and TmuxLookupError (a listing that could not be
+                # read): both are refusals, not an unknown terminal or a 500.
+                raise TerminalReattachError(f"cannot adopt window for {terminal_id}: {exc}")
+            exact = backend.cleanup_terminal_exact(
+                terminal_id, session_name, window_name, close=False
+            )
+            if exact.outcome != TerminalCleanupOutcome.STILL_PRESENT:
+                raise TerminalReattachError(
+                    f"adopted window for {terminal_id} still fails the identity check: "
+                    f"{exact.detail}"
+                )
+            adopted = True
+
+        # The identity scan accepts the id on a window of any name, but the
+        # attach below addresses the pane by the row's window name. Prove that
+        # name still resolves BEFORE tearing anything down, so a renamed window
+        # is refused with the terminal's reader and status left intact.
+        try:
+            backend.get_history(session_name, window_name, visible_only=True)
+        except (ValueError, RuntimeError) as exc:
+            raise TerminalReattachError(
+                f"window {session_name}:{window_name} of {terminal_id} cannot be "
+                f"addressed by name: {exc}"
+            )
+
+        # Replace whatever this process holds for the terminal: a reader left
+        # from the window the operator replaced would make the attach below a
+        # no-op, and its status buffer describes a screen that no longer exists.
+        if fifo_manager.stop_reader(terminal_id) is False:
+            raise TerminalReattachError(
+                f"the previous FIFO reader for {terminal_id} did not stop; retry"
+            )
+        status_monitor.reset_buffer(terminal_id, keep_turn_tracking=True)
+        try:
+            attach_output_pipeline(terminal_id, session_name, window_name, replace_existing=True)
+        except (ValueError, RuntimeError) as exc:
+            # The window vanished (or tmux could not be read) between the
+            # checks above and the attach: a conflict, not an unknown terminal.
+            # The reader is already stopped here: the caller has to retry.
+            raise TerminalReattachError(
+                f"re-attach of {terminal_id} failed after its reader was stopped; " f"retry: {exc}"
+            )
+
+    status_monitor.seed_from_viewport(terminal_id, session_name, window_name)
+    # The replay is flagged as such: an input still pending (including one that
+    # went to the dead window) is not credited with the current screen.
+    primed = _prime_status_from_pane(terminal_id, session_name, window_name)
+    logger.info(
+        "Re-attached output pipeline for terminal %s (%s:%s, adopted=%s, primed=%s)",
+        terminal_id,
+        session_name,
+        window_name,
+        adopted,
+        primed,
+    )
+    return {
+        "terminal_id": terminal_id,
+        "session_name": session_name,
+        "window_name": window_name,
+        "adopted": adopted,
+        "primed": primed,
+    }
+
+
 def reattach_surviving_terminals() -> int:
     """Re-attach FIFO readers and pipe-pane for terminals that outlived a server restart (#1438).
 
@@ -4767,7 +5505,9 @@ def reattach_surviving_terminals() -> int:
 
     For each re-attached terminal, seeds ``WAITING_USER_ANSWER`` from the live
     viewport when a blocking dialog is already open (it produces no new output
-    until answered), leaving all other statuses ``UNKNOWN`` for the stream.
+    until answered), then replays the viewport once through the output
+    pipeline (#663) so an agent that sits idle still reaches IDLE/COMPLETED and
+    its pending inbox messages are delivered.
     """
     try:
         backend = get_backend()
@@ -4794,15 +5534,7 @@ def reattach_surviving_terminals() -> int:
         sess = str(session_name)
         win = str(window_name)
         try:
-            if (
-                row.get("deferred_init_external_owner")
-                or row.get("deferred_init_runtime_reclaimed")
-                or get_deferred_init_failure(tid, row.get("deferred_init_failure")) is not None
-            ):
-                continue
-            if row.get("kept_until") is not None:
-                continue
-            if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(tid):
+            if _reattach_skip_reason(tid, row) is not None:
                 continue
 
             exact = backend.cleanup_terminal_exact(tid, sess, win, close=False)
@@ -4812,6 +5544,7 @@ def reattach_surviving_terminals() -> int:
             attach_output_pipeline(tid, sess, win, replace_existing=True)
             reattached += 1
             status_monitor.seed_from_viewport(tid, sess, win)
+            _prime_status_from_pane(tid, sess, win)
         except Exception as exc:  # noqa: BLE001 — one terminal must not stop the rest
             logger.warning(
                 "Failed to re-attach surviving terminal %s (%s:%s): %s",
@@ -4982,6 +5715,9 @@ async def _surface_deferred_init_failure(
     pane verified before it failed, and every other provider's failure, keep
     their runtime for the owner, as before.
     """
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
 
     delete_worker = (
         bool(delete_on_failure)
@@ -5117,6 +5853,10 @@ _DEFERRED_STARTED_STATUSES = {
 }
 
 
+class _ProviderTaskRefused(RuntimeError):
+    """The pane shows a provider error for the task CAO already sent."""
+
+
 def _worker_is_started_direct(
     terminal_id: str, provider, *, accept_retained_completed: bool = True
 ) -> bool:
@@ -5212,11 +5952,22 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
         return None
 
 
+def input_box_is_empty(terminal_id: str) -> bool:
+    """True only when the CLI's input box is on screen and holds nothing."""
+    return _capture_current_composer_region(terminal_id) == ""
+
+
 def _normalized_box_text(text: str) -> str:
     return "".join(character.casefold() for character in text if character.isalnum())
 
 
-def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
+def _message_in_composer(
+    terminal_id: str,
+    message: str,
+    seen: Optional[list[Optional[str]]] = None,
+    *,
+    require_whole_draft: bool = False,
+) -> Optional[bool]:
     """Whether the current editable composer contains the message text, if knowable.
 
     Three answers, and the difference between the last two is load-bearing:
@@ -5230,27 +5981,66 @@ def _message_in_composer(terminal_id: str, message: str) -> Optional[bool]:
       tail, or the message is too short to probe for. Nothing is known about
       what a full re-send would land
       on top of. A caller that must not duplicate (the inbox path) sends nothing
-      in this case; the deferred-init path's ``_message_visible_in_box`` keeps
-      treating it like ``False`` (its worker is fresh, see
+      in this case; the deferred-init path still re-sends when the box it
+      read is empty or unreadable, never when it holds anything (see
       ``redeliver_dropped_message_with_boundary``).
+
+    With ``require_whole_draft``, only a matching draft allows recovery.
+    Even a known empty box is inconclusive: a fast reply can clear it before
+    any execution evidence reaches the monitor.
 
     The pane can retain historical deliveries, so cursor-adjacent or transcript
     text is never an input boundary; only the provider's own composer is.
+
+    ``seen``, when given, receives the composer as read, so a caller can tell
+    an empty box from one holding something else without reading it twice.
     """
     normalized_message = _normalized_box_text(message)
     probe = normalized_message[-_CURRENT_COMPOSER_PROBE_MAX_CHARS:]
     if len(probe) < 8:
+        if seen is not None:
+            seen.append(_capture_current_composer_region(terminal_id))
         return None
 
     composer = _capture_current_composer_region(terminal_id)
+    if seen is not None:
+        seen.append(composer)
     if composer is None:
         return None
     certain = getattr(composer, "certain_prefix", composer)
+    if require_whole_draft:
+        # False would authorize a second paste after a fast submission.
+        if certain == composer and composer.split() == message.split():
+            return True
+        return None
     if probe in _normalized_box_text(certain):
         return True
     if certain != composer and probe in _normalized_box_text(composer):
         return None
     return False
+
+
+def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
+    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
+
+    ``None`` means the box cannot be read, or holds a collapsed paste, and no
+    activity followed the send.
+    """
+    try:
+        provider = provider_manager.get_provider(terminal_id)
+    except ValueError:
+        return False
+    if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
+        return False
+    composer = _capture_current_composer_region(terminal_id)
+    if composer is None or isinstance(composer, ComposerPasteToken):
+        # A collapsed paste or an unknown frame can still hold the draft, and
+        # a running turn hides the box too. Only activity tells them apart.
+        started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
+        return False if started else None
+    # Any readable draft can cause the repaint. Only the recovery path
+    # decides if it matches the message closely enough to retry Enter.
+    return bool(composer)
 
 
 def _message_visible_in_box(terminal_id: str, message: str) -> bool:
@@ -5293,6 +6083,19 @@ def redeliver_dropped_message(
     return started
 
 
+@dataclass
+class _PasteWatch:
+    """What one delivery's recovery has seen across its attempts.
+
+    ``seen``: the box once held this paste or anything else, so it is never
+    pasted again (an empty box later may mean it was submitted). ``logged``:
+    a refused re-send is logged once per delivery.
+    """
+
+    seen: bool = False
+    logged: bool = False
+
+
 def redeliver_dropped_message_with_boundary(
     terminal_id: str,
     message: str,
@@ -5305,6 +6108,11 @@ def redeliver_dropped_message_with_boundary(
     registry: "PluginRegistry | None" = None,
     sender_id: Optional[str] = None,
     orchestration_type: Optional[OrchestrationType] = None,
+    boundary_samples: "DispatchBoundarySamples | None" = None,
+    typed_text: Optional[str] = None,
+    enter_on_paste_token: bool = False,
+    exact_paste_token: bool = False,
+    watch: Optional[_PasteWatch] = None,
 ) -> tuple[bool, Optional[int]]:
     """Re-deliver a message the TUI never accepted and report the new dispatch boundary.
 
@@ -5348,9 +6156,8 @@ def redeliver_dropped_message_with_boundary(
     out: it says whether the agent is working, not whether the composer is
     empty. With this gate on, the full re-send runs only when
     ``_message_in_composer`` returned ``False`` -- the provider read its own
-    composer and the message is not in it. When the composer cannot be read
-    (``None``: no ``extract_current_composer``) nothing is sent and the drop is
-    logged, exactly as for providers without a probe.
+    composer and the message is not in it. A provider that requires a
+    whole-draft match never permits a full inbox re-send.
 
     ``screen_may_show_previous_turn`` tells the direct probe that a COMPLETED on
     screen may be the receiver's EARLIER turn; see
@@ -5381,7 +6188,25 @@ def redeliver_dropped_message_with_boundary(
     that is already in the composer, so there is no monitor arm or buffer clear
     to repeat, but output that follows it is still the only output that can
     prove this attempt was accepted.
+
+    ``boundary_samples``, when given, is handed to the full re-send's
+    ``dispatch_input`` and receives both of its samples. The bare Enter takes one
+    sample, so it only sets ``bare_enter_sent`` there. It is left untouched when
+    nothing is sent.
+
+    ``typed_text`` is what the first dispatch typed when that was not ``message``
+    (see ``dispatch_input``); the composer and a paste token are compared with it.
+
+    A full re-send never lands on a box read as holding anything (a collapsed
+    paste, ``ComposerPasteToken``, content unknown; other text; an ambiguous
+    tail), nor on one a delivery's ``watch`` saw holding something before. A box
+    that cannot be read keeps the paths above. ``enter_on_paste_token`` (new
+    worker only) allows one bare Enter, on attempt 1, for a box holding just one
+    paste token at least as large as the typed text: CAO's own paste into a box
+    it started empty. With ``exact_paste_token`` (inbox messages typed together)
+    it must have exactly that size: a person may have put a draft there.
     """
+    in_box_text = message if typed_text is None else typed_text
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
@@ -5397,8 +6222,25 @@ def redeliver_dropped_message_with_boundary(
             accept_retained_completed=not screen_may_show_previous_turn,
         ):
             return True, None
-    in_composer = _message_in_composer(terminal_id, message)
-    if in_composer is True:
+    seen: list[Optional[str]] = []
+    if (
+        full_resend_requires_composer_evidence
+        and getattr(provider, "requires_whole_draft_for_inbox", False) is True
+    ):
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen, require_whole_draft=True)
+    else:
+        in_composer = _message_in_composer(terminal_id, in_box_text, seen)
+    composer = seen[0] if seen and isinstance(seen[0], str) else None
+    token = composer if isinstance(composer, ComposerPasteToken) else None
+    if watch is not None and (composer or "").strip():
+        watch.seen = True
+    submit_token = (
+        token is not None
+        and enter_on_paste_token
+        and attempt == 1
+        and token.covers(in_box_text, exactly=exact_paste_token)
+    )
+    if in_composer is True or submit_token:
         # The bare Enter is machine-originated input too, and it is the ONE
         # recovery that does not go through ``dispatch_input`` -- so #896's
         # dialog guard, which lives there, never sees it. An Enter into an open
@@ -5406,17 +6248,29 @@ def redeliver_dropped_message_with_boundary(
         # highlighted, answering a question reserved for a human, with no text
         # involved at all.
         #
-        # On the recorded dialog captures the composer disappears. A dialog
+        # On most recorded dialog captures the composer disappears. A dialog
         # can also overlay a composer that remains readable, so guard the
         # bare Enter even when a provider extracted the current draft.
-        if _dialog_blocks_orchestrated_input(
+        #
+        # The pane check is here for the reason it is in ``dispatch_input``: on
+        # a native-status backend that status can read ready with a dialog open.
+        blocked_by_status = _dialog_blocks_orchestrated_input(
             provider, orchestration_type, status_monitor.get_status(terminal_id)
+        )
+        if blocked_by_status or _pane_shows_dialog_native_status_missed(
+            terminal_id, provider, orchestration_type
         ):
             logger.warning(
                 "Delivery to %s is unsubmitted but the terminal is waiting on a user "
-                "answer; skipping the bare-Enter re-submit so it cannot answer the "
+                "answer%s; skipping the bare-Enter re-submit so it cannot answer the "
                 "dialog (attempt %d)",
                 terminal_id,
+                (
+                    ""
+                    if blocked_by_status
+                    else " (its reported status was ready; the native-status pane check "
+                    "found a dialog on screen)"
+                ),
                 attempt,
             )
             return False, None
@@ -5427,14 +6281,14 @@ def redeliver_dropped_message_with_boundary(
         )
         boundary = status_monitor.output_generation(terminal_id)
         send_special_key(terminal_id, "Enter")
+        if boundary_samples is not None:
+            boundary_samples.bare_enter_sent = True
         return False, boundary
     if full_resend_requires_composer_evidence and in_composer is None:
-        # The composer cannot be read, so a full re-send might land on top of
-        # the first paste and submit the instruction twice. Send nothing; the
-        # caller's own deadline classifies the outcome.
+        # A re-send could duplicate the first paste or submit someone else's draft.
         logger.warning(
-            "Delivery to %s not accepted and its composer cannot be read; "
-            "skipping full re-send to avoid a duplicate task (attempt %d)",
+            "Delivery to %s unconfirmed: composer cannot be read or the draft cannot be verified. "
+            "Skipping full re-send (attempt %d)",
             terminal_id,
             attempt,
         )
@@ -5458,6 +6312,31 @@ def redeliver_dropped_message_with_boundary(
             attempt,
         )
         return False, None
+    # A box that cannot be read keeps today's re-send (a known limit: it may hold
+    # the first paste). One seen holding something, now or before, gets nothing.
+    held = bool((composer or "").strip())
+    if held or (watch is not None and watch.seen):
+        if watch is not None:
+            # The re-send not tried here would have been refused on a provider
+            # that is gone; keep that report: the task's effect is unknown.
+            _refuse_if_provider_gone(
+                terminal_id, provider, get_terminal_metadata(terminal_id) or {}
+            )
+        if watch is None or not watch.logged:
+            logger.warning(
+                "Delivery to %s not accepted and its composer %s; not pasting the "
+                "message again (attempt %d)",
+                terminal_id,
+                (
+                    "holds a collapsed paste"
+                    if token is not None
+                    else "holds other text" if held else "held it before"
+                ),
+                attempt,
+            )
+        if watch is not None:
+            watch.logged = True
+        return False, None
     logger.warning(
         "Delivery to %s not accepted (paste dropped); " "re-delivering message (attempt %d)",
         terminal_id,
@@ -5470,6 +6349,8 @@ def redeliver_dropped_message_with_boundary(
         sender_id=sender_id,
         orchestration_type=orchestration_type,
         redelivery=True,
+        boundary_samples=boundary_samples,
+        typed_text=typed_text,
     )
     return False, boundary
 
@@ -5508,7 +6389,10 @@ async def _wait_for_post_dispatch_start(
 
     ``dispatch_generation`` is ``status_monitor.output_generation()`` sampled at
     the dispatch boundary INSIDE ``dispatch_input`` -- armed, buffer cleared, no
-    key sent yet. Two things are deliberately NOT in it: the arm bump (so a
+    key sent yet. That counter and the stamp are the same one, the screen
+    generation: a chunk that changes no cell (agy's idle mode block) moves neither,
+    so it can never make a send that did not reach the pane look like output after
+    it. Two things are deliberately NOT in it: the arm bump (so a
     redelivery's own ``notify_input_sent`` cannot satisfy the gate on a
     still-cached COMPLETED), and output emitted during ``send_keys``' submit delay
     (so a fast worker that completes before the send returns is confirmed, not
@@ -5529,6 +6413,36 @@ async def _wait_for_post_dispatch_start(
     distinguish, and it fails toward resubmission rather than toward a false
     confirmation.
     """
+    started, _ = await _observe_post_dispatch_start(
+        terminal_id,
+        dispatch_generation,
+        timeout,
+        polling_interval,
+        pre_dispatch_status=pre_dispatch_status,
+    )
+    return started
+
+
+async def _observe_post_dispatch_start(
+    terminal_id: str,
+    dispatch_generation: Optional[int],
+    timeout: float,
+    polling_interval: float = 0.5,
+    *,
+    pre_dispatch_status: Optional[TerminalStatus] = None,
+    earlier_generation: Optional[int] = None,
+) -> tuple[bool, bool]:
+    """``_wait_for_post_dispatch_start``, also reporting evidence it had to refuse.
+
+    Returns ``(started, refused_earlier_evidence)``. The second value is True
+    when ``started`` is False and some poll saw a started status stamped above
+    ``earlier_generation`` (and so not above ``dispatch_generation``). That is a
+    status earned from output that landed between ``dispatch_input``'s two
+    boundary samples (#709): it would have confirmed this send before the
+    boundary moved to the pane write. It is always False when
+    ``earlier_generation`` is ``None``.
+    """
+    refused_earlier_evidence = False
     deadline = time.monotonic() + timeout
     while True:
         observation = status_monitor.status_observation(terminal_id)
@@ -5536,14 +6450,17 @@ async def _wait_for_post_dispatch_start(
         if status in _DEFERRED_STARTED_STATUSES:
             if dispatch_generation is None:
                 if status == TerminalStatus.PROCESSING or status != pre_dispatch_status:
-                    return True
-            elif (
-                observation.output_generation is not None
-                and observation.output_generation > dispatch_generation
-            ):
-                return True
+                    return True, False
+            elif observation.output_generation is not None:
+                if observation.output_generation > dispatch_generation:
+                    return True, False
+                if (
+                    earlier_generation is not None
+                    and observation.output_generation > earlier_generation
+                ):
+                    refused_earlier_evidence = True
         if time.monotonic() >= deadline:
-            return False
+            return False, refused_earlier_evidence
         await asyncio.sleep(polling_interval)
 
 
@@ -5556,6 +6473,8 @@ async def _confirm_worker_started_or_resubmit(
     provider=None,
     dispatch_generation: Optional[int] = None,
     pre_dispatch_status: Optional[TerminalStatus] = None,
+    earlier_dispatch_generation: Optional[int] = None,
+    watch: Optional[_PasteWatch] = None,
 ) -> bool:
     """Confirm a deferred-init worker began processing; re-submit if not.
 
@@ -5563,38 +6482,122 @@ async def _confirm_worker_started_or_resubmit(
     (see ``_wait_for_post_dispatch_start``), False if it never does after all
     resubmit attempts. Blocking tmux/DB I/O runs off the loop via to_thread so
     concurrent deferred inits aren't frozen.
+
+    Raises ``_ProviderTaskRefused`` if the provider reports a refusal for this task.
+
+    ``earlier_dispatch_generation`` is ``dispatch_input``'s first boundary
+    sample (``DispatchBoundarySamples.before_preparation``), given when the
+    backend took a later one at the pane write. It covers one case (#1498
+    review, haofeif and Kiro Crew, P2-1). Old output lands between the two
+    samples and stamps a started status. The worker then takes the task and
+    finishes so fast that no PROCESSING frame is detected: it ends on the status
+    it already had, which is not stamped again. Nothing is ever stamped above
+    the later boundary, so the first wait fails although the task ran. Both
+    duplicate gates are off on this path, so the recovery would type the whole
+    task again, up to ``_DEFERRED_SUBMIT_MAX_RESUBMITS`` times.
+
+    So when the first wait saw only that in-between status, the composer
+    decides. If it shows the task, the Enter was swallowed and the recovery
+    below submits it: that is the case #709 fixed. If it does not show the task
+    (empty, or unreadable), the task is counted as started, which is what the
+    earlier boundary alone concluded before #709. A collapsed paste token is
+    the task still unsubmitted, so it counts as not started.
+
+    A full re-send goes through ``dispatch_input`` again, so it takes both
+    samples too and has the same in-between window: its wait gets the same
+    check, with the samples of that re-send. A bare Enter takes one sample and
+    a skipped redelivery takes none, so neither has a window to judge.
+
+    A bare Enter is sent only when the composer showed the task or its paste
+    token. If the wait after it sees nothing but the composer now reads empty,
+    the task left the input box: the turn was too fast to show a PROCESSING
+    frame, and it counts as started instead of being typed again (#1524). An unreadable composer is
+    not that evidence, and neither is an empty one while the status is ERROR.
     """
     if provider is None:
         try:
             provider = provider_manager.get_provider(terminal_id)
         except Exception:
             provider = None
+    paste_watch = watch if watch is not None else _PasteWatch()
 
-    async def wait_for_start(boundary: Optional[int]) -> bool:
+    async def wait_for_start(
+        boundary: Optional[int], earlier: Optional[int] = None
+    ) -> tuple[bool, bool]:
         if getattr(provider, "requires_execution_evidence", False) is True:
             # Cached PROCESSING/COMPLETED may be dispatch-derived too. Poll
             # independent evidence for the full grace period before resending.
             deadline = time.monotonic() + _DEFERRED_SUBMIT_CONFIRM_TIMEOUT
             while True:
                 if await asyncio.to_thread(_worker_is_started_direct, terminal_id, provider):
-                    return True
+                    return True, False
                 if time.monotonic() >= deadline:
-                    return False
+                    return False, False
                 await asyncio.sleep(0.5)
-        return await _wait_for_post_dispatch_start(
+        if earlier is None:
+            started = await _wait_for_post_dispatch_start(
+                terminal_id,
+                boundary,
+                timeout=_DEFERRED_SUBMIT_CONFIRM_TIMEOUT,
+                pre_dispatch_status=pre_dispatch_status,
+            )
+            return started, False
+        return await _observe_post_dispatch_start(
             terminal_id,
             boundary,
             timeout=_DEFERRED_SUBMIT_CONFIRM_TIMEOUT,
             pre_dispatch_status=pre_dispatch_status,
+            earlier_generation=earlier,
         )
 
-    if await wait_for_start(dispatch_generation):
+    async def started_after(boundary: Optional[int], earlier: Optional[int]) -> bool:
+        """One wait on ``boundary``; ``earlier`` is the same send's first sample."""
+        if boundary is None or earlier is None or earlier >= boundary:
+            earlier = None
+        started, refused_earlier_evidence = await wait_for_start(boundary, earlier)
+        if started:
+            return True
+        # A rendered refusal takes precedence over the composer-based fallbacks.
+        if getattr(provider, "detects_task_refusal_from_screen", False) is True:
+            try:
+                screen = await asyncio.to_thread(
+                    get_backend().get_history,
+                    provider.session_name,
+                    provider.window_name,
+                    strip_escapes=True,
+                    tail_lines=2000,
+                )
+                error = provider.get_error_message(screen)
+            except Exception:
+                logger.debug("Could not read task refusal for %s", terminal_id, exc_info=True)
+            else:
+                if error:
+                    raise _ProviderTaskRefused(error)
+        if not refused_earlier_evidence:
+            return False
+        seen: list[Optional[str]] = []
+        in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
+        if in_composer is True or (seen and isinstance(seen[0], ComposerPasteToken)):
+            # A collapsed paste is the task, unsubmitted: not started.
+            paste_watch.seen = True
+            return False
+        logger.info(
+            "First task to %s: the only started status was earned from output that "
+            "landed while the send was being prepared, and the composer does not show "
+            "the task (%s); counting it as started rather than typing it again",
+            terminal_id,
+            "empty" if in_composer is False else "unreadable",
+        )
+        return True
+
+    if await started_after(dispatch_generation, earlier_dispatch_generation):
         return True
 
     for attempt in range(1, _DEFERRED_SUBMIT_MAX_RESUBMITS + 1):
         # The redelivery decision (box check + #496's direct-probe guard for
         # providers that opt in) lives in ``redeliver_dropped_message_with_boundary``
         # — shared, via its bool wrapper, with the synchronous step path (#562).
+        redelivery_samples = DispatchBoundarySamples()
         already_started, redelivery_boundary = await asyncio.to_thread(
             redeliver_dropped_message_with_boundary,
             terminal_id,
@@ -5604,6 +6607,9 @@ async def _confirm_worker_started_or_resubmit(
             registry=registry,
             sender_id=sender_id,
             orchestration_type=orchestration_type,
+            boundary_samples=redelivery_samples,
+            enter_on_paste_token=True,
+            watch=paste_watch,
         )
         if already_started:
             return True
@@ -5615,10 +6621,29 @@ async def _confirm_worker_started_or_resubmit(
         # new baseline, so it cannot pass for evidence either. Event-inbox
         # backends stay on the transition check (``None``); a skipped redelivery
         # returns no boundary and the current one is kept.
+        #
+        # A full re-send took its own two samples, so its wait gets the same
+        # in-between check as the first one. Nothing else sets
+        # ``redelivery_samples``, and a kept boundary has no earlier sample: the
+        # previous wait already judged that send's window.
+        redelivery_earlier: Optional[int] = None
         if redelivery_boundary is not None and dispatch_generation is not None:
             dispatch_generation = redelivery_boundary
-        if await wait_for_start(dispatch_generation):
+            redelivery_earlier = redelivery_samples.earlier_if_resampled()
+        if await started_after(dispatch_generation, redelivery_earlier):
             return True
+        if redelivery_samples.bare_enter_sent:
+            composer = await asyncio.to_thread(_capture_current_composer_region, terminal_id)
+            # A provider that failed on the task also goes back to an empty prompt.
+            # Leave that to the next attempt, whose re-send is refused on ERROR.
+            if composer == "" and status_monitor.get_status(terminal_id) != TerminalStatus.ERROR:
+                logger.info(
+                    "First task to %s: the composer showed the task or its paste token before "
+                    "the bare Enter and is empty after it; counting it as started rather than "
+                    "typing it again",
+                    terminal_id,
+                )
+                return True
 
     return False
 
@@ -5724,6 +6749,7 @@ def _schedule_deferred_init(
                     pre_dispatch_status = await asyncio.to_thread(
                         status_monitor.get_status, terminal_id
                     )
+                boundary_samples = DispatchBoundarySamples()
                 dispatch_boundary = await asyncio.to_thread(
                     dispatch_input,
                     terminal_id,
@@ -5731,6 +6757,7 @@ def _schedule_deferred_init(
                     registry=registry,
                     sender_id=caller_id,
                     orchestration_type=effective_orchestration_type,
+                    boundary_samples=boundary_samples,
                 )
                 task_dispatched = True
                 # The pending mark is deliberately NOT released here.
@@ -5740,10 +6767,11 @@ def _schedule_deferred_init(
                 # issued so a poller's evidence was now downstream of the send. It
                 # isn't. dispatch_input only calls status_monitor.notify_input_sent(),
                 # which ARMS the next transition without changing the cached
-                # status, and no current provider enables
-                # assume_processing_on_dispatch. The status a poller reads right
-                # after this line is therefore still the pre-send IDLE, and stays
-                # that way until the agent's first output chunk is detected. The
+                # status (a provider with assume_processing_on_dispatch, such as
+                # Vibe, gets an optimistic PROCESSING that is no evidence either).
+                # The status a poller reads right after this line is therefore
+                # still the pre-send IDLE, and stays that way until the agent's
+                # first output chunk is detected. The
                 # reviewer measured ~1.4s of it against a real worker; the
                 # regression test here reproduced 0.93s. Either way it is far
                 # longer than idle_stable_polls samples, so releasing at this line
@@ -5787,6 +6815,7 @@ def _schedule_deferred_init(
                 dispatch_generation = (
                     None if get_backend().supports_event_inbox() else dispatch_boundary
                 )
+                paste_watch = _PasteWatch()
                 started = await _confirm_worker_started_or_resubmit(
                     terminal_id,
                     initial_message,
@@ -5799,6 +6828,14 @@ def _schedule_deferred_init(
                     provider=provider_instance,
                     dispatch_generation=dispatch_generation,
                     pre_dispatch_status=pre_dispatch_status,
+                    # The sample from before the send was prepared, when the
+                    # backend also took one at the pane write. See the docstring.
+                    earlier_dispatch_generation=(
+                        boundary_samples.earlier_if_resampled()
+                        if dispatch_generation is not None
+                        else None
+                    ),
+                    watch=paste_watch,
                 )
                 # Strict execution-evidence providers (currently Kimi) do not
                 # accept cached PROCESSING/COMPLETED as pickup proof. Their
@@ -5850,6 +6887,23 @@ def _schedule_deferred_init(
                         "resubmits; task not delivered.",
                         terminal_id,
                     )
+                    box_note = ""
+                    if paste_watch.seen:
+                        box_note = (
+                            " Its input box held the task or other text, which CAO did not "
+                            "paste over."
+                        )
+                        kept = delete_on_failure is False or (
+                            delete_on_failure is None
+                            and not await asyncio.to_thread(
+                                _deferred_failure_delete_worker, terminal_id
+                            )
+                        )
+                        if kept:
+                            box_note += (
+                                " Check and clear that box before re-assigning, or the task "
+                                "may run twice."
+                            )
                     await _surface_deferred_init_failure(
                         terminal_id,
                         kind="task_not_started",
@@ -5857,7 +6911,7 @@ def _schedule_deferred_init(
                             f"Worker {terminal_id} received the assigned task but "
                             f"never started processing (input not accepted after "
                             f"retries). Re-assign the task after correcting the provider "
-                            "or delivery state."
+                            "or delivery state." + box_note
                         ),
                         registry=registry,
                         delete_on_failure=delete_on_failure,
@@ -5873,6 +6927,15 @@ def _schedule_deferred_init(
                 # worker has not seen the task and must not trigger one.
                 await asyncio.to_thread(mark_assign_edges_delivered, terminal_id)
             await _clear_deferred_init_external_owner(terminal_id)
+        except _ProviderTaskRefused as e:
+            _bind_decision_launch(launch_plan, launch_status="launch_failed")
+            await _surface_deferred_init_failure(
+                terminal_id,
+                kind="provider_error_after_delivery",
+                message=f"The provider refused the first task for worker {terminal_id}. {e}",
+                registry=registry,
+                delete_on_failure=delete_on_failure,
+            )
         except ProviderExitedInputBlockedError as e:
             # Caught BEFORE the TerminalInputBlockedError branch below, whose
             # "alive, parked on a prompt, keep it" handling is wrong for this
@@ -5919,11 +6982,18 @@ def _schedule_deferred_init(
             # (WAITING_USER_ANSWER). It is alive and can be driven via
             # answer_user_prompt — do NOT delete it. Just surface the state to
             # the supervisor so it knows delivery is pending on a prompt.
+            #
+            # One case cannot be driven that way (#896): the native-status pane
+            # check found the dialog and the reported status is not
+            # waiting_user_answer, so answer_user_prompt refuses. Both texts
+            # below then name the remedy that works, answering in the terminal.
+            unreported = e.dialog_unreported_by_status
             logger.warning(
                 "Deferred init for terminal %s: worker is waiting on a user "
                 "prompt; task not yet delivered. Leaving worker alive for "
-                "answer_user_prompt. (%s)",
+                "%s. (%s)",
                 terminal_id,
+                "an answer in the terminal" if unreported else "answer_user_prompt",
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
@@ -5938,18 +7008,31 @@ def _schedule_deferred_init(
                 kind="waiting_user_answer",
                 message=(
                     f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was not delivered. Answer the prompt (answer_user_prompt, or "
-                    "attach), then send the task again."
+                    "message was not delivered. "
+                    + (
+                        "Answer the prompt in the terminal itself (attach), then send "
+                        f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                        if unreported
+                        else "Answer the prompt (answer_user_prompt, or attach), then "
+                        "send the task again."
+                    )
                 ),
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
                 terminal_id,
                 f"Worker {terminal_id} is waiting on an interactive prompt; the "
-                f"assigned task has not been delivered. Use answer_user_prompt to "
-                f"clear the prompt, then re-send the task yourself (e.g. via "
-                f"send_message) -- it is not automatically re-delivered once the "
-                f"prompt is answered.",
+                f"assigned task has not been delivered. "
+                + (
+                    "The prompt has to be answered in the worker's terminal itself "
+                    f"(attach to it). {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE} Once it "
+                    "is answered,"
+                    if unreported
+                    else "Use answer_user_prompt to clear the prompt, then"
+                )
+                + " re-send the task yourself (e.g. via "
+                "send_message) -- it is not automatically re-delivered once the "
+                "prompt is answered.",
                 registry,
                 delete_worker=False,
             )
@@ -6173,6 +7256,36 @@ def callback_terminal_id_for_session(session_name: Optional[str]) -> Optional[st
         return None
 
 
+def status_of_row(
+    row: Dict[str, Any], read_observed: Callable[[], Optional[TerminalStatus]]
+) -> Optional[str]:
+    """The reported status of a listing row, given where the OBSERVED status comes from.
+
+    The rules ``get_terminal`` shares with every snapshot, kept in one place so a source other than
+    the monitor's cache (``GET /needs-you`` on a Herdr backend reads the latest status row) cannot
+    drift from them:
+
+    - a durable deferred-init failure marker on the row is ``error``, whatever was observed (the
+      marker is authoritative), and ``read_observed`` is then not called;
+    - no observation is ``None``;
+    - an external-owner ``error`` with no marker yet is published as ``unknown``, the non-final
+      verdict ``get_terminal`` gives in that window;
+    - otherwise the observation, masked by :func:`reported_status` while the initial message is
+      still undispatched (a completable status reads ``unknown``; waiting is never masked).
+    """
+    terminal_id = row.get("id")
+    if not isinstance(terminal_id, str) or not terminal_id:
+        return None
+    if isinstance(row.get("deferred_init_failure"), dict):
+        return TerminalStatus.ERROR.value
+    observed = read_observed()
+    if observed is None:
+        return None
+    if observed == TerminalStatus.ERROR and row.get("deferred_init_external_owner"):
+        return TerminalStatus.UNKNOWN.value
+    return reported_status(terminal_id, observed).value
+
+
 def live_status_of_row(row: Dict[str, Any]) -> Optional[str]:
     """The last applied status of a listing row, read from memory only.
 
@@ -6199,17 +7312,7 @@ def live_status_of_row(row: Dict[str, Any]) -> Optional[str]:
       needs the row again, so those two edge cases read ``unknown`` here where
       ``get_terminal`` may not.
     """
-    terminal_id = row.get("id")
-    if not isinstance(terminal_id, str) or not terminal_id:
-        return None
-    if isinstance(row.get("deferred_init_failure"), dict):
-        return TerminalStatus.ERROR.value
-    observed = status_monitor.cached_status(terminal_id)
-    if observed is None:
-        return None
-    if observed == TerminalStatus.ERROR and row.get("deferred_init_external_owner"):
-        return TerminalStatus.UNKNOWN.value
-    return reported_status(terminal_id, observed).value
+    return status_of_row(row, lambda: status_monitor.cached_status(str(row["id"])))
 
 
 def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -6250,7 +7353,10 @@ def get_terminal(terminal_id: str) -> Dict:
             observed_status = observation.status
             status_generation = observation.output_generation
             # The current counter, read AFTER the observation so it is never
-            # older than the stamp it is reported with. It lets a client tell
+            # older than the stamp it is reported with. It is the same counter the
+            # stamp and ``dispatch_input``'s boundary are counted in (the screen
+            # generation: a chunk that changes no cell does not move it), so the
+            # three can be compared. It lets a client tell
             # "nothing has landed since my send" from "output landed but the
             # status was never re-earned" -- the latch does not re-stamp
             # COMPLETED -> COMPLETED or the COMPLETED -> IDLE -> COMPLETED
@@ -6295,6 +7401,11 @@ def get_terminal(terminal_id: str) -> Dict:
             "provider": metadata["provider"],
             "session_name": metadata["tmux_session"],
             "agent_profile": metadata["agent_profile"],
+            **(
+                {"memory_briefing": metadata["memory_briefing"]}
+                if metadata.get("memory_briefing") is not None
+                else {}
+            ),
             "model": metadata.get("model"),
             "model_honored": metadata.get("model_honored"),
             "ephemeral": metadata.get("ephemeral", False),
@@ -6541,6 +7652,53 @@ class TerminalRowMissingError(InputNotSentError, ValueError):
     """
 
 
+class DispatchBoundarySamples:
+    """Both output-generation samples one ``dispatch_input`` call takes.
+
+    ``dispatch_input`` returns the later sample. A caller that also needs the
+    earlier one passes an instance and reads it afterwards.
+
+    - ``before_preparation``: armed, buffer cleared, before the provider
+      bookkeeping and the backend's own preparation. This was the boundary
+      before #709.
+    - ``before_write``: taken from the backend's ``pre_write_hook``, at the last
+      point before the pane write. ``None`` when the backend never called the
+      hook or the sample failed, in which case the earlier one was returned.
+
+    ``bare_enter_sent`` is set by a redelivery that only pressed Enter on the
+    text already in the composer, which takes neither sample.
+
+    A status stamped above the first and not above the second was earned from
+    output that landed between them: old output, not evidence of this send. The
+    first-task confirmation uses that to tell this case from "no output at all"
+    (see ``_confirm_worker_started_or_resubmit``).
+    """
+
+    __slots__ = ("before_preparation", "before_write", "bare_enter_sent")
+
+    def __init__(self) -> None:
+        self.before_preparation: Optional[int] = None
+        self.before_write: Optional[int] = None
+        self.bare_enter_sent = False
+
+    def earlier_if_resampled(self) -> Optional[int]:
+        """The earlier sample, but only when a later one was taken at the pane write."""
+        return self.before_preparation if self.before_write is not None else None
+
+
+def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+    """Tell ``provider`` that CAO sends it input.
+
+    :param provider: The terminal's provider.
+    :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
+        no new logical turn.
+    """
+    if redelivery:
+        provider.mark_redelivery_received()
+    else:
+        provider.mark_input_received()
+
+
 def dispatch_input(
     terminal_id: str,
     message: str,
@@ -6549,18 +7707,29 @@ def dispatch_input(
     orchestration_type: OrchestrationType | None = None,
     redelivery: bool = False,
     frozen_memory: str | None = None,
+    boundary_samples: DispatchBoundarySamples | None = None,
+    refuse_if_waiting: bool = False,
+    typed_text: str | None = None,
+    published: Sequence[tuple[str, str]] | None = None,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
     The return value is ``status_monitor.output_generation()`` sampled at the
     dispatch boundary: after the monitor has been armed and the rolling buffer
     cleared, and before any key reaches the pane. Any output generation strictly
-    greater than it is output the terminal produced after this send -- the
-    evidence ``_wait_for_post_dispatch_start`` needs. It has to be captured here
-    rather than by the caller after this function returns, because ``send_keys``
-    includes the provider's submit delay, during which a fast worker can already
-    emit and complete; sampled afterwards, those chunks would be inside the
-    baseline and a genuine completion would read as pre-dispatch.
+    greater than it is output that changed the screen after this send -- the
+    evidence ``_wait_for_post_dispatch_start`` needs. (It is counted in the same
+    units as the status stamp and the ``output_generation`` that
+    ``GET /terminals/{id}`` reports, which is what lets a client compare them.) It
+    has to be captured here rather than by the caller after this function returns,
+    because ``send_keys`` includes the provider's submit delay, during which a fast
+    worker can already emit and complete; sampled afterwards, those chunks would be
+    inside the baseline and a genuine completion would read as pre-dispatch.
+
+    The sample is taken again from the backend's ``pre_write_hook``, at the last
+    point before the pane write, and that later value is the one returned
+    (#709); see the comment at the ``send_keys`` call.
+    ``boundary_samples``, when given, receives both samples.
 
     Uses bracketed paste mode (-p) to bypass TUI hotkey handling. The number
     of Enter keys sent after pasting is determined by the provider's
@@ -6580,6 +7749,12 @@ def dispatch_input(
     not logged. It is last and defaulted so existing positional callers (notably
     ``agent_step.run_agent_step``, which passes exactly two arguments) are
     unaffected.
+
+    ``typed_text``, when given, is typed instead of ``message``, below any memory
+    block. ``message`` stays what the memory lookup and the plugins see. The
+    inbox uses it for a late message, which it types with a note in front, and
+    for messages typed together. For those, ``published`` lists the (sender,
+    stored text) of each, and each gets its own plugin event.
 
     Raises:
         TerminalRowMissingError: The terminal has no metadata row. It is both
@@ -6613,8 +7788,14 @@ def dispatch_input(
         provider = provider_manager.get_provider(terminal_id)
         orchestration_value = _orchestration_value(orchestration_type)
 
-        if provider:
+        if provider or refuse_if_waiting:
             current_status = status_monitor.get_status(terminal_id)
+
+            if refuse_if_waiting and current_status == TerminalStatus.WAITING_USER_ANSWER:
+                raise TerminalInputBlockedError(
+                    f"Terminal {terminal_id} is waiting for a user answer.",
+                    reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                )
 
             # Guard: refuse to type into a terminal whose provider process has
             # exited. Without this check, queued messages would be pasted into
@@ -6635,12 +7816,52 @@ def dispatch_input(
             # typing by hand (no orchestration type, so an empty value here) may
             # resolve a prompt. Shared with the bare-Enter recovery's own check;
             # see ``_dialog_blocks_orchestrated_input``.
-            if _dialog_blocks_orchestrated_input(provider, orchestration_type, current_status):
+            #
+            # The second test covers a status that is wrong (#896 case 2): on a
+            # backend with native status it reads the pane, once, and refuses
+            # the same way. It runs whatever that status says, because herdr's
+            # ``done`` reaches here as PROCESSING during the flush wait. It sits
+            # before inject_memory_context so a refusal, which the inbox retries,
+            # does not spend the terminal's one-time memory block.
+            #
+            # Both refusals are the same exception type and reason, which is what
+            # callers branch on. The message says which of the two it was. A
+            # pane-check refusal that repeats one already logged says so on the
+            # exception, and is then logged at DEBUG here and by the inbox.
+            #
+            # The two name different remedies. answer_user_prompt acts only on
+            # a terminal whose REPORTED status is waiting_user_answer, so it
+            # can clear a status-guard refusal and refuses a pane-check one,
+            # where the status is by definition something else. That refusal
+            # says so and names the remedy that works: answer in the terminal.
+            blocked_by_status = _dialog_blocks_orchestrated_input(
+                provider, orchestration_type, current_status
+            )
+            pane_check = (
+                _NO_PANE_HOLD
+                if blocked_by_status
+                else _check_pane_for_unreported_dialog(
+                    terminal_id, provider, orchestration_type, metadata
+                )
+            )
+            if blocked_by_status:
                 raise TerminalInputBlockedError(
                     f"Terminal {terminal_id} is waiting for a user answer. "
                     "Use answer_user_prompt to submit a selection or approval before "
                     f"sending {orchestration_value} input.",
                     reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                )
+            if pane_check.held:
+                reported = getattr(current_status, "value", current_status)
+                raise TerminalInputBlockedError(
+                    f"Terminal {terminal_id} is waiting for a user answer: its reported "
+                    f"status was {reported}, but a dialog is open on screen "
+                    "(native-status pane check). Answer the dialog in the terminal "
+                    f"itself before sending {orchestration_value} input. "
+                    f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}",
+                    reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+                    repeat_of_logged_hold=pane_check.repeat,
+                    dialog_unreported_by_status=True,
                 )
 
         # Inject memory context into the very first user message after init.
@@ -6653,6 +7874,9 @@ def dispatch_input(
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
         message = inject_memory_context(message, terminal_id, frozen_memory)
+        if typed_text is not None:
+            # The injection only prepends, so what it added is all but the message.
+            message = message[: len(message) - len(original_message)] + typed_text
 
         # THE LAST CHECK BEFORE TYPING (#1018). The status read above is now
         # one memory-service call old, and it was only ever the monitor's
@@ -6686,7 +7910,14 @@ def dispatch_input(
         # IDLE/COMPLETED). Without this, sticky ready-status would block
         # the genuine PROCESSING signal that arrives once the agent starts
         # working on the new message.
-        if provider and provider.assume_processing_on_dispatch is True:
+        #
+        # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
+        # notify_input_sent re-checks that PROCESSING with the provider, which must already
+        # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        mark_first = False
+        if provider is not None and provider.assume_processing_on_dispatch is True:
+            mark_first = True
+            _mark_dispatched(provider, redelivery)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)
@@ -6711,10 +7942,13 @@ def dispatch_input(
         # THE DISPATCH BOUNDARY. Sampled here -- armed, buffer cleared, no key
         # sent yet -- and returned to the caller. Output that lands from this
         # point on is output produced after this send; output that landed before
-        # it is already inside the value and can never count as evidence. This
-        # is the only place the sample is correct: one line later send_keys
+        # it is already inside the value and can never count as evidence. It
+        # must not be taken any later in THIS function: one line later send_keys
         # starts, and its submit delay is exactly the window in which a fast
-        # worker emits and completes (reviewer-reproduced on PR #566).
+        # worker emits and completes (reviewer-reproduced on PR #566). The
+        # backend re-takes it from inside send_keys, just before the pane write
+        # (see ``_resample_dispatch_boundary`` below); this sample is what is
+        # returned when a backend never gets that far or never calls the hook.
         #
         # Deliberately a separate lock acquisition AFTER the clear, not atomic
         # with it. A chunk that lands between the two is pre-dispatch output (no
@@ -6723,6 +7957,8 @@ def dispatch_input(
         # leave that chunk outside the baseline and count it -- the false
         # confirmation this gate exists to prevent.
         dispatch_boundary = status_monitor.output_generation(terminal_id)
+        if boundary_samples is not None:
+            boundary_samples.before_preparation = dispatch_boundary
 
         # Mark the provider before send_keys rather than after it.  send_keys
         # includes the provider-specific submit delay, during which a fast CLI
@@ -6733,12 +7969,39 @@ def dispatch_input(
         #
         # A redelivery re-sends the dispatch CAO is still waiting on, so it gets
         # the same boundary but must not be counted as a new logical turn.
+        # (A provider that assumes PROCESSING on dispatch was marked above.)
         if provider:
-            if redelivery:
-                provider.mark_redelivery_received()
-            else:
-                provider.mark_input_received()
+            if not mark_first:
+                _mark_dispatched(provider, redelivery)
             provider.record_dispatched_message(message)
+
+        def _resample_dispatch_boundary() -> None:
+            # The provider bookkeeping above and the backend's own preparation
+            # (on tmux a cancel, a foreground-command probe and load-buffer,
+            # each a subprocess) all run after the sample above and before any
+            # key reaches the pane. A receiver that is still emitting while it
+            # reads as ready advances the generation in that window, and a
+            # status earned from that old output then sat above the boundary
+            # and confirmed a send whose Enter was swallowed, so the recovery
+            # was skipped (#709). The backend calls this at its last point
+            # before the write, which folds that output into the baseline for
+            # the same reason the sample above follows the clear.
+            #
+            # Never raises: the backend calls it between its preparation and
+            # the write, and a failed sample must cost only the later boundary,
+            # not the send. The earlier sample then stands.
+            nonlocal dispatch_boundary
+            try:
+                dispatch_boundary = status_monitor.output_generation(terminal_id)
+                if boundary_samples is not None:
+                    boundary_samples.before_write = dispatch_boundary
+            except Exception as exc:  # noqa: BLE001 - see above
+                logger.warning(
+                    "Could not re-sample the dispatch boundary for %s before the pane "
+                    "write (%r); keeping the earlier sample",
+                    terminal_id,
+                    exc,
+                )
 
         backend = get_backend()
         submit_delay = provider.paste_submit_delay if provider else 0.3
@@ -6750,6 +8013,7 @@ def dispatch_input(
             enter_count=enter_count,
             force_bracketed_paste=True,
             submit_delay=submit_delay,
+            pre_write_hook=_resample_dispatch_boundary,
         )
 
         update_last_active(terminal_id)
@@ -6770,22 +8034,33 @@ def dispatch_input(
                 conversation_id=metadata["tmux_session"],
             ):
                 record_orchestration_dispatch(orchestration_value)
-                dispatch_plugin_event(
-                    registry,
-                    "post_send_message",
-                    PostSendMessageEvent(
-                        session_id=metadata["tmux_session"],
-                        sender=sender_id,
-                        receiver=terminal_id,
-                        message=original_message,
-                        orchestration_type=orchestration_type,
-                        traceparent=inject_traceparent(),
-                    ),
-                )
+                for event_sender, event_text in published or [(sender_id, original_message)]:
+                    dispatch_plugin_event(
+                        registry,
+                        "post_send_message",
+                        PostSendMessageEvent(
+                            session_id=metadata["tmux_session"],
+                            sender=event_sender,
+                            receiver=terminal_id,
+                            message=event_text,
+                            orchestration_type=orchestration_type,
+                            traceparent=inject_traceparent(),
+                        ),
+                    )
         return dispatch_boundary
 
     except Exception as e:
-        logger.error(f"Failed to send input to terminal {terminal_id}: {e}")
+        # ERROR, except for a pane-check hold whose episode was already logged
+        # at ERROR once (#896): the inbox retries it for as long as the dialog
+        # stays open.
+        logger.log(
+            (
+                logging.DEBUG
+                if isinstance(e, TerminalInputBlockedError) and e.repeat_of_logged_hold
+                else logging.ERROR
+            ),
+            f"Failed to send input to terminal {terminal_id}: {e}",
+        )
         # Nothing reached the pane before send_keys (reply-delivery-failure D4).
         # Refusals and an unresolved pane keep their own types: their callers
         # branch on them. A missing row is already an InputNotSentError. A
@@ -6892,6 +8167,24 @@ def get_output_context(terminal_id: str) -> Optional[str]:
         return get_backend().get_history(metadata["tmux_session"], metadata["tmux_window"])
     except Exception as exc:  # noqa: BLE001 — classifier context is best-effort
         logger.debug("get_output_context: %s unavailable: %s", terminal_id, exc)
+        return None
+
+
+def get_rendered_output_context(terminal_id: str) -> Optional[str]:
+    """Return a rendered pane read for classifying provider-owned errors.
+
+    :func:`get_output_context` prefers the raw buffer, where cursor moves stand
+    in for a row's indent. Families told apart by their column
+    (``needs_rendered_context``) are judged on the rendered history instead.
+    Best-effort: ``None`` means don't classify.
+    """
+    try:
+        metadata = get_terminal_metadata(terminal_id)
+        if not metadata:
+            return None
+        return get_backend().get_history(metadata["tmux_session"], metadata["tmux_window"])
+    except Exception as exc:  # noqa: BLE001 — classifier context is best-effort
+        logger.debug("get_rendered_output_context: %s unavailable: %s", terminal_id, exc)
         return None
 
 
@@ -7127,7 +8420,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[PARTIAL RESPONSE - response marker not found, buffer overflow likely "
+                    f"{_PARTIAL_RESPONSE} - response marker not found, buffer overflow likely "
                     f"({actual_lines} lines retrieved)]\n{full_output}"
                 )
             else:
@@ -7139,7 +8432,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[NO RESPONSE - agent completed without producing a text response "
+                    f"{_NO_RESPONSE} - agent completed without producing a text response "
                     f"({actual_lines} lines in buffer)]\n{full_output}"
                 )
 
@@ -7503,6 +8796,8 @@ def dismantle_terminal_runtime(
     ephemeral_service.release(terminal_id, "terminal_deleted")
     with _memory_injected_lock:
         _memory_injected_terminals.discard(terminal_id)
+    with _pane_check_holding_lock:
+        _pane_check_holding.discard(terminal_id)
     # Drop any per-curator dispatch lock so the registry doesn't grow
     # forever as memory_manager terminals come and go.
     from cli_agent_orchestrator.services.memory_service import _curator_locks
@@ -7644,6 +8939,9 @@ def delete_terminal(
             _emit_post_kill_terminal(registry, terminal_id, metadata)
         except Exception as exc:  # noqa: BLE001 - the delete already succeeded
             logger.warning("Failed to emit post_kill_terminal for %s: %s", terminal_id, exc)
+        from cli_agent_orchestrator.services.event_store import maybe_emit_session_ended
+
+        maybe_emit_session_ended(str(session_name), existed=True)
     return deleted
 
 
@@ -7669,6 +8967,9 @@ def _teardown_terminal_locked(
     ``metadata`` is what ``capture_terminal_snapshot`` returned, for the caller to
     build ``post_kill_terminal`` from once it has released the lock.
     """
+    from cli_agent_orchestrator.services.memory_briefing import discard_briefing_block
+
+    discard_briefing_block(terminal_id)
     # Tell any caller waiting on this worker before teardown starts. Imported
     # here because delegation_callback_service imports this module.
     try:

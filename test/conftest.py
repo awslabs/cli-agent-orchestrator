@@ -14,10 +14,12 @@ that need to exercise the Auth0 paths.
 """
 
 import fcntl
+import ipaddress
 import logging
 import os
 import pathlib
 import random
+import socket
 import time
 import uuid
 from typing import Any, Dict
@@ -35,6 +37,92 @@ elif os.environ.get("CI"):
     settings.load_profile("ci")
 
 TEST_SHUFFLE_SEED_ENV_VAR = "CAO_TEST_SHUFFLE_SEED"
+os.environ["CAO_API_PORT"] = "1"
+os.environ.pop("CAO_API_HOST", None)
+_default_cao_port_hits: list[tuple[Any, ...]] = []
+
+
+def _is_default_cao_connection(address: Any) -> bool:
+    if not isinstance(address, tuple) or len(address) < 2:
+        return False
+    host, port = address[:2]
+    if port != 9889 or not isinstance(host, (str, bytes)):
+        return False
+    if isinstance(host, bytes):
+        try:
+            host = host.decode("ascii")
+        except UnicodeDecodeError:
+            return False
+    if host.lower().rstrip(".") == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        mapped_address = getattr(address, "ipv4_mapped", None)
+        return (
+            address.is_loopback
+            or address.is_unspecified
+            or bool(
+                mapped_address and (mapped_address.is_loopback or mapped_address.is_unspecified)
+            )
+        )
+    except ValueError:
+        # Unresolved aliases (ip6-localhost, localhost.localdomain, machine hostname,
+        # LAN IP) are not checked here; do not resolve hostnames in the guard.
+        return False
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_default_cao_port():
+    original_connect = socket.socket.connect
+    original_connect_ex = socket.socket.connect_ex
+
+    def guarded_connect(sock, address):
+        if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect(sock, address)
+
+    def guarded_connect_ex(sock, address):
+        if _is_default_cao_connection(address):
+            _default_cao_port_hits.append(address)
+            raise AssertionError(
+                "Test isolation: do not connect to CAO's default loopback port 9889"
+            )
+        return original_connect_ex(sock, address)
+
+    with (
+        patch.object(socket.socket, "connect", guarded_connect),
+        patch.object(socket.socket, "connect_ex", guarded_connect_ex),
+    ):
+        yield
+        leftover_hits = _default_cao_port_hits[:]
+        _default_cao_port_hits.clear()
+        if leftover_hits:
+            pytest.fail(
+                "Test isolation: unclaimed default loopback port 9889 hits "
+                f"outside a test or during fixture teardown: {leftover_hits!r}"
+            )
+
+
+@pytest.fixture(autouse=True)
+def _fail_swallowed_default_cao_port_hit(request):
+    yield
+    hits = _default_cao_port_hits[:]
+    _default_cao_port_hits.clear()
+    if hits:
+        pytest.fail(
+            f"Test isolation: {request.node.nodeid} attempted default loopback port 9889 "
+            f"during test or fixture setup/teardown at {hits!r}; "
+            "the hit may come from an earlier fixture's teardown"
+        )
+
+
+@pytest.fixture
+def expect_default_cao_port_hit():
+    yield
+    _default_cao_port_hits.clear()
 
 
 def _test_shuffle_seed(environ: Dict[str, str]) -> int | None:
@@ -979,6 +1067,20 @@ def _drain_launch_status_writer():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_waiting_label_publisher():
+    from cli_agent_orchestrator.services import delegation_callback_service as labels
+
+    def reset():
+        publisher = labels._publisher
+        publisher.flush(1)
+        publisher.stop()
+        labels._publisher = labels._WaitingLabelPublisher()
+
+    yield reset
+    reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_backend_registry():
     """Prevent leaked backend singletons from crossing test boundaries (fixes #522)."""
     from cli_agent_orchestrator.backends import registry
@@ -987,6 +1089,24 @@ def _reset_backend_registry():
     registry._backend = None
     yield
     registry._backend = original
+
+
+@pytest.fixture(autouse=True)
+def _restore_forwarded_session_env():
+    from cli_agent_orchestrator.services import session_env
+
+    with session_env._lock:
+        original = {
+            name: dict(values) for name, values in session_env._session_forwarded_env.items()
+        }
+
+    def restore():
+        with session_env._lock:
+            session_env._session_forwarded_env.clear()
+            session_env._session_forwarded_env.update(original)
+
+    yield restore
+    restore()
 
 
 @pytest.fixture(autouse=True)
@@ -1019,8 +1139,9 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
 
     Settings reads use a fresh per-test file while ``CAO_HOME_DIR`` stays
     unchanged, so tests see documented defaults without invalidating assertions
-    about the default home layout. Runtime env vars are removed before each test;
-    tests can still set them explicitly after fixture setup. In particular,
+    about the default home layout. Runtime identity env vars are removed before
+    each test; CAO_API_HOST is removed and CAO_API_PORT is pinned to 1, which
+    cao_server_env() forwards. Tests can still set env vars after fixture setup. In particular,
     stripping ``CAO_TERMINAL_ID`` is load-bearing for vault-recall exclusion
     tests as well as sender-id defaults.
     """
@@ -1048,10 +1169,10 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.delenv("CAO_WORKFLOW_STEP_ID", raising=False)
     # cli/commands/info.py uses this for session detection
     monkeypatch.delenv("CAO_SESSION_NAME", raising=False)
-    # utils/mcp_resolution.cao_server_env() reads these directly; an inherited
-    # value (e.g. a developer's pane on a non-default port) would otherwise
-    # leak into any test asserting an exact bundled-server `env`. Tests can
-    # still set them explicitly after fixture setup.
+    # utils/mcp_resolution.cao_server_env() forwards the port pinned to 1;
+    # removing an inherited host (e.g. from a developer's pane) prevents it
+    # from leaking into exact bundled-server `env` assertions. Tests can still
+    # set these explicitly after fixture setup.
     #
     # CAO_HOME_DIR is deliberately NOT stripped here: constants.CAO_HOME_DIR is
     # resolved once at interpreter import, before this fixture ever runs, so
@@ -1063,7 +1184,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     # exact forwarded CAO_HOME_DIR must still set/patch it itself (see
     # test/utils/test_mcp_resolution.py's TestServerEnv for the pattern).
     monkeypatch.delenv("CAO_API_HOST", raising=False)
-    monkeypatch.delenv("CAO_API_PORT", raising=False)
+    monkeypatch.setenv("CAO_API_PORT", "1")
 
 
 @pytest.fixture(scope="session")

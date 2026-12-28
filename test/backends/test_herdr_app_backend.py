@@ -125,6 +125,7 @@ from cli_agent_orchestrator.backends.base import (
     TerminalBackendError,
     TerminalCleanupOutcome,
     TerminalNotFoundError,
+    TerminalReplyTimeoutError,
 )
 from cli_agent_orchestrator.constants import HC_READ_MAX_LINES
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -191,6 +192,39 @@ class TestInput:
     def test_unknown_window(self, backend, two_windows):
         with pytest.raises(TerminalNotFoundError):
             backend.send_keys("cao-a", "nope", "x")
+
+    @pytest.mark.parametrize(
+        "text,enter_count,method",
+        [("hello", 1, "terminal.send"), ("hello", 2, "terminal.send"), ("3", 0, "terminal.keys")],
+    )
+    def test_pre_write_hook_fires_once_before_the_first_write(
+        self, backend, hc, two_windows, text, enter_count, method
+    ):
+        """hc types inside one call, so the hook runs immediately before it (#709)."""
+        writes_at_hook_time = []
+
+        def hook():
+            writes_at_hook_time.append(
+                len(hc.calls_to("terminal.send")) + len(hc.calls_to("terminal.keys"))
+            )
+
+        backend.send_keys("cao-a", "w1", text, enter_count=enter_count, pre_write_hook=hook)
+
+        assert writes_at_hook_time == [0]
+        assert len(hc.calls_to(method)) >= 1
+
+    def test_pre_write_hook_not_called_when_nothing_is_written(self, backend, hc, two_windows):
+        fired = []
+
+        def hook():
+            fired.append(True)
+
+        backend.send_keys("cao-a", "w1", "", enter_count=0, pre_write_hook=hook)
+        with pytest.raises(TerminalNotFoundError):
+            backend.send_keys("cao-a", "nope", "x", pre_write_hook=hook)
+
+        assert fired == []
+        assert hc.calls_to("terminal.send") == [] and hc.calls_to("terminal.keys") == []
 
 
 def _fail_send_with(hc, monkeypatch, error):
@@ -320,6 +354,20 @@ class TestOutput:
         backend.get_history("cao-a", "w1", visible_only=True)
         lines = [c["lines"] for c in hc.calls_to("terminal.read")]
         assert lines == [200, HC_READ_MAX_LINES, HC_READ_MAX_LINES, 0]
+
+    def test_history_does_not_retry_a_reply_timeout(self, backend, hc, two_windows, monkeypatch):
+        call = hc.call
+
+        def lose_first_read(method, params=None, timeout=10.0):
+            result = call(method, params, timeout)
+            if method == "terminal.read" and len(hc.calls_to(method)) == 1:
+                raise TerminalReplyTimeoutError("herdr-core lost terminal.read")
+            return result
+
+        monkeypatch.setattr(hc, "call", lose_first_read)
+        with pytest.raises(TerminalReplyTimeoutError, match="lost terminal.read"):
+            backend.get_history("cao-a", "w1")
+        assert len(hc.calls_to("terminal.read")) == 1
 
     def test_cwd_and_command_from_foreground(self, backend, two_windows):
         two_windows[1]["foreground"] = {"name": "kiro-cli", "cwd": "/repo", "argv": ["kiro-cli"]}

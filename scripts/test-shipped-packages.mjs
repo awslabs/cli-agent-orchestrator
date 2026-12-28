@@ -81,6 +81,75 @@ test("the plugin writes packages and the emitted file names", () => {
   assert.equal(record.output_dir, "dist/ui");
   assert.deepEqual(record.outputs, ["assets/a.css", "assets/a.js"]);
   assert.deepEqual(record.packages, [{ name: "react", version: "19.0.0" }]);
+  assert.deepEqual(record.externals, []);
+});
+
+test("externals are recorded once each, apart, for the gate to add their runtime dependencies", () => {
+  const root = project({ react: "18.3.1", "react-dom": "18.3.1" });
+  const external = ["react", "react/jsx-runtime", "react-dom", "react-dom/client"];
+  assert.deepEqual(externalPackages(external, root), [
+    { name: "react", version: "18.3.1" },
+    { name: "react-dom", version: "18.3.1" },
+  ]);
+  const plugin = bundledPackagesPlugin({ project: "page", config: "page", projectRoot: root });
+  plugin.configResolved({ root, build: { outDir: "dist", rollupOptions: { external } } });
+  const bundle = { "a.js": { type: "chunk", modules: {} } };
+  plugin.generateBundle({}, bundle);
+  plugin.writeBundle({}, bundle);
+  const record = JSON.parse(readFileSync(join(root, ".shipped", "bundled-packages.page.json"), "utf8"));
+  assert.deepEqual(record.externals, [
+    { name: "react", version: "18.3.1" },
+    { name: "react-dom", version: "18.3.1" },
+  ]);
+  assert.deepEqual(record.packages, record.externals);
+});
+
+test("a nested project passes repoRoot, so output_dir stays repo-relative", () => {
+  const repo = mkdtempSync(join(tmpdir(), "cao-repo-"));
+  const root = join(repo, "apps", "cao-shelf", "kiro-crew", "ui");
+  mkdirSync(join(root, "node_modules", "escape-string-regexp"), { recursive: true });
+  writeFileSync(
+    join(root, "node_modules", "escape-string-regexp", "package.json"),
+    '{"version":"5.0.0"}',
+  );
+  const plugin = bundledPackagesPlugin({
+    project: "apps/cao-shelf/kiro-crew/ui",
+    config: "kiro-crew-page",
+    projectRoot: root,
+    repoRoot: repo,
+  });
+  plugin.configResolved({ root, build: { outDir: "bundle", rollupOptions: {} } });
+  // a devDependency the page imports and does not externalize is bundled, so it ships
+  const id = `${root}/node_modules/escape-string-regexp/index.js`;
+  const bundle = { "index.mjs": { type: "chunk", modules: { [id]: {} } } };
+  plugin.generateBundle({}, bundle);
+  plugin.writeBundle({}, bundle);
+  const record = JSON.parse(
+    readFileSync(join(root, ".shipped", "bundled-packages.kiro-crew-page.json"), "utf8"),
+  );
+  assert.equal(record.output_dir, "apps/cao-shelf/kiro-crew/ui/bundle");
+  assert.deepEqual(record.packages, [{ name: "escape-string-regexp", version: "5.0.0" }]);
+});
+
+test("the Kiro Crew page's Vite config records what it bundles", () => {
+  const text = readFileSync(
+    new URL("../apps/cao-shelf/kiro-crew/ui/vite.config.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(text, /bundledPackagesPlugin\(\{[\s\S]*?config: 'kiro-crew-page'[\s\S]*?repoRoot/);
+});
+
+test("a host-provided external that is not installed is not recorded", () => {
+  const root = project({ react: "18.3.1" });
+  assert.deepEqual(externalPackages(["react", "@kirocrew/app-sdk"], root, ["@kirocrew/app-sdk"]), [
+    { name: "react", version: "18.3.1" },
+  ]);
+  // not listed as host-provided, a missing external still fails
+  assert.throws(() => externalPackages(["@kirocrew/app-sdk"], root), /not installed/);
+  // listed but installed: recorded at the lockfile's version, like any external
+  assert.deepEqual(externalPackages(["react"], root, ["react"]), [
+    { name: "react", version: "18.3.1" },
+  ]);
 });
 
 test("the plugin refuses to record an empty bundle", () => {

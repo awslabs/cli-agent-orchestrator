@@ -3,7 +3,7 @@
 `cao fleet` and `cao worker` talk to a broker over HTTP. They do not talk to
 Kubernetes, and that is the point of this module living in core: the contract is
 four routes and one token, so the same commands work against the EKS broker in
-`examples/cao-clusters/kubernetes/eks`, against any other broker that implements
+`examples/deploy/eks`, against any other broker that implements
 them, and against a stub in a test — with no kubernetes import anywhere in `src/`.
 
 The contract:
@@ -81,7 +81,7 @@ class FleetClient:
                 f"{ELASTIC_BROKER_TOKEN_ENV} to point at your fleet's worker broker "
                 "(port-forward it first if you are outside the cluster). These "
                 "commands do not create a fleet: deploy one with its own manifests "
-                "first, e.g. examples/cao-clusters/kubernetes/eks/deploy.sh."
+                "first, e.g. examples/deploy/eks/deploy.sh."
             )
         return cls(url, token)
 

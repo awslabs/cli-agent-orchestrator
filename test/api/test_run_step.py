@@ -4,6 +4,11 @@ Asserts the handler delegates to run_agent_step and maps domain failures to
 HTTPException at the API boundary (SD-2.2 / project boundary-map rule).
 """
 
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -11,10 +16,16 @@ from fastapi import BackgroundTasks
 
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
 from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
+from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
 
 _RUN_STEP = "cli_agent_orchestrator.api.main.run_agent_step"
+_AGENT_STEP = "cli_agent_orchestrator.services.agent_step"
 _NOTIFY_TERMINAL_ENDED = "cli_agent_orchestrator.api.main._notify_elastic_terminal_ended"
+_PANE_WITHOUT_ANSWER = (
+    Path(__file__).parents[1] / "providers" / "fixtures" / "claude_code_865_startup_idle.txt"
+)
 
 
 @pytest.fixture
@@ -68,6 +79,22 @@ class TestRunStepEndpoint:
         assert kwargs["prompt"] == "do it"
         assert kwargs["model"] is None
 
+    def test_response_includes_memory_receipt_fields(self, client):
+        memory_written = [{"key": "example", "scope": "global", "op": "created"}]
+        result = AgentStepResult(
+            terminal_id="abc12345",
+            last_message="all done",
+            status=TerminalStatus.COMPLETED,
+            memory_written=memory_written,
+            memory_receipt_error="memory_receipt_unavailable",
+        )
+        with patch(_RUN_STEP, new=AsyncMock(return_value=result)):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+
+        assert resp.status_code == 200
+        assert resp.json()["memory_written"] == memory_written
+        assert resp.json()["memory_receipt_error"] == "memory_receipt_unavailable"
+
     @pytest.mark.parametrize("torn_down", [True, False])
     def test_response_reports_torn_down_from_the_step(self, client, torn_down):
         """Issue #1203: the response states whether the server deleted the worker."""
@@ -92,6 +119,38 @@ class TestRunStepEndpoint:
 
         assert resp.status_code == 200
         assert m_run.await_args.kwargs["model"] == "fable-5"
+
+    def test_waiting_options_forwarded_and_reported(self, client):
+        result = AgentStepResult(
+            terminal_id="abc12345",
+            last_message="all done",
+            status=TerminalStatus.COMPLETED,
+            waited_seconds=12.5,
+        )
+        with patch(_RUN_STEP, new=AsyncMock(return_value=result)) as run_step:
+            response = client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(timeout_excludes_waiting=True, max_waiting=30),
+            )
+
+        assert response.status_code == 200
+        assert response.json()["waited_seconds"] == 12.5
+        assert run_step.await_args.kwargs["timeout_excludes_waiting"] is True
+        assert run_step.await_args.kwargs["max_waiting"] == 30
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"max_waiting": 30},
+            {"timeout_excludes_waiting": True, "max_waiting": 0},
+        ],
+    )
+    def test_invalid_waiting_options_return_422(self, client, overrides):
+        with patch(_RUN_STEP, new=AsyncMock()) as run_step:
+            response = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(**overrides))
+
+        assert response.status_code == 422
+        run_step.assert_not_awaited()
 
     def test_successful_one_shot_schedules_elastic_terminal_ended_signal(self):
         from cli_agent_orchestrator.api import main
@@ -550,3 +609,296 @@ def test_run_step_description_forwarded(client, description):
     assert response.status_code == 200
     assert response.json()["last_message"] == "Done"
     assert run.call_args.kwargs["description"] == description
+
+
+# ---------------------------------------------------------------------------
+# produces=[...]: the step completes only if its files are new or changed (#639)
+# ---------------------------------------------------------------------------
+@contextmanager
+def _faked_terminal(agent=lambda: None):
+    """Run the real ``run_agent_step`` with only the terminal faked.
+
+    ``agent`` runs when the prompt arrives, where a real agent would write its files.
+    """
+    terminal = f"{_AGENT_STEP}.terminal_service"
+    created = SimpleNamespace(id="abc12345", provider="kiro_cli")
+    with (
+        patch(f"{terminal}.create_terminal", new=AsyncMock(return_value=created)) as create,
+        patch(f"{terminal}.send_input", side_effect=lambda *args, **kwargs: agent()),
+        patch(f"{terminal}.get_output", return_value="I wrote the plan."),
+        patch(f"{terminal}.exit_terminal_cli"),
+        patch(f"{terminal}.delete_terminal", return_value=True) as delete,
+        patch(f"{_AGENT_STEP}.wait_until_status", new=AsyncMock(return_value=True)),
+        patch(f"{_AGENT_STEP}.status_monitor.get_status", return_value=TerminalStatus.COMPLETED),
+    ):
+        yield SimpleNamespace(create=create, delete=delete)
+
+
+def test_file_from_an_earlier_run_does_not_complete_the_step(client, tmp_path):
+    (tmp_path / "plan.md").write_text("the plan of an earlier run")
+
+    with _faked_terminal() as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert detail["kind"] == "produces_failed"
+    assert "plan.md" in detail["message"]
+    assert detail["terminal_id"] == "abc12345"
+    terminal.delete.assert_called_once()
+
+
+def _replace_with_folder(path: Path) -> None:
+    path.unlink()
+    path.mkdir()
+
+
+def _replace_with_outside_link(path: Path) -> None:
+    outside = path.parent.parent / f"{path.parent.name}-outside.md"
+    outside.write_text("written elsewhere")
+    path.unlink()
+    path.symlink_to(outside)
+
+
+@pytest.mark.parametrize("before", [None, "", "old"])
+def test_new_or_changed_file_completes_the_step(client, tmp_path, before):
+    """Pins the behavior before #639: an honest step still completes."""
+    plan = tmp_path / "docs" / "plan.md"
+    plan.parent.mkdir()
+    if before is not None:
+        plan.write_text(before)
+
+    with _faked_terminal(agent=lambda: plan.write_text("new")) as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["docs/plan.md"]),
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["last_message"] == "I wrote the plan."
+    terminal.delete.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("agent", "reason"),
+    [
+        pytest.param(lambda path: path.write_text("old"), "unchanged", id="same-bytes-again"),
+        pytest.param(lambda path: os.utime(path, (1, 1)), "unchanged", id="only-touched"),
+        pytest.param(lambda path: path.write_text(""), "empty", id="emptied"),
+        pytest.param(lambda path: path.unlink(), "missing", id="deleted"),
+        pytest.param(_replace_with_folder, "cannot be read", id="folder"),
+        pytest.param(lambda path: path.write_text("x" * 65), "cannot be read", id="too-large"),
+        pytest.param(_replace_with_outside_link, "cannot be read", id="link-to-outside"),
+    ],
+)
+def test_file_that_is_no_new_work_fails_the_step(client, tmp_path, monkeypatch, agent, reason):
+    """Each bad file is named with its reason, and a good one beside it is not."""
+    monkeypatch.setattr("cli_agent_orchestrator.services.done_checks.MAX_ARTIFACT_BYTES", 64)
+    plan = tmp_path / "plan.md"
+    plan.write_text("old")
+
+    def work():
+        (tmp_path / "good.md").write_text("new")
+        agent(plan)
+
+    with _faked_terminal(agent=work) as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["good.md", "plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert detail["kind"] == "produces_failed"
+    assert f"'plan.md': {reason}" in detail["message"]
+    assert "good.md" not in detail["message"]
+    terminal.delete.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("answer", "ending"),
+    [
+        ("", ""),
+        (" \n", ""),
+        ("Access denied.\n", ". The agent answered: Access denied."),
+        ("x" * 512, ". The agent answered: " + "x" * 512),
+        ("a" + "x" * 512, ". The agent answered: [...] " + "x" * 512),
+        # Cut first, and the end of the token stays, which no pattern recognizes any more.
+        (
+            "ghp_" + "a1B2" * 9 + " " + "y" * 500,
+            ". The agent answered: [...] github_pat] " + "y" * 500,
+        ),
+    ],
+    ids=["empty", "blank", "short", "at-the-limit", "over-the-limit", "secret-at-the-cut"],
+)
+def test_the_failure_ends_with_a_bounded_part_of_the_answer(client, tmp_path, answer, ending):
+    with (
+        _faked_terminal(),
+        patch(f"{_AGENT_STEP}.terminal_service.get_output", return_value=answer),
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["detail"]["message"].endswith("'plan.md': missing" + ending)
+
+
+@pytest.mark.parametrize(
+    ("readable_lines", "marker"),
+    [
+        (
+            50000,
+            "[NO RESPONSE - agent completed without producing a text response"
+            " (51 lines in buffer)]",
+        ),
+        (
+            50,
+            "[PARTIAL RESPONSE - response marker not found, buffer overflow likely"
+            " (51 lines retrieved)]",
+        ),
+    ],
+    ids=["no-answer", "answer-scrolled-out"],
+)
+def test_a_raw_pane_is_not_quoted_as_the_answer(client, tmp_path, readable_lines, marker):
+    """The real ``get_output`` reads a recorded Claude Code pane that holds no answer."""
+    get_output = terminal_service.get_output
+    backend = Mock(max_history_lines=readable_lines)
+    backend.get_history.return_value = _PANE_WITHOUT_ANSWER.read_text()
+    metadata = {"tmux_session": "s", "tmux_window": "w"}
+    provider = ClaudeCodeProvider("abc12345", "s", "w")
+    with (
+        _faked_terminal(),
+        patch.object(terminal_service, "get_output", get_output),
+        patch.object(terminal_service, "get_terminal_metadata", return_value=metadata),
+        patch.object(terminal_service, "get_backend", return_value=backend),
+        patch.object(terminal_service.provider_manager, "get_provider", return_value=provider),
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=["plan.md"]),
+        )
+
+    assert response.status_code == 502, response.text
+    assert response.json()["detail"]["message"].endswith("'plan.md': missing. " + marker)
+
+
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("", "must be relative"),
+        ("/etc/hosts", "must be relative"),
+        ("..", "escapes working directory"),
+        ("../plan.md", "escapes working directory"),
+        ("link-to-outside", "escapes working directory"),
+        (".", "cannot be read"),
+        ("folder", "cannot be read"),
+        ("large.md", "cannot be read"),
+        ("n" * 300, "cannot be read"),
+        ("nul\x00byte", ""),  # the reason is Python's own and differs between versions
+        pytest.param("\ud800.md", "", id="lone-surrogate"),
+    ],
+)
+def test_path_that_can_never_pass_costs_no_agent(client, tmp_path, monkeypatch, path, reason):
+    monkeypatch.setattr("cli_agent_orchestrator.services.done_checks.MAX_ARTIFACT_BYTES", 64)
+    root = tmp_path / "root"
+    (root / "folder").mkdir(parents=True)
+    (tmp_path / "outside.md").write_text("outside")
+    (root / "link-to-outside").symlink_to(tmp_path / "outside.md")
+    (root / "large.md").write_text("x" * 65)
+
+    with _faked_terminal() as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            content=json.dumps(_body(working_directory=str(root), produces=[path])),
+            headers={"Content-Type": "application/json"},
+        )
+
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert (detail["kind"], detail["terminal_id"]) == ("produces_failed", None)
+    assert f"{path!r}: " in detail["message"]
+    assert reason in detail["message"]
+    terminal.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("directory", [None, "missing", "/etc"])
+def test_produces_without_a_usable_directory_costs_no_agent(client, tmp_path, directory):
+    working_directory = str(tmp_path / directory) if directory else None
+    with _faked_terminal() as terminal:
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=working_directory, produces=["hosts"]),
+        )
+
+    assert response.status_code == 502, response.text
+    detail = response.json()["detail"]
+    assert (detail["kind"], detail["terminal_id"]) == ("produces_failed", None)
+    assert "directory" in detail["message"]
+    terminal.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"produces": []},
+        {"produces": "plan.md"},
+        {"produces": [1]},
+        {"produces": [None]},
+        {"produces": [f"{number}.md" for number in range(17)]},
+        {"produces": ["plan.md"], "use_worktree": True},
+        {"produces": ["plan.md"], "reuse_terminal_id": "abc12345"},
+    ],
+)
+def test_invalid_produces_returns_422(client, overrides):
+    with patch(_RUN_STEP, new=AsyncMock()) as run_step:
+        response = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(**overrides))
+
+    assert response.status_code == 422
+    run_step.assert_not_awaited()
+
+
+def test_sixteen_files_are_accepted(client, tmp_path):
+    """Pins the behavior before #639 at the upper limit of the list."""
+    names = [f"{number}.md" for number in range(16)]
+
+    def work():
+        for name in names:
+            (tmp_path / name).write_text(name)
+
+    with _faked_terminal(agent=work):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE,
+            json=_body(working_directory=str(tmp_path), produces=names),
+        )
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("absent", [{}, {"produces": None}])
+def test_step_without_produces_reads_no_file(client, tmp_path, absent):
+    """Pins the behavior before #639: the same response, and no file is read."""
+    (tmp_path / "plan.md").write_text("old")
+    with (
+        _faked_terminal(),
+        patch(f"{_AGENT_STEP}.baseline_facts") as before,
+        patch(f"{_AGENT_STEP}.read_facts") as after,
+    ):
+        response = client.post(
+            TERMINALS_RUN_STEP_ROUTE, json=_body(working_directory=str(tmp_path), **absent)
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "terminal_id": "abc12345",
+        "last_message": "I wrote the plan.",
+        "status": "completed",
+        "torn_down": True,
+        "replayed": False,
+    }
+    before.assert_not_called()
+    after.assert_not_called()

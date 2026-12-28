@@ -1,6 +1,5 @@
 """Agent profile utilities."""
 
-import errno
 import hashlib
 import logging
 import os
@@ -18,7 +17,7 @@ from cli_agent_orchestrator.constants import CAO_HOME_DIR, LOCAL_AGENT_STORE_DIR
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.utils.env import resolve_env_vars
 from cli_agent_orchestrator.utils.ephemeral_names import routes_to_ephemeral_store
-from cli_agent_orchestrator.utils.paths import normalized_path
+from cli_agent_orchestrator.utils.paths import normalized_path, path_exists
 
 logger = logging.getLogger(__name__)
 
@@ -589,30 +588,6 @@ def installed_profile_exists(agent_name: str) -> bool:
     return True
 
 
-# errnos that mean "nothing at this path", as opposed to "can't look".
-_ABSENT_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP})
-
-
-def _path_exists(path: Path) -> bool:
-    """``Path.exists()``, but a permission fault raises instead of reading as absent.
-
-    Python 3.11-3.13 raise ``PermissionError`` from ``exists()`` when a parent
-    directory denies access; 3.14 returns ``False``. The store reader below relies
-    on the raise: it is what ``load_agent_profile`` wraps into the RuntimeError a
-    sandboxed caller falls back on, and what keeps "can't read the store" from
-    being reported as "no such profile". Keep the 3.11-3.13 rule on every version.
-    """
-    try:
-        path.stat()
-    except OSError as exc:
-        if exc.errno in _ABSENT_ERRNOS:
-            return False
-        raise
-    except ValueError:
-        return False
-    return True
-
-
 def _read_installed_agent_profile_source(agent_name: str) -> str:
     """Raw installed lookup for namespace collision checks and the guarded reader."""
     _validate_agent_name(agent_name)
@@ -634,17 +609,17 @@ def _read_installed_agent_profile_source(agent_name: str) -> str:
     # anything that sneaks past (e.g. symlinks resolving outside the root).
     if normalized_path(LOCAL_AGENT_STORE_DIR) not in disabled:
         local_profile = _safe_join(LOCAL_AGENT_STORE_DIR, f"{agent_name}.md")
-        if local_profile is not None and _path_exists(local_profile):
+        if local_profile is not None and path_exists(local_profile):
             return local_profile.read_text(encoding="utf-8")
 
     def _lookup_in_directory(directory: Path) -> str | None:
-        if not _path_exists(directory):
+        if not path_exists(directory):
             return None
         flat = _safe_join(directory, f"{agent_name}.md")
-        if flat is not None and _path_exists(flat):
+        if flat is not None and path_exists(flat):
             return flat.read_text(encoding="utf-8")
         nested = _safe_join(directory, agent_name, "agent.md")
-        if nested is not None and _path_exists(nested):
+        if nested is not None and path_exists(nested):
             return nested.read_text(encoding="utf-8")
         return None
 
@@ -682,6 +657,68 @@ def load_agent_profile(agent_name: str) -> AgentProfile:
         raise
     except Exception as e:
         raise RuntimeError(f"Failed to load agent profile '{agent_name}': {e}")
+
+
+class ProfilePreviewError(ValueError):
+    """A fixed message safe to show without the profile or environment."""
+
+
+def _profile_policy(profile: AgentProfile, step_tools: Optional[List[str]]) -> dict[str, Any]:
+    """Resolve step grants as terminal creation does, before parent limits."""
+    from cli_agent_orchestrator.agent_plugins.mcp_delivery import grantable_server_names
+    from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools
+    from cli_agent_orchestrator.utils.tool_mapping import resolve_allowed_tools
+
+    tools = step_tools
+    if tools is None:
+        tools = resolve_allowed_tools(
+            profile.allowedTools, profile.role, grantable_server_names(profile)
+        )
+    return {
+        "allowedTools": tools,
+        "delegateTools": resolve_delegate_tools(profile.delegateTools, profile.role, tools),
+        "permissionMode": profile.permissionMode,
+        "profile_provider": profile.provider,
+    }
+
+
+def preview_profile_policy(
+    agent_name: str, step_tools: Optional[List[str]] = None
+) -> dict[str, Any]:
+    """Only return policy fields that do not depend on managed .env values.
+
+    Compare both policies from the same installed source, since launch expands
+    the whole document, even credentials embedded in prompt or connection data.
+    """
+    try:
+        source = _read_agent_profile_source(agent_name)
+    except UnicodeError:
+        raise ProfilePreviewError("Cannot verify the worker. Check its UTF-8 encoding.") from None
+    except ValueError:
+        raise ProfilePreviewError("Invalid worker name. Use the profile lookup name.") from None
+    resolved = resolve_env_vars(source)
+    # Launch validates the complete *expanded* profile. An unexpanded integer
+    # timeout or engine placeholder is not a valid value of the final type.
+    policy = _profile_policy(parse_agent_profile_text(resolved, agent_name), step_tools)
+    if resolved == source:
+        return policy
+
+    # Only the inputs to the reported grants matter for this comparison. Never
+    # return environment-derived data or include parser text in the diagnostic.
+    keys = ("role", "allowedTools", "delegateTools", "mcpServers", "permissionMode", "provider")
+    try:
+        raw = frontmatter.loads(source).metadata
+        fields = {key: raw[key] for key in keys if key in raw}
+        baseline = AgentProfile(name=agent_name, description="", **fields)
+        if _profile_policy(baseline, step_tools) == policy:
+            return policy
+    except Exception:
+        raise ProfilePreviewError(
+            "Cannot verify the unexpanded policy. Check placeholders in the profile and .env."
+        ) from None
+    raise ProfilePreviewError(
+        "Cannot verify the worker. Managed .env expansion changes the policy."
+    )
 
 
 def profile_declares_capability(profile_name: Optional[str], capability: str) -> bool:

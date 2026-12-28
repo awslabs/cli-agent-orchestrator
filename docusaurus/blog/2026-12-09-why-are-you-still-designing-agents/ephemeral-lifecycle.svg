@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="520" viewBox="0 0 1000 520" role="img" aria-labelledby="title desc">
+  <title id="title">One agent per job: the ephemeral agent lifecycle</title>
+  <desc id="desc">You set the limits once: tools, model tier and effort bounds, and which providers are allowed. The conductor reads each job and writes one agent for it, with a purpose, a brief, a subset of its own tools and a size. CAO checks the spec against your limits and launches the agent once. The agent does its one job and reports back to the conductor, which checks the answer. A handoff worker is removed on success; an assign worker stays until the conductor deletes its terminal. Unused agents expire and a sweep cleans up their files; only an audit record stays.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 1.5px; fill: #64748b; }
+      .box-title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .box-copy { font-size: 13px; fill: #475569; }
+      .label { font-size: 12px; font-weight: 700; fill: #1d4ed8; }
+      .grey { font-size: 12px; font-weight: 700; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect width="1000" height="520" fill="#ffffff"/>
+  <text class="eyebrow" x="40" y="36">YOU SET THE LIMITS. THE CONDUCTOR STARTS ONE AGENT PER JOB.</text>
+
+  <rect x="40" y="60" width="920" height="70" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="6 4"/>
+  <text class="box-title" x="60" y="88">You, once: the limits</text>
+  <text class="box-copy" x="60" y="112">Allowed tools and providers · tier floor and ceiling (small … large) · effort floor and ceiling (low … high) · feature on or off</text>
+
+  <rect x="40" y="180" width="220" height="120" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="box-title" x="150" y="210" text-anchor="middle">Conductor</text>
+  <text class="box-copy" x="150" y="236" text-anchor="middle">reads the job, writes</text>
+  <text class="box-copy" x="150" y="256" text-anchor="middle">one agent for it:</text>
+  <text class="box-copy" x="150" y="276" text-anchor="middle">purpose · brief · tools · size</text>
+
+  <rect x="300" y="180" width="200" height="120" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="box-title" x="400" y="210" text-anchor="middle">CAO checks</text>
+  <text class="box-copy" x="400" y="236" text-anchor="middle">tools ⊆ conductor's own</text>
+  <text class="box-copy" x="400" y="256" text-anchor="middle">size inside your bounds</text>
+  <text class="box-copy" x="400" y="276" text-anchor="middle">brief: size, no secrets</text>
+
+  <rect x="540" y="180" width="200" height="120" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text class="box-title" x="640" y="210" text-anchor="middle">One agent, one job</text>
+  <text class="box-copy" x="640" y="236" text-anchor="middle">launches once</text>
+  <text class="box-copy" x="640" y="256" text-anchor="middle">can't create agents</text>
+  <text class="box-copy" x="640" y="276" text-anchor="middle">Claude: last turn = answer</text>
+
+  <rect x="780" y="180" width="180" height="120" rx="14" fill="#f1f5f9" stroke="#64748b" stroke-width="2"/>
+  <text class="box-title" x="870" y="210" text-anchor="middle">Gone</text>
+  <text class="box-copy" x="870" y="236" text-anchor="middle">handoff: gone on success</text>
+  <text class="box-copy" x="870" y="256" text-anchor="middle">assign: delete terminal</text>
+  <text class="box-copy" x="870" y="276" text-anchor="middle">audit record stays</text>
+
+  <line x1="400" y1="130" x2="400" y2="176" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-grey)"/>
+  <text class="grey" x="410" y="158">bounds</text>
+
+  <line x1="260" y1="240" x2="296" y2="240" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="500" y1="240" x2="536" y2="240" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="740" y1="240" x2="776" y2="240" stroke="#64748b" stroke-width="2" marker-end="url(#arrow-grey)"/>
+
+  <path d="M640 300 C640 360 150 360 150 304" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrow)"/>
+  <text class="label" x="395" y="378" text-anchor="middle">reports back; the conductor checks the answer</text>
+
+  <rect x="40" y="390" width="920" height="96" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text class="eyebrow" x="60" y="418">ONE PULL REQUEST, EIGHT FRESH AGENTS</text>
+  <text class="box-copy" x="60" y="446">rebuild on main → independent review → fix → re-review → fix nits → push branch* → open PR* → next fix</text>
+  <text class="box-copy" x="60" y="470">* only after a tap on my phone. No agent reviewed its own work: none lived long enough to have any.</text>
+</svg>

@@ -516,3 +516,29 @@ class TestQwenCliHandoff:
             ),
             content_keywords=["square", "return", "def"],
         )
+
+
+# ---------------------------------------------------------------------------
+# Mistral Vibe provider
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.e2e
+class TestVibeHandoff:
+    """E2E handoff tests for the Mistral Vibe provider."""
+
+    def test_handoff_simple_function(self, require_vibe):
+        """A Vibe developer creates a simple Python function and returns its output."""
+        _run_handoff_test(
+            provider="vibe",
+            agent_profile="developer",
+            task_message=(
+                "Create a Python function called 'greet' that takes a name parameter "
+                "and returns 'Hello, {name}!'. Output only the function code."
+            ),
+            content_keywords=["greet", "hello", "def"],
+        )
+
+    def test_handoff_second_task(self, require_vibe):
+        """A Vibe developer returns the answer to a second task in the same terminal."""
+        _run_second_task_same_terminal_test(provider="vibe", agent_profile="developer")

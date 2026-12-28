@@ -320,9 +320,10 @@ class TestHandoffOutcomes:
         assert result.terminal_id == "a1b2c3d4"
 
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
-    def test_legacy_string_detail_still_scrapes_terminal_id(self, mock_provider):
-        """Backward-compat: an older server returning a plain-string detail still
-        yields the terminal id via the regex fallback."""
+    def test_legacy_string_5xx_detail_is_not_scraped(self, mock_provider):
+        """Issue #1261 (b): a plain-string 5xx names no worker. The current server
+        sends terminal_id as a field on every 5xx that has one, so ``terminal <id>``
+        text in a plain 5xx (an old server, a proxy) is not trusted as the worker."""
         mock_provider.return_value = _ctx("kiro_cli")
 
         legacy_resp = MagicMock()
@@ -336,7 +337,8 @@ class TestHandoffOutcomes:
             result = asyncio.run(_handoff_impl("developer", "Do task", timeout=600))
 
         assert result.success is False
-        assert result.terminal_id == "a1b2c3d4"
+        assert result.terminal_id is None
+        assert "Worker terminal" not in result.message
 
     @patch("cli_agent_orchestrator.utils.orchestration._get_cleanup_nudge", return_value="")
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
@@ -940,6 +942,8 @@ class TestHandoffSlowCreateSurfacesTerminalId:
         thread.start()
 
         monkeypatch.setattr(orchestration, "API_BASE_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
         monkeypatch.setattr(orchestration, "synchronous_create_timeout", lambda *_a, **_k: 3.0)
         # Unset, so handoff takes the new-session POST /sessions branch, the only
         # one the stand-in server implements.
@@ -1038,6 +1042,8 @@ class TestHandoffCreateTimeoutRecovery:
         monkeypatch.setattr(
             orchestration, "API_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}"
         )
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
         # The first attempt always times out (init takes 1.2s > 1.0s). The replay
         # starts at ~1.0s and is held only until init settles at ~1.2s, so it
         # uses ~0.2s of its own 1.0s budget: ample headroom on a loaded runner.
@@ -1305,6 +1311,36 @@ class TestHandoffCreateTimeoutRecovery:
         flags = [c.kwargs.get("lookup_only", False) for c in mock_create.call_args_list]
         assert flags == [False, False, True]
         mock_requests.post.assert_not_called()
+
+    @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
+    @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
+    def test_briefed_timeout_lookup_reuses_normalized_pack(self, mock_create, mock_provider):
+        import requests
+
+        mock_provider.return_value = _ctx("kiro_cli")
+        mock_create.side_effect = [
+            requests.exceptions.ReadTimeout("read timed out"),
+            self._http_error(500),
+            ("dev-t9", "kiro_cli"),
+        ]
+        normalized = {"keys": ["safe"], "query": "", "access": "read_write"}
+        with (
+            patch(
+                "cli_agent_orchestrator.services.memory_briefing.check_memory_pack",
+                return_value=normalized,
+            ),
+            patch("cli_agent_orchestrator.utils.orchestration.requests") as mock_requests,
+        ):
+            mock_requests.exceptions = requests.exceptions
+            mock_requests.Timeout = requests.Timeout
+            result = asyncio.run(
+                _handoff_impl(
+                    "developer", "Do task", memory={"keys": ["safe"]}, on_terminal_id=lambda _: None
+                )
+            )
+        assert result.terminal_id == "dev-t9"
+        assert len(mock_create.call_args_list) == 3
+        assert all(call.kwargs["memory_pack"] == normalized for call in mock_create.call_args_list)
 
     @patch("cli_agent_orchestrator.utils.orchestration._create_terminal")
     def test_claim_refusal_after_a_timeout_is_unresolved(self, mock_create):

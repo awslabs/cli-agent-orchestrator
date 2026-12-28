@@ -5,6 +5,7 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -129,10 +130,14 @@ def env():
     """
     sent = []
 
-    def claim_and_record(edge_id, state, sender_id, receiver_id, message, *, is_system_notice):
+    def claim_and_record(
+        edge_id, state, sender_id, receiver_id, message, *, is_system_notice, also_close
+    ):
         assert is_system_notice is True, "every message queued with a closing edge is a notice"
         if not close_delegation_edge(edge_id, state):
             return False
+        for other_id in also_close:
+            close_delegation_edge(other_id, state, exclude_reply_in_flight=True)
         sent.append((sender_id, receiver_id, message))
         return True
 
@@ -204,7 +209,7 @@ class TestEvaluateCompletion:
 
     def test_pending_inbox_blocks(self, db, env):
         _armed("sup", "w1")
-        env["pending"].return_value = [object()]
+        env["pending"].return_value = [SimpleNamespace(id=1)]
         assert svc.evaluate_completion("w1") == 0
 
     def test_processing_blocks(self, db, env):

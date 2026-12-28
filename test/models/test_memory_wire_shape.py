@@ -63,11 +63,23 @@ SERIALIZED_FIELDS = (
 # ``injection_redaction.*`` counters; no recall surface consumes it.
 NEVER_SERIALIZED = (
     "action",
+    "edited_at",
+    "earlier_entries",
+    "fact_date",
+    "get",
     "is_related",
     "lifecycle_status",
+    "match",
     "redacted_patterns",
+    "similar",
+    "snippet",
+    "status",
+    "superseded",
     "timestamp_clamped",
+    "v2_fields_present",
 )
+
+CONDITIONALLY_SERIALIZED = ("kind",)
 
 # The phrase each of those fields' descriptions carries, so the promise in the
 # docstring and the ``exclude=True`` that enforces it cannot drift apart.
@@ -92,7 +104,9 @@ def _memory(**overrides: object) -> Memory:
 
 def test_declared_fields_are_either_serialized_or_never_serialized() -> None:
     """No third category: every field is on the wire or declared off it."""
-    assert set(Memory.model_fields) == set(SERIALIZED_FIELDS) | set(NEVER_SERIALIZED)
+    assert set(Memory.model_fields) == (
+        set(SERIALIZED_FIELDS) | set(NEVER_SERIALIZED) | set(CONDITIONALLY_SERIALIZED)
+    )
     assert not set(SERIALIZED_FIELDS) & set(NEVER_SERIALIZED)
 
 
@@ -103,6 +117,12 @@ def test_serialized_field_names_and_order_are_pinned() -> None:
 def test_serialized_json_keys_match_the_dict_keys() -> None:
     """``model_dump_json`` is the path the internal API actually takes."""
     assert tuple(json.loads(_memory().model_dump_json())) == SERIALIZED_FIELDS
+
+
+def test_kind_is_serialized_only_when_present() -> None:
+    memory = _memory(kind="state")
+    assert memory.model_dump()["kind"] == "state"
+    assert json.loads(memory.model_dump_json())["kind"] == "state"
 
 
 @pytest.mark.parametrize("name", NEVER_SERIALIZED)

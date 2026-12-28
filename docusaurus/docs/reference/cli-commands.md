@@ -21,6 +21,7 @@ cao --version           # Show version
 | `cao-server` | API server (default port 9889) |
 | `cao-mcp-server` | MCP server |
 | `cao-ops-mcp-server` | Ops MCP server |
+| `cao-stop-hook` | Claude Code Stop hook for [backlog wakes](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#handing-work-to-the-conductor) |
 
 ## Command Overview
 
@@ -28,8 +29,9 @@ cao --version           # Show version
 |---------|-------------|
 | `cao launch` | Launch a session with an agent profile |
 | `cao session` | Manage CAO sessions (list, status, send) |
+| `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
-| `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
+| `cao profile` | Manage agent profiles (list, show, find, preview, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
 | `cao config` | Configuration management |
 | `cao init` | Initialize CAO |
@@ -41,8 +43,10 @@ cao --version           # Show version
 | `cao skills` | Skills management |
 | `cao terminal` | Terminal management |
 | `cao workflow` | Workflow management |
+| `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
+| `cao act` | Check what a push or a pull request would make public, by your rules (check, rules) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
@@ -69,12 +73,13 @@ cao launch [MESSAGE] --agents PROFILE [OPTIONS]
 | `--provider TEXT` | Provider to use (default: profile provider or `kiro_cli`) |
 | `--engine [v2\|v3\|kas]` | Kiro engine (`kiro_cli` only; default: the profile's engine, else `v2`; `kas` is an alias of `v3`). v3 is in preview: see [Kiro v3](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/kiro-cli.md#kiro-v3-preview) |
 | `--allowed-tools TEXT` | Override allowedTools (repeatable) |
-| `--async` | Send message and return immediately |
+| `--async` | With `--headless` and a message: return once the message is confirmed delivered to the agent, without waiting for the task to finish. This wait covers provider startup, so it is not instant. Exits non-zero if delivery fails or is not confirmed in time. Check the terminal before you launch again |
 | `--auto-approve` | Skip confirmation prompt |
 | `--yolo` | **[DANGEROUS]** Unrestricted tool access |
 | `--working-directory TEXT` | Working directory (default: current directory) |
 | `--memory` | Also launch a memory_manager terminal |
 | `--env KEY=VALUE` | Forward environment variable to session (repeatable) |
+| `--workplace NAME` | Make the new agent the conductor of this [backlog workplace](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands). Always asks first |
 
 ### Examples
 
@@ -94,8 +99,8 @@ cao launch "Refactor the auth module" --agents refactorer --provider claude_code
 # Launch with environment variables forwarded
 cao launch "Build the project" --agents builder --env AWS_REGION=us-west-2 --env STAGE=beta
 
-# Launch asynchronously (fire and forget)
-cao launch "Generate weekly report" --agents reporter --async
+# Launch asynchronously: returns once the message is delivered, then the task runs in the background
+cao launch "Generate weekly report" --agents reporter --headless --auto-approve --async
 
 # Launch with memory manager
 cao launch "Research this codebase" --agents explorer --memory
@@ -137,7 +142,7 @@ cao session status SESSION_NAME [--terminal ID] [--workers] [--json]
 |--------|-------------|
 | `--terminal ID` | Show status of a specific terminal within the session |
 | `--workers` | Include worker status |
-| `--json` | Output in JSON format |
+| `--json` | Output JSON. With `--terminal`, the selected terminal uses the top-level `terminal` key. The default session status uses `conductor`. |
 
 ### cao session send
 
@@ -218,8 +223,12 @@ Manage agent profiles. Profiles define agent behavior, tools, and configuration.
 List all installed profiles.
 
 ```bash
-cao profile list
+cao profile list [--json]
 ```
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Output in JSON format: a list of objects with `name`, `source`, and `description` fields, sorted by name. Prints `[]` when no profiles are installed. |
 
 ### cao profile show
 
@@ -228,6 +237,27 @@ Display the full contents of a profile.
 ```bash
 cao profile show NAME_OR_PATH
 ```
+
+### cao profile preview
+
+Inspect an installed worker's tool grants, delegation limits and workflow step
+arguments as JSON. Run this local check with the server's CAO installation and
+home. Use the lookup name after `--`. The command does not launch a provider or
+approve a workflow.
+
+```bash
+cao profile preview --provider mock_cli -- reviewer
+cao profile preview --provider mock_cli --step-tools-json '[]' -- reviewer
+```
+
+| Option | Description |
+|--------|-------------|
+| `--provider PROVIDER` | Required. Sets the provider in `step_args` without changing the profile's policy. |
+| `--step-tools-json JSON` | Supply an existing step's `allowed_tools` override as a JSON array of tool names. An empty array requests no tools. |
+
+The preview shows the worker's own policy. When a CAO terminal starts the workflow, CAO refuses the step if the worker's `allowedTools` exceed that terminal's delegation ceiling. Otherwise, CAO caps the worker's `delegateTools` at that ceiling.
+
+In an operator shell without `CAO_TERMINAL_ID`, `cao workflow run` sends no caller ID. The worker's policy applies with no extra caller cap. See [Preview a workflow worker](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#preview-a-workflow-worker) for the policy checks.
 
 ### cao profile validate
 
@@ -507,6 +537,27 @@ for what each point does and what a decider receives.
 cao decisions status
 cao decisions set model.route shadow --decider fixed_table
 cao decisions off
+```
+
+---
+
+## cao act
+
+Check what an outward action would make public, before anything is sent. Off by default: switch it
+on with `cao config set act.enabled true`. See
+[Outward actions](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/act.md) for the
+output, the exit codes and the limits.
+
+| Subcommand | What it does |
+|------------|--------------|
+| `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
+| `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
+
+```bash
+cao act rules --workplace shop
+cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
+  --branch fix/login --title-file title.txt --body-file body.txt
+cao act check push_branch --workplace shop --repo acme/shop --base main --branch fix/login --online
 ```
 
 ---
@@ -799,6 +850,10 @@ CAO supports multiple agent providers. Specify a provider with the `--provider` 
 | `hermes` | Hermes |
 | `cursor_cli` | Cursor CLI |
 | `antigravity_cli` | Antigravity CLI |
+| `qwen_cli` | Qwen Code |
+| `grok_cli` | Grok Build CLI |
+| `mcode` | MiniMax Code |
+| `vibe` | Mistral Vibe |
 
 ### Example
 

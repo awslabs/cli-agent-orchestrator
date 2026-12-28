@@ -1,10 +1,12 @@
 """Launch command for CLI Agent Orchestrator CLI."""
 
 import os
+from uuid import uuid4
 
 import click
 
 from cli_agent_orchestrator.backends.registry import get_backend
+from cli_agent_orchestrator.cli.commands import workplace as workplaces
 from cli_agent_orchestrator.constants import (
     API_BASE_URL,
     DEFAULT_PROVIDER,
@@ -34,8 +36,9 @@ from cli_agent_orchestrator.utils.init_allowance import (
     init_allowance,
     synchronous_create_timeout,
 )
-from cli_agent_orchestrator.utils.orchestration import _extract_error_detail
+from cli_agent_orchestrator.utils.orchestration import _current_terminal_id, _extract_error_detail
 from cli_agent_orchestrator.utils.terminal import (
+    lineage_terminal_id_from_env,
     poll_until_done,
     sync_backend_from_server,
     wait_for_initial_delivery,
@@ -57,6 +60,7 @@ PROVIDERS_REQUIRING_WORKSPACE_ACCESS = {
     "mcode",
     "opencode_cli",
     "omp",
+    "vibe",
 }
 
 # Validation constraints for ``--env`` forwarded vars live in
@@ -153,6 +157,12 @@ def _parse_env_pairs(pairs):
         raise click.ClickException(f"--{exc}") from exc
 
 
+#: The part of the server's refusal for a caller with no terminal row on the node
+#: (``terminal_service.create_terminal``). Only that refusal gets the stale-id
+#: remedy; ``test_spawn_edges_paths`` pins that the real message contains it.
+NO_CALLER_ROW_MARKER = "has no registered row"
+
+
 @click.command()
 @click.argument("message", required=False, default=None)
 @click.option("--agents", required=True, help="Agent profile to launch")
@@ -179,7 +189,11 @@ def _parse_env_pairs(pairs):
     "--async",
     "is_async",
     is_flag=True,
-    help="Send message and return immediately without waiting for completion",
+    help=(
+        "With --headless and MESSAGE: return once the message is confirmed delivered to "
+        "the agent, without waiting for the task to finish. Exits non-zero if delivery "
+        "fails or is not confirmed in time. Check the terminal before you launch again."
+    ),
 )
 @click.option(
     "--auto-approve",
@@ -224,6 +238,12 @@ def _parse_env_pairs(pairs):
     help="Resume a prior Claude Code conversation in the launched supervisor "
     "(claude --resume <id>). claude_code provider only.",
 )
+@click.option(
+    "--workplace",
+    default=None,
+    metavar="NAME",
+    help="Make the new agent the conductor of this backlog workplace. Always asks you first.",
+)
 def launch(
     message,
     agents,
@@ -239,6 +259,7 @@ def launch(
     memory,
     env_pairs,
     resume_session_id,
+    workplace,
 ):
     """Launch cao session with specified agent profile.
 
@@ -254,8 +275,14 @@ def launch(
       cao launch --agents developer
       cao launch --agents developer --headless --auto-approve "Run the tests"
     """
+    no_answer = ""
     try:
+        if workplace is not None:
+            root, lost = workplaces.open_workplace(workplace)
+            working_directory = os.path.realpath(working_directory or root)
         display_dir = working_directory or os.path.realpath(os.getcwd())
+        if workplace is not None:
+            display_dir = workplaces.plain(display_dir)
         explicit_provider = provider is not None  # True only when --provider was passed
         forwarded_env = _parse_env_pairs(env_pairs) if env_pairs else {}
 
@@ -290,9 +317,18 @@ def launch(
                 # Profile not found — use developer defaults (backward compatible)
                 no_role_set = True
                 resolved_allowed_tools = resolve_allowed_tools(None, None, None)
-        # The delegation ceiling the server will record for this terminal (what
-        # it may grant to workers it assigns/hands off to); see
-        # docs/tool-restrictions.md "Delegation ceiling".
+        # Run from inside a CAO terminal, this launch is made on behalf of that
+        # terminal: it is recorded as the creator and its ceiling caps the new
+        # terminal's. A malformed id fails the launch rather than turning it
+        # into an unbounded operator launch.
+        try:
+            caller_terminal_id = _current_terminal_id()
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
+        # The delegation ceiling this profile declares (what the terminal may
+        # grant to workers it assigns/hands off to); the server records it
+        # intersected with the launching terminal's ceiling when there is one.
+        # See docs/tool-restrictions.md "Delegation ceiling".
         from cli_agent_orchestrator.utils.delegation import resolve_delegate_tools
 
         resolved_delegate_tools = resolve_delegate_tools(
@@ -411,11 +447,17 @@ def launch(
                     # what is true here.
                     blocked_summary = "(not translated for this provider)"
 
+                capped_note = (
+                    f" (capped by the ceiling of terminal {caller_terminal_id})"
+                    if caller_terminal_id
+                    else ""
+                )
                 click.echo(
                     f"\nAgent '{agents}' launching on {provider}:\n"
                     f"  Allowed:  {tool_summary}\n"
                     f"  Blocked:  {blocked_summary}\n"
-                    f"  Delegates: {format_tool_summary(resolved_delegate_tools)}\n"
+                    f"  Delegates: {format_tool_summary(resolved_delegate_tools)}"
+                    f"{capped_note}\n"
                     f"  Enforcement: {describe_enforcement(provider, resolved_allowed_tools)}\n"
                     f"  Directory: {display_dir}\n"
                 )
@@ -435,12 +477,29 @@ def launch(
                         "  Add 'role' or 'allowedTools' to your agent profile to control tool access.\n"
                         "  Docs: https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/tool-restrictions.md\n"
                     )
+                if workplace is None:
+                    click.echo(
+                        "  To skip this prompt next time, relaunch with --auto-approve\n"
+                        "  To remove all restrictions, relaunch with --yolo\n"
+                    )
+                    if not auto_approve and not click.confirm("Proceed?", default=True):
+                        raise click.ClickException("Launch cancelled by user")
+
+        pass_hook = False
+        if workplace is not None:
+            pass_hook, waking = workplaces.waking(provider, workplace)
+            click.echo(
+                f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
+                f"  Waking: {waking}\n"
+            )
+            if lost:
                 click.echo(
-                    "  To skip this prompt next time, relaunch with --auto-approve\n"
-                    "  To remove all restrictions, relaunch with --yolo\n"
+                    f"CAO can't find the session of the conductor that is bound now: {lost}.\n"
+                    "This launch replaces it. If it still runs, answer no.\n"
                 )
-                if not auto_approve and not click.confirm("Proceed?", default=True):
-                    raise click.ClickException("Launch cancelled by user")
+            if not workplaces.ask("Proceed?", default=True):
+                raise click.ClickException("Launch cancelled by user")
+            workplaces.refuse_live_conductor(workplace, lost)
 
         # Call API to create session — pass working_directory only if explicitly
         # provided. When omitted, the server defaults to its own CWD.
@@ -462,6 +521,10 @@ def launch(
             params["memory_manager"] = "true"
         if resume_session_id:
             params["resume_session_id"] = resume_session_id
+        if workplace is not None:
+            # The key's record keeps CAO from giving this terminal's id to another before the bind.
+            params["idempotency_key"] = uuid4().hex
+            no_answer = workplaces.no_answer(workplace)
 
         # Hand MESSAGE to the server rather than sending it ourselves.
         # ``initial_message`` on ``POST /sessions`` puts the initial terminal on
@@ -525,6 +588,17 @@ def launch(
             # seam for memory. Other create callers default to the first-message
             # route because the request field itself defaults to false.
             body["inject_memory_at_start"] = True
+        # A launch from inside a CAO terminal records that terminal as its
+        # lineage parent (Data Foundation P0) and, below, as its creator.
+        shell_terminal_id = lineage_terminal_id_from_env()
+        if shell_terminal_id:
+            body["launched_from_terminal_id"] = shell_terminal_id
+        if pass_hook:
+            body["stop_hook_workplace"] = workplace
+        if caller_terminal_id:
+            # The same terminal is also the creator: it may send_message to the
+            # new terminal, and its delegation ceiling bounds the launch.
+            params["caller_id"] = caller_terminal_id
         if body:
             post_kwargs["json"] = body
 
@@ -536,6 +610,15 @@ def launch(
             # failure: show its reason (a 400's ``detail``, e.g. an unavailable
             # Kiro engine) instead of the generic "Failed to connect" arm below.
             detail = _extract_error_detail(response, str(exc))
+            if (
+                response.status_code == 403
+                and caller_terminal_id
+                and NO_CALLER_ROW_MARKER in detail
+            ):
+                detail += (
+                    f" This launch was made from terminal {caller_terminal_id}. If that "
+                    "terminal no longer exists, unset CAO_TERMINAL_ID to launch as an operator."
+                )
             raise click.ClickException(
                 f"cao-server refused the launch ({response.status_code}): {detail}"
             ) from exc
@@ -570,6 +653,9 @@ def launch(
             for note in notes:
                 if isinstance(note, str) and note:
                     click.echo(click.style(f"  WARNING: {note}", fg="yellow"))
+
+        if workplace is not None:
+            no_answer = workplaces.bind_conductor(workplace, terminal, pass_hook, lost)
 
         # Attach to tmux session unless headless. Wait for the provider to
         # finish initializing first — otherwise tmux attach races with the
@@ -639,7 +725,20 @@ def launch(
             # otherwise -- without reintroducing the request that raced init.
             # The allowance is sized from the provider's real init path, not a
             # flat 120s (see ``_init_allowance``).
-            wait_for_initial_delivery(terminal["id"], timeout=_init_allowance(agents, settings))
+            try:
+                wait_for_initial_delivery(terminal["id"], timeout=_init_allowance(agents, settings))
+            except click.ClickException as exc:
+                if (
+                    caller_terminal_id
+                    and "Failed to poll terminal delivery state" in exc.message
+                    and "404 Client Error" in exc.message
+                ):
+                    exc.message += (
+                        " A launch made from a terminal is removed when its start fails, "
+                        f"and CAO sends the failure reason to the inbox of terminal "
+                        f"{caller_terminal_id}."
+                    )
+                raise
             if is_async:
                 click.echo(f"Message delivered to {terminal['name']}. Running in background.")
                 return
@@ -665,7 +764,7 @@ def launch(
                 click.echo(output)
 
     except api_http.exceptions.RequestException as e:
-        raise click.ClickException(f"Failed to connect to cao-server: {str(e)}")
+        raise click.ClickException(f"Failed to connect to cao-server: {str(e)}{no_answer}")
     except click.ClickException:
         raise
     except Exception as e:

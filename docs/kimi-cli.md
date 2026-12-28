@@ -439,6 +439,11 @@ the provider slugifies it to `cao-kimi-<slug>`.
 Everything in this section applies only when detection resolves to the legacy
 `kimi-cli` TUI.
 
+The legacy `✨` and `💫` prompts have no boxed input for CAO to read.
+If an inbox message stays in the prompt, CAO cannot retry Enter for you.
+Check the current turn and the draft before submitting it manually
+([inbox recovery](inbox-delivery.md#submit-confirmation), [#1494](https://github.com/awslabs/cli-agent-orchestrator/issues/1494)).
+
 ### Status Detection
 
 | Status | Pattern | Description |

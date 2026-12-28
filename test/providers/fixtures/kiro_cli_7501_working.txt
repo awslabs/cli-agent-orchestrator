@@ -1,0 +1,76 @@
+# Kiro CLI 3.12.0 worker on the v2 engine, one short turn: a long message is pasted into the prompt, then it says to reply with the single word READY.
+# Source: the per-terminal log file CAO writes, logs/terminal/<terminal id>.log under the CAO home directory. LogWriter appends the
+# raw pane output to it, the same stream CAO reads through tmux pipe-pane and runs status detection on. Taken from a private test
+# server running main, from one real worker (agent "retrospector", working directory /private/tmp/cao-demo) given a neutral filler prompt.
+# Encoding: \x1b = ESC, \x07 = BEL, \r = CR are written as text escapes; every real newline is one \n byte.
+# Scrubbed: the status bar shows an account usage percentage and a credits balance; both numbers are written as 0.
+# Nothing else is changed. The window starts at the state=idle report and ends right after the idle placeholder that follows
+# the state=done report.
+# Sections (concatenate in order):
+#   a = the state=idle report, the placeholder "ask a question or describe a task", the pasted-message box ("5 lines", "Press Tab
+#       to expand"). Kiro has not reported working yet.
+#   w = the state=working report, alone.
+#   e = the redraw of the pasted message after the report. The words "Thinking..." and "Kiro is working" are not drawn yet.
+#   t = from the first "Thinking..." to the answer READY.
+#   d = the state=done report and the idle placeholder drawn after it.
+@@ a
+\x1b]7501;state=idle:app=kiro-cli\x07\x1b[6A\r\x1b[2K\x1b[0m\x1b[31m•\x1b[39m \x1b[31m1 MCP failure — see /mcp\x1b[39m                                                                                                                                                                                \x1b[38;2;158;158;158many key to dismiss\x1b[39m\x1b[0m\r\r
+\r\r
+\r\r
+\r\r
+\x1b[2K\x1b[0m\x1b[38;2;0;215;175mretrospector\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m auto \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m2026-12-17\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m18:13\x1b[39m                                                                                                                                                               \x1b[38;2;193;154;255m/private/tmp/cao-demo\x1b[39m\x1b[0m\r\r
+\r\r
+\x1b[2K\x1b[0m\x1b[39m›  \x1b[7m\x1b[0m\x1b[38;2;158;158;158mask a question or describe a task ↵\x1b[39m\x1b[0m\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b[2A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mretrospector\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m auto \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;0;215;135m◔\x1b[39m \x1b[38;2;0;215;135m6%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m2026-12-17\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m18:13\x1b[39m                                                                                                                                                        \x1b[38;2;193;154;255m/private/tmp/cao-demo\x1b[39m\x1b[0m\x1b[2B\x1b[3G\x1b[?25h\x1b[2A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mretrospector\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m auto \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;0;215;135m◔\x1b[39m \x1b[38;2;0;215;135m6%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m2026-12-17\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m18:13\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128musage 0%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;193;154;255m0 credits\x1b[39m                                                                                                                            \x1b[38;2;193;154;255m/private/tmp/cao-demo\x1b[39m\x1b[0m\x1b[2B\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b[6A\r\x1b[2K\x1b[0m\x1b[0m\r\r
+\r\r
+\r\r
+\r\r
+\r\r
+\r\r
+\x1b[2K\x1b[0m\x1b[39m›  \x1b[7m\x1b[0m\x1b[38;2;158;158;158mask a question or describe a task ↵ Press Tab to expand\x1b[39m\x1b[0m\x1b[3G\x1b[?25h\r\x1b[2K\x1b[0m\x1b[39m› \x1b[39m\x1b[48;2;193;154;255m\x1b[38;2;38;38;38m 5 lines ▸ \x1b[39m\x1b[49m\x1b[7m\x1b[27m \x1b[7m\x1b[0m\x1b[38;2;158;158;158m Press Tab to expand\x1b[39m\x1b[0m\x1b[14G\x1b[?25h\x1b]0;◐ kiro: tmp/cao-demo\x07
+@@ w
+\x1b]7501;state=working:app=kiro-cli\x07
+@@ e
+\x1b[6A\r\x1b[2K\x1b[0m\x1b[38;2;38;38;38m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  You are receiving a handoff. Read all of it before you answer.                                                                                                                                                            \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m                                                                                                                                                                                                                            \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  Line 1: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 2: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 3: this    \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 4: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 5: this sentence is     \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  filler so that the pasted message is long, the way a real handoff brief is. Line 6: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 7: this sentence is filler so that  \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  the pasted message is long, the way a real handoff brief is. Line 8: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 9: this sentence is filler so that the pasted      \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  message is long, the way a real handoff brief is. Line 10: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 11: this sentence is filler so that the pasted message is    \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  long, the way a real handoff brief is. Line 12: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 13: this sentence is filler so that the pasted message is long, the way \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  a real handoff brief is. Line 14: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 15: this sentence is filler so that the pasted message is long, the way a real handoff\x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  brief is. Line 16: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 17: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line\x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  18: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 19: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 20: this      \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 21: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 22: this sentence is   \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  filler so that the pasted message is long, the way a real handoff brief is. Line 23: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 24: this sentence is filler so that\x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  the pasted message is long, the way a real handoff brief is. Line 25: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 26: this sentence is filler so that the pasted    \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  message is long, the way a real handoff brief is. Line 27: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 28: this sentence is filler so that the pasted message is    \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  long, the way a real handoff brief is. Line 29: this sentence is filler so that the pasted message is long, the way a real handoff brief is. Line 30: this sentence is filler so that the pasted message is long, the way \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  a real handoff brief is.                                                                                                                                                                                                  \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m                                                                                                                                                                                                                            \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[48;2;38;38;38m  Now the task: reply with the single word READY and nothing else. Do not call any tool.                                                                                                                                    \x1b[0m\x1b[48;2;38;38;38m\x1b[0m\r\r
+\x1b[2K\x1b[0m \r\r
+\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗣ\x1b[39m \x1b[38;2;0;215;175m
+@@ t
+Thinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[38;2;38;38;38m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m \x1b[33mTrust All Tools active, confirmations are off\x1b[39m\x1b[38;2;128;128;128m · /quit to exit\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[38;2;38;38;38m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[38;2;0;215;175mretrospector\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m auto \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;0;215;135m◔\x1b[39m \x1b[38;2;0;215;135m6%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m2026-12-17\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m18:13\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128musage 0%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;193;154;255m0 credits\x1b[39m                                                                                                                            \x1b[38;2;193;154;255m/private/tmp/cao-demo\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[39m› \x1b[39m\x1b[48;2;193;154;255m\x1b[38;2;38;38;38m 5 lines ▸ \x1b[39m\x1b[49m\x1b[7m\x1b[27m \r\r
+\x1b[2K\x1b[0m\x1b[0m\x1b[1A\x1b[14G\x1b[?25h\r\x1b[2K\x1b[0m\x1b[39m›  \x1b[7m\x1b[0m\x1b[38;2;158;158;158mKiro is working · 0s · Type to steer · Ctrl+S to queue\x1b[39m\x1b[0m\x1b[3G\x1b[?25h\x1b]0;◓ kiro: tmp/cao-demo\x07\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗤ\x1b[39m \x1b[38;2;0;215;175mThinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\x1b[7B\x1b[3G\x1b[?25h\x1b]0;◑ kiro: tmp/cao-demo\x07\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗥ\x1b[39m \x1b[38;2;0;215;175mThinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\x1b[7B\x1b[3G\x1b[?25h\x1b]0;◒ kiro: tmp/cao-demo\x07\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗦ\x1b[39m \x1b[38;2;0;215;175mThinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\x1b[7B\x1b[3G\x1b[?25h\x1b[3G\x1b[?25h\x1b]0;◐ kiro: tmp/cao-demo\x07\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗢ\x1b[39m \x1b[38;2;0;215;175mThinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\x1b[7B\x1b[3G\x1b[?25h\x1b]0;◓ kiro: tmp/cao-demo\x07\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175mᗧ\x1b[39m \x1b[38;2;0;215;175mThinking...\x1b[39m\x1b[38;2;158;158;158m (esc to cancel)\x1b[39m\x1b[0m\x1b[7B\x1b[3G\x1b[?25h\x1b[7A\r\x1b[2K\x1b[0m\x1b[38;2;0;215;175m•\x1b[39m READY\r\r
+\x1b[2K\x1b[0m \r\r
+\x1b[2K\x1b[0m  \x1b[38;2;128;128;128mturn 0.15 credits · session 0.15 credits · 0s\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[0m\r\r
+\r\r
+\x1b[2K\x1b[0m \x1b[33mTrust All Tools active, confirmations are off\x1b[39m\x1b[38;2;128;128;128m · /quit to exit\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[38;2;38;38;38m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[38;2;0;215;175mretrospector\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m auto \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;0;215;135m◔\x1b[39m \x1b[38;2;0;215;135m8%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m2026-12-17\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128m18:13\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;128;128;128musage 0%\x1b[39m \x1b[38;2;128;128;128m·\x1b[39m \x1b[38;2;193;154;255m0 credits\x1b[39m                                                                                                                            \x1b[38;2;193;154;255m/private/tmp/cao-demo\x1b[39m\x1b[0m\r\r
+\r\r
+\x1b[2K\x1b[0m\x1b[39m›  \x1b[7m\x1b[0m\x1b[38;2;158;158;158mKiro is working · 0s · Type to steer · Ctrl+S to queue\x1b[39m\x1b[0m\r\r
+\x1b[2K\x1b[0m\x1b[0m\x1b[1A\x1b[3G\x1b[?25h\x1b]0;kiro: tmp/cao-demo\x07
+@@ d
+\x1b]7501;state=done:app=kiro-cli\x07\r\x1b[2K\x1b[0m\x1b[39m›  \x1b[7m\x1b[0m\x1b[38;2;158;158;158mask a question or describe a task ↵\x1b[39m\x1b[0m\x1b[3G\x1b[?25h

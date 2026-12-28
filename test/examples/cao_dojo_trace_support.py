@@ -1,6 +1,6 @@
 """Shared loading for the CAO Dojo trace tests (#1116).
 
-The tools live in ``examples/ag-ui/cao-dojo/tools`` (the generated agent-plugin
+The tools live in ``examples/ui/ag-ui/cao-dojo/tools`` (the generated agent-plugin
 package may hold no scripts), so they are imported by path.
 
 **Trace sources.** Tier 1 runs every check against each available source:
@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DOJO_DIR = REPO_ROOT / "examples" / "ag-ui" / "cao-dojo"
+DOJO_DIR = REPO_ROOT / "examples" / "ui" / "ag-ui" / "cao-dojo"
 TOOLS_DIR = DOJO_DIR / "tools"
 TRACE_DIR = DOJO_DIR / "trace"
 PUBLISHED_TRACE = TRACE_DIR / "cao-dojo-trace.ndjson"

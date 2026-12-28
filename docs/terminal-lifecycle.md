@@ -19,6 +19,7 @@ see [Keep finished agents](#keep-finished-agents-for-workshops-and-debugging).
 | `cao shutdown --session <name>` | Yes |
 | `cao shutdown --all` | Yes |
 | A kept agent reaped after its idle window, or to make room ([below](#keep-finished-agents-for-workshops-and-debugging)) | Yes, taken *before* the exit command |
+| A child agent closed after `terminal.idle_timeout` ([below](#close-idle-agents)) | Yes |
 | A flow's next run recycling the previous run's session | No |
 | Process crash | No |
 
@@ -82,7 +83,8 @@ Constraints:
 
 - **Handoff** terminals are deleted automatically on success. No action needed.
 - **Assign** terminals are not auto-deleted. Call `delete_terminal(terminal_id)`
-  when you no longer need the terminal, or wait for the 10-terminal nudge.
+  when you no longer need the terminal, or wait for the 10-terminal nudge. You can
+  also have CAO [close idle agents](#close-idle-agents) after a set time.
 
 Both change while [keeping finished agents](#keep-finished-agents-for-workshops-and-debugging)
 is turned on.
@@ -119,6 +121,67 @@ When a session reaches 10 terminals, `assign` and `handoff` responses include:
 > terminals you no longer need.
 
 Kept agents count toward those 10.
+
+## Close idle agents
+
+A supervisor that assigns many workers can leave a lot of them open and idle long
+after it stopped needing them. With `terminal.idle_timeout` on, CAO closes a child
+agent once it has done nothing for `idle_minutes`:
+
+```bash
+cao config set terminal.idle_timeout.enabled true
+cao config set terminal.idle_timeout.idle_minutes 120   # default 60, from 1 to 10080
+```
+
+It is **off by default**. `idle_minutes` is in minutes, up to 10080 (a week). Set it
+longer than the longest pause a supervisor makes between messages to a worker: an
+assigned worker is idle between messages as a matter of course, and one closed while its
+supervisor still means to ask it something loses that work. The setting is read again
+every minute, so turning it on or off needs no restart.
+
+Once a minute, CAO closes a terminal only when all of these hold:
+
+- it is a **child**: some agent created it, with `assign`, `handoff` or a `cao launch`
+  run from inside a CAO terminal. A terminal you launched from your own shell, and any
+  other terminal with no creator, is never closed;
+- its status is `idle` or `completed`, checked again just before the close. A busy
+  agent, one waiting on your answer, one in `error`, and one whose status CAO cannot
+  read are left alone. After a server restart on the **tmux** backend, CAO re-attaches
+  the terminals that survived and reads their status again, so they can be closed too.
+  One whose status stays `unknown` is left open until you delete it;
+- it has **no pending inbox messages**: someone still means to reach it;
+- it is **not waiting for a reply** from another agent. A supervisor that assigned work
+  is idle until its workers answer, so it stays open until they do;
+- it is not [kept](#keep-finished-agents-for-workshops-and-debugging): kept agents
+  have their own window and reaper;
+- its quiet stretch began at least `idle_minutes` ago. The start is the first `idle`
+  or `completed` status recorded after its last other status, or the last input CAO
+  delivered to it if that is later. CAO needs at least one status change recorded
+  since the terminal was last launched, and leaves it open until it has one.
+
+A closed agent goes the normal delete way: CAO saves its scrollback and
+`snapshot.json`, closes the window and removes the record, so
+`cao terminal restore <id>` works as after any delete. Its launch record ends with
+`idle_timeout`.
+
+The server log says how each pass went when it closed something, deferred a close or
+hit an error, for example
+`idle sweep: {'busy': 2, 'pending_inbox': 1, 'closed': 1}`. Each terminal is counted
+once, under the first reason it stays open, or under what happened to it:
+
+| Key | Meaning |
+|---|---|
+| `closed` | closed by this pass |
+| `deferred` | chosen to close, but the delete could not finish, so its record stays. Later passes can count it as `unknown` and not try again; delete it with `cao agent cancel --delete <id>` |
+| `errors` | reading or closing the terminal failed; the pass went on with the rest |
+| `not_eligible` | not a child (no creator), or a launch that never finished starting |
+| `kept` | kept by `terminal.keep_finished` |
+| `busy` | working, waiting on your answer, in `error`, or a message is being delivered to it |
+| `unknown` | CAO could not read its status |
+| `pending_inbox` | it has pending inbox messages |
+| `waiting` | it is waiting for a reply from another agent |
+| `no_record` | no status change recorded since it was last launched, so CAO cannot tell how long it has been quiet |
+| `recent` | quiet, but for less than `idle_minutes` |
 
 ## Keep finished agents (for workshops and debugging)
 

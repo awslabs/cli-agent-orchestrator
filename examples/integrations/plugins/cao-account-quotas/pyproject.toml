@@ -1,0 +1,13 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cao-account-quotas"
+version = "0.1.0"
+description = "MCP tool for CLI Agent Orchestrator that reports what is left of your agent CLI quotas"
+requires-python = ">=3.11"
+dependencies = ["cli-agent-orchestrator>=2.5.1"]
+
+[project.entry-points."cao.plugins"]
+account_quotas = "cao_account_quotas.plugin:AccountQuotasPlugin"

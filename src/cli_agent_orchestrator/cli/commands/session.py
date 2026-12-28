@@ -115,32 +115,47 @@ def list_sessions(as_json):
                 conductor = _get_terminal(conductor["id"])
             rows.append((s["name"], conductor, len(terminals)))
         except api_http.exceptions.RequestException:
-            continue
+            # A failed lookup is not evidence the session is gone: reading a
+            # terminal's live status can fail while the session is still alive
+            # (the session-read handler surfaces such failures as a 500).
+            # Dropping the row here would make the session vanish from the
+            # listing — indistinguishable, to the script/CI consumers --json
+            # exists for, from the session having been shut down. Keep the
+            # session and mark it unavailable instead. ``terminal_count=None``
+            # is the marker; a healthy session with zero terminals has 0.
+            rows.append((s["name"], None, None))
 
     if as_json:
         result = []
         for name, conductor, terminal_count in rows:
-            result.append(
-                {
-                    "session": name,
-                    "conductor": (
-                        {
-                            "id": conductor["id"],
-                            "agent_profile": conductor.get("agent_profile"),
-                            "provider": conductor.get("provider"),
-                            "status": conductor.get("status"),
-                        }
-                        if conductor
-                        else None
-                    ),
-                    "terminal_count": terminal_count,
-                }
-            )
+            record = {
+                "session": name,
+                "conductor": (
+                    {
+                        "id": conductor["id"],
+                        "agent_profile": conductor.get("agent_profile"),
+                        "provider": conductor.get("provider"),
+                        "status": conductor.get("status"),
+                    }
+                    if conductor
+                    else None
+                ),
+                "terminal_count": terminal_count,
+            }
+            if terminal_count is None:
+                # The fixed marker, not the exception text: a monitoring
+                # script diffs this value, and a transient error message is
+                # not a contract.
+                record["error"] = "unavailable"
+            result.append(record)
         click.echo(json.dumps(result, indent=2))
     else:
         click.echo(f"{'SESSION':<25} {'CONDUCTOR':<12} {'STATUS':<15} {'TERMINALS':<10}")
         click.echo("-" * 65)
         for name, conductor, terminal_count in rows:
+            if terminal_count is None:
+                click.echo(f"{name:<25} {'N/A':<12} {'UNAVAILABLE':<15} {'N/A':<10}")
+                continue
             conductor_id = conductor["id"] if conductor else "N/A"
             status = conductor.get("status", "N/A") if conductor else "N/A"
             click.echo(f"{name:<25} {conductor_id:<12} {status:<15} {terminal_count:<10}")
@@ -181,15 +196,21 @@ def status(session_name, terminal_id, workers, as_json):
         last_output = None
 
     if as_json:
+        # A --terminal target is not the session's conductor; keying it as
+        # "conductor" misreports an arbitrary worker as the conductor to the
+        # script/CI consumers --json exists for. The default view targets the
+        # conductor, where the key is accurate.
+        target_key = "terminal" if terminal_id else "conductor"
         result = {
             "session": session_name,
-            "conductor": {
+            target_key: {
                 "id": target["id"],
                 "agent_profile": target.get("agent_profile"),
                 "provider": target.get("provider"),
                 "model": target.get("model"),
                 "model_honored": target.get("model_honored"),
                 "status": target.get("status"),
+                "ephemeral": target.get("ephemeral") is True,
                 "last_output": last_output,
             },
         }
@@ -202,8 +223,9 @@ def status(session_name, terminal_id, workers, as_json):
                     "model": t.get("model"),
                     "model_honored": t.get("model_honored"),
                     "status": t.get("status"),
+                    "ephemeral": t.get("ephemeral") is True,
                     # #1225: only for a kept worker, so the output is unchanged otherwise.
-                    **({"kept_until": t["kept_until"]} if t.get("kept_until") else {}),
+                    **({"kept_until": t.get("kept_until")} if t.get("kept_until") else {}),
                 }
                 for t in all_terminals[1:]
             ]
@@ -218,6 +240,8 @@ def status(session_name, terminal_id, workers, as_json):
     click.echo(f"Model:    {target_model}")
     click.echo(f"Honored:  {target_honored}")
     click.echo(f"Status:   {target.get('status', 'N/A')}")
+    if target.get("ephemeral") is True:
+        click.echo("Ephemeral: yes")
 
     if last_output:
         lines = last_output.splitlines()
@@ -235,20 +259,25 @@ def status(session_name, terminal_id, workers, as_json):
             # #1225: a KEPT UNTIL column, only when some worker is kept, so the
             # table is unchanged while keeping finished agents is off.
             any_kept = any(t.get("kept_until") for t in worker_terminals)
+            any_ephemeral = any(t.get("ephemeral") is True for t in worker_terminals)
+            ephemeral_header = f" {'EPHEMERAL':<9}" if any_ephemeral else ""
             kept_header = f" {'KEPT UNTIL':<20}" if any_kept else ""
             click.echo(
                 f"\n{'ID':<12} {'AGENT':<20} {'PROVIDER':<15} "
-                f"{'MODEL':<20} {'HONORED':<8} {'STATUS':<15}{kept_header}"
+                f"{'MODEL':<20} {'HONORED':<8} {'STATUS':<15}{ephemeral_header}{kept_header}"
             )
-            click.echo("-" * (116 if any_kept else 95))
+            click.echo("-" * ((116 if any_kept else 95) + (10 if any_ephemeral else 0)))
             for t in worker_terminals:
                 worker_model, worker_honored = _format_launch_model(t)
+                ephemeral_cell = (
+                    f" {'yes' if t.get('ephemeral') is True else '':<9}" if any_ephemeral else ""
+                )
                 kept_cell = f" {_format_kept_until(t.get('kept_until')):<20}" if any_kept else ""
                 click.echo(
                     f"{t['id']:<12} {t.get('agent_profile', 'N/A'):<20} "
                     f"{t.get('provider', 'N/A'):<15} "
                     f"{worker_model:<20} "
-                    f"{worker_honored:<8} {t.get('status', 'N/A'):<15}{kept_cell}"
+                    f"{worker_honored:<8} {t.get('status', 'N/A'):<15}{ephemeral_cell}{kept_cell}"
                 )
         else:
             click.echo("\nNo worker terminals")

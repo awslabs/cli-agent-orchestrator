@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **117 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **162 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **117 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// **162 as of this merged branch.** Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 117;
+const COMMAND_COUNT: usize = 162;
 
 /// What the TUI does with a command.
 ///
@@ -214,7 +214,7 @@ pub struct Command {
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 117 commands in a second place, which is a worse trade than
+/// other way would mean re-listing 162 commands in a second place, which is a worse trade than
 /// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
 /// this crate exists, and the table is not a public API. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
@@ -226,6 +226,8 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::Shutdown,
     CommandId::Tui,
     CommandId::Update,
+    CommandId::ActCheck,
+    CommandId::ActRules,
     CommandId::AgentAssign,
     CommandId::AgentCancel,
     CommandId::AgentHandoff,
@@ -267,6 +269,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryCompact,
     CommandId::MemoryDelete,
     CommandId::MemoryDoctor,
+    CommandId::MemoryDream,
     CommandId::MemoryExport,
     CommandId::MemoryHeal,
     CommandId::MemoryImport,
@@ -279,6 +282,8 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryRelationshipsReject,
     CommandId::MemoryRepair,
     CommandId::MemoryShow,
+    CommandId::MemoryStore,
+    CommandId::MemoryVaultInit,
     CommandId::MemoryVaultMigrate,
     CommandId::MemoryVaultRebuild,
     CommandId::MemoryVaultReconcile,
@@ -291,12 +296,14 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::ProfileCreate,
     CommandId::ProfileFind,
     CommandId::ProfileList,
+    CommandId::ProfilePreview,
     CommandId::ProfileRemove,
     CommandId::ProfileShow,
     CommandId::ProfileTemplates,
     CommandId::ProfileValidate,
     CommandId::RemoteAdd,
     CommandId::RemoteCheck,
+    CommandId::RemoteConnect,
     CommandId::RemoteList,
     CommandId::RemoteRemove,
     CommandId::ScheduleAdd,
@@ -308,9 +315,45 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::SessionList,
     CommandId::SessionSend,
     CommandId::SessionStatus,
+    CommandId::SetupList,
+    CommandId::SetupShow,
     CommandId::SkillsAdd,
     CommandId::SkillsList,
     CommandId::SkillsRemove,
+    CommandId::TaskAccept,
+    CommandId::TaskApprove,
+    CommandId::TaskCancel,
+    CommandId::TaskHold,
+    CommandId::TaskList,
+    CommandId::TaskShow,
+    CommandId::BacklogAccept,
+    CommandId::BacklogAdd,
+    CommandId::BacklogApprove,
+    CommandId::BacklogCancel,
+    CommandId::BacklogDepend,
+    CommandId::BacklogHistory,
+    CommandId::BacklogHold,
+    CommandId::BacklogList,
+    CommandId::BacklogPark,
+    CommandId::BacklogPrioritise,
+    CommandId::BacklogPropose,
+    CommandId::BacklogRefresh,
+    CommandId::BacklogRelease,
+    CommandId::BacklogRequest,
+    CommandId::BacklogSetCheck,
+    CommandId::BacklogShow,
+    CommandId::BacklogStatus,
+    CommandId::BacklogUndepend,
+    CommandId::BacklogUnpark,
+    CommandId::BacklogWeight,
+    CommandId::BacklogWorkplaceAdd,
+    CommandId::BacklogWorkplaceShow,
+    CommandId::BacklogAttempts,
+    CommandId::BacklogCloseAttempt,
+    CommandId::BacklogWakes,
+    CommandId::BacklogNeedsYou,
+    CommandId::ConductorBacklogSet,
+    CommandId::ConductorBacklogClear,
     CommandId::TerminalRestore,
     CommandId::WorkerAttach,
     CommandId::WorkerList,
@@ -333,11 +376,13 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowStatus,
     CommandId::WorkflowStep,
     CommandId::WorkflowUpdate,
+    CommandId::WorkflowUpgrade,
     CommandId::WorkflowWait,
     CommandId::WorkflowValidate,
+    CommandId::WorkplaceInit,
 ];
 
-/// One variant per leaf command — **all 117**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 162**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -383,6 +428,12 @@ pub enum CommandId {
     Tui,
     /// `cao update`
     Update,
+
+    // cao act *
+    /// `cao act check` (#2056)
+    ActCheck,
+    /// `cao act rules` (#2056)
+    ActRules,
 
     // `cao agent *`
     /// `cao agent assign`
@@ -447,6 +498,8 @@ pub enum CommandId {
     MemoryDelete,
     /// `cao memory doctor`
     MemoryDoctor,
+    /// `cao memory dream`
+    MemoryDream,
     /// `cao memory export`
     MemoryExport,
     /// `cao memory heal`
@@ -471,6 +524,10 @@ pub enum CommandId {
     MemoryRepair,
     /// `cao memory show`
     MemoryShow,
+    /// `cao memory store`
+    MemoryStore,
+    /// `cao memory vault init`
+    MemoryVaultInit,
     /// `cao memory vault migrate`
     MemoryVaultMigrate,
     /// `cao memory vault rebuild`
@@ -499,6 +556,8 @@ pub enum CommandId {
     ProfileFind,
     /// `cao profile list`
     ProfileList,
+    /// `cao profile preview`
+    ProfilePreview,
     /// `cao profile remove`
     ProfileRemove,
     /// `cao profile show`
@@ -513,6 +572,8 @@ pub enum CommandId {
     RemoteAdd,
     /// `cao remote check`
     RemoteCheck,
+    /// `cao remote connect`
+    RemoteConnect,
     /// `cao remote list`
     RemoteList,
     /// `cao remote remove`
@@ -540,6 +601,12 @@ pub enum CommandId {
     /// `cao session status`
     SessionStatus,
 
+    // cao setup *
+    /// cao setup list
+    SetupList,
+    /// cao setup show
+    SetupShow,
+
     // `cao skills *`
     /// `cao skills add`
     SkillsAdd,
@@ -547,6 +614,48 @@ pub enum CommandId {
     SkillsList,
     /// `cao skills remove`
     SkillsRemove,
+
+    // `cao task *` (opt-in)
+    /// `cao task accept`
+    TaskAccept,
+    /// `cao task approve`
+    TaskApprove,
+    /// `cao task cancel`
+    TaskCancel,
+    /// `cao task hold`
+    TaskHold,
+    /// `cao task list`
+    TaskList,
+    /// `cao task show`
+    TaskShow,
+    BacklogAccept,
+    BacklogAdd,
+    BacklogApprove,
+    BacklogCancel,
+    BacklogDepend,
+    BacklogHistory,
+    BacklogHold,
+    BacklogList,
+    BacklogPark,
+    BacklogPrioritise,
+    BacklogPropose,
+    BacklogRefresh,
+    BacklogRelease,
+    BacklogRequest,
+    BacklogSetCheck,
+    BacklogShow,
+    BacklogStatus,
+    BacklogUndepend,
+    BacklogUnpark,
+    BacklogWeight,
+    BacklogWorkplaceAdd,
+    BacklogWorkplaceShow,
+    BacklogAttempts,
+    BacklogCloseAttempt,
+    BacklogWakes,
+    BacklogNeedsYou,
+    ConductorBacklogSet,
+    ConductorBacklogClear,
 
     // `cao terminal *`
     /// `cao terminal restore`
@@ -597,10 +706,14 @@ pub enum CommandId {
     WorkflowStep,
     /// `cao workflow update`
     WorkflowUpdate,
+    /// `cao workflow upgrade`
+    WorkflowUpgrade,
     /// `cao workflow wait`
     WorkflowWait,
     /// `cao workflow validate`
     WorkflowValidate,
+    /// `cao workplace init`
+    WorkplaceInit,
 }
 
 /// The one place a command's row is written.
@@ -707,6 +820,39 @@ fn entry(id: CommandId) -> Command {
         // particular `handoff` blocks for up to an hour (--timeout, default 600s) driving a
         // worker terminal, exactly the unbounded-duration shape this crate's HANDOFF rows exist
         // for, which a future reviewer will want to weigh before offering it captured in-pane.
+        CommandId::ActCheck => Command {
+            id: CommandId::ActCheck,
+            parent: Some("act"),
+            leaf_name: "check",
+            summary: "Measure an action and send nothing.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "kind", required: true, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
+                Param { name: "--repo", required: true, kind: ParamKind::Text },
+                Param { name: "--base", required: false, kind: ParamKind::Text },
+                Param { name: "--local-base", required: false, kind: ParamKind::Text },
+                Param { name: "--head", required: false, kind: ParamKind::Text },
+                Param { name: "--branch", required: false, kind: ParamKind::Text },
+                Param { name: "--title-file", required: false, kind: ParamKind::Text },
+                Param { name: "--body-file", required: false, kind: ParamKind::Text },
+                Param { name: "--online", required: false, kind: ParamKind::Flag },
+                Param { name: "--json", required: false, kind: ParamKind::Flag },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::ActRules => Command {
+            id: CommandId::ActRules,
+            parent: Some("act"),
+            leaf_name: "rules",
+            summary: "Show your rules for a workplace, or confirm them.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "action", required: false, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::AgentAssign => Command {
             id: CommandId::AgentAssign,
             parent: Some("agent"),
@@ -1019,6 +1165,15 @@ fn entry(id: CommandId) -> Command {
             handoff_reason: None,
             // HIDE: local maintenance operation with no HTTP route.
         },
+        CommandId::MemoryDream => Command {
+            id: CommandId::MemoryDream,
+            parent: Some("memory"),
+            leaf_name: "dream",
+            summary: "Consolidate a memory snapshot without changing its source.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "--scope", required: false, kind: ParamKind::Text }, Param { name: "--dry-run", required: true, kind: ParamKind::Flag }, Param { name: "--staging-root", required: false, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
         CommandId::MemoryExport => Command {
             id: CommandId::MemoryExport,
             parent: Some("memory"),
@@ -1204,6 +1359,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "--scope", required: false, kind: ParamKind::Text }, Param { name: "--type", required: false, kind: ParamKind::Text }, Param { name: "--all", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::MemoryStore => Command {
+            id: CommandId::MemoryStore,
+            parent: Some("memory"),
+            leaf_name: "store",
+            summary: "Store a local operator note.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::MemoryPromote => Command {
             id: CommandId::MemoryPromote,
             parent: Some("memory"),
@@ -1295,12 +1459,28 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "key", required: true, kind: ParamKind::Text }, Param { name: "--scope", required: false, kind: ParamKind::Text }],
             handoff_reason: None,
         },
-        // ── `cao memory vault *` — all five HIDE ─────────────────────────────────────────
+        // ── `cao memory vault *` — all six HIDE ─────────────────────────────────────────
         //
         // These commands read and maintain local vault files. U11 deliberately ships no MCP
         // tool for them: an agent must not be able to schedule vault reads without the operator
         // choosing the CLI invocation. U11-B may add a read-only status HTTP endpoint, but no
         // mutating route exists in this unit, so none belong in the TUI.
+        CommandId::MemoryVaultInit => Command {
+            id: CommandId::MemoryVaultInit,
+            parent: Some("memory vault"),
+            leaf_name: "init",
+            summary: "Configure an Obsidian vault from folder-to-scope mappings.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "root", required: true, kind: ParamKind::Text },
+                Param { name: "--map", required: true, kind: ParamKind::Text },
+                Param { name: "--managed", required: true, kind: ParamKind::Text },
+                Param { name: "--id", required: false, kind: ParamKind::Text },
+                Param { name: "--project-dir", required: false, kind: ParamKind::Text },
+                Param { name: "--force", required: false, kind: ParamKind::Flag },
+            ],
+            handoff_reason: None,
+        },
         CommandId::MemoryVaultMigrate => Command {
             id: CommandId::MemoryVaultMigrate,
             parent: Some("memory vault"),
@@ -1358,7 +1538,7 @@ fn entry(id: CommandId) -> Command {
 
         // ── `cao plugin *` — Agent Plugins 1.0.0 ──────────────────────────────────────────
         // HIDE for the whole group, deliberately. The surface does not ship to end users
-        // until it graduates (#1244); the verb is decision M1, recorded by the issue author
+        // until it graduates (#1393); the verb is decision M1, recorded by the issue author
         // in #573. A TUI entry is exactly such a surface. `Handoff` would not
         // satisfy that: per `Policy`'s own contract a HANDOFF row *is* offered in the TUI and
         // drives the terminal, so it ships the surface just as much as IN-APP does. Only
@@ -1416,7 +1596,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "--template", required: true, kind: ParamKind::Text }, Param { name: "--config", required: true, kind: ParamKind::Text }, Param { name: "--output-dir", required: false, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:318); OQ-6",
+                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:409); OQ-6",
             ),
         },
         CommandId::ProfileFind => Command {
@@ -1437,6 +1617,21 @@ fn entry(id: CommandId) -> Command {
             params: &[],
             handoff_reason: None,
         },
+        CommandId::ProfilePreview => Command {
+            id: CommandId::ProfilePreview,
+            parent: Some("profile"),
+            leaf_name: "preview",
+            summary: "Preview worker grants and workflow step arguments.",
+            // Searches the CLI's configured stores. Keep CLI-only until the TUI can
+            // distinguish the server's installation and home from its own.
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "--provider", required: true, kind: ParamKind::Text },
+                Param { name: "--step-tools-json", required: false, kind: ParamKind::Text },
+                Param { name: "name", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::ProfileRemove => Command {
             id: CommandId::ProfileRemove,
             parent: Some("profile"),
@@ -1445,7 +1640,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: Some(
-                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:250); OQ-6",
+                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:336); OQ-6",
             ),
         },
         CommandId::ProfileShow => Command {
@@ -1465,7 +1660,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.list_templates (profile.py:277); OQ-6",
+                "no HTTP route: agent_scaffold.list_templates (profile.py:347); OQ-6",
             ),
         },
         CommandId::ProfileValidate => Command {
@@ -1476,7 +1671,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name_or_path", required: true, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: schema validation is local (profile.py:207); OQ-6",
+                "no HTTP route: schema validation is local (profile.py:298); OQ-6",
             ),
         },
 
@@ -1500,6 +1695,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::RemoteConnect => Command {
+            id: CommandId::RemoteConnect,
+            parent: Some("remote"),
+            leaf_name: "connect",
+            summary: "Set up an experimental Remote CAO connection after confirmation.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--no-attach", required: false, kind: ParamKind::Flag }, Param { name: "--yes", required: false, kind: ParamKind::Flag }, Param { name: "--rekey", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+        },
         CommandId::RemoteList => Command {
             id: CommandId::RemoteList,
             parent: Some("remote"),
@@ -1515,7 +1719,7 @@ fn entry(id: CommandId) -> Command {
             leaf_name: "remove",
             summary: "Remove a local Remote CAO box registration.",
             policy: Policy::Hidden,
-            params: &[Param { name: "box", required: true, kind: ParamKind::Text }],
+            params: &[Param { name: "box", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
 
@@ -1599,6 +1803,25 @@ fn entry(id: CommandId) -> Command {
             summary: "Show status of a session's conductor (or specific terminal).",
             policy: Policy::InApp,
             params: &[Param { name: "session_name", required: true, kind: ParamKind::Text }, Param { name: "--terminal", required: false, kind: ParamKind::Text }, Param { name: "--workers", required: false, kind: ParamKind::Flag }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
+            handoff_reason: None,
+        },
+
+        CommandId::SetupList => Command {
+            id: CommandId::SetupList,
+            parent: Some("setup"),
+            leaf_name: "list",
+            summary: "List setup features, titles, and their status.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::SetupShow => Command {
+            id: CommandId::SetupShow,
+            parent: Some("setup"),
+            leaf_name: "show",
+            summary: "Print a shipped setup guide by feature ID.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "feature", required: true, kind: ParamKind::Text }],
             handoff_reason: None,
         },
 
@@ -1735,6 +1958,315 @@ fn entry(id: CommandId) -> Command {
             handoff_reason: None,
         },
 
+        CommandId::TaskAccept => Command {
+            id: CommandId::TaskAccept,
+            parent: Some("task"),
+            leaf_name: "accept",
+            summary: "Record local advisory acceptance.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskApprove => Command {
+            id: CommandId::TaskApprove,
+            parent: Some("task"),
+            leaf_name: "approve",
+            summary: "Approve a task check on the host.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "task_id", required: true, kind: ParamKind::Text },
+                Param { name: "--check", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::TaskCancel => Command {
+            id: CommandId::TaskCancel,
+            parent: Some("task"),
+            leaf_name: "cancel",
+            summary: "Cancel a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskHold => Command {
+            id: CommandId::TaskHold,
+            parent: Some("task"),
+            leaf_name: "hold",
+            summary: "Hold a task on the host.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::TaskList => Command {
+            id: CommandId::TaskList,
+            parent: Some("task"),
+            leaf_name: "list",
+            summary: "List local tasks.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::TaskShow => Command {
+            id: CommandId::TaskShow,
+            parent: Some("task"),
+            leaf_name: "show",
+            summary: "Show one local task.",
+            policy: Policy::Hidden,
+            params: &[Param { name: "task_id", required: true, kind: ParamKind::Text }],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAccept => Command {
+            id: CommandId::BacklogAccept,
+            parent: Some("backlog"),
+            leaf_name: "accept",
+            summary: "Record advisory acceptance.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAdd => Command {
+            id: CommandId::BacklogAdd,
+            parent: Some("backlog"),
+            leaf_name: "add",
+            summary: "Add a draft item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogApprove => Command {
+            id: CommandId::BacklogApprove,
+            parent: Some("backlog"),
+            leaf_name: "approve",
+            summary: "Approve and freeze an item check.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogCancel => Command {
+            id: CommandId::BacklogCancel,
+            parent: Some("backlog"),
+            leaf_name: "cancel",
+            summary: "Cancel an open item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogDepend => Command {
+            id: CommandId::BacklogDepend,
+            parent: Some("backlog"),
+            leaf_name: "depend",
+            summary: "Add an item dependency.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogHistory => Command {
+            id: CommandId::BacklogHistory,
+            parent: Some("backlog"),
+            leaf_name: "history",
+            summary: "Read an item's metadata history.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogHold => Command {
+            id: CommandId::BacklogHold,
+            parent: Some("backlog"),
+            leaf_name: "hold",
+            summary: "File a structured hold.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogList => Command {
+            id: CommandId::BacklogList,
+            parent: Some("backlog"),
+            leaf_name: "list",
+            summary: "List projected workplace items.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPark => Command {
+            id: CommandId::BacklogPark,
+            parent: Some("backlog"),
+            leaf_name: "park",
+            summary: "Park an item with a short reason.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPrioritise => Command {
+            id: CommandId::BacklogPrioritise,
+            parent: Some("backlog"),
+            leaf_name: "prioritise",
+            summary: "Set an item's priority.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogPropose => Command {
+            id: CommandId::BacklogPropose,
+            parent: Some("backlog"),
+            leaf_name: "propose",
+            summary: "Propose a draft item.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRefresh => Command {
+            id: CommandId::BacklogRefresh,
+            parent: Some("backlog"),
+            leaf_name: "refresh",
+            summary: "Refresh a workplace.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRelease => Command {
+            id: CommandId::BacklogRelease,
+            parent: Some("backlog"),
+            leaf_name: "release",
+            summary: "Release a structured hold.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogRequest => Command {
+            id: CommandId::BacklogRequest,
+            parent: Some("backlog"),
+            leaf_name: "request",
+            summary: "Inspect a request outcome.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogSetCheck => Command {
+            id: CommandId::BacklogSetCheck,
+            parent: Some("backlog"),
+            leaf_name: "set-check",
+            summary: "Set a draft completion check.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogShow => Command {
+            id: CommandId::BacklogShow,
+            parent: Some("backlog"),
+            leaf_name: "show",
+            summary: "Show an item and its check receipt.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogStatus => Command {
+            id: CommandId::BacklogStatus,
+            parent: Some("backlog"),
+            leaf_name: "status",
+            summary: "Show backlog activation and status.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogUndepend => Command {
+            id: CommandId::BacklogUndepend,
+            parent: Some("backlog"),
+            leaf_name: "undepend",
+            summary: "Remove an item dependency.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogUnpark => Command {
+            id: CommandId::BacklogUnpark,
+            parent: Some("backlog"),
+            leaf_name: "unpark",
+            summary: "Return a parked item to normal eligibility.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWeight => Command {
+            id: CommandId::BacklogWeight,
+            parent: Some("backlog"),
+            leaf_name: "weight",
+            summary: "Set an item's weight.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWorkplaceAdd => Command {
+            id: CommandId::BacklogWorkplaceAdd,
+            parent: Some("backlog workplace"),
+            leaf_name: "add",
+            summary: "Register a trusted workplace root.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWorkplaceShow => Command {
+            id: CommandId::BacklogWorkplaceShow,
+            parent: Some("backlog workplace"),
+            leaf_name: "show",
+            summary: "Show a registered workplace.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogAttempts => Command {
+            id: CommandId::BacklogAttempts,
+            parent: Some("backlog"),
+            leaf_name: "attempts",
+            summary: "List an item's attempts.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogCloseAttempt => Command {
+            id: CommandId::BacklogCloseAttempt,
+            parent: Some("backlog"),
+            leaf_name: "close-attempt",
+            summary: "Close an item's attempt.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogWakes => Command {
+            id: CommandId::BacklogWakes,
+            parent: Some("backlog"),
+            leaf_name: "wakes",
+            summary: "Show the wake ledger or preview the next wake pass.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::BacklogNeedsYou => Command {
+            id: CommandId::BacklogNeedsYou,
+            parent: Some("backlog"),
+            leaf_name: "needs-you",
+            summary: "List what in the workplace is waiting for you.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::ConductorBacklogSet => Command {
+            id: CommandId::ConductorBacklogSet,
+            parent: Some("conductor backlog"),
+            leaf_name: "set",
+            summary: "Bind the backlog's conductor to a session or terminal.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
+        CommandId::ConductorBacklogClear => Command {
+            id: CommandId::ConductorBacklogClear,
+            parent: Some("conductor backlog"),
+            leaf_name: "clear",
+            summary: "Unbind the backlog's conductor.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::WorkflowApprove => Command {
             id: CommandId::WorkflowApprove,
             parent: Some("workflow"),
@@ -1779,6 +2311,23 @@ fn entry(id: CommandId) -> Command {
                 Param { name: "name", required: true, kind: ParamKind::Text },
                 Param { name: "from_file", required: true, kind: ParamKind::Text },
                 Param { name: "expected_hash", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::WorkflowUpgrade => Command {
+            id: CommandId::WorkflowUpgrade,
+            parent: Some("workflow"),
+            leaf_name: "upgrade",
+            summary: "Upgrade a YAML workflow to the current format (or --all for every one).",
+            // Hidden per the mandated default for an unclassified command. Upgrading rewrites a
+            // spec file on disk after showing a diff and a confirmation; that review-then-write
+            // flow is not yet designed as a TUI pane, so it defaults to HIDE until it is.
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "name", required: false, kind: ParamKind::Text },
+                Param { name: "--all", required: false, kind: ParamKind::Flag },
+                Param { name: "--yes", required: false, kind: ParamKind::Flag },
+                Param { name: "--json", required: false, kind: ParamKind::Flag },
             ],
             handoff_reason: None,
         },
@@ -1946,6 +2495,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "file", required: true, kind: ParamKind::Text }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::WorkplaceInit => Command {
+            id: CommandId::WorkplaceInit,
+            parent: Some("workplace"),
+            leaf_name: "init",
+            summary: "Set up workplace NAME for a project folder.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
     }
 }
 
@@ -1993,6 +2551,13 @@ mod tests {
     };
     use std::collections::BTreeSet;
 
+    #[test]
+    fn remote_remove_offers_noninteractive_consent() {
+        assert!(params(CommandId::RemoteRemove)
+            .iter()
+            .any(|param| param.name == "--yes" && param.kind == ParamKind::Flag));
+    }
+
     /// A command's full path, e.g. `workflow run` — the *identifying* name.
     ///
     /// Not [`super::Command::leaf_name`] on its own, which is ambiguous in exactly the place it
@@ -2011,7 +2576,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_seventyfive`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2024,7 +2589,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 75 HIDE, totalling 117.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 120 HIDE, totalling 162.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2033,7 +2598,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 117` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 162` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2090,29 +2655,50 @@ mod tests {
     /// they are local operator controls, and so are the three `cao decisions match` leaves
     /// {show, check, explain} that #1199 added: they read the local model catalog in-process,
     /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
-    /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**.
+    /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
+    /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
+    /// **24/18/76 = 118**. `cao memory dream` added a hidden dry-run command, yielding
+    /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
+    /// yielding **24/18/79 = 121**. `cao remote connect` adds another HIDE
+    /// (interactive login and SSH setup), giving **24/18/80 = 122** on main. On the backlog
+    /// branch, six opt-in `cao task` leaves (all HIDE) had given **24/18/85 = 127** and the 22
+    /// opt-in backlog leaves **24/18/107 = 149**; the two lines merged give **24/18/108 = 150**.
+    /// The two backlog attempt leaves, shown only while `backlog.attempts.enabled` is on, are
+    /// HIDE too, giving **24/18/110 = 152**. The two `cao conductor backlog` leaves, shown
+    /// under the same flag, are HIDE as well, giving **24/18/112 = 154**. The backlog `wakes` leaf,
+    /// shown only while `backlog.wake.mode` makes wakes active, is HIDE too, giving
+    /// **24/18/113 = 155**. Two changes then landed side by side, each adding one more HIDE leaf:
+    /// `cao memory vault init` (#722), and the backlog `needs-you` leaf, shown under the same
+    /// setting as `wakes`. Together they give **24/18/115 = 157**. `cao workplace init` asks a
+    /// person at a terminal two questions, so it is HIDE too, giving **24/18/116 = 158**.
+    /// `cao act check` (#2056) is one more HIDE: it reads the repository of the current folder and
+    /// has no HTTP route, giving **24/18/117 = 159**.
+    /// The local `cao profile preview` command adds one HIDE, giving **24/18/118 = 160** on main.
+    /// Adding the hidden `cao memory store` leaf gives **24/18/119 = 161**.
+    /// `cao act rules` (#2056) is one more HIDE: its rules file is on this machine and it has no
+    /// HTTP route, giving **24/18/120 = 162**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_seventyfive() {
+    fn the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 75, "expected 75 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 120, "expected 120 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            117,
-            "the three policy counts must account for all 117 leaf commands of the Click tree"
+            162,
+            "the three policy counts must account for all 162 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 117 does not prove 117 *distinct* commands were counted: a
+        // The three counts summing to 162 does not prove 162 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            117,
-            "DISPLAY_ORDER must list 117 DISTINCT commands; a duplicate would let one command go \
+            162,
+            "DISPLAY_ORDER must list 162 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2132,9 +2718,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_seventyfive`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 117` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 162` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick
@@ -2203,6 +2789,8 @@ mod tests {
                     CommandId::Shutdown => CommandId::Shutdown,
                     CommandId::Tui => CommandId::Tui,
                     CommandId::Update => CommandId::Update,
+                    CommandId::ActCheck => CommandId::ActCheck,
+                    CommandId::ActRules => CommandId::ActRules,
                     CommandId::AgentAssign => CommandId::AgentAssign,
                     CommandId::AgentCancel => CommandId::AgentCancel,
                     CommandId::AgentHandoff => CommandId::AgentHandoff,
@@ -2229,11 +2817,13 @@ mod tests {
                     CommandId::MemoryCompact => CommandId::MemoryCompact,
                     CommandId::MemoryDelete => CommandId::MemoryDelete,
                     CommandId::MemoryDoctor => CommandId::MemoryDoctor,
+                    CommandId::MemoryDream => CommandId::MemoryDream,
                     CommandId::MemoryExport => CommandId::MemoryExport,
                     CommandId::MemoryHeal => CommandId::MemoryHeal,
                     CommandId::MemoryImport => CommandId::MemoryImport,
                     CommandId::MemoryLint => CommandId::MemoryLint,
                     CommandId::MemoryList => CommandId::MemoryList,
+                    CommandId::MemoryStore => CommandId::MemoryStore,
                     CommandId::MemoryPromote => CommandId::MemoryPromote,
                     CommandId::MemoryRelationshipsInspect => CommandId::MemoryRelationshipsInspect,
                     CommandId::MemoryRelationshipsList => CommandId::MemoryRelationshipsList,
@@ -2241,6 +2831,7 @@ mod tests {
                     CommandId::MemoryRelationshipsReject => CommandId::MemoryRelationshipsReject,
                     CommandId::MemoryRepair => CommandId::MemoryRepair,
                     CommandId::MemoryShow => CommandId::MemoryShow,
+                    CommandId::MemoryVaultInit => CommandId::MemoryVaultInit,
                     CommandId::MemoryVaultMigrate => CommandId::MemoryVaultMigrate,
                     CommandId::MemoryVaultRebuild => CommandId::MemoryVaultRebuild,
                     CommandId::MemoryVaultReconcile => CommandId::MemoryVaultReconcile,
@@ -2253,12 +2844,14 @@ mod tests {
                     CommandId::ProfileCreate => CommandId::ProfileCreate,
                     CommandId::ProfileFind => CommandId::ProfileFind,
                     CommandId::ProfileList => CommandId::ProfileList,
+                    CommandId::ProfilePreview => CommandId::ProfilePreview,
                     CommandId::ProfileRemove => CommandId::ProfileRemove,
                     CommandId::ProfileShow => CommandId::ProfileShow,
                     CommandId::ProfileTemplates => CommandId::ProfileTemplates,
                     CommandId::ProfileValidate => CommandId::ProfileValidate,
                     CommandId::RemoteAdd => CommandId::RemoteAdd,
                     CommandId::RemoteCheck => CommandId::RemoteCheck,
+                    CommandId::RemoteConnect => CommandId::RemoteConnect,
                     CommandId::RemoteList => CommandId::RemoteList,
                     CommandId::RemoteRemove => CommandId::RemoteRemove,
                     CommandId::ScheduleAdd => CommandId::ScheduleAdd,
@@ -2270,6 +2863,8 @@ mod tests {
                     CommandId::SessionList => CommandId::SessionList,
                     CommandId::SessionSend => CommandId::SessionSend,
                     CommandId::SessionStatus => CommandId::SessionStatus,
+                    CommandId::SetupList => CommandId::SetupList,
+                    CommandId::SetupShow => CommandId::SetupShow,
                     CommandId::SkillsAdd => CommandId::SkillsAdd,
                     CommandId::SkillsList => CommandId::SkillsList,
                     CommandId::SkillsRemove => CommandId::SkillsRemove,
@@ -2281,6 +2876,40 @@ mod tests {
                     CommandId::WorkerSend => CommandId::WorkerSend,
                     CommandId::WorkerSessions => CommandId::WorkerSessions,
                     CommandId::WorkerStatus => CommandId::WorkerStatus,
+                    CommandId::TaskAccept => CommandId::TaskAccept,
+                    CommandId::TaskApprove => CommandId::TaskApprove,
+                    CommandId::TaskCancel => CommandId::TaskCancel,
+                    CommandId::TaskHold => CommandId::TaskHold,
+                    CommandId::TaskList => CommandId::TaskList,
+                    CommandId::TaskShow => CommandId::TaskShow,
+                    CommandId::BacklogAccept => CommandId::BacklogAccept,
+                    CommandId::BacklogAdd => CommandId::BacklogAdd,
+                    CommandId::BacklogApprove => CommandId::BacklogApprove,
+                    CommandId::BacklogCancel => CommandId::BacklogCancel,
+                    CommandId::BacklogDepend => CommandId::BacklogDepend,
+                    CommandId::BacklogHistory => CommandId::BacklogHistory,
+                    CommandId::BacklogHold => CommandId::BacklogHold,
+                    CommandId::BacklogList => CommandId::BacklogList,
+                    CommandId::BacklogPark => CommandId::BacklogPark,
+                    CommandId::BacklogPrioritise => CommandId::BacklogPrioritise,
+                    CommandId::BacklogPropose => CommandId::BacklogPropose,
+                    CommandId::BacklogRefresh => CommandId::BacklogRefresh,
+                    CommandId::BacklogRelease => CommandId::BacklogRelease,
+                    CommandId::BacklogRequest => CommandId::BacklogRequest,
+                    CommandId::BacklogSetCheck => CommandId::BacklogSetCheck,
+                    CommandId::BacklogShow => CommandId::BacklogShow,
+                    CommandId::BacklogStatus => CommandId::BacklogStatus,
+                    CommandId::BacklogUndepend => CommandId::BacklogUndepend,
+                    CommandId::BacklogUnpark => CommandId::BacklogUnpark,
+                    CommandId::BacklogWeight => CommandId::BacklogWeight,
+                    CommandId::BacklogWorkplaceAdd => CommandId::BacklogWorkplaceAdd,
+                    CommandId::BacklogWorkplaceShow => CommandId::BacklogWorkplaceShow,
+                    CommandId::BacklogAttempts => CommandId::BacklogAttempts,
+                    CommandId::BacklogCloseAttempt => CommandId::BacklogCloseAttempt,
+                    CommandId::BacklogWakes => CommandId::BacklogWakes,
+                    CommandId::BacklogNeedsYou => CommandId::BacklogNeedsYou,
+                    CommandId::ConductorBacklogSet => CommandId::ConductorBacklogSet,
+                    CommandId::ConductorBacklogClear => CommandId::ConductorBacklogClear,
                     CommandId::WorkflowApprove => CommandId::WorkflowApprove,
                     CommandId::WorkflowCancel => CommandId::WorkflowCancel,
                     CommandId::WorkflowCreate => CommandId::WorkflowCreate,
@@ -2295,8 +2924,10 @@ mod tests {
                     CommandId::WorkflowStep => CommandId::WorkflowStep,
                     CommandId::WorkflowStatus => CommandId::WorkflowStatus,
                     CommandId::WorkflowUpdate => CommandId::WorkflowUpdate,
+                    CommandId::WorkflowUpgrade => CommandId::WorkflowUpgrade,
                     CommandId::WorkflowWait => CommandId::WorkflowWait,
                     CommandId::WorkflowValidate => CommandId::WorkflowValidate,
+                    CommandId::WorkplaceInit => CommandId::WorkplaceInit,
                 }
             }
 
@@ -2325,6 +2956,8 @@ mod tests {
                 CommandId::Shutdown,
                 CommandId::Tui,
                 CommandId::Update,
+                CommandId::ActCheck,
+                CommandId::ActRules,
                 CommandId::AgentAssign,
                 CommandId::AgentCancel,
                 CommandId::AgentHandoff,
@@ -2351,6 +2984,7 @@ mod tests {
                 CommandId::MemoryCompact,
                 CommandId::MemoryDelete,
                 CommandId::MemoryDoctor,
+                CommandId::MemoryDream,
                 CommandId::MemoryExport,
                 CommandId::MemoryHeal,
                 CommandId::MemoryImport,
@@ -2363,6 +2997,8 @@ mod tests {
                 CommandId::MemoryRelationshipsReject,
                 CommandId::MemoryRepair,
                 CommandId::MemoryShow,
+                CommandId::MemoryStore,
+                CommandId::MemoryVaultInit,
                 CommandId::MemoryVaultMigrate,
                 CommandId::MemoryVaultRebuild,
                 CommandId::MemoryVaultReconcile,
@@ -2375,12 +3011,14 @@ mod tests {
                 CommandId::ProfileCreate,
                 CommandId::ProfileFind,
                 CommandId::ProfileList,
+                CommandId::ProfilePreview,
                 CommandId::ProfileRemove,
                 CommandId::ProfileShow,
                 CommandId::ProfileTemplates,
                 CommandId::ProfileValidate,
                 CommandId::RemoteAdd,
                 CommandId::RemoteCheck,
+                CommandId::RemoteConnect,
                 CommandId::RemoteList,
                 CommandId::RemoteRemove,
                 CommandId::ScheduleAdd,
@@ -2392,9 +3030,45 @@ mod tests {
                 CommandId::SessionList,
                 CommandId::SessionSend,
                 CommandId::SessionStatus,
+                CommandId::SetupList,
+                CommandId::SetupShow,
                 CommandId::SkillsAdd,
                 CommandId::SkillsList,
                 CommandId::SkillsRemove,
+                CommandId::TaskAccept,
+                CommandId::TaskApprove,
+                CommandId::TaskCancel,
+                CommandId::TaskHold,
+                CommandId::TaskList,
+                CommandId::TaskShow,
+                CommandId::BacklogAccept,
+                CommandId::BacklogAdd,
+                CommandId::BacklogApprove,
+                CommandId::BacklogCancel,
+                CommandId::BacklogDepend,
+                CommandId::BacklogHistory,
+                CommandId::BacklogHold,
+                CommandId::BacklogList,
+                CommandId::BacklogPark,
+                CommandId::BacklogPrioritise,
+                CommandId::BacklogPropose,
+                CommandId::BacklogRefresh,
+                CommandId::BacklogRelease,
+                CommandId::BacklogRequest,
+                CommandId::BacklogSetCheck,
+                CommandId::BacklogShow,
+                CommandId::BacklogStatus,
+                CommandId::BacklogUndepend,
+                CommandId::BacklogUnpark,
+                CommandId::BacklogWeight,
+                CommandId::BacklogWorkplaceAdd,
+                CommandId::BacklogWorkplaceShow,
+                CommandId::BacklogAttempts,
+                CommandId::BacklogCloseAttempt,
+                CommandId::BacklogWakes,
+                CommandId::BacklogNeedsYou,
+                CommandId::ConductorBacklogSet,
+                CommandId::ConductorBacklogClear,
                 CommandId::TerminalRestore,
                 CommandId::WorkerAttach,
                 CommandId::WorkerList,
@@ -2417,8 +3091,10 @@ mod tests {
                 CommandId::WorkflowStatus,
                 CommandId::WorkflowStep,
                 CommandId::WorkflowUpdate,
+                CommandId::WorkflowUpgrade,
                 CommandId::WorkflowWait,
                 CommandId::WorkflowValidate,
+                CommandId::WorkplaceInit,
             ]
             .into_iter()
             .map(identity)
@@ -2479,7 +3155,7 @@ mod tests {
             42,
             "commands() must offer the 24 IN-APP plus 18 HANDOFF commands and nothing else; an \
              empty or short list would satisfy the Hidden check below while offering nothing. The \
-             four `cao plugin *` rows are HIDE pending graduation (#1244), so they are \
+             four `cao plugin *` rows are HIDE pending graduation (#1393), so they are \
              deliberately absent from navigation (requirements.md 16.5, FR-4.3)"
         );
 
@@ -2570,7 +3246,7 @@ mod tests {
             ],
             "expected exactly these 18 HANDOFF commands; without this assertion the loop above \
              passes vacuously when zero entries are HANDOFF. `cao plugin *` is deliberately NOT \
-             here: those four rows are HIDE until the surface graduates (#1244)"
+             here: those four rows are HIDE until the surface graduates (#1393)"
         );
     }
 

@@ -77,7 +77,7 @@ def _artifacts() -> list[str]:
     """`[tool.hatch.build] artifacts`, read from pyproject.toml rather than hardcoded."""
     try:
         import tomllib
-    except ModuleNotFoundError:  # Python 3.10; `tomli` is a dev dependency for it.
+    except ModuleNotFoundError:  # unused fallback: CAO requires Python 3.11 or later
         import tomli as tomllib  # type: ignore[no-redef]
 
     data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))

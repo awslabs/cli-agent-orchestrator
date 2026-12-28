@@ -135,6 +135,7 @@ def test_valid_origins_are_the_full_closed_vault_vocabulary() -> None:
             "legacy_related_keys",
             "external_import",
             "vault",
+            "dream",
         }
     )
 

@@ -6,6 +6,16 @@ from unittest.mock import patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def restore_reloaded_constants():
+    yield
+    import importlib
+
+    import cli_agent_orchestrator.constants as constants_module
+
+    importlib.reload(constants_module)
+
+
 class TestServerConstants:
     """Tests for server configuration constants."""
 
@@ -32,13 +42,18 @@ class TestServerConstants:
 
         env_copy = os.environ.copy()
         env_copy.pop("CAO_API_PORT", None)
-        with patch.dict("os.environ", env_copy, clear=True):
-            import importlib
+        import importlib
 
-            import cli_agent_orchestrator.constants as constants_module
+        import cli_agent_orchestrator.constants as constants_module
 
+        try:
+            with patch.dict("os.environ", env_copy, clear=True):
+                importlib.reload(constants_module)
+                assert constants_module.SERVER_PORT == 9889
+        finally:
             importlib.reload(constants_module)
-            assert constants_module.SERVER_PORT == 9889
+        assert constants_module.SERVER_PORT == 1
+        assert constants_module.API_BASE_URL.endswith(":1")
 
     def test_server_host_is_not_localhost(self):
         """Test that the default SERVER_HOST is an IP, not 'localhost'."""

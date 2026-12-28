@@ -52,6 +52,23 @@ class TestCreateSession:
         assert response.status_code == 403
         assert "Delegation refused" in response.json()["detail"]
 
+    def test_caller_id_refusals_map_to_403_and_400(self, client):
+        params = {"agent_profile": "developer", "caller_id": "a1b2c3d4"}
+        with patch(
+            "cli_agent_orchestrator.api.main.session_service.create_session",
+            new=AsyncMock(side_effect=_REFUSAL),
+        ):
+            assert client.post("/sessions", params=params).status_code == 403
+        with patch(
+            "cli_agent_orchestrator.api.main.session_service.create_session",
+            new=AsyncMock(
+                side_effect=ValueError("caller_ceiling is only accepted without caller_id")
+            ),
+        ):
+            response = client.post("/sessions", params=params, json={"caller_ceiling": ["fs_read"]})
+        assert response.status_code == 400
+        assert "caller_ceiling" in response.json()["detail"]
+
     def test_caller_ceiling_body_reaches_the_service(self, client):
         with patch(
             "cli_agent_orchestrator.api.main.session_service.create_session",
@@ -488,8 +505,11 @@ class TestYamlSubmitJournalsTheCaller:
         workflow_service.run_registry.clear()
         workflow_service._active_drives.clear()
         spec = WorkflowSpec(
+            version=2,
             name="wf",
-            steps=[WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go")],
+            steps=[
+                WorkflowStep(id="s1", provider="claude_code", agent="dev", prompt="go", next=None)
+            ],
         )
         monkeypatch.setattr(
             "cli_agent_orchestrator.services.workflow_spec_service.get_workflow",

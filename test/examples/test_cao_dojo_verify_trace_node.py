@@ -31,7 +31,9 @@ import pytest
 
 from .cao_dojo_trace_support import PUBLISHED_TRACE
 
-NODE_DIR = Path(__file__).resolve().parents[2] / "examples" / "ag-ui" / "ag-ui-stock-client-live"
+NODE_DIR = (
+    Path(__file__).resolve().parents[2] / "examples" / "ui" / "ag-ui" / "ag-ui-stock-client-live"
+)
 KNOWN_GAPS_MJS = NODE_DIR / "known-gaps.mjs"
 VERIFY_TRACE = NODE_DIR / "verify-trace.mjs"
 NODE = shutil.which("node")
@@ -43,7 +45,7 @@ pytestmark = pytest.mark.must_run("agui-node")
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node")
 needs_ag_ui_client = pytest.mark.skipif(
     NODE is None or not HAS_AG_UI_CLIENT,
-    reason="needs node and `npm ci` in examples/ag-ui/ag-ui-stock-client-live",
+    reason="needs node and `npm ci` in examples/ui/ag-ui/ag-ui-stock-client-live",
 )
 
 PROBE_GAP = {"G-probe": {"RUN_FINISHED": ["caoProbe"]}}

@@ -6,6 +6,8 @@ in the issue.
 """
 
 import json
+import logging
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -16,6 +18,60 @@ from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.services.settings_service import SettingsUnreadableError
 from cli_agent_orchestrator.utils import atomic_file
+
+
+def test_cli_reports_invalid_approved_rule_setting():
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.config import config
+
+    result = CliRunner().invoke(config, ["set", "memory.injection.note_rulings", "true"])
+    assert result.exit_code != 0
+    assert "note_rulings must be a list" in result.output
+
+
+def test_memory_store_scope_feedback_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is False
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": False}
+
+    ConfigService.set("memory.store_scope_feedback.enabled", True)
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+    assert ConfigService.list_all()["memory.store_scope_feedback.enabled"] is True
+    assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_scope_feedback.enabled", "maybe")
+    assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+
+
+def test_memory_store_similar_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_similar.enabled") is False
+    assert ConfigService.get_config().memory.store_similar == {"enabled": False}
+
+    ConfigService.set("memory.store_similar.enabled", True)
+    assert ConfigService.get("memory.store_similar.enabled") is True
+    assert ConfigService.list_all()["memory.store_similar.enabled"] is True
+    assert ConfigService.get_config().memory.store_similar == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_similar.enabled", "maybe")
+
+
+def test_memory_usage_receipt_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.usage_receipt.enabled") is False
+    assert ConfigService.get_config().memory.usage_receipt == {"enabled": False}
+
+    ConfigService.set("memory.receipt.enabled", True)  # the write receipts are another switch
+    assert ConfigService.get("memory.usage_receipt.enabled") is False
+
+    ConfigService.set("memory.usage_receipt.enabled", True)
+    assert ConfigService.get("memory.usage_receipt.enabled") is True
+    assert ConfigService.list_all()["memory.usage_receipt.enabled"] is True
+    assert ConfigService.get_config().memory.usage_receipt == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.usage_receipt.enabled", "maybe")
+    assert ConfigService.get("memory.usage_receipt.enabled") is True
 
 
 @pytest.fixture(autouse=True)
@@ -38,11 +94,154 @@ def _isolated_settings(tmp_path, monkeypatch):
     return {"settings": fake_settings, "legacy": fake_legacy}
 
 
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"briefing": {"enabled": True}}, True),
+        ({"briefing": {"enabled": False}}, False),
+        ({}, False),
+        ({"briefing": {"enabled": "true"}}, False),
+        ({"briefing": "true"}, False),
+    ],
+)
+def test_briefing_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_briefing_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    ("memory", "expected"),
+    [
+        ({"receipt": {"enabled": True}}, True),
+        ({"receipt": {"enabled": False}}, False),
+        ({}, False),
+        ({"receipt": {"enabled": "true"}}, False),
+        ({"receipt": "true"}, False),
+    ],
+)
+def test_receipt_reader_requires_explicit_boolean_opt_in(_isolated_settings, memory, expected):
+    _isolated_settings["settings"].write_text(json.dumps({"memory": memory}))
+    assert settings_service.is_memory_receipt_enabled() is expected
+
+
+def test_receipt_reader_fails_closed_on_read_error(monkeypatch):
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_settings",
+        lambda: (_ for _ in ()).throw(OSError("read failed")),
+    )
+    assert settings_service.is_memory_receipt_enabled() is False
+
+
+def test_briefing_reader_fails_closed_on_read_error(monkeypatch):
+    def fail_read():
+        raise OSError("synthetic read failure")
+
+    monkeypatch.setattr(settings_service, "get_memory_settings", fail_read)
+    assert settings_service.is_memory_briefing_enabled() is False
+
+
 class TestPrecedence:
     """CLI override > CAO_* env var > settings.json > built-in default."""
 
+    def test_briefing_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.briefing.enabled") is False
+        ConfigService.set("memory.briefing.enabled", True)
+        assert ConfigService.get("memory.briefing.enabled") is True
+
+        assert settings_service.is_memory_briefing_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["briefing"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="briefing.enabled must be a bool"):
+            ConfigService.set("memory.briefing.enabled", "true")
+        assert ConfigService.get("memory.briefing.enabled") is True
+
+    def test_dream_retention_is_visible_and_round_trips(self, _isolated_settings):
+        assert ConfigService.get("memory.dream.retention_days") == 7
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 7
+        assert ConfigService.get_config().memory.dream.retention_days == 7
+        ConfigService.set("memory.dream.retention_days", 14)
+        assert ConfigService.get("memory.dream.retention_days") == 14
+        assert ConfigService.list_all()["memory.dream.retention_days"] == 14
+        assert ConfigService.get_config().memory.dream.retention_days == 14
+
+    def test_receipt_opt_in_round_trip_and_invalid_value(self, _isolated_settings):
+        assert ConfigService.get("memory.receipt.enabled") is False
+        assert ConfigService.get_config().memory.receipt == {"enabled": False}
+        ConfigService.set("memory.receipt.enabled", True)
+        assert ConfigService.get("memory.receipt.enabled") is True
+        assert ConfigService.get_config().memory.receipt == {"enabled": True}
+        assert settings_service.is_memory_receipt_enabled() is True
+        assert json.loads(_isolated_settings["settings"].read_text())["memory"]["receipt"] == {
+            "enabled": True
+        }
+        with pytest.raises(ValueError, match="receipt.enabled must be a bool"):
+            ConfigService.set("memory.receipt.enabled", "true")
+        assert ConfigService.get("memory.receipt.enabled") is True
+
     def test_returns_builtin_default_when_nothing_set(self, _isolated_settings):
         assert ConfigService.get("terminal.backend") == "tmux"
+
+    def test_supersede_registry_round_trip_and_empty_env(self, monkeypatch):
+        assert cs.ENV_REGISTRY["CAO_MEMORY_SUPERSEDE_AUTO"][0] == "memory.supersede.auto"
+        ConfigService.set("memory.supersede.auto", True)
+        assert ConfigService.get("memory.supersede.auto") is True
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "")
+        assert ConfigService.get("memory.supersede.auto") is True
+
+    def test_entities_enabled_round_trip_and_refuses_invalid_value(self):
+        assert ConfigService.get("memory.entities.enabled") is False
+        ConfigService.set("memory.entities.enabled", True)
+        assert ConfigService.get("memory.entities.enabled") is True
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is True
+        with pytest.raises(ValueError):
+            ConfigService.set("memory.entities.enabled", "yes")
+        assert ConfigService.get("memory.entities.enabled") is True
+
+    @pytest.mark.parametrize(
+        "env_value,expected",
+        [("1", True), ("off", False), ("", True), ("garbage", False)],
+    )
+    def test_entities_env_override_in_memory_settings(
+        self, _isolated_settings, monkeypatch, env_value, expected
+    ):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True}}})
+        )
+        monkeypatch.setenv("CAO_MEMORY_ENTITIES_ENABLED", env_value)
+        assert settings_service.get_memory_settings()["entities"]["enabled"] is expected
+
+    def test_entities_get_coerces_hand_edited_non_boolean(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get("memory.entities.enabled") is False
+        assert settings_service.get_memory_settings()["entities"]["enabled"] == 1
+
+    def test_typed_config_reflects_entities_settings(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": True, "aliases": {"host:a": "host:b"}}}})
+        )
+        assert ConfigService.get_config().memory.entities == {
+            "enabled": True,
+            "aliases": {"host:a": "host:b"},
+        }
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"entities": {"enabled": 1}}})
+        )
+        assert ConfigService.get_config().memory.entities["enabled"] is False
+
+    def test_supersede_env_matches_runtime_for_on_and_whitespace(
+        self, _isolated_settings, monkeypatch
+    ):
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "on")
+        assert ConfigService.get("memory.supersede.auto") is True
+        monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "   ")
+        _isolated_settings["settings"].write_text(
+            json.dumps({"memory": {"supersede": {"auto": True}}})
+        )
+        assert ConfigService.get("memory.supersede.auto") is True
 
     def test_file_value_beats_default(self, _isolated_settings):
         _isolated_settings["settings"].write_text(json.dumps({"terminal": {"backend": "herdr"}}))
@@ -406,6 +605,119 @@ class TestSavePrivateAndSymlinkSafe:
             ConfigService.set("terminal.backend", "tmux")
         assert victim.read_text() == "do not touch"
         assert settings.is_symlink()
+
+
+class TestSetOneRoleKeepsTheOthers:
+    """``cao config set agents.roles.<name>`` changes one role and keeps the rest,
+    whichever of the two supported formats settings.json uses."""
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param({"agents": {"roles": {"analyst": ["fs_read"]}}}, id="nested"),
+            pytest.param({"roles": {"analyst": ["fs_read"]}}, id="flat"),
+            pytest.param(
+                {"agents": {"extra_dirs": ["/x"]}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-beside-another-agents-key",
+            ),
+            pytest.param(
+                {"agents": {"roles": "broken"}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-behind-a-malformed-nested",
+            ),
+        ],
+    )
+    def test_adding_a_role_keeps_the_existing_one(self, _isolated_settings, existing):
+        settings = _isolated_settings["settings"]
+        settings.write_text(json.dumps(existing))
+        expected = {"analyst": ["fs_read"], "auditor": ["fs_list"]}
+
+        assert ConfigService.set("agents.roles.auditor", ["fs_list"]) == expected
+
+        assert ConfigService.get("agents.roles") == expected
+        data = json.loads(settings.read_text())
+        assert data["agents"]["roles"] == expected
+        assert data["roles"] == expected
+        assert data["agents"].get("extra_dirs") == existing.get("agents", {}).get("extra_dirs")
+
+    def test_replacing_a_role_changes_only_that_role(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"agents": {"roles": {"analyst": ["fs_read"], "auditor": ["fs_list"]}}})
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_read"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_read"]}
+
+    def test_a_stale_flat_copy_does_not_replace_the_nested_roles(self, _isolated_settings):
+        """An earlier set wrote both formats, then the user edited the nested one by
+        hand. The nested one is in effect, so a role removed there stays removed."""
+        _isolated_settings["settings"].write_text(
+            json.dumps(
+                {
+                    "agents": {"roles": {"analyst": ["fs_read"]}},
+                    "roles": {"analyst": ["*"], "removed": ["*"]},
+                }
+            )
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_list"]}
+
+
+class TestSetOneRoleNamesTheFlatRolesItDrops:
+    """Setting one role replaces the flat ``roles`` map with the roles in effect. A
+    definition that only the flat map had is then gone from settings.json, so say which."""
+
+    def test_the_warning_shows_each_dropped_definition(self, _isolated_settings, caplog):
+        settings = _isolated_settings["settings"]
+        settings.write_text(
+            json.dumps(
+                {
+                    "agents": {"roles": {"analyst": ["fs_read"], "same": ["fs_list"]}},
+                    "roles": {"analyst": ["*"], "same": ["fs_list"], "flat_only": ["fs_write"]},
+                }
+            )
+        )
+        with caplog.at_level(logging.WARNING):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+
+        (record,) = caplog.records
+        assert '{"analyst": ["*"], "flat_only": ["fs_write"]}' in record.getMessage()
+        assert "flat_only" not in json.loads(settings.read_text())["roles"]
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param({}, id="no-roles"),
+            pytest.param({"roles": {"analyst": ["fs_read"]}}, id="flat-in-effect"),
+            pytest.param({"agents": {"roles": {"analyst": ["fs_read"]}}}, id="nested-only"),
+            pytest.param(
+                {"agents": {"roles": {"a": ["fs_read"]}}, "roles": {"a": ["fs_read"]}},
+                id="equal-copies",
+            ),
+            pytest.param(
+                {"agents": {"roles": {}}, "roles": {"auditor": ["*"]}}, id="the-role-being-set"
+            ),
+            pytest.param({"agents": {"roles": {}}, "roles": "broken"}, id="malformed-flat"),
+        ],
+    )
+    def test_no_warning_when_nothing_is_dropped(self, _isolated_settings, caplog, existing):
+        _isolated_settings["settings"].write_text(json.dumps(existing))
+        with caplog.at_level(logging.WARNING):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert caplog.records == []
+
+    def test_no_warning_when_the_write_fails(self, _isolated_settings, caplog, monkeypatch):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"agents": {"roles": {}}, "roles": {"flat_only": ["fs_read"]}})
+        )
+        before = _isolated_settings["settings"].read_bytes()
+
+        def full_disk(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(os, "replace", full_disk)
+        with caplog.at_level(logging.WARNING), pytest.raises(SettingsUnreadableError):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert caplog.records == []
+        assert _isolated_settings["settings"].read_bytes() == before
 
 
 # Every ConfigService.set path that persists: the generic nested writer, the

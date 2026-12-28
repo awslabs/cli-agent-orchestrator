@@ -59,10 +59,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 import json
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -251,7 +253,7 @@ def _seed_step(
 
 
 def _route_fingerprint(body: dict, *, effective_working_directory: Optional[str] = None) -> str:
-    """The fingerprint the route must compute for ``body`` — the ten components.
+    """The fingerprint the route must compute for ``body``.
 
     Assembled here from the request rather than read out of the route, so a change
     to the route's field list breaks the REPLAY tests loudly instead of silently
@@ -273,6 +275,8 @@ def _route_fingerprint(body: dict, *, effective_working_directory: Optional[str]
             use_worktree=body.get("use_worktree", False),
             reused_terminal=body.get("reuse_terminal_id") is not None,
             timeout=body.get("timeout", 600.0),
+            timeout_excludes_waiting=body.get("timeout_excludes_waiting", False),
+            max_waiting=body.get("max_waiting"),
         )
     )
 
@@ -1498,7 +1502,10 @@ class TestCompatibility:
 # PR #628 review, P1 — replay exposes the original response status, not journal state.
 # ---------------------------------------------------------------------------
 class TestReplayPreservesOriginalResponseStatus:
-    def test_unvalidated_completion_replays_the_live_completed_status(self, client):
+    @pytest.mark.parametrize("timeout_excludes_waiting", [False, True])
+    def test_unvalidated_completion_replays_the_live_completed_status(
+        self, client, timeout_excludes_waiting
+    ):
         """A schema-invalid structured output is a journal-quality distinction, not a changed
         run-step response: live and replay must both answer ``completed`` while the durable
         row remains ``completed_unvalidated`` for the YAML-tier-compatible state machine."""
@@ -1506,23 +1513,25 @@ class TestReplayPreservesOriginalResponseStatus:
 
         run_id = "run-unvalidated-status"
         body = _body(env_vars=_env(run_id))
+        if timeout_excludes_waiting:
+            body.update(timeout_excludes_waiting=True, max_waiting=30)
         _register_run(run_id)
-        record_step_output(
-            run_id,
-            "s1",
-            {"answer": "not-an-integer"},
-            {
-                "type": "object",
-                "properties": {"answer": {"type": "integer"}},
-                "required": ["answer"],
-            },
-        )
 
         async def _run_with_terminal_ready(**kwargs):
             callback = kwargs["on_step_terminal_ready"]
             assert callback is not None
             callback("fresh-terminal", _route_fingerprint(body))
-            return _ok_result()
+            record_step_output(
+                run_id,
+                "s1",
+                {"answer": "not-an-integer"},
+                {
+                    "type": "object",
+                    "properties": {"answer": {"type": "integer"}},
+                    "required": ["answer"],
+                },
+            )
+            return _ok_result().model_copy(update={"waited_seconds": 12.5})
 
         with patch(_RUN_STEP, new=AsyncMock(side_effect=_run_with_terminal_ready)):
             live = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
@@ -1532,6 +1541,11 @@ class TestReplayPreservesOriginalResponseStatus:
         assert replay.status_code == 200
         assert live.json()["status"] == "completed"
         assert replay.json()["status"] == live.json()["status"]
+        for response in (live, replay):
+            if timeout_excludes_waiting:
+                assert response.json()["waited_seconds"] == 12.5
+            else:
+                assert "waited_seconds" not in response.json()
         row = workflow_journal.get_step(run_id, "s1")
         assert row is not None
         assert row.state == "completed_unvalidated"
@@ -1783,3 +1797,231 @@ class TestEachRequestSettlesItsOwnTerminal:
         assert data["status"] == "failed"
         m_run.assert_not_awaited()
         assert _raw_row(run_id) == before
+
+
+class TestProducesInAScript:
+    """``produces`` from the author's call to the journal and back (#639).
+
+    The real client, route, ``run_agent_step``, journal and replay gate run; only the
+    terminal and the socket are faked.
+    """
+
+    @pytest.fixture
+    def run(self, client, tmp_path, monkeypatch):
+        """A live script run in ``tmp_path`` whose client posts to the test server."""
+        run_id = "run-produces"
+        _register_run(run_id, spec_snapshot=_guarded_snapshot(), working_directory=str(tmp_path))
+        monkeypatch.setenv("CAO_WORKFLOW_RUN_ID", run_id)
+        monkeypatch.setenv("CAO_WORKFLOW_GENERATION", "1")
+        monkeypatch.setenv("CAO_API_BASE_URL", "http://localhost")
+
+        def post(url, body, timeout=None, bearer=None):
+            response = client.post(url.removeprefix("http://localhost"), json=body)
+            return SimpleNamespace(status=response.status_code, body=response.text)
+
+        monkeypatch.setattr(cao_workflow, "_post", post)
+        return run_id
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _agent(writes=lambda: None):
+        create, send, *others = _patch_terminal_layer()
+        with create as created, send as prompt:
+            prompt.side_effect = lambda *args, **kwargs: writes()
+            with contextlib.ExitStack() as stack:
+                for other in others:
+                    stack.enter_context(other)
+                yield created
+
+    @pytest.mark.parametrize("surface", ["step", "run_step"])
+    def test_the_failure_reads_the_same_everywhere_and_never_replays(
+        self, client, tmp_path, run, surface
+    ):
+        (tmp_path / "plan.md").write_text("the plan of an earlier run")
+        policy = {"recovery": "idempotent"} if surface == "step" else {}
+
+        def call():
+            return getattr(cao_workflow, surface)(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"], **policy
+            )
+
+        with self._agent(), pytest.raises(cao_workflow.ShimHTTPError) as failed:
+            call()
+        assert failed.value.status == 502
+        assert "(produces_failed)" in str(failed.value)
+        assert "'plan.md': unchanged since the step began" in str(failed.value)
+
+        row = workflow_journal.get_step(run, "s1")
+        assert (row.state, row.error_kind) == ("failed", "produces_failed")
+        live = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        record = workflow_service.run_registry.pop(run)
+        cold = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        for step in (live, cold):
+            assert (step["state"], step["error_kind"]) == ("failed", "produces_failed")
+
+        workflow_service.run_registry[run] = record
+        with self._agent() as created, pytest.raises(cao_workflow.ShimHTTPError) as halted:
+            call()
+        assert halted.value.status == 409
+        assert "(decision_required)" in str(halted.value)
+        created.assert_not_awaited()
+
+    def test_the_failure_says_what_the_agent_answered(self, client, run):
+        """The terminal is gone, so the answer is what says why the file is missing. It is
+        stored where a provider error is stored, and a secret in it is stored nowhere."""
+        secret = "ghp_" + "a1B2" * 9
+        answer = f"I could not write plan.md: access denied for {secret}"
+        with (
+            self._agent(),
+            patch(f"{_AGENT_STEP}.terminal_service.get_output", return_value=answer),
+            pytest.raises(cao_workflow.ShimHTTPError) as failed,
+        ):
+            cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"]
+            )
+
+        row = workflow_journal.get_step(run, "s1")
+        live = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        workflow_service.run_registry.pop(run)
+        cold = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        for error in (str(failed.value), row.error, live["error"], cold["error"]):
+            assert "'plan.md': missing" in error
+            assert "I could not write plan.md: access denied for " in error
+            assert secret not in error
+
+    @pytest.mark.parametrize("kind", ["produces_failed", "timeout"])
+    def test_a_rerun_never_stores_the_output_of_the_failed_attempt(self, tmp_path, run, kind):
+        """The first agent returns its output with ``workflow_return`` and the step fails.
+        After a timeout the agent still runs, so its output can arrive later than the failure.
+        """
+        plan = tmp_path / "plan.md"
+
+        def attempt():
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", timeout=0.01, produces=["plan.md"]
+            )
+
+        def returns_output():
+            from cli_agent_orchestrator.services.step_output_store import record_step_output
+
+            record_step_output(run, "s1", {"verdict": "of attempt 1"})
+
+        if kind == "timeout":
+            with (
+                self._agent(),
+                patch(
+                    f"{_AGENT_STEP}.status_monitor.get_status",
+                    return_value=TerminalStatus.PROCESSING,
+                ),
+                pytest.raises(cao_workflow.ShimHTTPError, match="timeout"),
+            ):
+                attempt()
+            returns_output()
+        else:
+            with (
+                self._agent(writes=returns_output),
+                pytest.raises(cao_workflow.ShimHTTPError, match="produces_failed"),
+            ):
+                attempt()
+
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+        with self._agent(writes=lambda: plan.write_text("new")):
+            assert attempt().status == "completed"
+        row = workflow_journal.get_step(run, "s1")
+        assert (row.state, row.attempts, row.output_json) == ("completed", 2, None)
+
+    def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
+        """The way out that the authoring guide names for a step that wrote only some files."""
+        first, second = tmp_path / "first.md", tmp_path / "second.md"
+
+        def rerun(writes):
+            workflow_journal.apply_decisions(run, {"s1": "rerun"})
+            return attempt(writes)
+
+        def attempt(writes):
+            with self._agent(writes):
+                return cao_workflow.step(
+                    "kiro_cli",
+                    "developer",
+                    "write both",
+                    step_id="s1",
+                    recovery="idempotent",
+                    produces=["first.md", "second.md"],
+                )
+
+        with pytest.raises(cao_workflow.ShimHTTPError, match="'second.md': missing"):
+            attempt(lambda: first.write_text("first"))
+        with pytest.raises(cao_workflow.ShimHTTPError, match="'first.md': unchanged"):
+            rerun(lambda: second.write_text("second"))
+
+        first.unlink()
+        second.unlink()
+        handle = rerun(lambda: (first.write_text("first"), second.write_text("second")))
+        assert (handle.status, handle.replayed) == ("completed", False)
+
+    def test_a_completed_step_replays_without_reading_the_file(self, tmp_path, run):
+        """Pins the limit of this slice: a replay serves the stored result, also when the
+        file was deleted after the step."""
+        plan = tmp_path / "plan.md"
+
+        def call():
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"]
+            )
+
+        with self._agent(writes=lambda: plan.write_text("new")):
+            assert call().replayed is False
+        plan.unlink()
+        with self._agent() as created:
+            replayed = call()
+        assert (replayed.replayed, replayed.output) == (True, "fresh output")
+        created.assert_not_awaited()
+
+    def test_a_result_never_replays_for_another_list_of_files(self, tmp_path, run):
+        """The list decides what was checked, so a changed one is another call. The same
+        files in another order are the same call and replay without a read."""
+
+        def call(*files):
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "write the files", step_id="s1", produces=list(files)
+            )
+
+        with self._agent(writes=lambda: [(tmp_path / name).write_text("new") for name in "ab"]):
+            assert call("a", "b").replayed is False
+        (tmp_path / "a").unlink()
+        with self._agent() as created:
+            assert call("b", "a").replayed is True
+            for files in (("a",), ("a", "c"), ("a", "b", "c")):
+                with pytest.raises(cao_workflow.ShimHTTPError, match="diverged") as halted:
+                    call(*files)
+                assert halted.value.status == 409
+        created.assert_not_awaited()
+
+    def test_a_result_from_a_server_without_the_check_needs_a_rerun(self, tmp_path, run):
+        """A server from before ``produces`` ignored the field and stored an unchecked
+        success. Such a row has the fingerprint of a call without the field."""
+
+        def call(**declared):
+            return cao_workflow.step(
+                "kiro_cli",
+                "developer",
+                "plan it",
+                step_id="s1",
+                recovery="idempotent",
+                **declared,
+            )
+
+        with self._agent():
+            assert call().status == "completed"
+        with self._agent() as created:
+            with pytest.raises(cao_workflow.ShimHTTPError, match="diverged"):
+                call(produces=["plan.md"])
+        created.assert_not_awaited()
+
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+        with self._agent(writes=lambda: (tmp_path / "plan.md").write_text("new")):
+            rerun = call(produces=["plan.md"])
+        assert (rerun.status, rerun.replayed) == ("completed", False)
+        with self._agent() as created:
+            assert call(produces=["plan.md"]).replayed is True
+        created.assert_not_awaited()

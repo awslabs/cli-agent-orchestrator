@@ -85,7 +85,7 @@ describe('instance label', () => {
     vi.stubGlobal('fetch', fetchWithHealth(new Error('network down')))
     render(<App />)
     await act(async () => {})
-    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('CLI Agent Orchestrator')
+    expect(screen.getByRole('heading', { name: 'CLI Agent Orchestrator', level: 1 })).toBeInTheDocument()
     expect(screen.queryByTestId('instance-label')).toBeNull()
     expect(document.title).toBe('CLI Agent Orchestrator')
   })

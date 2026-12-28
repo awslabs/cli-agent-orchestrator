@@ -551,6 +551,7 @@ describe('WorkflowBuilder', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create workflow' }))
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith('my-wf', expect.objectContaining({ content_hash: 'h1' })))
     const expected = [
+      '"version": 2',
       '"name": "my-wf"',
       '"description": ""',
       '"mode": "sequential"',
@@ -563,6 +564,8 @@ describe('WorkflowBuilder', () => {
       '    "params":',
       '      "aws-profile-name": "beta"',
       '    "prompt": "Send message 01."',
+      // The only step, so the run ends after it: `next` written empty.
+      '    "next":',
       '',
     ].join('\n')
     expect(create).toHaveBeenCalledWith('my-wf', expected, 'yaml')
@@ -623,7 +626,7 @@ describe('WorkflowBuilder', () => {
     const [name, source, hash, tier] = update.mock.calls[0]
     expect([name, hash, tier]).toEqual(['demo', 'hash-1', 'yaml'])
     expect(source).toContain('    "prompt": "Send it."\n')
-    expect(source).toContain('    "call": "assign"\n    "prompt": "Check."\n    "retries": 1\n    "on_failure": "continue"\n')
+    expect(source).toContain('    "call": "assign"\n    "prompt": "Check."\n    "next":\n    "retries": 1\n    "on_failure": "continue"\n')
   })
 
   it('edits: a stale hash says the workflow changed, and Reload reads it again', async () => {
@@ -729,9 +732,12 @@ describe('WorkflowBuilder', () => {
     vi.spyOn(api, 'getWorkflowSpec').mockResolvedValue(SPEC)
     render(ui())
     const note = await screen.findByRole('note', { name: 'What YAML workflows cannot do' })
-    expect(note).toHaveTextContent('A YAML workflow runs a fixed list of steps, one at a time, in order.')
-    expect(note).toHaveTextContent('branch on a condition, loop, or run steps in parallel')
-    expect(note).toHaveTextContent("pass one step's answer to a later step")
+    expect(note).toHaveTextContent('A YAML workflow runs a list of steps, one at a time.')
+    expect(note).toHaveTextContent('Each step says where the run goes after it')
+    expect(note).toHaveTextContent("A step can run only when an earlier step's answer matches a value.")
+    expect(note).toHaveTextContent('loop, or run steps in parallel')
+    expect(note).toHaveTextContent('decide on more than one comparison, such as this and that')
+    expect(note).not.toHaveTextContent("pass one step's answer to a later step")
     expect(note).toHaveTextContent('run assign or send_message steps, which are not built yet')
     expect(note).toHaveTextContent('For these, write a Python workflow.')
     const link = within(note).getByRole('link', { name: 'workflow docs' })
@@ -967,7 +973,7 @@ describe('WorkflowsPanel: New workflow', () => {
     vi.spyOn(api, 'validateWorkflowSource').mockResolvedValue({ status: 'pass', errors: [] })
   })
 
-  it('opens the builder, and after a save opens the launcher on the saved workflow', async () => {
+  it('opens the builder, and after a save selects the saved workflow in the library', async () => {
     const saved: WorkflowDefRow = { ...YAML_DEF, name: 'my-wf', source_path: '/wf/my-wf.yaml' }
     const list = vi.spyOn(api, 'listWorkflows').mockResolvedValue([PY_DEF, saved])
     vi.spyOn(api, 'getWorkflowSpec').mockResolvedValue({ name: 'my-wf', inputs: {} })
@@ -986,17 +992,19 @@ describe('WorkflowsPanel: New workflow', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Create workflow' }))
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'New workflow' })).toBeNull())
     expect(await screen.findByRole('button', { name: 'Edit workflow my-wf' })).toBeInTheDocument()
-    expect(screen.getByDisplayValue('my-wf')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'my-wf' })).toBeInTheDocument()
+    expect(screen.getByTestId('library-row-my-wf')).toHaveAttribute('aria-current', 'true')
     expect(list).toHaveBeenCalled()
-    expect(useStore.getState().snackbar).toMatchObject({ type: 'info' })
-    expect(useStore.getState().snackbar?.message).toMatch(/not built yet/)
+    expect(useStore.getState().workflowNotice).toMatchObject({ type: 'info' })
+    expect(useStore.getState().workflowNotice?.message).toMatch(/not built yet/)
+    expect(screen.getByTestId('workflow-notice')).toHaveTextContent(/not built yet/)
+    expect(useStore.getState().snackbar).toBeNull()
   })
 
-  it('Edit in the launcher opens the builder on that workflow', async () => {
+  it('Edit on the selected workflow opens the builder on that workflow', async () => {
     vi.spyOn(api, 'listWorkflows').mockResolvedValue([YAML_DEF])
     vi.spyOn(api, 'getWorkflowSpec').mockResolvedValue(SPEC)
     render(<WorkflowsPanel />)
-    fireEvent.click(screen.getByRole('button', { name: /Run a workflow/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Edit workflow demo' }))
     const dialog = screen.getByRole('dialog', { name: 'Edit workflow demo' })
     expect(await within(dialog).findByTestId('builder-fixed-name')).toHaveTextContent('demo')

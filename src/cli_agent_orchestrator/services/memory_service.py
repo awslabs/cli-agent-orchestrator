@@ -10,15 +10,17 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import islice, product
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
     Iterable,
+    Iterator,
     Literal,
     Optional,
     Sequence,
@@ -32,16 +34,32 @@ from cli_agent_orchestrator.constants import (
     MEMORY_MAX_PER_SCOPE,
     MEMORY_SCOPE_BUDGET_CHARS,
 )
-from cli_agent_orchestrator.models.memory import Memory, MemoryScope, MemoryType
+from cli_agent_orchestrator.models.memory import (
+    Memory,
+    MemoryScope,
+    MemoryType,
+    SupersededMemory,
+)
 from cli_agent_orchestrator.services import memory_eligibility
-from cli_agent_orchestrator.services.memory_archive.base import ExportReport, ImportReport
+from cli_agent_orchestrator.services.memory_archive.base import (
+    ExportReport,
+    ImportReport,
+    MemoryImportConflict,
+)
 from cli_agent_orchestrator.services.memory_format import (
     TOPIC_HEADER_RE,
     normalize_memory_tags,
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
+from cli_agent_orchestrator.services.memory_injection_v2 import ruling_fits
+from cli_agent_orchestrator.services.memory_kind import (
+    read_kind,
+    set_kind,
+    validate_kind,
+)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.vault.reader import (
     MEMORY_MANAGER_PROFILE,
     NO_REQUESTER_IDENTITY,
@@ -64,20 +82,160 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.services.vault.config import VaultConfig, VaultSpec
 
 logger = logging.getLogger(__name__)
+MEMORY_GET_LINK_CANDIDATE_LIMIT = 64
+MEMORY_FORGET_LOCK_TIMEOUT_SECONDS = 2.0
+_TOPIC_LOCK_POLL_INTERVAL_SECONDS = 0.05
 
 VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 
 _CANONICAL_ENTRY_HEADING_RE = re.compile(
     r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE
 )
+_COMPILED_ENTRY_HEADING_RE = re.compile(
+    r"^### Entry (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)$",
+    re.MULTILINE,
+)
+# A loose entry heading starts with its timestamp (minute or second precision,
+# level 2 or deeper), as the legacy ``## <ts>`` match does. Text after the
+# timestamp stays in the entry body. A heading whose time comes later, such
+# as ``## Status (2026-01-02T03:04Z)``, is a body heading, not an entry
+# boundary: splitting there lost everything above it on export (#1859).
 _LENIENT_ENTRY_HEADING_RE = re.compile(
+    r"^#{2,} (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
+    re.MULTILINE,
+)
+# Supersede and restore versions (#1527) still split on a timestamp anywhere in
+# a heading. Version tokens already handed out as undo hints depend on it, so
+# the #1859 narrowing of the read and export split does not apply here.
+_VERSION_SECTION_HEADING_RE = re.compile(
     r"^#{2,} [^\n]*?(?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)[^\n]*$",
     re.MULTILINE,
 )
 _LEGACY_ENTRY_TIMESTAMP_RE = re.compile(r"## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)")
+_LEGACY_ENTRY_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE)
 _COMPILED_MARKER_RE = re.compile(
     r"^<!-- cao-compiled: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z entries=\d+ -->$"
 )
+_VERSION_METADATA_RE = re.compile(r"^<!-- memory-version: (\{[^\n]*\}) -->\n?", re.MULTILINE)
+
+
+def _version_header_end(lines: list[str]) -> int:
+    header_end = 0
+    for index, line in enumerate(lines):
+        if (
+            line.startswith("# ")
+            or line.startswith("<!-- id: ")
+            or line.startswith("<!-- cao-kind: ")
+            or not line.strip()
+        ):
+            header_end = index + 1
+            continue
+        break
+    return header_end
+
+
+def _topic_header_match(preamble: str) -> Optional[re.Match[str]]:
+    lines = preamble.splitlines()
+    return next(
+        (
+            TOPIC_HEADER_RE.fullmatch(line)
+            for line in lines[: _version_header_end(lines)]
+            if line.startswith("<" + "!-- id: ")
+        ),
+        None,
+    )
+
+
+def _topic_header_tags(preamble: str) -> Optional[str]:
+    header = _topic_header_match(preamble)
+    if header:
+        return header.group("tags")
+    lines = preamble.splitlines()
+    if not lines:
+        return None
+    header_line = lines[1] if lines[0].startswith("# ") and len(lines) > 1 else lines[0]
+    if not header_line.startswith("<" + "!-- id: "):
+        return None
+    tags_match = re.search(r"\| tags: (.*?) -->", header_line)
+    return tags_match.group(1) if tags_match else None
+
+
+def _version_header_metadata(preamble: str) -> list[tuple[int, re.Match[str]]]:
+    import json
+
+    lines = preamble.splitlines(keepends=True)
+    matches = []
+    for index in range(_version_header_end(lines), len(lines)):
+        line = lines[index]
+        match = _VERSION_METADATA_RE.fullmatch(line)
+        if match:
+            try:
+                metadata = json.loads(match.group(1))
+            except ValueError:
+                metadata = None
+            if (
+                isinstance(metadata, dict)
+                and isinstance(metadata.get("version"), str)
+                and metadata.get("type") in {"user", "feedback", "project", "reference"}
+                and isinstance(metadata.get("tags"), str)
+            ):
+                matches.append((index, match))
+                continue
+        if line.strip():
+            break
+    return matches
+
+
+def _strip_version_preamble(text: str) -> str:
+    """Remove CAO metadata only from the canonical header, not user-authored introductions."""
+    preamble, separator, entries = text.partition("\n## ")
+    if not separator:
+        return text
+    matches = _version_header_metadata(preamble)
+    if not matches:
+        return text
+    removed = {index for index, _ in matches}
+    return (
+        "".join(
+            line
+            for index, line in enumerate(preamble.splitlines(keepends=True))
+            if index not in removed
+        )
+        + separator
+        + entries
+    )
+
+
+def _parseable_entry_boundaries(
+    file_content: str, *, lenient: bool = True
+) -> list[tuple[re.Match[str], datetime]]:
+    """Return dated canonical headings, or dated lenient headings if none exist."""
+    for pattern, group in (
+        (_LEGACY_ENTRY_HEADING_RE, 1),
+        (_LENIENT_ENTRY_HEADING_RE, "timestamp"),
+    ):
+        if pattern is _LENIENT_ENTRY_HEADING_RE and not lenient:
+            break
+        boundaries = []
+        for match in pattern.finditer(file_content):
+            value = match.group(group)
+            try:
+                timestamp = datetime(
+                    int(value[0:4]),
+                    int(value[5:7]),
+                    int(value[8:10]),
+                    int(value[11:13]),
+                    int(value[14:16]),
+                    int(value[17:19]) if len(value) == 20 else 0,
+                    tzinfo=timezone.utc,
+                )
+            except ValueError:
+                continue
+            boundaries.append((match, timestamp))
+        if boundaries:
+            return boundaries
+    return []
+
 
 # #861: cap hybrid score/usage widening at 200 per source, never below the requested limit.
 HYBRID_CANDIDATE_MIN = 50
@@ -160,16 +318,89 @@ async def _offload_vault_projection(
         raise
 
 
+def _index_relative_path(scope: str, scope_id: Optional[str], key: str) -> str:
+    """A note's path in index.md. Session and agent scopes nest scope_id into it,
+    so different sessions or agents do not collide on the same key."""
+    if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
+        return f"{scope}/{scope_id}/{key}.md"
+    return f"{scope}/{key}.md"
+
+
+def _index_line_names(line: str, scope: str, scope_id: Optional[str], key: str) -> bool:
+    """Whether an index.md line is the note's entry."""
+    return f"[{key}](" in line and _index_relative_path(scope, scope_id, key) in line
+
+
+class MemoryNoteBusyError(RuntimeError):
+    pass
+
+
+@contextmanager
+def _topic_lock(wiki_path: Path) -> Iterator[None]:
+    wiki_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(wiki_path.parent / f".{wiki_path.stem}.lock", "w")
+    try:
+        deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise MemoryNoteBusyError(
+                        f"Memory note {wiki_path.stem!r} is busy; try again shortly."
+                    ) from None
+                time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+        yield
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            lock_fd.close()
+
+
 class MemoryDisabledError(RuntimeError):
     """Raised when a write entry point is called while memory is disabled.
 
     Read paths (recall, get_memory_context_for_terminal) instead return an
     empty result, since silent empty reads are a safer no-op than raising.
+    The exact-key read (get_memory) raises it too, so a disabled system is
+    not reported as a missing key.
     """
 
 
+class MemoryNotFoundError(LookupError):
+    """An exact-key read found no note visible to this caller."""
+
+    error_kind = "not_found"
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"memory not found: {key!r}")
+
+
+def _prefer_given_key(memories: list[Memory], key: str) -> list[Memory]:
+    """Keep the notes stored under ``key`` itself, or all of them if there are none."""
+    return [memory for memory in memories if memory.key == key] or memories
+
+
+class MemoryAmbiguousScopeError(LookupError):
+    """An exact-key read needs a scope because several visible scopes match."""
+
+    error_kind = "ambiguous_scope"
+
+    def __init__(self, key: str, scopes: list[str]) -> None:
+        self.key = key
+        self.scopes = scopes
+        super().__init__(f"memory key {key!r} exists in scopes: {', '.join(scopes)}")
+
+
+class MemoryRestoreConflict(RuntimeError):
+    """A concurrent write changed the topic before restore acquired its lock."""
+
+
 class MemoryPartialWriteError(RuntimeError):
-    """Raised when durable wiki projections outlive a failed metadata write."""
+    """Raised when durable wiki content outlives a failed index or metadata write."""
 
     error_kind = "memory_metadata_partial_write"
     repair_command = "cao memory repair --apply"
@@ -181,16 +412,50 @@ class MemoryPartialWriteError(RuntimeError):
         scope: str,
         scope_id: Optional[str],
         file_path: str,
+        completed_phases: Optional[list[str]] = None,
     ) -> None:
         self.key = key
         self.scope = scope
         self.scope_id = scope_id
         self.file_path = file_path
-        self.completed_phases = ["wiki", "index"]
-        super().__init__(
-            "Memory content and index were saved, but SQLite metadata could not be updated. "
-            f"Run `{self.repair_command}`."
+        self.superseded: list[SupersededMemory] = []
+        self.reverse_undo: Optional[str] = None
+        self.completed_phases = (
+            completed_phases if completed_phases is not None else ["wiki", "index"]
         )
+        if self.completed_phases == ["wiki"]:
+            message = "Memory content was saved, but index could not be updated. "
+        else:
+            message = (
+                "Memory content and index were saved, but SQLite metadata could not be updated. "
+            )
+        super().__init__(f"{message}Run `{self.repair_command}`.")
+
+
+class MemoryReceiptPartialWriteError(MemoryPartialWriteError):
+    """The note and projection survived, but the receipt insert failed."""
+
+    error_kind = "memory_receipt_partial_write"
+
+    def __init__(
+        self,
+        *,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        file_path: str,
+        completed_phases: Optional[list[str]] = None,
+    ) -> None:
+        super().__init__(
+            key=key,
+            scope=scope,
+            scope_id=scope_id,
+            file_path=file_path,
+            completed_phases=completed_phases or ["vault", "projection"],
+        )
+        if completed_phases is None:
+            self.repair_command = ""
+            self.args = ("Receipt recording failed; the note is saved; do not retry.",)
 
 
 @dataclass(frozen=True)
@@ -495,6 +760,8 @@ class MemoryService:
         preserve_provenance: bool = False,
         *,
         source_kind: str = "native",
+        receipt_op: Optional[str] = None,
+        receipt_undo: Optional[str] = None,
     ) -> None:
         """Insert or update the metadata row for (key, scope, scope_id).
 
@@ -553,6 +820,10 @@ class MemoryService:
                     existing.updated_at = datetime.now(timezone.utc)
                 if related_keys is not None:
                     existing.related_keys = related_keys
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
             else:
                 row = MemoryMetadataModel(
@@ -571,6 +842,10 @@ class MemoryService:
                     related_keys=related_keys,
                 )
                 db.add(row)
+                if source_terminal_id and receipt_op:
+                    from cli_agent_orchestrator.services.memory_write_receipt import record_event
+
+                    record_event(db, source_terminal_id, key, scope, receipt_op, receipt_undo)
                 db.commit()
 
     def _delete_metadata(
@@ -661,6 +936,12 @@ class MemoryService:
 
         if scope == MemoryScope.AGENT.value:
             raw = ctx.get("agent_profile")
+            if raw:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                family_id = role_family_scope_id(raw)
+                if family_id is not None:
+                    return family_id or None
             return self._sanitize_scope_id(raw) if raw else None
 
         return None
@@ -797,10 +1078,33 @@ class MemoryService:
         """
         return normalize_memory_key(key)[:60]
 
+    @classmethod
+    def _vault_keys(cls, key: str) -> list[str]:
+        """The keys a vault note may be stored under for a caller's ``key``, in lookup order.
+
+        A vault key such as ``my--key`` is valid but does not survive the
+        sanitiser, so it is tried as given first. ``is_cao_key`` admits no path.
+        """
+        sanitised = cls._sanitize_key(key)
+        return [key, sanitised] if key != sanitised and is_cao_key(key) else [sanitised]
+
     @staticmethod
     def _key_was_truncated(key: str) -> bool:
         """Return whether sanitization discarded characters past the 60-char cap."""
         return memory_key_was_truncated(key)
+
+    @staticmethod
+    def _require_writable_key(key: str, *, approved_rule: bool = False) -> bool:
+        from cli_agent_orchestrator.services.settings_service import get_approved_note_rulings
+
+        approved = key in get_approved_note_rulings()
+        if approved and not approved_rule:
+            raise ValueError(
+                f"{key} is an approved standing rule. Ask the operator to remove its key from "
+                "memory.injection.note_rulings before retrying. To edit an approved native ruling, "
+                "see docs/memory.md#approving-ruling-notes."
+            )
+        return approved
 
     # -------------------------------------------------------------------------
     # Path helpers
@@ -896,6 +1200,80 @@ class MemoryService:
 
         return bool(occurred_at_would_clamp(occurred_at, latest_section_at, now))
 
+    def _validate_store_request(
+        self,
+        content: str,
+        scope: str,
+        memory_type: str,
+        key: Optional[str],
+        tags: str,
+        terminal_context: Optional[dict],
+        *,
+        _allow_provider_import: bool = False,
+        _exact_key: bool = False,
+    ) -> tuple[str, Optional[str], str]:
+        if not _is_memory_enabled():
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        MemoryScope(scope)
+        MemoryType(memory_type)
+        if scope == MemoryScope.FEDERATED.value:
+            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
+
+            hit = scan_for_secrets(content)
+            if hit:
+                logger.warning("federated_secret_rejected")
+                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
+        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
+
+        caller_scope = self.resolve_caller_scope(terminal_context)
+        if not scope_write_allowed(caller_scope, scope):
+            logger.warning(
+                "cross_scope_store_rejected caller=%s target=%s key=%s",
+                caller_scope,
+                scope,
+                key,
+            )
+            raise PermissionError(
+                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
+            )
+        scope_id = self.resolve_scope_id(scope, terminal_context)
+        if scope == MemoryScope.PROJECT.value and scope_id is None:
+            raise ValueError(
+                "Cannot store project-scoped memory without a working "
+                "directory. Pass terminal_context with 'cwd' set."
+            )
+        if scope == MemoryScope.SESSION.value and scope_id is None:
+            raise ValueError(
+                "Cannot store session-scoped memory without a session "
+                "identifier. Pass terminal_context with 'session_name' "
+                "or 'session' set."
+            )
+        if scope == MemoryScope.AGENT.value and scope_id is None:
+            raw_profile = (terminal_context or {}).get("agent_profile")
+            if raw_profile:
+                from cli_agent_orchestrator.services.memory_role_family import role_family_scope_id
+
+                if role_family_scope_id(raw_profile) == "":
+                    raise ValueError(
+                        "Cannot store agent-scoped memory: the agent's role-family identity could not be read"
+                    )
+            raise ValueError(
+                "Cannot store agent-scoped memory without an agent "
+                "profile. Pass terminal_context with 'agent_profile' set."
+            )
+        if key is None:
+            key = self.auto_generate_key(content)
+        elif not (_exact_key and is_cao_key(key)):
+            key = self._sanitize_key(key)
+        tags = normalize_memory_tags(tags)
+        if (
+            not _allow_provider_import
+            and re.search(r"(?<![\w-])provider-import(?![\w-])", tags, re.I)
+            and ("-->" in tags or len(tags.splitlines()) > 1)
+        ):
+            raise ValueError("tags cannot contain a provider-import header marker")
+        return key, scope_id, tags
+
     async def store(
         self,
         content: str,
@@ -905,6 +1283,15 @@ class MemoryService:
         tags: str = "",
         terminal_context: Optional[dict] = None,
         occurred_at: Optional[datetime] = None,
+        kind: Optional[str] = None,
+        *,
+        auto_supersede: bool = True,
+        receipt_source_verified: bool = True,
+        _restore_expected_content: Optional[str] = None,
+        _approved_rule: bool = False,
+        _allow_provider_import: bool = False,
+        _background_compile: bool = True,
+        _exact_key: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -925,72 +1312,37 @@ class MemoryService:
 
         Raises ``MemoryDisabledError`` when ``memory.enabled`` is False
         (U5 / SC-6) — no filesystem or SQLite writes happen.
+
+        With ``memory.supersede.auto`` on in append mode, a changed entry under
+        the same key is reported with a version-pinned undo hint. Other keys
+        are never automatically superseded.
+        ``auto_supersede=False`` skips that step (``restore()`` itself).
+
+        ``_background_compile=False`` leaves out the LLM compile. A caller whose event loop
+        ends with this call (``asyncio.run``) needs it: the loop would cancel the compile
+        while its CLI is starting, and Python 3.12 then waits forever.
         """
-        if not _is_memory_enabled():
-            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
-
-        # Validate
-        MemoryScope(scope)
-        MemoryType(memory_type)
-
-        # Federated writes are credential-gated. The machine-wide shared
-        # tier rejects content matching common secret patterns. The log
-        # line carries the pattern NAME only — never content bytes.
-        if scope == MemoryScope.FEDERATED.value:
-            from cli_agent_orchestrator.services.secret_gate import scan_for_secrets
-
-            hit = scan_for_secrets(content)
-            if hit:
-                # Do not log detector output; emit only a constant event marker.
-                logger.warning("federated_secret_rejected")
-                raise ValueError(f"federated write rejected: matched credential pattern {hit!r}")
-
-        # Store-time cross-scope write guard. A caller may
-        # only write a scope it is authorised for (SCOPE_RANK). The caller
-        # scope defaults to "global" (operator) unless terminal_context sets
-        # an explicit ``caller_scope`` — so existing CLI/operator callers are
-        # unaffected. The rejection log carries no content bytes.
-        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
-
-        caller_scope = self.resolve_caller_scope(terminal_context)
-        if not scope_write_allowed(caller_scope, scope):
-            logger.warning(
-                "cross_scope_store_rejected caller=%s target=%s key=%s",
-                caller_scope,
-                scope,
-                key,
-            )
-            raise PermissionError(
-                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
-            )
-
-        scope_id = self.resolve_scope_id(scope, terminal_context)
-        # Non-global scoped memories require a resolvable scope_id for
-        # on-disk isolation. Without it, writes could collapse into a
-        # shared scope directory and leak memories across projects,
-        # sessions, or agents.
-        if scope == MemoryScope.PROJECT.value and scope_id is None:
+        key, scope_id, tags = self._validate_store_request(
+            content,
+            scope,
+            memory_type,
+            key,
+            tags,
+            terminal_context,
+            _allow_provider_import=_allow_provider_import,
+            _exact_key=_exact_key,
+        )
+        approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
+        validate_kind(kind)
+        if approved_key and kind == "ruling" and not ruling_fits(content):
             raise ValueError(
-                "Cannot store project-scoped memory without a working "
-                "directory. Pass terminal_context with 'cwd' set."
+                "approved ruling must be one line, at most 300 characters after normalization"
             )
-        if scope == MemoryScope.SESSION.value and scope_id is None:
-            raise ValueError(
-                "Cannot store session-scoped memory without a session "
-                "identifier. Pass terminal_context with 'session_name' "
-                "or 'session' set."
-            )
-        if scope == MemoryScope.AGENT.value and scope_id is None:
-            raise ValueError(
-                "Cannot store agent-scoped memory without an agent "
-                "profile. Pass terminal_context with 'agent_profile' set."
-            )
-        if key is None:
-            key = self.auto_generate_key(content)
-        else:
-            key = self._sanitize_key(key)
-
-        tags = normalize_memory_tags(tags)
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            PROVIDER_IMPORT_MARKER,
+            has_provider_import_tag,
+            is_provider_import,
+        )
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
@@ -1002,6 +1354,10 @@ class MemoryService:
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if kind is not None:
+                    raise ValueError("vault-mapped memories do not support kind; omit kind")
+                if not _allow_provider_import and has_provider_import_tag(tags):
+                    raise ValueError("provider-import is a reserved tag")
                 vault = next(
                     (item for item in vault_config.vaults if item.id == scope_binding.vault_id),
                     None,
@@ -1013,7 +1369,7 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                return await _offload_vault_projection(
+                stored = await _offload_vault_projection(
                     vault,
                     self._store_vault_memory,
                     content=content,
@@ -1025,6 +1381,45 @@ class MemoryService:
                     binding=scope_binding,
                     vault_config=vault_config,
                 )
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        record_after_store,
+                    )
+
+                    try:
+                        record_after_store(
+                            source_id,
+                            stored.key,
+                            stored.scope,
+                            "created" if stored.action == "created" else "updated",
+                            None,
+                            session_factory=self._get_db_session,
+                        )
+                    except Exception as exc:
+                        from cli_agent_orchestrator.services.memory_write_receipt import (
+                            mark_receipt_unavailable,
+                        )
+
+                        try:
+                            mark_receipt_unavailable(
+                                source_id, session_factory=self._get_db_session
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Could not persist memory receipt failure marker", exc_info=True
+                            )
+                        raise MemoryReceiptPartialWriteError(
+                            key=stored.key,
+                            scope=stored.scope,
+                            scope_id=stored.scope_id,
+                            file_path=stored.file_path,
+                        ) from exc
+                return stored
             assert isinstance(scope_binding, NativeBinding)
             scope_id = scope_binding.scope_id
             if scope == MemoryScope.PROJECT.value:
@@ -1054,17 +1449,83 @@ class MemoryService:
         # .index.lock pattern in _update_index.
         topic_lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
         topic_lock_fd = open(topic_lock_path, "w")
+        replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            if not is_update and approved_key and kind == "ruling" and not ruling_fits(content):
+                raise ValueError(
+                    "approved ruling must be one line, at most 300 characters after normalization"
+                )
+            if _allow_provider_import and is_update:
+                raise MemoryImportConflict("provider import topic already exists")
+            imported_update = False
+            if not is_update and has_provider_import_tag(tags) and not _allow_provider_import:
+                raise ValueError("provider-import is a reserved tag")
+            if _restore_expected_content is not None and not is_update:
+                raise MemoryRestoreConflict("topic removed before restore")
             memory_id = str(uuid.uuid4())
             created_at = now
+            previous_kind: Optional[str] = None
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = wiki_path.read_text(encoding="utf-8")
+                previous_kind = read_kind(existing_content)
+                if kind is None and _restore_expected_content is None:
+                    kind = previous_kind
+                if approved_key and kind == "ruling" and not ruling_fits(content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
+                if not _allow_provider_import:
+                    imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
+                    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+
+                    with self._get_db_session() as db:
+                        row = (
+                            db.query(MemoryMetadataModel)
+                            .filter_by(
+                                key=key, scope=scope, scope_id=scope_id, source_kind="native"
+                            )
+                            .first()
+                        )
+                        imported_update = bool(
+                            (
+                                imported_header
+                                and is_provider_import(
+                                    imported_header.group("tags"), existing_content
+                                )
+                                and (row is None or row.source_provider == "claude_code")
+                            )
+                            or (
+                                row
+                                and row.source_provider == "claude_code"
+                                and is_provider_import(row.tags, existing_content)
+                            )
+                        )
+                    if imported_update:
+                        if "-->" in tags or len(tags.splitlines()) > 1:
+                            raise ValueError("imported memory tags cannot contain header breaks")
+                        tags = normalize_memory_tags(
+                            "provider-import,"
+                            + ",".join(
+                                part
+                                for part in tags.split(",")
+                                if part.lower() != "provider-import"
+                            )
+                        )
+                    elif has_provider_import_tag(tags):
+                        raise ValueError("provider-import is a reserved tag")
+                if (
+                    _restore_expected_content is not None
+                    and existing_content != _restore_expected_content
+                ):
+                    raise MemoryRestoreConflict("topic changed before restore")
+                old_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                 # Try to extract original id
                 id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", existing_content)
                 if id_match:
@@ -1084,12 +1545,23 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->"
                 )
-                existing_content = re.sub(
-                    r"<!-- id: [a-f0-9\-]+ \| scope: [^|]+ " r"\| type: [^|]+ \| tags: .*? -->",
-                    new_header,
-                    existing_content,
-                    count=1,
-                )
+                if old_header is not None:
+                    existing_content = existing_content.replace(old_header.group(0), new_header, 1)
+                else:
+                    # A hand-edited header (a trailing space, or a line before
+                    # the id line) is not a strict match: still rewrite it, but
+                    # only in the preamble, never in an entry body.
+                    preamble, separator, entries = existing_content.partition("\n## ")
+                    existing_content = (
+                        re.sub(
+                            r"<!-- id: [a-f0-9\-]+ \| scope: [^|]+ \| type: [^|]+ \| tags: .*? -->",
+                            lambda _match: new_header,
+                            preamble,
+                            count=1,
+                        )
+                        + separator
+                        + entries
+                    )
 
             if not is_update:
                 existing_content = (
@@ -1097,11 +1569,88 @@ class MemoryService:
                     f"<!-- id: {memory_id} | scope: {scope} | "
                     f"type: {memory_type} | tags: {tags} -->\n"
                 )
+                if _allow_provider_import:
+                    existing_content += PROVIDER_IMPORT_MARKER + "\n"
+            if kind is not None or (is_update and _restore_expected_content is not None):
+                existing_content = set_kind(existing_content, kind)
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
             )
             new_content = appended.content
+            from cli_agent_orchestrator.services.settings_service import (
+                get_compile_mode,
+                is_memory_auto_supersede_enabled,
+            )
+
+            compile_mode = "llm"
+            compile_mode_available = False
+            try:
+                compile_mode = get_compile_mode()
+                compile_mode_available = True
+            except Exception:
+                pass
+            if is_update and not is_memory_auto_supersede_enabled():
+                new_content = _strip_version_preamble(new_content)
+            if (
+                is_update
+                and old_header is not None
+                and compile_mode == "append"
+                and is_memory_auto_supersede_enabled()
+                and not any(
+                    _COMPILED_MARKER_RE.fullmatch(line) for line in existing_content.splitlines()
+                )
+            ):
+                old_sections = self._topic_sections(existing_content)
+                if old_sections:
+                    old_version = self._section_version(
+                        old_sections, len(old_sections) - 1, memory_id
+                    )
+                    preamble = existing_content.split("\n## ", 1)[0]
+                    retained = []
+                    if not self._latest_version_replaced(new_content):
+                        prior_index = len(old_sections) - 2
+                        while prior_index >= 0 and (
+                            self._strip_existing_see_also(old_sections[prior_index][1]).strip()
+                            == self._strip_existing_see_also(old_sections[-1][1]).strip()
+                        ):
+                            prior_index -= 1
+                        retained = [
+                            match.group(0).strip()
+                            for _, match in _version_header_metadata(preamble)
+                            if prior_index >= 0
+                            and self._metadata_for_version(
+                                match.group(1),
+                                self._section_version(old_sections, prior_index, memory_id),
+                            )
+                            is not None
+                        ]
+                    metadata = self._render_version_metadata(
+                        old_version,
+                        old_header.group("type").strip(),
+                        old_header.group("tags"),
+                        previous_kind,
+                    )
+                    preamble_end = new_content.find("\n## ")
+                    if preamble_end != -1:
+                        clean_content = _strip_version_preamble(new_content)
+                        clean_preamble, _, clean_entries = clean_content.partition("\n## ")
+                        marker = "\n".join([*retained, f"<!-- memory-version: {metadata} -->"])
+                        header_lines = clean_preamble.splitlines(keepends=True)
+                        header_end = sum(
+                            len(line) for line in header_lines[: _version_header_end(header_lines)]
+                        )
+                        head = clean_preamble[:header_end]
+                        if head and not head.endswith("\n"):
+                            head += "\n"
+                        new_content = (
+                            head
+                            + marker
+                            + "\n"
+                            + clean_preamble[header_end:]
+                            + "\n## "
+                            + clean_entries
+                        )
             entry_body = appended.entry_body
             timestamp = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
             timestamp_clamped = appended.timestamp_clamped
@@ -1126,9 +1675,33 @@ class MemoryService:
             # written to the machine-wide federated tier is screened by the
             # secret gate (``scan_for_secrets``) earlier in ``store()`` and
             # rejected if it matches a credential pattern.
+            if is_update and approved_key and kind == "ruling":
+                # A compiled topic pins its whole body, not just this entry,
+                # so check what get_memory_context_v2 will pin after the append.
+                pinned = self._parse_pinned_ruling(wiki_path, new_content, key)
+                if pinned is not None and not ruling_fits(pinned.content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
+            replaced_version = (
+                is_update
+                and old_header is not None
+                and len(self._topic_sections(new_content))
+                == len(self._topic_sections(existing_content)) + 1
+                and self._latest_version_replaced(new_content)
+            )
+            sections = self._topic_sections(new_content) if replaced_version else []
+            replaced_at = (
+                self._section_version(sections, len(sections) - 2, memory_id) if sections else None
+            )
+            superseded = (
+                await self._auto_supersede(key, scope, scope_id, replaced_at, compile_mode)
+                if auto_supersede
+                else []
+            )
 
             # LLM wiki compilation, deferred. A coding-agent CLI cold-starts in
             # tens of seconds — far too slow to block store() — so on an "llm"
@@ -1140,9 +1713,13 @@ class MemoryService:
             # would only regurgitate the canonical ``# {key}`` header.
             last_compiled_at: Optional[datetime] = None
             try:
-                from cli_agent_orchestrator.services.settings_service import get_compile_mode
-
-                if is_update and get_compile_mode() == "llm":
+                if (
+                    _background_compile
+                    and is_update
+                    and compile_mode_available
+                    and compile_mode == "llm"
+                    and not approved_key
+                ):
                     self._schedule_background_compile(
                         scope=scope,
                         scope_id=scope_id,
@@ -1167,7 +1744,36 @@ class MemoryService:
 
             # Update index.md
             action = "updated" if is_update else "created"
-            self._update_index(scope, scope_id, key, memory_type, tags, content, timestamp, action)
+            try:
+                self._update_index(
+                    scope, scope_id, key, memory_type, tags, content, timestamp, action
+                )
+            except OSError as error:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                source_id = (terminal_context or {}).get("terminal_id")
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
+                partial_error = MemoryPartialWriteError(
+                    key=key,
+                    scope=scope,
+                    scope_id=scope_id,
+                    file_path=str(wiki_path),
+                    completed_phases=["wiki"],
+                )
+                partial_error.superseded = superseded
+                raise partial_error from error
 
             # Mirror metadata into SQLite. Token estimate is char-based
             # (len(content) / 4) — a coarse proxy used by the context-budget
@@ -1178,7 +1784,19 @@ class MemoryService:
             if terminal_context:
                 source_provider_in_ctx = terminal_context.get("provider")
                 source_terminal_id_in_ctx = terminal_context.get("terminal_id")
+            if imported_update:
+                source_provider_in_ctx = "claude_code"
             try:
+                from cli_agent_orchestrator.services.settings_service import (
+                    is_memory_receipt_enabled,
+                )
+
+                receipt_op = None
+                source_id = source_terminal_id_in_ctx
+                if source_id and receipt_source_verified and is_memory_receipt_enabled():
+                    receipt_op = (
+                        "superseded" if superseded else "updated" if is_update else "created"
+                    )
                 self._upsert_metadata(
                     key=key,
                     memory_type=memory_type,
@@ -1188,8 +1806,11 @@ class MemoryService:
                     tags=tags,
                     source_provider=source_provider_in_ctx,
                     source_terminal_id=source_terminal_id_in_ctx,
+                    preserve_provenance=imported_update,
                     token_estimate=len(content) // 4,
                     last_compiled_at=last_compiled_at,
+                    receipt_op=receipt_op,
+                    receipt_undo=superseded[0].undo if superseded else None,
                 )
             except Exception as e:
                 logger.error(
@@ -1199,12 +1820,28 @@ class MemoryService:
                     scope,
                     scope_id,
                 )
-                raise MemoryPartialWriteError(
+                partial_error = (
+                    MemoryReceiptPartialWriteError if receipt_op else MemoryPartialWriteError
+                )(
                     key=key,
                     scope=scope,
                     scope_id=scope_id,
                     file_path=str(wiki_path),
-                ) from e
+                    **({"completed_phases": ["wiki", "index"]} if receipt_op else {}),
+                )
+                partial_error.superseded = superseded
+                if receipt_op and source_id:
+                    from cli_agent_orchestrator.services.memory_write_receipt import (
+                        mark_receipt_unavailable,
+                    )
+
+                    try:
+                        mark_receipt_unavailable(source_id, session_factory=self._get_db_session)
+                    except Exception:
+                        logger.warning(
+                            "Could not persist memory receipt failure marker", exc_info=True
+                        )
+                raise partial_error from e
             try:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
             except Exception:  # noqa: BLE001 — derived edges are repairable
@@ -1212,6 +1849,13 @@ class MemoryService:
                     "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
                     scope,
                 )
+            try:
+                from cli_agent_orchestrator.clients.database import engine as default_engine
+                from cli_agent_orchestrator.services.memory_entities import sync_topic
+
+                sync_topic(self._db_engine or default_engine, scope, scope_id, key, new_content)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning("Memory entity sync deferred after durable write (scope=%s)", scope)
 
             logger.info(f"Memory {action}: key={key} scope={scope} scope_id={scope_id}")
         finally:
@@ -1225,8 +1869,10 @@ class MemoryService:
         if terminal_context:
             source_provider = terminal_context.get("provider")
             source_terminal_id = terminal_context.get("terminal_id")
+        if imported_update:
+            source_provider = "claude_code"
 
-        return Memory(
+        memory = Memory(
             id=memory_id,
             key=key,
             memory_type=memory_type,
@@ -1234,6 +1880,7 @@ class MemoryService:
             scope_id=scope_id,
             file_path=str(wiki_path),
             tags=tags,
+            kind=kind,
             source_provider=source_provider,
             source_terminal_id=source_terminal_id,
             created_at=created_at,
@@ -1242,6 +1889,361 @@ class MemoryService:
             action=action,
             timestamp_clamped=timestamp_clamped,
         )
+        memory.superseded = superseded
+        return memory
+
+    # -------------------------------------------------------------------------
+    # Automatic supersede with undo (#1335 change 5)
+    # -------------------------------------------------------------------------
+
+    def _topic_sections(self, text: str) -> list[tuple[str, str]]:
+        """Raw ``(timestamp, body)`` per entry heading, in file order."""
+        from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
+
+        matches = list(_CANONICAL_ENTRY_HEADING_RE.finditer(text))
+        if not matches and is_memory_parser_lenient():
+            matches = list(_VERSION_SECTION_HEADING_RE.finditer(text))
+        sections: list[tuple[str, str]] = []
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            body = text[match.end() : end].strip()
+            sections.append((match.group(1), body))
+        return sections
+
+    @staticmethod
+    def _section_version(sections: list[tuple[str, str]], index: int, note_id: str) -> str:
+        stamp, body = sections[index]
+        return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body}'.encode()).hexdigest()[:12]}"
+
+    @staticmethod
+    def _render_version_metadata(
+        version: str, memory_type: str, tags: str, kind: Optional[str] = None
+    ) -> str:
+        # Keep JSON rendering separate from the Markdown persister for the #737 guard.
+        import json
+
+        metadata = {"version": version, "type": memory_type, "tags": tags}
+        if kind is not None:
+            metadata["kind"] = kind
+        return json.dumps(metadata, ensure_ascii=True)
+
+    @staticmethod
+    def _metadata_for_version(raw: str, version: str) -> Optional[dict[str, str]]:
+        import json
+
+        try:
+            candidate = json.loads(raw)
+        except ValueError:
+            return None
+        if (
+            isinstance(candidate, dict)
+            and candidate.get("version") == version
+            and candidate.get("type") in {"user", "feedback", "project", "reference"}
+            and isinstance(candidate.get("tags"), str)
+        ):
+            return candidate
+        return None
+
+    def _latest_version_replaced(self, text: str) -> bool:
+        """True when the newest entry hides a different previous entry from recall."""
+        if any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()):
+            return False  # recall shows a compiled topic's whole body
+        sections = self._topic_sections(text)
+        return len(sections) >= 2 and (
+            self._strip_existing_see_also(sections[-1][1]).strip()
+            != self._strip_existing_see_also(sections[-2][1]).strip()
+        )
+
+    @staticmethod
+    def _undo_hint(key: str, scope: str, version: str) -> str:
+        return f"memory_restore(key={key!r}, scope={scope!r}, version={version!r})"
+
+    async def _record_supersede_history(
+        self,
+        event: str,
+        *,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        reason: str,
+        superseded_by: str,
+    ) -> None:
+        """One content-free history line per supersede or undo (audit log)."""
+        from cli_agent_orchestrator.services.audit_log import write_audit
+
+        await write_audit(
+            event,
+            f"{reason} {event.removeprefix('memory_')}",
+            key=key,
+            scope=scope,
+            scope_id=scope_id or "",
+            reason=reason,
+            superseded_by=superseded_by,
+        )
+
+    async def _auto_supersede(
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        replaced_at: Optional[str],
+        compile_mode: str,
+    ) -> list[SupersededMemory]:
+        """Report a changed native entry, only while its history remains append-only."""
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_auto_supersede_enabled,
+        )
+
+        if not is_memory_auto_supersede_enabled() or compile_mode != "append":
+            return []
+        superseded: list[SupersededMemory] = []
+        if replaced_at:
+            superseded.append(
+                SupersededMemory(
+                    key=key,
+                    scope=scope,
+                    reason="same_key",
+                    undo=self._undo_hint(key, scope, replaced_at),
+                )
+            )
+            await self._record_supersede_history(
+                "memory_superseded",
+                key=key,
+                scope=scope,
+                scope_id=scope_id,
+                reason="same_key",
+                superseded_by=key,
+            )
+        return superseded
+
+    async def restore(
+        self,
+        key: str,
+        scope: str = "project",
+        terminal_context: Optional[dict] = None,
+        version: Optional[str] = None,
+        *,
+        receipt_source_verified: bool = True,
+        _conflict_retries: int = 2,
+    ) -> dict[str, Any]:
+        """Undo an automatic supersede of a native note (#1335 change 5).
+
+        Restore the requested prior version under the same native key. A version
+        can only replace its immediate successor, and repeated requests are no-ops.
+        """
+        if not _is_memory_enabled():
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_auto_supersede_enabled,
+        )
+
+        if not is_memory_auto_supersede_enabled():
+            return {
+                "success": False,
+                "error_kind": "disabled",
+                "error": "automatic supersede is off",
+            }
+        from cli_agent_orchestrator.services.settings_service import get_compile_mode
+
+        if get_compile_mode() != "append":
+            return {
+                "success": False,
+                "error_kind": "llm_mode",
+                "error": "restore requires append mode",
+            }
+        MemoryScope(scope)
+        from cli_agent_orchestrator.services.memory_scoring import scope_write_allowed
+
+        caller_scope = self.resolve_caller_scope(terminal_context)
+        if not scope_write_allowed(caller_scope, scope):
+            raise PermissionError(
+                f"caller scope {caller_scope!r} may not write target scope {scope!r}"
+            )
+        canonical = self._vault_keys(key)[0]
+        self._require_writable_key(canonical)
+        scope_id = self.resolve_scope_id(scope, terminal_context)
+        from cli_agent_orchestrator.services.settings_service import get_vault_config
+        from cli_agent_orchestrator.services.vault.binding import resolve
+
+        vault_config = get_vault_config()
+        if vault_config.enabled:
+            binding = resolve(scope, scope_id, vault_config=vault_config)
+            if isinstance(binding, VaultBinding):
+                return {
+                    "success": False,
+                    "error_kind": "vault_mapped",
+                    "error": "restore requires a native memory",
+                }
+            scope_id = binding.scope_id
+        not_found = {
+            "success": False,
+            "error_kind": "not_found",
+            "error": f"memory not found: {canonical}",
+        }
+        if scope_id is None and scope not in {"global", "federated"}:
+            return not_found
+        wiki_path = self.get_wiki_path(scope, scope_id, canonical)
+        if not wiki_path.is_file():
+            return not_found
+        if version is None:
+            return {
+                "success": False,
+                "error_kind": "version_required",
+                "error": "restore requires the exact version from the store undo hint",
+            }
+
+        text = wiki_path.read_text(encoding="utf-8")
+        sections = self._topic_sections(text)
+        id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", text)
+        ordinal = version.partition("#")[2].partition(":")[0]
+        if (
+            id_match is None
+            or not ordinal.isdecimal()
+            or len(ordinal) > 10
+            or int(ordinal) >= len(sections)
+            or self._section_version(sections, int(ordinal), id_match.group(1)) != version
+        ):
+            return {
+                "success": False,
+                "error_kind": "version_not_found",
+                "error": f"version not found: {version}",
+            }
+        index = int(ordinal)
+        metadata = None
+        preamble = text.split("\n## ", 1)[0]
+        for _, metadata_match in _version_header_metadata(preamble):
+            metadata = metadata or self._metadata_for_version(metadata_match.group(1), version)
+        header = _topic_header_match(preamble)
+        if metadata is None and header is None:
+            return {
+                "success": False,
+                "error_kind": "metadata_unavailable",
+                "error": "cannot restore without version metadata or a valid topic header",
+            }
+        restored_body = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", sections[index][1]).strip()
+        if index < len(sections) - 1 and sections[-1][1] == restored_body:
+            prior_index = len(sections) - 2
+            while prior_index >= 0 and (
+                self._strip_existing_see_also(sections[prior_index][1]).strip()
+                == self._strip_existing_see_also(sections[-1][1]).strip()
+            ):
+                prior_index -= 1
+            return {
+                "success": True,
+                "key": canonical,
+                "scope": scope,
+                "restored": "already_restored",
+                "restored_from": version,
+                **(
+                    {
+                        "reverse_undo": self._undo_hint(
+                            canonical,
+                            scope,
+                            self._section_version(sections, prior_index, id_match.group(1)),
+                        )
+                    }
+                    if header is not None and prior_index >= 0
+                    else {}
+                ),
+            }
+        if index >= len(sections) - 1 or any(
+            self._strip_existing_see_also(body).strip()
+            != self._strip_existing_see_also(sections[index + 1][1]).strip()
+            for _, body in sections[index + 1 :]
+        ):
+            return {
+                "success": False,
+                "error_kind": "stale_version",
+                "error": f"version is not the immediately previous entry: {version}",
+            }
+        if any(_COMPILED_MARKER_RE.fullmatch(line) for line in text.splitlines()) or (
+            self._strip_existing_see_also(sections[index][1]).strip()
+            == self._strip_existing_see_also(sections[index + 1][1]).strip()
+        ):
+            return {
+                "success": False,
+                "error_kind": "nothing_to_restore",
+                "error": f"memory has no superseded version to restore: {canonical}",
+            }
+        _, previous = sections[index]
+        previous = re.sub(r"^_Originally recorded: [^\n]+_\n?", "", previous).strip()
+        try:
+            await self.store(
+                previous,
+                scope=scope,
+                memory_type=(
+                    metadata["type"]
+                    if metadata
+                    else (header.group("type").strip() if header else "project")
+                ),
+                key=canonical,
+                tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
+                kind=metadata.get("kind") if metadata else read_kind(text),
+                terminal_context=terminal_context,
+                auto_supersede=False,
+                receipt_source_verified=receipt_source_verified,
+                _restore_expected_content=text,
+                _approved_rule=False,
+                _exact_key=True,
+            )
+        except MemoryRestoreConflict:
+            if _conflict_retries > 0:
+                return await self.restore(
+                    key,
+                    scope=scope,
+                    terminal_context=terminal_context,
+                    version=version,
+                    receipt_source_verified=receipt_source_verified,
+                    _conflict_retries=_conflict_retries - 1,
+                )
+            return {
+                "success": False,
+                "error_kind": "stale_version",
+                "error": "topic changed before restore",
+            }
+        except MemoryPartialWriteError as error:
+            if header is not None:
+                error.reverse_undo = self._undo_hint(
+                    canonical,
+                    scope,
+                    self._section_version(sections, len(sections) - 1, id_match.group(1)),
+                )
+            await self._record_supersede_history(
+                "memory_supersede_undone",
+                key=canonical,
+                scope=scope,
+                scope_id=scope_id,
+                reason="same_key",
+                superseded_by=canonical,
+            )
+            raise
+        await self._record_supersede_history(
+            "memory_supersede_undone",
+            key=canonical,
+            scope=scope,
+            scope_id=scope_id,
+            reason="same_key",
+            superseded_by=canonical,
+        )
+        return {
+            "success": True,
+            "key": canonical,
+            "scope": scope,
+            "restored": "previous_version",
+            "restored_from": version,
+            "metadata_restored": metadata is not None,
+            **(
+                {
+                    "reverse_undo": self._undo_hint(
+                        canonical,
+                        scope,
+                        self._section_version(sections, len(sections) - 1, id_match.group(1)),
+                    )
+                }
+                if header is not None
+                else {}
+            ),
+        }
 
     def _store_vault_memory(
         self,
@@ -1478,6 +2480,10 @@ class MemoryService:
         scope_id: Optional[str],
     ) -> bool:
         """Return receipt dormancy plus current exclusion/index policy."""
+        from cli_agent_orchestrator.services.memory_injection_v2 import batch_dormancy_checked
+
+        if batch_dormancy_checked.get():
+            return False
         from cli_agent_orchestrator.clients.database import (
             VAULT_NOTE_SCOPE_ID_SENTINEL,
             VaultExclusionModel,
@@ -1652,9 +2658,20 @@ class MemoryService:
         (the bytes the scheduling store() wrote) when the compile finishes,
         otherwise a newer store() won the race and this result is dropped.
 
-        Returns a status string ("applied", "stale", "error", or
-        "fallback:<reason>") — background callers ignore it; the sweep reports it.
+        Returns a status string ("applied", "stale", "error", "refused:approved_rule",
+        "error:approval_settings", or "fallback:<reason>") — background callers ignore it;
+        the sweep reports it.
         """
+        from cli_agent_orchestrator.services.settings_service import (
+            get_approved_note_rulings,
+        )
+
+        try:
+            approved = key in get_approved_note_rulings()
+        except ValueError:
+            return "error:approval_settings"
+        if approved:
+            return "refused:approved_rule"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -1683,6 +2700,7 @@ class MemoryService:
             if content_links_enabled
             else pre_append_content
         )
+        model_existing = _strip_version_preamble(model_existing)
         model_entry = (
             self._strip_existing_see_also(new_entry) if content_links_enabled else new_entry
         )
@@ -1712,6 +2730,13 @@ class MemoryService:
             return f"fallback:{result.fallback_reason}"
 
         compiled_content = result.compiled_content
+        if read_kind(expected_content) is not None:
+            try:
+                compiled_content = set_kind(compiled_content, read_kind(expected_content))
+            except ValueError:
+                logger.warning("background wiki compile lost id line (key=%s)", key)
+                _audit("compile_error", "compiled topic lost id line")
+                return "error"
 
         # Second-pass cross-reference detection (See-Also). Only runs when
         # the first pass actually used the LLM — append mode and fallbacks
@@ -1793,7 +2818,19 @@ class MemoryService:
             )
         else:
             authored_targets = set()
-        if authored_lines or see_also_targets:
+        if not content_links_enabled and (
+            self._has_trailing_see_also_heading(pre_append_content + "\n" + new_entry)
+            or self._has_trailing_see_also_heading(compiled_content)
+        ):
+            see_also = self._render_see_also(
+                see_also_targets, topic_scope=scope, topic_scope_id=scope_id
+            )
+            if see_also:
+                compiled_content = self._strip_exact_see_also(compiled_content)
+                compiled_content = compiled_content.rstrip("\n") + "\n\n" + see_also
+            else:
+                compiled_content = self._strip_exact_see_also(compiled_content, generated_only=True)
+        elif authored_lines or see_also_targets:
             see_also = self._render_see_also(
                 [target for target in see_also_targets if target not in authored_targets],
                 topic_scope=scope,
@@ -1815,6 +2852,12 @@ class MemoryService:
             return "error"
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            try:
+                approved = key in get_approved_note_rulings()
+            except ValueError:
+                return "error:approval_settings"
+            if approved:
+                return "refused:approved_rule"
             # Drop the result if a concurrent store() changed the file.
             try:
                 current = wiki_path.read_text(encoding="utf-8")
@@ -1956,8 +2999,9 @@ class MemoryService:
 
     @staticmethod
     def _tags_from_file(content: str) -> str:
-        m = re.search(r"\| tags: (.*?) -->", content)
-        return normalize_memory_tags(m.group(1)) if m else ""
+        preamble = content.split("\n## ", 1)[0]
+        tags = _topic_header_tags(preamble)
+        return normalize_memory_tags(tags) if tags is not None else ""
 
     # -------------------------------------------------------------------------
     # Cross-references (See-Also)
@@ -2080,6 +3124,16 @@ class MemoryService:
         return "\n".join(lines) + "\n"
 
     @staticmethod
+    def _has_trailing_see_also_heading(content: str) -> bool:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+
+        lines = content.splitlines()
+        return any(
+            lines[start] != "## See Also" and lines[start].rstrip(" \t") == "## See Also"
+            for start, _, _ in see_also_sections(lines)
+        )
+
+    @staticmethod
     def _strip_existing_see_also(content: str) -> str:
         """Remove an existing ``## See Also`` section (heading + bullet list).
 
@@ -2101,6 +3155,32 @@ class MemoryService:
             out.pop()
         rendered = "\n".join(out) + "\n"
         return rendered
+
+    @staticmethod
+    def _strip_exact_see_also(content: str, *, generated_only: bool = False) -> str:
+        from cli_agent_orchestrator.services.memory_content_links import see_also_sections
+        from cli_agent_orchestrator.services.wiki_compiler import SEE_ALSO_LINK_RE
+
+        lines = content.splitlines()
+        excluded: set[int] = set()
+        for start, end, body in see_also_sections(lines):
+            if lines[start] != "## See Also":
+                continue
+            if not generated_only:
+                excluded.update(range(start, end))
+                continue
+            generated = {
+                index for index in body if SEE_ALSO_LINK_RE.fullmatch(lines[index].strip())
+            }
+            excluded.update(generated)
+            if not any(
+                lines[index].strip() for index in range(start + 1, end) if index not in generated
+            ):
+                excluded.update(range(start, end))
+        retained = [line for index, line in enumerate(lines) if index not in excluded]
+        while retained and not retained[-1].strip():
+            retained.pop()
+        return "\n".join(retained) + "\n"
 
     @staticmethod
     def _strip_generated_see_also(content: str) -> str:
@@ -2128,6 +3208,10 @@ class MemoryService:
                 out.extend(authored)
             index = end
         return "\n".join(out).rstrip() + "\n"
+
+    @staticmethod
+    def _strip_recall_see_also(content: str) -> str:
+        return MemoryService._strip_generated_see_also(MemoryService._strip_exact_see_also(content))
 
     @staticmethod
     def _authored_see_also_lines(*contents: str) -> list[str]:
@@ -2253,7 +3337,14 @@ class MemoryService:
             return {}
 
     def _load_related_memory(
-        self, key: str, scope: str, scope_id: Optional[str]
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        count_entries: bool = False,
+        include_history: bool = False,
+        migration_receipts_empty: bool = False,
     ) -> "Optional[Memory]":
         """Load a single related Memory with the same guards as primary recall.
 
@@ -2263,13 +3354,16 @@ class MemoryService:
         returns None with no differential errors. ALWAYS returns a fresh
         Memory instance (no cache across recalls).
         """
-        try:
-            normalized = self._normalize_key(key)
-        except ValueError:
-            return None
-        if normalized != key:
-            return None
-        sanitised = normalized[:60]
+        if is_cao_key(key):
+            sanitised = key
+        else:
+            try:
+                normalized = self._normalize_key(key)
+            except ValueError:
+                return None
+            if normalized != key:
+                return None
+            sanitised = normalized[:60]
         try:
             wiki_path = self.get_wiki_path(scope, scope_id, sanitised)
         except ValueError:
@@ -2298,8 +3392,14 @@ class MemoryService:
                 "scope_id": scope_id,
                 "memory_type": "",
                 "tags": "",
+                "_migration_receipts_empty": migration_receipts_empty,
             }
-            return self._parse_wiki_file(resolved, file_content, entry)
+            memory = self._parse_wiki_file(
+                resolved, file_content, entry, count_entries=count_entries
+            )
+            if memory is not None and include_history:
+                memory._history_source = file_content
+            return memory
         except Exception as e:
             logger.debug(f"_load_related_memory failed key={sanitised}: {e}")
             return None
@@ -2484,6 +3584,7 @@ class MemoryService:
         self,
         primaries: list,
         *,
+        count_entries: bool = False,
         terminal_id: Optional[str] = None,
         policy: Optional[VaultInjectionPolicy] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
@@ -2544,7 +3645,9 @@ class MemoryService:
                         policy=policy,
                     )
                 else:
-                    related_mem = self._load_related_memory(rk, primary.scope, primary_scope_id)
+                    related_mem = self._load_related_memory(
+                        rk, primary.scope, primary_scope_id, count_entries=count_entries
+                    )
                 if related_mem is None:
                     continue
                 related_mem.is_related = True
@@ -2632,13 +3735,7 @@ class MemoryService:
 
             est_tokens = int(len(content.split()) * 1.3)
 
-            # Build the new entry line. Session and agent scopes nest
-            # scope_id into the path so different sessions/agents do
-            # not collide on the same key.
-            if scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value) and scope_id:
-                relative_path = f"{scope}/{scope_id}/{key}.md"
-            else:
-                relative_path = f"{scope}/{key}.md"
+            relative_path = _index_relative_path(scope, scope_id, key)
             entry_line = (
                 f"- [{key}]({relative_path}) — "
                 f"type:{memory_type} tags:{tags} ~{est_tokens}tok updated:{timestamp}"
@@ -2675,10 +3772,10 @@ class MemoryService:
 
             if action == "remove":
                 # Remove existing entry for this key
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
             else:
                 # Remove existing entry for this key if present (for update)
-                lines = [ln for ln in lines if not (f"[{key}](" in ln and f"{relative_path}" in ln)]
+                lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
                 # Re-find section after removal
                 section_idx = None
                 for i, line in enumerate(lines):
@@ -2718,16 +3815,27 @@ class MemoryService:
         scan_all: bool = False,
         *,
         record_access: bool = True,
+        count_entries: bool = False,
+        include_history: bool = False,
+        resolved_sources: Optional[tuple[list[Path], list[VaultBinding], int, Any]] = None,
+        index_entries: Optional[dict[Path, list[dict]]] = None,
+        index_cache: Optional[dict[Path, dict[str, list[dict]]]] = None,
+        source_cache: Optional[
+            dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]]
+        ] = None,
+        injection_only: bool = False,
     ) -> Optional[Memory]:
         """Read one exact key without routing the lookup through ranked search."""
         if not _is_memory_enabled():
             return None
 
-        key = self._sanitize_key(key)
+        given_key = key
+        key = self._vault_keys(key)[0]
+        vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
-            False,
-            consumer="explicit_recall",
+            injection_only,
+            consumer="injected_context" if injection_only else "explicit_recall",
             terminal_id=terminal_id,
         )
         selected_scope_id = scope_id
@@ -2751,12 +3859,24 @@ class MemoryService:
                 search_dirs = [project_dir] if project_dir.exists() else []
                 vault_bindings = []
                 selected_scope_id = scope_id
+        elif resolved_sources is not None:
+            search_dirs, vault_bindings, _max_body_chars, vault_config = resolved_sources
         else:
-            search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
-                scope,
-                terminal_context,
-                scan_all=scan_all,
-            )
+            if source_cache is not None and scope in source_cache:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = source_cache[scope]
+            else:
+                search_dirs, vault_bindings, _max_body_chars, vault_config = self._resolve_sources(
+                    scope,
+                    terminal_context,
+                    scan_all=scan_all,
+                )
+                if source_cache is not None:
+                    source_cache[scope] = (
+                        search_dirs,
+                        vault_bindings,
+                        _max_body_chars,
+                        vault_config,
+                    )
 
         results: list[Memory] = []
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
@@ -2764,7 +3884,26 @@ class MemoryService:
             index_path = project_dir / "wiki" / "index.md"
             if not index_path.exists():
                 continue
-            for entry in self._parse_index(index_path):
+            entries: Optional[list[dict]]
+            if index_cache is not None:
+                if index_path not in index_cache:
+                    indexed: dict[str, list[dict]] = {}
+                    for indexed_entry in self._parse_index(index_path):
+                        indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
+                    index_cache[index_path] = indexed
+                entries = [
+                    indexed_entry
+                    for candidate_key in vault_keys
+                    for indexed_entry in index_cache[index_path].get(candidate_key, ())
+                ]
+            elif index_entries is not None:
+                entries = index_entries.get(index_path)
+                if entries is None:
+                    entries = self._parse_index(index_path)
+                    index_entries[index_path] = entries
+            else:
+                entries = self._parse_index(index_path)
+            for entry in entries:
                 entry = dict(entry)
                 if entry["scope"] == MemoryScope.PROJECT.value:
                     entry["scope_id"] = (
@@ -2772,7 +3911,7 @@ class MemoryService:
                         if project_dir.name not in {"global", "federated"}
                         else None
                     )
-                if entry["key"] != key or (scope and entry["scope"] != scope):
+                if entry["key"] not in vault_keys or (scope and entry["scope"] != scope):
                     continue
                 entry_scope_id = entry.get("scope_id")
                 if selected_scope_id is not None and entry_scope_id != selected_scope_id:
@@ -2783,25 +3922,52 @@ class MemoryService:
                     entry["scope"], entry_scope_id, private_scope_ids
                 ):
                     continue
-                memory = self._load_related_memory(key, entry["scope"], entry_scope_id)
+                memory = self._load_related_memory(
+                    entry["key"],
+                    entry["scope"],
+                    entry_scope_id,
+                    count_entries=count_entries,
+                    include_history=include_history,
+                )
                 if memory is not None:
                     results.append(memory)
 
-        for binding in vault_bindings:
-            memory = self._load_related_vault_memory(
-                key,
-                scope=binding.scope,
-                scope_id=binding.scope_id,
-                require_injectable=False,
-                terminal_id=terminal_id,
-                consumer="explicit_recall",
-                policy=policy,
-            )
-            if memory is not None and (
-                selected_scope_id is None or self._effective_scope_id(memory) == selected_scope_id
+        for binding, vault_key in product(vault_bindings, vault_keys):
+            if scope is not None and binding.scope != scope:
+                continue
+            if selected_scope_id is not None and binding.scope_id != selected_scope_id:
+                continue
+            if injection_only:
+                memory = self._load_related_vault_memory(
+                    vault_key,
+                    scope=binding.scope,
+                    scope_id=binding.scope_id,
+                    require_injectable=True,
+                    terminal_id=terminal_id,
+                    consumer="injected_context",
+                    policy=policy,
+                )
+            else:
+                memory = self._load_related_vault_memory(
+                    vault_key,
+                    scope=binding.scope,
+                    scope_id=binding.scope_id,
+                    require_injectable=False,
+                    terminal_id=terminal_id,
+                    consumer="explicit_recall",
+                    policy=policy,
+                )
+            if (
+                memory is not None
+                and (scope is None or memory.scope == scope)
+                and (
+                    selected_scope_id is None
+                    or self._effective_scope_id(memory) == selected_scope_id
+                )
             ):
                 results.append(memory)
 
+        results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
             precedence = {
@@ -2836,10 +4002,16 @@ class MemoryService:
             policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+                CuratorStateSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         if check is not None:
             results = list(
@@ -2885,8 +4057,10 @@ class MemoryService:
         search_mode: Optional[str] = None,
         sort_by: Optional[str] = None,
         include_related: bool = False,
+        detail: Literal["full", "snippet"] = "full",
         *,
         record_access: bool = True,
+        include_v2_fields: Optional[bool] = None,
     ) -> list[Memory]:
         """Recall memories matching query and filters.
 
@@ -2907,6 +4081,9 @@ class MemoryService:
 
         ``record_access``: False skips reinforcement bookkeeping (operator inspection).
 
+        ``detail``: ``full`` preserves the existing body shape; ``snippet``
+        returns a compact matched-term window plus a ``memory_get`` hint.
+
         ``include_related``: when True, each result's
         ``related_keys`` cross-references are loaded (one level, same scope)
         and appended after the primary results, marked ``is_related=True``.
@@ -2916,6 +4093,15 @@ class MemoryService:
         """
         if not _is_memory_enabled():
             return []
+        if detail not in {"full", "snippet"}:
+            raise ValueError("detail must be 'full' or 'snippet'")
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_recall_v2_fields_enabled,
+        )
+
+        include_v2_fields = (
+            is_memory_recall_v2_fields_enabled() if include_v2_fields is None else include_v2_fields
+        )
 
         explicit_search_mode = search_mode is not None
         explicit_sort_by = sort_by is not None
@@ -2960,16 +4146,32 @@ class MemoryService:
             recall_policy.is_curator
             or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
         ):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                CuratorImportSource,
+                CuratorStateSource,
+            )
+
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
-                )
+                ),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
         if search_mode == "bm25" and not query:
             return []
 
+        allowed_scopes = None
+        if scope is None and (
+            recall_policy.is_curator
+            or (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE
+        ):
+            allowed_scopes = {
+                MemoryScope.SESSION.value,
+                MemoryScope.PROJECT.value,
+                MemoryScope.GLOBAL.value,
+            }
         pool = await self._recall_pool(
             query,
             scope,
@@ -2980,8 +4182,11 @@ class MemoryService:
             search_mode,
             sort_by,
             recall_policy,
+            count_entries=include_v2_fields,
+            allowed_scopes=allowed_scopes,
             **eligibility_kwargs,
         )
+        pool.rows = self._visible_to_caller(pool.rows, terminal_context)
         superseded_snapshot = None
         target_plan = None
         if (
@@ -3024,11 +4229,12 @@ class MemoryService:
                 lifecycle_on=lifecycle_on,
                 superseded_snapshot=superseded_snapshot,
             )
-            return self._finish_recall(
+            recalled = self._finish_recall(
                 ordered,
                 scope,
                 limit,
                 include_related=include_related,
+                count_entries=include_v2_fields,
                 terminal_context=terminal_context,
                 policy=recall_policy,
                 **eligibility_kwargs,
@@ -3037,16 +4243,348 @@ class MemoryService:
                 superseded_snapshot=superseded_snapshot,
                 target_plan=target_plan,
             )
-        return self._apply_sort_and_increment(
-            pool.rows,
-            scope,
-            pool.effective_sort,
-            limit,
-            include_related=include_related,
-            query=query,
+        else:
+            recalled = self._apply_sort_and_increment(
+                pool.rows,
+                scope,
+                pool.effective_sort,
+                limit,
+                include_related=include_related,
+                count_entries=include_v2_fields,
+                query=query,
+                terminal_context=terminal_context,
+                scan_all=scan_all,
+                policy=recall_policy,
+            )
+        if detail == "snippet" or include_v2_fields:
+            self._apply_recall_detail(recalled, query, search_mode, detail)
+        return recalled
+
+    @staticmethod
+    def _query_terms(query: Optional[str]) -> list[str]:
+        """Query terms in caller order, retaining Unicode case for matching."""
+        return list(dict.fromkeys((query or "").split()))
+
+    @staticmethod
+    def _snippet(content: str, terms: list[str], limit: int = 300) -> str:
+        """Choose a compact window spanning the matched terms when possible."""
+        if len(content) <= limit:
+            return content
+        positions = [
+            (match.start(), len(term))
+            for term in terms
+            if isinstance(term, str)
+            and (match := re.search(re.escape(term), content, re.IGNORECASE)) is not None
+        ]
+        if positions:
+            first = min(position for position, _length in positions)
+            last = max(position + length for position, length in positions)
+            if last - first <= limit:
+                start = max(0, min(first - (limit - (last - first)) // 2, len(content) - limit))
+            else:
+                start = max(0, first - limit // 4)
+        else:
+            start = 0
+        end = min(len(content), start + limit)
+        prefix = "…" if start else ""
+        suffix = "…" if end < len(content) else ""
+        return prefix + content[start:end].strip() + suffix
+
+    def _apply_recall_detail(
+        self,
+        memories: list[Memory],
+        query: Optional[str],
+        search_mode: str,
+        detail: Literal["full", "snippet"],
+    ) -> None:
+        """Attach transient v2 fields without widening the default serializer."""
+        terms = self._query_terms(query)
+        for memory in memories:
+            memory.fact_date = memory.fact_date or memory.created_at
+            memory.edited_at = memory.edited_at or memory.updated_at
+            rank_reason = (
+                "related"
+                if memory.is_related
+                else "listing" if not query else f"{search_mode} match"
+            )
+            if (
+                terms
+                and any(
+                    not re.search(re.escape(term), memory.content, re.IGNORECASE) for term in terms
+                )
+                and not any(
+                    re.search(re.escape(term), f"{memory.key} {memory.tags}", re.IGNORECASE)
+                    for term in terms
+                )
+                and not memory.is_related
+                and memory.source_kind == "native"
+                and memory.earlier_entries
+            ):
+                rank_reason = "historical match"
+            memory.match = {
+                "mode": search_mode,
+                "terms": list(
+                    dict.fromkeys(
+                        term.lower() if len(term.lower()) == len(term) else term
+                        for term in terms
+                        if re.search(re.escape(term), memory.content, re.IGNORECASE)
+                    )
+                ),
+                "rank_reason": rank_reason,
+            }
+            memory.status = memory.lifecycle_status or "active"
+            memory.get = f"memory_get(key={memory.key!r}, scope={memory.scope!r})"
+            if detail == "snippet":
+                memory.snippet = self._snippet(memory.content, terms)
+                memory.match["terms"] = [
+                    term
+                    for term in memory.match["terms"]
+                    if re.search(re.escape(term), memory.snippet, re.IGNORECASE)
+                ]
+
+    async def get_memory(
+        self,
+        key: str,
+        scope: Optional[str] = None,
+        terminal_context: Optional[dict] = None,
+        include_history: bool = False,
+        max_chars: int = 8000,
+        *,
+        record_access: bool = True,
+        opened: Optional[list[Memory]] = None,
+    ) -> dict[str, Any]:
+        """Read one visible note by its key as given, else by the sanitised key.
+
+        Candidate discovery uses the exact-key recall primitive so unrelated
+        topic files are not parsed. The census itself does not count as access;
+        only the one note returned to an accessing caller does. A caller that
+        writes a usage receipt passes ``opened`` to learn which note that was.
+        """
+        if not _is_memory_enabled():
+            raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
+        if scope is not None and scope not in {item.value for item in MemoryScope}:
+            raise InvalidRelatedArgument("scope")
+        if max_chars < 1:
+            raise ValueError("max_chars must be at least 1")
+        sanitised = self._vault_keys(key)[0]
+        scopes = (
+            [scope]
+            if scope is not None
+            else [
+                MemoryScope.SESSION.value,
+                MemoryScope.PROJECT.value,
+                MemoryScope.GLOBAL.value,
+                MemoryScope.AGENT.value,
+                MemoryScope.FEDERATED.value,
+            ]
+        )
+        resolved_sources = None
+        index_entries: dict[Path, list[dict]] = {}
+        if scope is None:
+            resolved_sources = self._resolve_sources(None, terminal_context, scan_all=False)
+            native_dirs, vault_bindings, max_body_chars, vault_config = resolved_sources
+            if vault_config is not None:
+                from cli_agent_orchestrator.services.vault.binding import resolve
+
+                agent_binding = resolve(
+                    MemoryScope.AGENT.value,
+                    self.resolve_scope_id(MemoryScope.AGENT.value, terminal_context),
+                    vault_config=vault_config,
+                )
+                if isinstance(agent_binding, VaultBinding) and agent_binding not in vault_bindings:
+                    vault_bindings.append(agent_binding)
+            resolved_sources = (native_dirs, vault_bindings, max_body_chars, vault_config)
+        matches = []
+        for candidate_scope in scopes:
+            memory = await self.read_exact_key(
+                key,
+                scope=candidate_scope,
+                terminal_context=terminal_context,
+                record_access=False,
+                count_entries=True,
+                include_history=include_history,
+                resolved_sources=resolved_sources,
+                index_entries=index_entries,
+            )
+            if memory is not None:
+                matches.append(memory)
+        if not matches:
+            raise MemoryNotFoundError(sanitised)
+        matches = _prefer_given_key(matches, key)
+        matched_scopes = list(dict.fromkeys(memory.scope for memory in matches))
+        if scope is None and len(matched_scopes) > 1:
+            raise MemoryAmbiguousScopeError(matches[0].key, matched_scopes)
+        memory = matches[0]
+        if opened is not None:
+            opened.append(memory)
+        if record_access:
+            try:
+                self._increment_access_count([memory])
+            except Exception as exc:  # noqa: BLE001 — explicit read remains best-effort
+                logger.warning("memory_get increment failed scope=%s", memory.scope)
+                logger.debug("memory_get increment failure detail: %s", exc)
+
+        status = memory.lifecycle_status or "active"
+        history = self._memory_history(memory) if include_history else []
+        earlier_entries = memory.earlier_entries
+        content = memory.content
+        clipped_content = content[:max_chars]
+        truncated = memory.content_truncated or earlier_entries > 0 or len(content) > max_chars
+        result: dict[str, Any] = {
+            "key": memory.key,
+            "scope": memory.scope,
+            "memory_type": memory.memory_type,
+            "tags": memory.tags,
+            "content": clipped_content,
+            "status": status,
+            "fact_date": (memory.fact_date or memory.created_at).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "edited_at": (memory.edited_at or memory.updated_at).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "earlier_entries": earlier_entries,
+            "content_truncated": truncated,
+            "links_out": [],
+            "links_in": [],
+        }
+        links_out, links_in, links_error = await self._memory_links(
+            memory, terminal_context, index_entries
+        )
+        result["links_out"] = links_out
+        result["links_in"] = links_in
+        if links_error is not None:
+            result["links_error"] = links_error
+        if include_history:
+            truncated = (
+                memory.content_truncated
+                or len(content) > max_chars
+                or len(history) < earlier_entries + 1
+            )
+            remaining = max_chars
+            visible_history = []
+            for item in history:
+                if remaining <= 0:
+                    truncated = True
+                    break
+                item_content = item["content"]
+                shown = item_content[:remaining]
+                visible_history.append({**item, "content": shown})
+                remaining -= len(shown)
+                if len(shown) < len(item_content):
+                    truncated = True
+                    break
+            if len(visible_history) < len(history):
+                truncated = True
+            result["history"] = visible_history
+            result["content_truncated"] = truncated
+        return result
+
+    def _memory_history(self, memory: Memory) -> list[dict[str, str]]:
+        """Return native entries last-written first; vault rows retain recall's body."""
+        if memory.source_kind != "native":
+            return [
+                {
+                    "date": memory.updated_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "content": memory.content,
+                }
+            ]
+        file_content = memory._history_source
+        if file_content is None:
+            return []
+        from cli_agent_orchestrator.services.settings_service import is_memory_parser_lenient
+
+        boundaries = _parseable_entry_boundaries(file_content, lenient=is_memory_parser_lenient())
+        if not boundaries:
+            return [
+                {
+                    "date": memory.updated_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "content": memory.content,
+                }
+            ]
+        entries = []
+        for index, (match, timestamp) in enumerate(boundaries):
+            end = (
+                boundaries[index + 1][0].start()
+                if index + 1 < len(boundaries)
+                else len(file_content)
+            )
+            content = self._strip_existing_see_also(file_content[match.end() : end]).strip()
+            entries.append({"date": timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"), "content": content})
+        return list(reversed(entries))
+
+    async def _memory_links(
+        self,
+        memory: Memory,
+        terminal_context: Optional[dict],
+        index_entries: dict[Path, list[dict]],
+    ) -> tuple[Optional[list[dict[str, str]]], Optional[list[dict[str, str]]], Optional[str]]:
+        """Return today's active relationship edges in both directions."""
+        try:
+            from cli_agent_orchestrator.services.memory_relationship_service import (
+                MemoryRelationshipService,
+            )
+
+            relationships = MemoryRelationshipService().list_relationships(
+                memory.scope,
+                self._effective_scope_id(memory),
+            )
+        except Exception as exc:  # noqa: BLE001 — relationship enrichment is best-effort
+            logger.warning("memory_get relationship read failed: %s", type(exc).__name__)
+            logger.debug("memory_get relationship failure detail: %s", exc)
+            return None, None, "relationship read failed"
+        visible_keys: dict[str, bool] = {}
+        links_out: list[dict[str, str]] = []
+        links_in: list[dict[str, str]] = []
+        for edge in relationships:
+            if len(links_out) == 5 and len(links_in) == 5:
+                break
+            if edge.source_key != memory.key and edge.target_key != memory.key:
+                continue
+            wants_out = edge.source_key == memory.key and len(links_out) < 5
+            wants_in = edge.target_key == memory.key and len(links_in) < 5
+            if not (wants_out or wants_in):
+                continue
+            key = edge.target_key if edge.source_key == memory.key else edge.source_key
+            if key not in visible_keys:
+                if len(visible_keys) >= MEMORY_GET_LINK_CANDIDATE_LIMIT:
+                    continue
+                try:
+                    neighbour = await self.read_exact_key(
+                        key,
+                        scope=memory.scope,
+                        scope_id=self._effective_scope_id(memory),
+                        terminal_context=terminal_context,
+                        record_access=False,
+                        index_entries=index_entries,
+                    )
+                except Exception as exc:  # noqa: BLE001 — neighbour enrichment is best-effort
+                    logger.warning("memory_get neighbour read failed: %s", type(exc).__name__)
+                    logger.debug("memory_get neighbour failure detail: %s", exc)
+                    neighbour = None
+                visible_keys[key] = neighbour is not None
+            if not visible_keys[key]:
+                continue
+            if edge.source_key == memory.key and len(links_out) < 5:
+                links_out.append({"type": edge.type, "key": edge.target_key})
+            if edge.target_key == memory.key and len(links_in) < 5:
+                links_in.append({"type": edge.type, "key": edge.source_key})
+        return links_out, links_in, None
+
+    async def entity_map(
+        self,
+        *,
+        scope: Optional[str] = None,
+        entity_id: Optional[str] = None,
+        kind: Optional[str] = None,
+        limit: int = 20,
+        terminal_context: Optional[dict] = None,
+    ) -> dict[str, Any]:
+        from cli_agent_orchestrator.services.memory_entities import map_entities
+
+        return await map_entities(
+            self,
+            scope=scope,
+            entity_id=entity_id,
+            kind=kind,
+            limit=limit,
             terminal_context=terminal_context,
-            scan_all=scan_all,
-            policy=recall_policy,
         )
 
     async def related(
@@ -3078,7 +4616,7 @@ class MemoryService:
             if any(type_ not in VALID_TYPES for type_ in types):
                 raise InvalidRelatedArgument("type")
         try:
-            canonical = self._sanitize_key(key)
+            canonical = self._vault_keys(key)[0]
         except ValueError:
             raise InvalidRelatedArgument("key") from None
         candidate_scopes = (
@@ -3095,7 +4633,7 @@ class MemoryService:
         matches = []
         for candidate_scope in candidate_scopes:
             memory = await self.read_exact_key(
-                canonical,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -3108,13 +4646,14 @@ class MemoryService:
                 "error_kind": "not_found",
                 "error": f"memory not found: {canonical}",
             }
+        matches = _prefer_given_key(matches, key)
         identities = {(memory.scope, self._effective_scope_id(memory)) for memory in matches}
         if scope is None and len(identities) > 1:
             scopes = list(dict.fromkeys(memory.scope for memory in matches))
             return {
                 "success": False,
                 "error_kind": "ambiguous_scope",
-                "error": f"memory key is present in multiple scopes: {canonical}",
+                "error": f"memory key is present in multiple scopes: {matches[0].key}",
                 "scopes": scopes,
             }
 
@@ -3127,11 +4666,12 @@ class MemoryService:
         walked = MemoryRelationshipService(self._db_session_factory).neighbours(
             source.scope,
             source_scope_id,
-            [canonical],
+            [source.key],
             direction=direction,
             types=types,
             depth=depth,
             limit=min(max(limit * 4, 64), 400),
+            source_kind=source.source_kind,
         )
         available_by_key = {}
         for neighbour_key in dict.fromkeys(edge.neighbour_key for edge in walked):
@@ -3144,7 +4684,7 @@ class MemoryService:
             )
             if memory is not None:
                 available_by_key[memory.key] = memory
-        reached = {canonical}
+        reached = {source.key}
         edges: list[dict[str, Any]] = []
         neighbours: list[dict[str, Any]] = []
         emitted_neighbours: set[str] = set()
@@ -3298,7 +4838,14 @@ class MemoryService:
         request = memory_eligibility.EligibilityRequest.from_context(
             "injected_context", terminal_context
         )
-        check = memory_eligibility.begin_check(request)
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            CuratorImportSource,
+            CuratorStateSource,
+        )
+
+        check = memory_eligibility.begin_check(
+            request, extra_sources=(CuratorImportSource(self), CuratorStateSource(self))
+        )
         if superseded_failed:
             if check is None:
                 check = memory_eligibility.EligibilityCheck(request, [])
@@ -3398,6 +4945,8 @@ class MemoryService:
         sort_by: str,
         policy: Optional[VaultInjectionPolicy],
         *,
+        count_entries: bool = False,
+        allowed_scopes: Optional[set[str]] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
     ) -> RecallPool:
         """Select candidates without ordering, access increments or expansion."""
@@ -3423,6 +4972,8 @@ class MemoryService:
                 terminal_context=terminal_context,
                 scan_all=scan_all,
                 policy=policy,
+                allowed_scopes=allowed_scopes,
+                count_entries=count_entries,
                 **tier_kwargs,
                 **eligibility_kwargs,
             )
@@ -3444,6 +4995,8 @@ class MemoryService:
             terminal_context=terminal_context,
             scan_all=scan_all,
             policy=policy,
+            allowed_scopes=allowed_scopes,
+            count_entries=count_entries,
             **eligibility_kwargs,
         )
         if search_mode == "metadata" or not query:
@@ -3463,6 +5016,8 @@ class MemoryService:
                 terminal_context,
                 scan_all,
                 policy,
+                allowed_scopes=allowed_scopes,
+                count_entries=count_entries,
                 **eligibility_kwargs,
             )
             return RecallPool(rows, all_terms, sort_by)
@@ -3482,6 +5037,8 @@ class MemoryService:
             terminal_context=terminal_context,
             scan_all=scan_all,
             policy=policy,
+            allowed_scopes=allowed_scopes,
+            count_entries=count_entries,
             **eligibility_kwargs,
         )
         return RecallPool(metadata_results + bm25_results, set(), sort_by)
@@ -3507,6 +5064,8 @@ class MemoryService:
         scan_all: bool,
         policy: Optional[VaultInjectionPolicy],
         *,
+        count_entries: bool = False,
+        allowed_scopes: Optional[set[str]] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
     ) -> tuple[list[Memory], set[tuple]]:
         """#961's identity merge and partial-fill contract, before final ranking."""
@@ -3531,6 +5090,8 @@ class MemoryService:
                 terminal_context=terminal_context,
                 scan_all=scan_all,
                 policy=policy,
+                allowed_scopes=allowed_scopes,
+                count_entries=count_entries,
                 all_terms_first=True,
                 all_term_identities=all_term_identities,
                 **eligibility_kwargs,
@@ -3559,6 +5120,7 @@ class MemoryService:
         terminal_context: Optional[dict] = None,
         scan_all: bool = False,
         *,
+        count_entries: bool = False,
         vault_candidates: Optional[Sequence[VaultCandidate]] = None,
         max_body_chars: int = 4096,
         policy: Optional[VaultInjectionPolicy] = None,
@@ -3580,6 +5142,7 @@ class MemoryService:
             scope,
             limit,
             include_related=include_related,
+            count_entries=count_entries,
             terminal_context=terminal_context,
             policy=policy,
         )
@@ -3779,6 +5342,7 @@ class MemoryService:
         include_related: bool = False,
         terminal_context: Optional[dict] = None,
         *,
+        count_entries: bool = False,
         policy: Optional[VaultInjectionPolicy] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
         lifecycle_on: bool = False,
@@ -3797,7 +5361,25 @@ class MemoryService:
         if record_access:
             # Best-effort access_count increment (non-blocking).
             try:
-                self._increment_access_count(sliced)
+                reinforced = sliced
+                if eligibility is not None and eligibility.request.purpose == "curated_recall":
+                    from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                        has_provider_import_tag,
+                        is_provider_import,
+                    )
+
+                    reinforced = []
+                    for memory in sliced:
+                        if not has_provider_import_tag(memory.tags):
+                            reinforced.append(memory)
+                            continue
+                        try:
+                            content = Path(memory.file_path).read_text(encoding="utf-8")
+                        except (OSError, UnicodeError, TypeError):
+                            continue
+                        if not is_provider_import(memory.tags, content):
+                            reinforced.append(memory)
+                self._increment_access_count(reinforced)
             except Exception as e:  # noqa: BLE001 — non-blocking promise
                 logger.warning(
                     "memory_increment_failed attempted=%d scope=%s",
@@ -3812,6 +5394,7 @@ class MemoryService:
             try:
                 sliced = self._expand_related(
                     sliced,
+                    count_entries=count_entries,
                     terminal_id=(terminal_context or {}).get("terminal_id"),
                     policy=policy,
                     **eligibility_kwargs,
@@ -3952,6 +5535,8 @@ class MemoryService:
         scan_all: bool = False,
         policy: Optional[VaultInjectionPolicy] = None,
         *,
+        count_entries: bool = False,
+        allowed_scopes: Optional[set[str]] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
     ) -> list[Memory]:
         """Substring-match recall via index.md walk (Phase 1 path)."""
@@ -3989,6 +5574,8 @@ class MemoryService:
                 # Filter by scope
                 if scope and entry["scope"] != scope:
                     continue
+                if allowed_scopes is not None and entry["scope"] not in allowed_scopes:
+                    continue
                 if self._native_entry_is_vault_mapped(
                     entry["scope"], entry.get("scope_id"), vault_config
                 ):
@@ -4021,11 +5608,13 @@ class MemoryService:
                 file_content = resolved_wiki.read_text(encoding="utf-8")
 
                 # Query matching: check if query terms appear in content (case-insensitive)
-                if query and not _matches_all_terms(query, file_content):
+                if query and not _matches_all_terms(query, _strip_version_preamble(file_content)):
                     continue
 
                 # Parse memory from file
-                memory = self._parse_wiki_file(wiki_file, file_content, entry)
+                memory = self._parse_wiki_file(
+                    wiki_file, file_content, entry, count_entries=count_entries
+                )
                 if memory:
                     results.append(memory)
 
@@ -4036,6 +5625,8 @@ class MemoryService:
             consumer="explicit_recall",
             policy=policy,
         ):
+            if allowed_scopes is not None and candidate.binding.scope not in allowed_scopes:
+                continue
             if memory_type and candidate.metadata.memory_type != memory_type:
                 continue
             memory = load_candidate(
@@ -4278,7 +5869,9 @@ class MemoryService:
                 if not rel_parts:
                     continue
                 try:
-                    tokens = self._bm25_tokenize(wiki_file.read_text(encoding="utf-8"))
+                    tokens = self._bm25_tokenize(
+                        _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
+                    )
                 except Exception:
                     continue
                 file_scope = rel_parts[0]
@@ -4339,9 +5932,11 @@ class MemoryService:
         terminal_context: Optional[dict],
         scan_all: bool,
         *,
+        count_entries: bool = False,
         vault_candidates: Optional[Sequence[VaultCandidate]] = None,
         max_body_chars: int = 4096,
         policy: Optional[VaultInjectionPolicy] = None,
+        allowed_scopes: Optional[set[str]] = None,
         all_terms_first: bool = False,
         all_term_identities: Optional[set[tuple]] = None,
         eligibility: Optional[memory_eligibility.EligibilityCheck] = None,
@@ -4391,6 +5986,19 @@ class MemoryService:
         )
         # Native-corpus gate; see the note in `_bm25_scores`.
         private_scope_ids = self._private_recall_scope_ids(terminal_context, scan_all)
+        allowed_project_scope_ids: Optional[set[str]] = None
+        if scope == MemoryScope.PROJECT.value and scope_id:
+            allowed_project_scope_ids = {scope_id}
+            try:
+                from cli_agent_orchestrator.clients.database import (
+                    list_aliases_for_project,
+                )
+
+                for alias in list_aliases_for_project(scope_id):
+                    if alias.get("kind") == "cwd_hash" and isinstance(alias.get("alias"), str):
+                        allowed_project_scope_ids.add(alias["alias"])
+            except Exception as e:
+                logger.debug(f"alias scope enumeration failed: {e}")
 
         candidates: list[tuple[Optional[Path], dict]] = []
         seen: set[Path] = set()
@@ -4421,10 +6029,19 @@ class MemoryService:
 
                 if scope and file_scope != scope:
                     continue
+                if allowed_scopes is not None and file_scope not in allowed_scopes:
+                    continue
                 if self._native_entry_is_vault_mapped(file_scope, entry_scope_id, vault_config):
                     continue
-                if scope_id and entry_scope_id != scope_id:
-                    continue
+                if scope_id:
+                    if (
+                        file_scope == MemoryScope.PROJECT.value
+                        and allowed_project_scope_ids is not None
+                    ):
+                        if entry_scope_id not in allowed_project_scope_ids:
+                            continue
+                    elif entry_scope_id != scope_id:
+                        continue
                 if not self._private_scope_is_visible(
                     file_scope, entry_scope_id, private_scope_ids
                 ):
@@ -4454,12 +6071,14 @@ class MemoryService:
         corpus_tokens: list[list[str]] = []
         contents: list[str] = []
         for wiki_file, _entry in candidates:
-            text = wiki_file.read_text(encoding="utf-8")
+            text = _strip_version_preamble(wiki_file.read_text(encoding="utf-8"))
             contents.append(text)
             corpus_tokens.append(self._bm25_tokenize(text))
         vault_memories: dict[int, Memory] = {}
         vault_indexes: set[int] = set()
         for candidate in vault_candidates:
+            if allowed_scopes is not None and candidate.binding.scope not in allowed_scopes:
+                continue
             memory = load_candidate(
                 candidate,
                 max_body_chars=max_body_chars,
@@ -4537,7 +6156,9 @@ class MemoryService:
                 continue
             wiki_file, entry = candidates[idx]
             assert wiki_file is not None
-            memory = self._parse_wiki_file(wiki_file, contents[idx], entry)
+            memory = self._parse_wiki_file(
+                wiki_file, contents[idx], entry, count_entries=count_entries
+            )
             if memory:
                 results.append(memory)
                 if all_term_identities is not None and idx in all_term_indexes:
@@ -4671,19 +6292,41 @@ class MemoryService:
 
         return entries
 
-    def _parse_wiki_file(self, wiki_file: Path, file_content: str, entry: dict) -> Optional[Memory]:
+    def _parse_wiki_file(
+        self, wiki_file: Path, file_content: str, entry: dict, *, count_entries: bool = False
+    ) -> Optional[Memory]:
         """Parse a wiki topic file into a Memory object."""
-        memory, _ = self._parse_wiki_file_with_split(wiki_file, file_content, entry)
+        memory, _ = self._parse_wiki_file_with_split(
+            wiki_file, file_content, entry, count_entries=count_entries
+        )
         return memory
 
+    def _parse_pinned_ruling(self, topic: Path, file_content: str, key: str) -> Optional[Memory]:
+        """Parse an approved ruling topic exactly as the v2 pin path reads it."""
+        return self._parse_wiki_file(
+            topic, file_content, {"key": key, "scope": "global", "scope_id": None}
+        )
+
     def _parse_wiki_file_with_split(
-        self, wiki_file: Path, file_content: str, entry: dict
+        self, wiki_file: Path, file_content: str, entry: dict, *, count_entries: bool = False
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
         """Parse a wiki topic and expose the content split used by recall."""
-        if self._native_identity_is_migration_dormant(
-            entry["key"],
-            entry.get("scope", "global"),
-            entry.get("scope_id"),
+        from cli_agent_orchestrator.services.settings_service import is_memory_content_links_enabled
+
+        def strip_see_also(section: str) -> str:
+            # Preserve the branch result while avoiding settings reads without a trailing heading.
+            if (
+                "See Also" in section
+                and self._has_trailing_see_also_heading(section)
+                and not is_memory_content_links_enabled()
+            ):
+                return self._strip_recall_see_also(section)
+            return self._strip_existing_see_also(section)
+
+        if not entry.get(
+            "_migration_receipts_empty", False
+        ) and self._native_identity_is_migration_dormant(
+            entry["key"], entry.get("scope", "global"), entry.get("scope_id")
         ):
             return None, None
         # Extract id from comment
@@ -4691,8 +6334,11 @@ class MemoryService:
         memory_id = id_match.group(1) if id_match else str(uuid.uuid4())
 
         # Extract tags from comment
-        tags_match = re.search(r"\| tags: (.*?) -->", file_content)
-        tags = normalize_memory_tags(tags_match.group(1)) if tags_match else entry.get("tags", "")
+        preamble = file_content.split("\n## ", 1)[0]
+        header_tags = _topic_header_tags(preamble)
+        tags = (
+            normalize_memory_tags(header_tags) if header_tags is not None else entry.get("tags", "")
+        )
 
         # Extract scope from comment
         scope_match = re.search(r"scope: (\S+)", file_content)
@@ -4714,6 +6360,13 @@ class MemoryService:
             -1,
         )
         body_lines = lines[header_index + 1 :] if header_index >= 0 else lines
+        kind = read_kind(file_content)
+        if (
+            kind is not None
+            and body_lines
+            and body_lines[0].strip() == f"<!-- cao-kind: {kind} -->"
+        ):
+            body_lines.pop(0)
         while body_lines and not body_lines[0].strip():
             body_lines.pop(0)
         if body_lines and body_lines[0].startswith("# "):
@@ -4741,7 +6394,7 @@ class MemoryService:
 
         def _timestamp_boundaries(
             matches: list[re.Match[str]], group: int | str
-        ) -> tuple[list[re.Match[str]], list[datetime]]:
+        ) -> tuple[list[re.Match[str]], list[datetime], int]:
             first_index: Optional[int] = None
             first_match: Optional[re.Match[str]] = None
             first_time: Optional[datetime] = None
@@ -4758,7 +6411,7 @@ class MemoryService:
                 first_match = match
                 break
             if first_index is None or first_match is None or first_time is None:
-                return [], []
+                return [], [], 0
 
             for match in reversed(matches[first_index + 1 :]):
                 value = match.group(group)
@@ -4769,18 +6422,39 @@ class MemoryService:
                     ).replace(tzinfo=timezone.utc)
                 except ValueError:
                     continue
-                return [first_match, match], [first_time, last_time]
-            return [first_match], [first_time]
+                return [first_match, match], [first_time, last_time], len(matches)
+            return [first_match], [first_time], len(matches)
+
+        def _parseable_entry_count(matches: list[re.Match[str]], group: int | str) -> int:
+            # Validate the calendar fields directly: a strptime call per heading would
+            # make the parse cost grow with the number of entries.
+            count = 0
+            for match in matches:
+                value = match.group(group)
+                try:
+                    datetime(
+                        int(value[0:4]),
+                        int(value[5:7]),
+                        int(value[8:10]),
+                        int(value[11:13]),
+                        int(value[14:16]),
+                        int(value[17:19]) if len(value) == 20 else 0,
+                    )
+                except ValueError:
+                    continue
+                count += 1
+            return count
 
         lenient = is_memory_parser_lenient()
         heading_matches: list[re.Match[str]] = []
         timestamps: list[datetime] = []
+        entry_count = 0
         timestamp_candidates = list(
             (_CANONICAL_ENTRY_HEADING_RE if compiled else _LEGACY_ENTRY_TIMESTAMP_RE).finditer(
                 file_content
             )
         )
-        timestamp_matches, timestamps = _timestamp_boundaries(timestamp_candidates, 1)
+        timestamp_matches, timestamps, _entry_count = _timestamp_boundaries(timestamp_candidates, 1)
         use_legacy_split = False
         if not compiled and not lenient:
             if not timestamps:
@@ -4789,10 +6463,22 @@ class MemoryService:
         elif not compiled and timestamps:
             use_legacy_split = True
         elif not compiled:
-            heading_matches, timestamps = _timestamp_boundaries(
+            heading_matches, timestamps, _entry_count = _timestamp_boundaries(
                 list(_LENIENT_ENTRY_HEADING_RE.finditer(file_content)),
                 "timestamp",
             )
+        entry_dates: list[datetime] = []
+        if count_entries and not compiled:
+            entry_dates = [
+                timestamp
+                for _, timestamp in _parseable_entry_boundaries(file_content, lenient=lenient)
+            ]
+            entry_count = len(entry_dates)
+        hidden_uncounted_entries = (
+            count_entries
+            and not compiled
+            and _parseable_entry_count(timestamp_candidates, 1) > entry_count
+        )
 
         if timestamps:
             created_at = timestamps[0]
@@ -4809,22 +6495,45 @@ class MemoryService:
                 ),
                 None,
             )
-            if header_match is None:
+            if header_match is not None:
+                try:
+                    uuid.UUID(header_match.group("id"))
+                    MemoryScope(header_match.group("scope").strip())
+                    MemoryType(header_match.group("type").strip())
+                except ValueError:
+                    return None, None
+                memory_id = header_match.group("id")
+                scope = header_match.group("scope").strip()
+                memory_type = header_match.group("type").strip()
+                tags = normalize_memory_tags(header_match.group("tags"))
+            elif (
+                not compiled
+                and _timestamp_boundaries(
+                    list(_VERSION_SECTION_HEADING_RE.finditer(file_content)), "timestamp"
+                )[1]
+            ):
+                # #1859: a heading with a time anywhere in it, such as
+                # ``## Status (<ts>)``, made this note visible before the
+                # narrowing, without a header check. Keep that tolerance, with
+                # the loose header values, but split the new way: the whole
+                # body, minus the header comment line that did not match.
+                try:
+                    MemoryScope(scope)
+                    MemoryType(memory_type)
+                except ValueError:
+                    return None, None
+                while body_lines and (
+                    not body_lines[0].strip() or body_lines[0].startswith("<!-- id:")
+                ):
+                    body_lines.pop(0)
+            else:
                 return None, None
-            try:
-                uuid.UUID(header_match.group("id"))
-                MemoryScope(header_match.group("scope").strip())
-                MemoryType(header_match.group("type").strip())
-            except ValueError:
-                return None, None
-            memory_id = header_match.group("id")
-            scope = header_match.group("scope").strip()
-            memory_type = header_match.group("type").strip()
-            tags = normalize_memory_tags(header_match.group("tags"))
 
             file_time = datetime.fromtimestamp(wiki_file.stat().st_mtime, tz=timezone.utc)
-            created_at = _entry_time("created_at") or file_time
             updated_at = _entry_time("updated_at") or file_time
+            # The index has no created date, so it is the file mtime, which is
+            # later than updated for a file edited after its store (#1859).
+            created_at = min(_entry_time("created_at") or file_time, updated_at)
 
         history_range: Optional[tuple[int, int]] = None
         if compiled or not timestamps:
@@ -4837,7 +6546,7 @@ class MemoryService:
                 while body_lines and not body_lines[0].strip():
                     body_lines.pop(0)
             latest_section = "\n".join(body_lines).strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             latest_start = (
                 timestamp_matches[-1].end()
                 if timestamp_matches
@@ -4846,15 +6555,13 @@ class MemoryService:
         elif not use_legacy_split:
             latest_start = heading_matches[-1].end("timestamp")
             latest_section = file_content[latest_start:].strip()
-            latest_content = self._strip_existing_see_also(latest_section).strip()
+            latest_content = strip_see_also(latest_section).strip()
             if len(heading_matches) > 1:
                 history_range = (heading_matches[0].start(), heading_matches[-1].start())
         else:
             latest_start = timestamp_matches[-1].end()
             latest_section = file_content[latest_start:].strip()
-            latest_content = (
-                self._strip_existing_see_also(latest_section).strip() if lenient else latest_section
-            )
+            latest_content = strip_see_also(latest_section).strip() if lenient else latest_section
             if len(timestamp_matches) > 1:
                 history_range = (timestamp_matches[0].start(), timestamp_matches[-1].start())
 
@@ -4866,6 +6573,28 @@ class MemoryService:
         if not latest_content and not timestamps:
             return None, None
 
+        fact_date = min(timestamps) if timestamps else created_at
+        if entry_dates:
+            fact_date = min(entry_dates)
+        if compiled and count_entries:
+            compiled_fact_dates = []
+            for match in _COMPILED_ENTRY_HEADING_RE.finditer(file_content):
+                try:
+                    compiled_fact_dates.append(
+                        datetime.strptime(
+                            (
+                                match.group("timestamp")
+                                if len(match.group("timestamp")) == 20
+                                else match.group("timestamp").replace("Z", ":00Z")
+                            ),
+                            "%Y-%m-%dT%H:%M:%SZ",
+                        ).replace(tzinfo=timezone.utc)
+                    )
+                except ValueError:
+                    continue
+            if compiled_fact_dates:
+                fact_date = min(compiled_fact_dates)
+
         memory = Memory(
             id=memory_id,
             key=entry["key"],
@@ -4874,11 +6603,18 @@ class MemoryService:
             scope_id=entry.get("scope_id"),
             file_path=str(wiki_file),
             tags=tags,
+            kind=kind,
             source_provider=None,
             source_terminal_id=None,
             created_at=created_at,
             updated_at=updated_at,
             content=latest_content,
+            fact_date=fact_date,
+            edited_at=(
+                max(entry_dates) if entry_dates else (max(timestamps) if timestamps else updated_at)
+            ),
+            earlier_entries=0 if compiled else max(0, entry_count - 1),
+            content_truncated=hidden_uncounted_entries,
         )
         split = WikiContentSplit(
             latest_section=latest_section,
@@ -4910,7 +6646,9 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        key = self._sanitize_key(key)
+        # Never the sanitised form of a valid key: that names another note.
+        key = self._vault_keys(key)[0]
+        self._require_writable_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
@@ -4932,20 +6670,164 @@ class MemoryService:
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
-                return await _offload_vault_projection(
+                result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
                     key,
                     binding,
                     vault,
                 )
+                if result.action == "absent":
+                    await asyncio.to_thread(
+                        self._blank_usage_receipts,
+                        (key, binding.scope, binding.scope_id, "vault"),
+                    )
+                return result
 
-        return self._forget_native_memory(key, scope, scope_id)
+        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
 
-    def _forget_native_memory(self, key: str, scope: str, scope_id: Optional[str]) -> ForgetResult:
-        """Remove only CAO-owned native state, without binding resolution."""
+        def forget_and_blank() -> ForgetResult:
+            # One thread for both, so a cancelled caller cannot blank before the delete.
+            try:
+                return self._forget_native_memory(key, scope, scope_id)
+            finally:
+                # Also when a step after the file's removal failed.
+                self._blank_usage_receipts((key, scope, scope_id, "native"))
+
+        return await asyncio.to_thread(forget_and_blank)
+
+    def _usage_note_exists(
+        self, key: str, scope: str, scope_id: Optional[str], source_kind: str
+    ) -> bool:
+        """Whether the note a usage receipt names can still be read."""
+        if source_kind != "vault":
+            return self.get_wiki_path(scope, scope_id, key).exists()
+        from cli_agent_orchestrator.clients.database import (
+            VAULT_NOTE_SCOPE_ID_SENTINEL,
+            VaultNoteModel,
+        )
+        from cli_agent_orchestrator.services.settings_service import get_vault_config
+        from cli_agent_orchestrator.services.vault.binding import resolve
+
+        # Rows of a vault that is no longer used stay ``indexed``, so ask for this vault's.
+        binding = resolve(scope, scope_id, vault_config=get_vault_config())
+        if not isinstance(binding, VaultBinding):
+            return False
+        with self._get_db_session() as db:
+            indexed = db.query(VaultNoteModel.note_uid).filter(
+                VaultNoteModel.vault_id == binding.vault_id,
+                VaultNoteModel.scope == scope,
+                VaultNoteModel.scope_id == (scope_id or VAULT_NOTE_SCOPE_ID_SENTINEL),
+                VaultNoteModel.cao_key == key,
+                VaultNoteModel.status == "indexed",
+            )
+            return indexed.first() is not None
+
+    def _blank_usage_receipts(
+        self,
+        *notes: tuple[str, str, Optional[str], str],
+        attempts: Optional[int] = None,
+    ) -> None:
+        """Take the names of those ``notes`` that are gone out of the usage receipts.
+
+        Never raises. Runs whether or not receipts are being recorded now, on the
+        database this service uses. The receipts' counts stay. It can wait for the
+        database, so call it from a worker thread and without holding a lock.
+        """
+        gone = []
+        failed: dict[str, str] = {}  # by source kind
+        for note in notes:
+            if note[3] == "vault" and "vault" in failed:
+                continue  # it would wait for the same database
+            try:
+                if not self._usage_note_exists(*note):
+                    gone.append(note)
+            except Exception as exc:  # noqa: BLE001 — the other notes still count
+                failed[note[3]] = type(exc).__name__
+        if failed:
+            logger.warning(
+                "Could not check whether every note in the memory usage receipts still exists: %s",
+                ", ".join(failed.values()),
+            )
+        if not gone:
+            return
+        try:
+            from cli_agent_orchestrator.services import memory_usage_receipt
+
+            database_file = None
+            if self._db_engine is not None:
+                database_file = self._db_engine.url.database or ":memory:"
+            memory_usage_receipt.blank_notes(gone, database_file=database_file, attempts=attempts)
+        except Exception as exc:  # noqa: BLE001 — never fail a completed forget
+            logger.warning(
+                "A forgotten note's name may still be in the memory usage receipts: %s",
+                type(exc).__name__,
+            )
+
+    def _forget_native_memory(
+        self, key: str, scope: str, scope_id: Optional[str], *, _lock_held: bool = False
+    ) -> ForgetResult:
+        """Remove only CAO-owned native state, without binding resolution.
+
+        The caller blanks the usage receipts afterwards: that can wait for the database.
+        """
+        self._require_writable_key(key)
         wiki_path = self.get_wiki_path(scope, scope_id, key)
+        if _lock_held:
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+        if not wiki_path.parent.exists() and not self._native_note_is_named(key, scope, scope_id):
+            # Nothing to remove, so no lock: it would create the folder. A save that
+            # starts now comes after this forget.
+            return ForgetResult("absent", "native", str(wiki_path))
+        # The lock creates the folder if a hand-removed one left the note named.
+        with _topic_lock(wiki_path):
+            self._require_writable_key(key)
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
+        """Whether an index line or a row forget removes still names the note. Reads only.
+
+        True when a check fails, so that forget takes the lock and cleans up as usual.
+        """
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import topic_has_mentions
+        from cli_agent_orchestrator.services.memory_relationship_service import (
+            MemoryRelationshipService,
+        )
+
+        try:
+            index_path = self.get_index_path(scope, scope_id)
+            if index_path.exists():
+                lines = index_path.read_text(encoding="utf-8").splitlines()
+                if any(_index_line_names(line, scope, scope_id, key) for line in lines):
+                    return True
+            with self._get_db_session() as db:
+                # The native row that _delete_metadata removes.
+                row = db.query(MemoryMetadataModel.id).filter(
+                    MemoryMetadataModel.key == key,
+                    MemoryMetadataModel.scope == scope,
+                    MemoryMetadataModel.source_kind == "native",
+                    MemoryMetadataModel.scope_id == scope_id,  # None becomes IS NULL
+                )
+                if row.first() is not None:
+                    return True
+            if MemoryRelationshipService().has_rows_for_key(scope, scope_id, key):
+                return True
+            return topic_has_mentions(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception as exc:  # noqa: BLE001 — the locked clean-up handles errors
+            logger.warning(
+                "Memory forget check failed, taking the note lock: %s", type(exc).__name__
+            )
+            return True
+
+    def _forget_native_memory_locked(
+        self, wiki_path: Path, key: str, scope: str, scope_id: Optional[str]
+    ) -> ForgetResult:
         if not wiki_path.exists():
+            if self.get_index_path(scope, scope_id).exists():
+                now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
             # Drop any stale SQLite row so metadata stays consistent
             # with the wiki even when the file vanished out-of-band.
             try:
@@ -4955,6 +6837,15 @@ class MemoryService:
             # Purge only native-produced relationships. Vault-origin rows are
             # deliberately retained with their vault metadata projection.
             self._purge_relationships(key, scope, scope_id)
+            from cli_agent_orchestrator.clients.database import engine as default_engine
+            from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+            try:
+                forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+            except Exception:  # noqa: BLE001 — projection is recoverable by repair
+                logger.warning(
+                    "Memory entity forget deferred after native cleanup (scope=%s)", scope
+                )
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
@@ -4977,6 +6868,13 @@ class MemoryService:
         # the file, the index entry and the metadata row are all gone, so any
         # edge touching this key is dangling.
         self._purge_relationships(key, scope, scope_id)
+        from cli_agent_orchestrator.clients.database import engine as default_engine
+        from cli_agent_orchestrator.services.memory_entities import forget_topic
+
+        try:
+            forget_topic(self._db_engine or default_engine, scope, scope_id, key)
+        except Exception:  # noqa: BLE001 — projection is recoverable by repair
+            logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
 
         return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
 
@@ -5005,9 +6903,14 @@ class MemoryService:
         native: Optional[ForgetResult] = None
         operation_error: Optional[Exception] = None
         operation_traceback: Any = None
-        with vault_projection_lock(
-            vault,
-            timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+        with (
+            vault_projection_lock(
+                vault,
+                timeout=VAULT_PROJECTION_LOCK_INTERACTIVE_TIMEOUT_S,
+            ),
+            _topic_lock(
+                self.get_wiki_path(binding.scope, scope_id, key),
+            ),
         ):
             try:
                 with self._get_db_session() as db:
@@ -5062,6 +6965,7 @@ class MemoryService:
                             scope_id,
                             key,
                             origins=("vault",),
+                            source_kind="vault",
                             db=db,
                             audit_sink=deferred_relationship_audits,
                         )
@@ -5074,13 +6978,17 @@ class MemoryService:
                 # Native peers are CAO-owned and must be removed to avoid leaving an
                 # invisible same-key copy after a vault-bound forget.
                 try:
-                    native = self._forget_native_memory(key, binding.scope, scope_id)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__
 
         audit_error: Optional[Exception] = None
         if committed:
+            for source_kind in ("vault", "native"):
+                self._blank_usage_receipts((key, binding.scope, scope_id, source_kind))
             for emit_audit in deferred_relationship_audits:
                 try:
                     emit_audit()
@@ -5158,6 +7066,12 @@ class MemoryService:
         self,
         terminal_context: dict,
         budget_chars: int = 3000,
+        *,
+        collector: Optional[list[Memory]] = None,
+        candidate_limit: Optional[int] = None,
+        candidate_query: Optional[str] = None,
+        include_agent_scope: bool = True,
+        include_session_scope: bool = True,
     ) -> str:
         """Build an injection block from explicit caller context.
 
@@ -5168,11 +7082,19 @@ class MemoryService:
         if not _is_memory_enabled():
             return ""
 
-        scopes_in_order = [
-            MemoryScope.SESSION.value,
-            MemoryScope.PROJECT.value,
-            MemoryScope.GLOBAL.value,
-        ]
+        from cli_agent_orchestrator.services.memory_provider_import_policy import (
+            eligible_for_start_note,
+        )
+
+        if candidate_limit is None:
+            candidate_limit = MEMORY_MAX_PER_SCOPE
+
+        scopes_in_order = []
+        if include_session_scope:
+            scopes_in_order.append(MemoryScope.SESSION.value)
+        scopes_in_order.extend((MemoryScope.PROJECT.value, MemoryScope.GLOBAL.value))
+        if collector is not None and include_agent_scope:
+            scopes_in_order.append(MemoryScope.AGENT.value)
 
         scope_char_cap = min(
             MEMORY_SCOPE_BUDGET_CHARS,
@@ -5257,6 +7179,15 @@ class MemoryService:
                     deduplicated_entries.append(item)
                 scope_entries = deduplicated_entries
 
+            if candidate_query is not None:
+                from cli_agent_orchestrator.services.memory_injection_v2 import (
+                    select_index_candidates,
+                )
+
+                scope_entries = select_index_candidates(
+                    scope_entries, candidate_query, candidate_limit
+                )
+
             scope_memories: list[Memory] = []
             native_entries = (
                 scope_entries
@@ -5266,11 +7197,39 @@ class MemoryService:
                     lambda item: memory_eligibility.MemoryIdentity(
                         item[2]["key"], scope_val, scope_id, "native"
                     ),
-                    MEMORY_MAX_PER_SCOPE,
+                    candidate_limit,
                 )
             )
+            receipt_identities: set[tuple[str, str]] = set()
+            if candidate_query is not None:
+                from cli_agent_orchestrator.clients.database import (
+                    VAULT_NOTE_SCOPE_ID_SENTINEL,
+                    VaultMigrationReceiptModel,
+                )
+
+                native_entries = list(native_entries)
+                keys = {entry["key"] for _, _, entry in native_entries}
+                if keys:
+                    stored_scope_ids = {
+                        entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL
+                        for _, _, entry in native_entries
+                    }
+                    with self._get_db_session() as db:
+                        receipt_identities = {
+                            (key, stored_scope_id)
+                            for key, stored_scope_id in db.query(
+                                VaultMigrationReceiptModel.cao_key,
+                                VaultMigrationReceiptModel.scope_id,
+                            )
+                            .filter(
+                                VaultMigrationReceiptModel.scope == scope_val,
+                                VaultMigrationReceiptModel.scope_id.in_(stored_scope_ids),
+                                VaultMigrationReceiptModel.cao_key.in_(keys),
+                            )
+                            .all()
+                        }
             for native_wiki_dir, wiki_resolved, entry in native_entries:
-                if len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                if len(scope_memories) >= candidate_limit:
                     break
                 wiki_file = native_wiki_dir / entry["relative_path"]
                 resolved_wiki = Path(os.path.realpath(str(wiki_file)))
@@ -5286,10 +7245,30 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
                 file_content = resolved_wiki.read_text(encoding="utf-8")
-                memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory:
+                if (
+                    candidate_query is not None
+                    and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)
+                    in receipt_identities
+                ):
+                    if self._native_identity_is_migration_dormant(
+                        entry["key"], entry["scope"], entry.get("scope_id")
+                    ):
+                        continue
+                if candidate_query is not None:
+                    from cli_agent_orchestrator.services.memory_injection_v2 import (
+                        parse_indexed_candidate,
+                    )
+
+                    memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
+                else:
+                    memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
+                if (
+                    memory
+                    and (collector is not None or memory.kind != "state")
+                    and eligible_for_start_note(self, memory, self._effective_scope_id(memory))
+                ):
                     scope_memories.append(memory)
-                    if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                    if check is not None and len(scope_memories) >= candidate_limit:
                         break
 
             vault_entries: Iterable[VaultCandidate] = self._vault_candidates(
@@ -5302,7 +7281,7 @@ class MemoryService:
             if check is not None:
                 vault_entries = (
                     ()
-                    if len(scope_memories) >= MEMORY_MAX_PER_SCOPE
+                    if len(scope_memories) >= candidate_limit
                     else check.eligible_in_order(
                         vault_entries,
                         lambda c: memory_eligibility.MemoryIdentity(
@@ -5311,11 +7290,11 @@ class MemoryService:
                             cast(Optional[str], c.metadata.scope_id),
                             "vault",
                         ),
-                        MEMORY_MAX_PER_SCOPE,
+                        candidate_limit,
                     )
                 )
             for candidate in vault_entries:
-                if len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                if len(scope_memories) >= candidate_limit:
                     break
                 memory = load_candidate(
                     candidate,
@@ -5324,8 +7303,12 @@ class MemoryService:
                 )
                 if memory:
                     scope_memories.append(memory)
-                    if check is not None and len(scope_memories) >= MEMORY_MAX_PER_SCOPE:
+                    if check is not None and len(scope_memories) >= candidate_limit:
                         break
+
+            if collector is not None:
+                collector.extend(scope_memories)
+                continue
 
             # One-level cross-reference expansion. Looks up ``related_keys``
             # for primary entries via SQLite (source of truth, not the
@@ -5391,7 +7374,15 @@ class MemoryService:
                         )
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
-                    if related_mem is None:
+                    if related_mem is None or (
+                        related_mem.kind == "state"
+                        or (
+                            source_kind == "native"
+                            and not eligible_for_start_note(
+                                self, related_mem, self._effective_scope_id(related_mem)
+                            )
+                        )
+                    ):
                         continue
                     related_mem.is_related = True  # transient render label
                     scope_memories.append(related_mem)
@@ -5469,6 +7460,171 @@ class MemoryService:
 
         context = "## Context from CAO Memory\n" + "\n".join(lines)
         return render_memory_block(context)
+
+    def get_memory_context_v2_for_terminal(self, terminal_id: str, task_description: str) -> str:
+        """Render task-scoped first-message context without the v1 curator."""
+        context = self._get_terminal_context(terminal_id)
+        return self.get_memory_context_v2(context, task_description) if context else ""
+
+    def get_memory_context_v2(self, terminal_context: dict, task_description: str) -> str:
+        """Use injection-safe candidate loading and graph checks for the v2 index."""
+        if not _is_memory_enabled():
+            return ""
+        from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+        from cli_agent_orchestrator.services.memory_injection_v2 import (
+            build_injection_v2,
+            rank_injection_candidates,
+        )
+        from cli_agent_orchestrator.services.settings_service import (
+            get_memory_injection_v2_settings,
+            is_learning_enabled,
+        )
+
+        settings = get_memory_injection_v2_settings()
+        include_lessons = is_learning_enabled() or settings["lessons"]
+        collected: list[Memory] = []
+        self.get_memory_context(
+            terminal_context,
+            collector=collected,
+            candidate_limit=48,
+            candidate_query=task_description[:1000],
+            include_agent_scope=include_lessons,
+        )
+        if settings.get("note_rulings", []):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                has_provider_import_tag,
+            )
+
+            native_dirs, vault_bindings, _, _ = self._resolve_sources(
+                "global", terminal_context, scan_all=False
+            )
+            native_root = self.base_dir / "global"
+            wiki_root = native_root / "wiki" / "global"
+            eligibility = memory_eligibility.begin_check(
+                memory_eligibility.EligibilityRequest.from_context(
+                    "injected_context", terminal_context
+                )
+            )
+            for key in settings["note_rulings"]:
+                identity = memory_eligibility.MemoryIdentity(key, "global", None, "native")
+                if (
+                    native_root not in native_dirs
+                    or vault_bindings
+                    or (eligibility is not None and eligibility.reasons([identity]))
+                ):
+                    logger.warning("Approved ruling unavailable for injection: %s", key)
+                    continue
+                try:
+                    topic = self.get_wiki_path("global", None, key)
+                    if (
+                        not topic.resolve().is_relative_to(wiki_root.resolve())
+                        or not topic.is_file()
+                    ):
+                        logger.warning("Approved ruling missing or unsafe: %s", key)
+                        continue
+                    file_content = topic.read_text(encoding="utf-8")
+                except (OSError, ValueError):
+                    logger.warning("Approved ruling unreadable or unsafe: %s", key)
+                    continue
+                memory = self._parse_pinned_ruling(topic, file_content, key)
+                if (
+                    memory is not None
+                    and memory.scope == "global"
+                    and memory.kind == "ruling"
+                    and memory.source_kind == "native"
+                ):
+                    if has_provider_import_tag(memory.tags):
+                        logger.warning(
+                            "Approved ruling is a provider import and cannot be pinned: %s", key
+                        )
+                        continue
+                    if not ruling_fits(memory.content):
+                        logger.warning("Approved ruling does not fit and cannot be pinned: %s", key)
+                        continue
+                    collected.append(memory)
+                else:
+                    logger.warning("Approved ruling is not an eligible native ruling: %s", key)
+
+        def enrich(memories: list[Memory]) -> None:
+            identities = {
+                (memory.key, memory.scope, self._effective_scope_id(memory), memory.source_kind)
+                for memory in memories
+            }
+            with self._get_db_session() as db:
+                metadata = {}
+                keys = sorted({identity[0] for identity in identities})
+                for offset in range(0, len(keys), 400):
+                    for row in (
+                        db.query(MemoryMetadataModel)
+                        .filter(MemoryMetadataModel.key.in_(keys[offset : offset + 400]))
+                        .all()
+                    ):
+                        identity = (row.key, row.scope, row.scope_id, row.source_kind)
+                        if identity in identities:
+                            metadata[identity] = row
+                for memory in memories:
+                    row = metadata.get(
+                        (
+                            memory.key,
+                            memory.scope,
+                            self._effective_scope_id(memory),
+                            memory.source_kind,
+                        )
+                    )
+                    if row is not None:
+                        memory.access_count = row.access_count
+                        memory.source_provider = row.source_provider
+
+        v2_check = memory_eligibility.begin_check(
+            memory_eligibility.EligibilityRequest.from_context("injected_context", terminal_context)
+        )
+        neighbours: dict[str, list[Memory]] = {}
+        enrich(collected)
+        hook_candidates = [
+            memory for memory in collected if memory.scope != MemoryScope.AGENT.value
+        ]
+        ranked_candidates = rank_injection_candidates(hook_candidates, task_description[:1000])[:8]
+        grouped: dict[tuple[str, Optional[str]], list[Memory]] = {}
+        for memory in ranked_candidates:
+            if memory.source_kind == "native" and memory.scope != MemoryScope.AGENT.value:
+                grouped.setdefault((memory.scope, self._effective_scope_id(memory)), []).append(
+                    memory
+                )
+        for group in grouped.values():
+            for memory, keys in self._related_target_plan(group):
+                for key in keys[:2]:
+                    identity = memory_eligibility.MemoryIdentity(
+                        key, memory.scope, self._effective_scope_id(memory), "native"
+                    )
+                    if v2_check is not None and v2_check.reasons([identity]):
+                        continue
+                    related = self._load_related_memory(
+                        key, memory.scope, self._effective_scope_id(memory)
+                    )
+                    if related:
+                        neighbours.setdefault(memory.key, []).append(related)
+        enrich([related for group in neighbours.values() for related in group])
+
+        lessons = [
+            memory
+            for memory in collected
+            if memory.scope == MemoryScope.AGENT.value
+            and memory.memory_type == MemoryType.FEEDBACK.value
+        ]
+        provider = terminal_context.get("provider") or "default"
+        return build_injection_v2(
+            hook_candidates,
+            task_description[:1000],
+            provider=provider,
+            budget_chars=settings["budget_chars"].get(
+                provider, settings["budget_chars"]["default"]
+            ),
+            pinned_rules=settings["pinned_rules"],
+            note_rulings=settings.get("note_rulings", []),
+            lessons=lessons,
+            include_lessons=include_lessons,
+            neighbours=neighbours,
+        )
 
     def _record_vault_injection_clip(
         self, scope: str, scope_id: Optional[str], dropped: list[Memory]

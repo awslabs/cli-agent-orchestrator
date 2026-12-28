@@ -15,6 +15,9 @@ CAO is a local client-server application with several entry points:
   `src/cli_agent_orchestrator/mcp_server/`.
 - `cao-ops-mcp-server` exposes external fleet-management tools from
   `src/cli_agent_orchestrator/ops_mcp_server/`.
+- `cao-stop-hook` is the Claude Code Stop hook that hands ready backlog work to
+  the conductor, in `src/cli_agent_orchestrator/hooks/`. It uses the standard
+  library only.
 - The bundled browser client is built from `web/`; MCP App views are built
   from `cao_mcp_apps/` and served through `ext_apps/` and the built-in plugin.
 
@@ -30,6 +33,7 @@ to use.
 | `src/cli_agent_orchestrator/cli/` | `cao` commands and command-line validation |
 | `src/cli_agent_orchestrator/mcp_server/` | In-session orchestration MCP tools |
 | `src/cli_agent_orchestrator/ops_mcp_server/` | External operations MCP tools |
+| `src/cli_agent_orchestrator/hooks/` | Claude Code Stop hook (`cao-stop-hook`), standard library only |
 | `src/cli_agent_orchestrator/services/` | Session, terminal, inbox, workflow, memory, event, configuration, and plugin services |
 | `src/cli_agent_orchestrator/decisions/` | Launch-decision platform: points, policy, settings, deciders, records, shadow runner, telemetry, and operator access ([docs](docs/decisions.md)) |
 | `src/cli_agent_orchestrator/backends/` | Terminal-backend abstraction and tmux/herdr implementations |
@@ -41,7 +45,7 @@ to use.
 | `src/cli_agent_orchestrator/agent_store/` | Packaged agent profiles |
 | `src/cli_agent_orchestrator/skills/` | Skills packaged with the Python distribution |
 | `src/cli_agent_orchestrator/plugins/` | Event-plugin API, event definitions, discovery, and built-ins |
-| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
+| `src/cli_agent_orchestrator/agent_plugins/` | Agent Plugins 1.0.0 and 1.1.0 support: manifest validation, containment, source resolution, install store, skill projection, and MCP mapping/delivery |
 | `src/cli_agent_orchestrator/security/` | Authentication and authorization helpers |
 | `src/cli_agent_orchestrator/telemetry/` | OpenTelemetry spans, metrics, context, and semantic conventions |
 | `src/cli_agent_orchestrator/graph/` | Graph providers, cache, models, and export sinks |
@@ -87,7 +91,10 @@ Terminal mechanics are abstracted by `backends/base.py` and selected through
 `backends/factory.py` and `backends/registry.py`. The tmux implementation uses
 `clients/tmux.py`; the herdr implementation integrates its own terminal
 backend. Provider logic should not assume a concrete backend when the base
-contract supplies the operation.
+contract supplies the operation. The experimental `herdr-app` backend
+(`backends/herdr_app_backend.py`) runs terminals in a herdr-core session that the
+Herdr desktop app shows, one space per session and one tab per terminal; see
+[Herdr app](docs/herdr-app.md).
 
 ## Persistence and event flow
 
@@ -97,6 +104,14 @@ messages, and related state. Paths and defaults are centralized in
 `services/config_service.py` and `services/settings_service.py`.
 `services/keep_service.py` manages `kept_terminals` marks and the once-a-minute
 reaper for finished children.
+
+[`test/data_stores.md`](test/data_stores.md) lists the database tables, and the files
+and folders in CAO's home, and says whose data each one holds. If you add one, add its
+line in the same pull request. "Not decided" is a good answer if you say what is open.
+`test/test_data_store_list.py` fails when it finds a table without a line. It is a
+reminder, not a proof: it finds the tables of a plain start, and optional tables that
+are written as a model or as one SQL string. Of the files and folders it checks only
+the path constants.
 
 Terminal output and status changes flow through services such as
 `fifo_reader.py`, `status_monitor.py`, `event_bus.py`, `sse_bus.py`, and
@@ -109,6 +124,17 @@ Workflow specifications and runs are handled by the workflow services and the
 separate `src/cao_workflow/` package. Scheduled flows are handled by
 `services/flow_service.py`. Memory, archive, wiki, and graph modules own their
 respective persistence and projection behavior.
+
+`services/actions/` measures an outward action for `cao act check`: the shared values
+(`models.py`), local Git reads (`git_facts.py`), one optional GitHub read (`github_facts.py`)
+and the measurement (`measure.py`). `rules.py` reads and confirms the person's rules, and
+`decision.py` is the pure function that answers refuse, hold, ask or allow. Nothing is sent; see
+[Outward actions](docs/act.md).
+
+`services/remote/` supports the experimental `cao remote` command: a local registry
+of boxes (`registry.py`), read-only laptop and box checks (`checks.py`), consent-gated
+setup (`connect.py`), and the subprocess seam they share (`runner.py`); see the
+[Remote CLI reference](docs/remote-cli.md).
 
 ## Plugins, security, and telemetry
 

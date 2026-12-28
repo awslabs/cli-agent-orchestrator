@@ -1,6 +1,12 @@
 """Tests for CAO environment variable utilities."""
 
 import os
+import tempfile
+from pathlib import Path
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from cli_agent_orchestrator.utils import env as env_utils
 
@@ -69,6 +75,59 @@ def test_resolve_env_vars_supports_partial_resolution(tmp_path, monkeypatch):
     assert resolved == "known=value unknown=${UNKNOWN}"
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Never print $API_KEY.", "Never print $API_KEY."),
+        ('aws --region "$REGION"', 'aws --region "$REGION"'),
+        ("echo $$ > pid", "echo $$ > pid"),
+        ("$$API_KEY", "$$API_KEY"),
+        ("${API_KEY:-none} ${API KEY}", "${API_KEY:-none} ${API KEY}"),
+        ("pid $$, key ${API_KEY}", "pid $$, key secret"),
+        ("$$${API_KEY}", "$$secret"),
+        ("$${API_KEY}", "${API_KEY}"),
+        ("$${UNSET}", "${UNSET}"),
+    ],
+)
+def test_resolve_env_vars_replaces_only_the_braced_form(tmp_path, monkeypatch, text, expected):
+    """A profile body is a prompt, so shell variables and ``$$`` in it are plain text."""
+    env_file = tmp_path / ".env"
+    env_file.write_text("API_KEY=secret\nREGION=eu-west-1\n")
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", env_file)
+
+    assert env_utils.resolve_env_vars(text) == expected
+
+
+def test_substitute_placeholders_does_not_expand_a_value_again():
+    """A value is data: dollar signs and placeholders in it are kept."""
+    values = {"A": "${B} $B $$", "B": "secret"}
+    assert env_utils.substitute_placeholders("${A}", values) == "${B} $B $$"
+
+
+# What a piece of a profile must become when only A is set.
+_PIECES = {
+    "${A}": "1",
+    "${UNSET}": "${UNSET}",
+    "$${A}": "${A}",
+    "$A": "$A",
+    "$$": "$$",
+    "$": "$",
+    "{A}": "{A}",
+    "${A:-x}": "${A:-x}",
+    "${}": "${}",
+    "text": "text",
+}
+
+
+@given(
+    st.lists(st.sampled_from(sorted(_PIECES)), max_size=12), st.sampled_from([" ", "\n", "/", '"'])
+)
+def test_each_piece_of_a_profile_is_resolved_on_its_own(pieces, separator):
+    """Invariant: only ``${A}`` becomes the value, whatever stands around it."""
+    resolved = env_utils.substitute_placeholders(separator.join(pieces), {"A": "1"})
+    assert resolved == separator.join(_PIECES[piece] for piece in pieces)
+
+
 def test_resolve_env_vars_does_not_read_process_environment(tmp_path, monkeypatch):
     """Resolution should only use the managed env file, not os.environ."""
     monkeypatch.setattr(env_utils, "CAO_ENV_FILE", tmp_path / ".env")
@@ -108,6 +167,78 @@ def test_set_env_var_updates_existing_key(tmp_path, monkeypatch):
     env_utils.set_env_var("API_KEY", "new")
 
     assert env_utils.load_env_vars() == {"API_KEY": "new"}
+
+
+@given(
+    st.lists(
+        st.sampled_from(
+            ["${OTHER}", "${FROM_SHELL}", "${UNSET}", "${UNSET:-x}", "${", "}", "$", "$OTHER"]
+            + ["'", '"', "\\", "#", "=", " ", "\n", "ü", "text"]
+        ),
+        max_size=8,
+    ).map("".join)
+)
+def test_a_stored_value_is_read_back_as_written(value):
+    """Invariant: a value is data, so what ``set_env_var`` stores is what is read back.
+
+    No part of it is replaced from another managed variable or the process environment.
+    """
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(env_utils, "CAO_ENV_FILE", Path(folder) / ".env")
+        patch.setenv("FROM_SHELL", "from-the-shell")
+        env_utils.set_env_var("OTHER", "other")
+        env_utils.set_env_var("API_KEY", value)
+
+        assert env_utils.load_env_vars() == {"OTHER": "other", "API_KEY": value}
+
+
+def test_a_placeholder_in_a_value_reaches_the_profile_as_written(tmp_path, monkeypatch):
+    """A profile gets the stored secret, not one with a part cut out of it."""
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("FROM_SHELL", "from-the-shell")
+    env_utils.set_env_var("API_KEY", "a${UNSET}b${FROM_SHELL}c")
+
+    assert env_utils.resolve_env_vars("key=${API_KEY}") == "key=a${UNSET}b${FROM_SHELL}c"
+
+
+@given(st.text(st.characters(exclude_categories=[]), max_size=12))
+def test_a_name_is_refused_or_read_back_as_given(key):
+    """Invariant: ``set_env_var`` stores exactly the name it was given, or changes nothing."""
+    with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as patch:
+        env_file = Path(folder) / ".env"
+        patch.setattr(env_utils, "CAO_ENV_FILE", env_file)
+        env_utils.set_env_var("API_KEY", "real")
+        before = env_file.read_bytes()
+        try:
+            env_utils.set_env_var(key, "new")
+        except ValueError:
+            assert env_file.read_bytes() == before
+        else:
+            assert env_utils.load_env_vars() == {"API_KEY": "real", key: "new"}
+
+
+@pytest.mark.parametrize(
+    "key", ["API_KEY=oops", "", "MY KEY", "#note", "A#B", "'quoted", "A\n", "\ufeffA", "BAD\udcff"]
+)
+def test_set_env_var_refuses_a_name_it_cannot_read_back(tmp_path, monkeypatch, key):
+    """A refused name leaves the stored values as they were."""
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", tmp_path / ".env")
+    env_utils.set_env_var("API_KEY", "real")
+
+    with pytest.raises(ValueError, match="Invalid env var name"):
+        env_utils.set_env_var(key, "new")
+
+    assert env_utils.load_env_vars() == {"API_KEY": "real"}
+
+
+@pytest.mark.parametrize("key", ["api-key", "a.b", "1A", "export", "O'Brien", "ключ"])
+def test_set_env_var_keeps_accepting_names_it_can_read_back(tmp_path, monkeypatch, key):
+    """Only names that cannot be read back are refused, not every unusual one."""
+    monkeypatch.setattr(env_utils, "CAO_ENV_FILE", tmp_path / ".env")
+
+    env_utils.set_env_var(key, "value")
+
+    assert env_utils.load_env_vars() == {key: "value"}
 
 
 def test_unset_env_var_removes_key(tmp_path, monkeypatch):

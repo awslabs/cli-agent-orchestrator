@@ -41,6 +41,9 @@ def test_there_are_packages_to_compare():
 
 def test_claude_catalog_lists_every_package_once_and_matches_its_manifest():
     catalog = _load(CLAUDE)
+    assert list(catalog)[0] == "$schema"
+    assert catalog["$schema"] == "https://www.schemastore.org/claude-code-marketplace.json"
+    assert catalog["$schema"] == builder.CLAUDE_MARKETPLACE_SCHEMA
     assert catalog["name"] == "cli-agent-orchestrator"
     assert catalog["owner"]["name"]
     assert catalog["metadata"]["description"]

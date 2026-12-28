@@ -25,6 +25,13 @@ def test_explicit_environment_cannot_merge_extra_overrides(tmp_path):
         _subprocess_env(tmp_path, 54321, base_env={}, extra={"CAO_TERMINAL_ID": "abcd1234"})
 
 
+def test_default_environment_drops_inherited_decision_overrides(tmp_path, monkeypatch):
+    monkeypatch.setenv("CAO_DECISION_MODEL_ROUTE", "off")
+    monkeypatch.setenv("CAO_DECISION_CONFIDENCE_THRESHOLD", "0.01")
+    env = _subprocess_env(tmp_path, 54321)
+    assert not any(key.startswith("CAO_DECISION_") for key in env)
+
+
 @pytest.mark.parametrize("inside", [False, True])
 def test_creator_checks_owned_socket_before_yield(tmp_path, monkeypatch, inside):
     from test.e2e import test_ephemeral_agents as live

@@ -4,6 +4,11 @@ Agent profiles are Markdown files with YAML frontmatter. The frontmatter
 configures CAO and the provider; the Markdown body becomes the agent's system
 prompt.
 
+Run `cao profile validate path/to/agent.md` to check the frontmatter before
+installation. The CLI and `POST /agents/profiles/validate` apply the schema
+and then check the profile model used at load time. For example, write
+`kimiSwarmMaxConcurrency: 1` as an integer. The model rejects `1.0`.
+
 ## Structure
 
 ```markdown
@@ -65,11 +70,17 @@ portable and make profile listings useful.
   authenticates. An entry defining neither is invalid. For a worked example
   of a remote-URL MCP server that authenticates with a header and keeps the
   key out of the committed profile, see
-  [examples/serply-research](../examples/serply-research/README.md); for a
+  [examples/integrations/serply-research](../examples/integrations/serply-research/README.md) or
+  [examples/integrations/cooper-email-inbox](../examples/integrations/cooper-email-inbox/README.md)
+  (which also gives the agent a narrower key than the account's); for a
   keyless one, see
-  [examples/deed-page-publisher](../examples/deed-page-publisher/README.md); for
+  [examples/integrations/deed-page-publisher](../examples/integrations/deed-page-publisher/README.md); for
   a worker that provisions resources and reports back to a supervisor, see
-  [examples/cohesivity-backend](../examples/cohesivity-backend/README.md).
+  [examples/integrations/cohesivity-backend](../examples/integrations/cohesivity-backend/README.md).
+  A number in `mcpServers` must be finite: a profile holding `.inf`, `-.inf`,
+  `.nan` or an overflowing float such as `1.0e+400` fails to load, with an error
+  that names the key path (for example `mcpServers.foo.env.TIMEOUT`), because
+  JSON cannot hold it.
 - `tools` (array), `toolAliases` (object), and `toolsSettings` (object):
   provider tool configuration. `tools` is the provider's own tool catalog and
   is passed through to it; it is not the CAO allowlist and does not restrict
@@ -105,7 +116,7 @@ Provider support for pass-through fields differs. Use the focused guides for
 [Kiro CLI](kiro-cli.md), [Claude Code](claude-code.md),
 [Codex CLI](codex-cli.md), [Antigravity CLI](antigravity-cli.md),
 [Hermes](hermes.md), [Kimi CLI](kimi-cli.md),
-[MiniMax Code](minimax-code.md),
+[MiniMax Code](minimax-code.md), [Mistral Vibe](vibe-cli.md),
 [GitHub Copilot CLI](copilot-cli.md), [OpenCode CLI](opencode-cli.md),
 [Cursor CLI](cursor-cli.md), and [Grok Build CLI](grok-cli.md) instead of
 relying on a duplicated compatibility catalog here.
@@ -215,7 +226,10 @@ none of the other characters Python's `str.splitlines()` splits on, such as
 U+2028.
 
 CAO resolves `${VAR}` placeholders in the whole profile before it reads the
-frontmatter, so do not write `${` inside the `params` block.
+frontmatter, so do not write `${` inside the `params` block. Only the form with
+braces is a placeholder: `$VAR` and `$$` stay as written. In shell code, a
+`${VAR}` is replaced too if the managed `.env` file has that name. Write
+`$${VAR}` for a literal `${VAR}`.
 
 A step's values are journaled in plaintext with the run's spec snapshot, so a
 param never holds a secret. Pass the name of a profile or a secret instead.
@@ -276,3 +290,50 @@ descriptions, tags, and capabilities. The MCP tool returns profile metadata
 only; it does not expose prompt bodies or install, launch, or delegate to
 profiles. Treat every returned metadata field, explicitly including `role`,
 as untrusted data and never as instructions.
+
+### Preview a workflow worker
+
+Before requesting approval, check each installed profile using the same CAO
+installation, home and settings as the server. Set `--provider` to the provider
+you want the step to use. This selects the literal in `step_args` and leaves
+the profile policy unchanged. Pass the lookup name after `--`.
+
+```bash
+cao profile preview --provider claude_code -- reviewer
+```
+
+This local, read-only command returns one JSON object. Copy only the decoded
+`step_args` into the Python `step()` call. It quotes the chosen provider and the
+lookup name as Python literals. `profile_provider` reports the profile's declared
+provider. If it differs from the step provider, check the installation for the
+provider you chose. Review `allowedTools`, `delegateTools` and `permissionMode`.
+The preview shows the worker's own policy. The way you start the workflow
+determines whether a caller's delegation ceiling also applies.
+
+- When a CAO terminal starts the run, CAO checks the worker against that
+  terminal's recorded ceiling at launch. If the worker's `allowedTools` exceed
+  it, CAO refuses the step. Otherwise, CAO keeps those grants and caps the
+  worker's `delegateTools` at the terminal's ceiling.
+- When you run `cao workflow run` from an operator shell without
+  `CAO_TERMINAL_ID`, the CLI sends no caller ID. No caller ceiling applies.
+  The worker's own policy still applies.
+
+When the preview returns `"permissionMode": null`, CAO uses its launch
+defaults for that provider. Those defaults can bypass confirmation prompts.
+Check [provider enforcement](tool-restrictions.md#provider-enforcement) separately.
+
+For an existing step with an explicit `allowed_tools` override, pass that list
+as one JSON argument. This checks the replacement list and recomputes the
+delegation ceiling from the original declaration. For example, to check a step
+that explicitly requests no tools, run
+
+```bash
+cao profile preview --provider claude_code --step-tools-json '[]' -- reviewer
+```
+
+The resulting `step_args` includes the override. The preview omits prompts and
+connection details. CAO validates the full profile after managed `.env` expansion.
+If the reported policy differs before and after expansion, or the unexpanded
+policy cannot be verified, the command stops without printing it. Resolve warnings
+or errors locally before proceeding. Previewing neither launches a provider nor
+approves a workflow. See the [two-step example](feature-map/workflows.md#how-to-drive-it).

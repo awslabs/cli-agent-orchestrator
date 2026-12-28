@@ -9,7 +9,7 @@ Can a CAO agent answer a research question with real evidence, meaning a citatio
 
 {/* truncate */}
 
-Everything below was run on 2026-09-16 against the CAO `v2.5.1` release tag with the `claude_code` provider. The profile itself ([`examples/serply-research`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/serply-research)) merged after that release in [#790](https://github.com/awslabs/cli-agent-orchestrator/pull/790), so copy it from `main`. The mechanism it relies on, header substitution and remote-URL passthrough, is in `v2.5.1`.
+Everything below was run on 2026-09-16 against the CAO `v2.5.1` release tag with the `claude_code` provider. The profile itself ([`examples/integrations/serply-research`](https://github.com/awslabs/cli-agent-orchestrator/tree/main/examples/integrations/serply-research)) merged after that release in [#790](https://github.com/awslabs/cli-agent-orchestrator/pull/790), so copy it from `main`. The mechanism it relies on, header substitution and remote-URL passthrough, is in `v2.5.1`.
 
 ## What this agent is for
 
@@ -70,7 +70,7 @@ You need CAO installed (see the [installation guide](/docs/getting-started/insta
 1. Install the profile and write the key into CAO's managed environment file in one step:
 
    ```bash
-   cao install examples/serply-research/serply_researcher.md \
+   cao install examples/integrations/serply-research/serply_researcher.md \
      --env SERPLY_API_KEY=your-serply-api-key
    ```
 

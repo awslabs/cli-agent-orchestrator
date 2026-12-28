@@ -99,9 +99,14 @@ def _named_update_worker(
 def _large_yaml_source() -> str:
     # A builder-style YAML spec padded with a comment, so its publish is not instant either.
     return (
+        '"version": 2\n'
         '"name": "contended"\n'
         '"steps":\n'
-        '  - {"id": "s1", "provider": "claude_code", "agent": "dev", "prompt": "go"}\n'
+        '  - "id": "s1"\n'
+        '    "provider": "claude_code"\n'
+        '    "agent": "dev"\n'
+        '    "prompt": "go"\n'
+        '    "next":\n'
         "# " + ("y" * 100_000) + "\n"
     )
 

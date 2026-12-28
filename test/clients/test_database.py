@@ -54,6 +54,42 @@ from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 
+@pytest.mark.parametrize("deletion", ["single", "bulk", "session"])
+def test_terminal_row_deletion_releases_linked_tasks_once(test_db, monkeypatch, deletion):
+    from cli_agent_orchestrator.services import settings_service, task_service
+
+    monkeypatch.setattr(db_mod, "SessionLocal", test_db)
+    monkeypatch.setattr(settings_service, "is_tasks_enabled", lambda: True)
+    calls = []
+    monkeypatch.setattr(
+        task_service, "terminal_ended", lambda terminal_id: calls.append(terminal_id)
+    )
+    with test_db() as session:
+        session.add(
+            TerminalModel(
+                id="worker", tmux_session="session", tmux_window="window", provider="kiro_cli"
+            )
+        )
+        session.commit()
+    if deletion == "single":
+        assert db_mod.delete_terminal("worker", end_reason="deleted")
+        assert not db_mod.delete_terminal("worker", end_reason="deleted")
+    elif deletion == "bulk":
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_ids(["worker"], end_reason="deleted") == 0
+    else:
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 1
+        assert db_mod.delete_terminals_by_session("session", end_reason="deleted") == 0
+    assert calls == ["worker"]
+
+
+def test_terminal_id_in_use_documents_nonexpiring_briefing_audit():
+    doc = db_mod.terminal_id_in_use.__doc__
+    assert "memory_briefing_records" in doc
+    assert "no retention" in doc
+    assert "other two reads" not in doc
+
+
 @pytest.fixture
 def test_db():
     """Create an in-memory test database."""
@@ -1511,7 +1547,7 @@ class TestInboxOperations:
                     receiver_id="term-1",
                     message="m",
                     status=MessageStatus.PENDING.value,
-                    created_at=datetime.now(),
+                    created_at=datetime.now(timezone.utc),
                 )
                 for _ in range(count)
             ]
@@ -2983,6 +3019,7 @@ class TestPendingInboxCounts:
     def test_counts_are_exact_grouped_and_independent_of_sender(self, test_db):
         # Inbox persistence has no orchestration-type column: all delivery modes
         # share these rows and the counter must not inspect their payloads.
+        oldest = datetime(2026, 1, 2, tzinfo=timezone.utc)
         with test_db() as db:
             for receiver, count in [("first", 123), ("second", 2), ("excluded", 5)]:
                 db.add(
@@ -3000,6 +3037,7 @@ class TestPendingInboxCounts:
                             receiver_id=receiver,
                             message=f"synthetic message {index}",
                             status=MessageStatus.PENDING.value,
+                            created_at=oldest + timedelta(minutes=count - index),
                         )
                     )
                 for status in (MessageStatus.DELIVERED, MessageStatus.FAILED):
@@ -3009,6 +3047,7 @@ class TestPendingInboxCounts:
                             receiver_id=receiver,
                             message="not pending",
                             status=status.value,
+                            created_at=oldest,
                         )
                     )
             db.commit()
@@ -3022,11 +3061,54 @@ class TestPendingInboxCounts:
         event.listen(engine, "before_cursor_execute", observe)
         try:
             with patch.object(db_mod, "SessionLocal", test_db):
-                assert db_mod.get_pending_inbox_counts(["first", "second", "missing"]) == {
-                    "first": 123,
-                    "second": 2,
+                assert db_mod.get_pending_inbox_summaries(["first", "second", "missing"]) == {
+                    "first": (123, oldest + timedelta(minutes=1)),
+                    "second": (2, oldest + timedelta(minutes=1)),
                 }
         finally:
             event.remove(engine, "before_cursor_execute", observe)
         assert len(statements) == 1
         assert "GROUP BY" in statements[0].upper()
+        assert "INBOX.MESSAGE" not in statements[0].upper()
+
+    def test_oldest_follows_claim_and_retry_and_unknown_time_keeps_count(self, test_db):
+        earlier = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        later = earlier + timedelta(minutes=2)
+        with test_db() as db:
+            for created_at in (later, earlier):
+                db.add(
+                    InboxModel(
+                        sender_id="sender",
+                        receiver_id="receiver",
+                        message="synthetic",
+                        status=MessageStatus.PENDING.value,
+                        created_at=created_at,
+                    )
+                )
+            db.commit()
+            oldest_row = db.query(InboxModel).filter_by(created_at=earlier).one()
+            oldest_id = oldest_row.id
+            later_id = db.query(InboxModel).filter_by(created_at=later).one().id
+        with patch.object(db_mod, "SessionLocal", test_db):
+
+            def summary():
+                return db_mod.get_pending_inbox_summaries(["receiver"])["receiver"]
+
+            assert summary() == (2, earlier)
+            db_mod.update_message_status(oldest_id, MessageStatus.DELIVERED)
+            assert summary() == (1, later)
+            db_mod.update_message_status(oldest_id, MessageStatus.PENDING)
+            assert summary() == (2, earlier)
+            with test_db() as db:
+                db.get(InboxModel, oldest_id).created_at = None
+                db.commit()
+            assert summary() == (2, None)
+            assert db_mod.get_pending_inbox_counts(["receiver"]) == {"receiver": 2}
+            db_mod.update_message_status(later_id, MessageStatus.DELIVERED)
+            with test_db() as db:
+                db.execute(
+                    text("UPDATE inbox SET created_at = 'not-a-date' WHERE id = :id"),
+                    {"id": oldest_id},
+                )
+                db.commit()
+            assert summary() == (1, None)

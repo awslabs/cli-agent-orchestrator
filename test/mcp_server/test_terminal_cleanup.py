@@ -158,15 +158,37 @@ class TestDeleteTerminal:
             mock_delete.return_value.json.return_value = {"success": False}
             result = delete_terminal("t1")
         assert result["success"] is False
-        assert "retry" in result["message"]
+        assert result["message"] == (
+            "Terminal t1 cleanup is pending. "
+            "Retry delete_terminal after any remaining provider processes exit."
+        )
 
     def test_deferred_cleanup_conflict_status_returns_retryable_failure(self):
         with patch("cli_agent_orchestrator.utils.orchestration.requests.delete") as mock_delete:
             mock_delete.return_value.status_code = 409
             result = delete_terminal("t1")
         assert result["success"] is False
-        assert "retry" in result["message"]
+        assert result["message"] == (
+            "Terminal t1 cleanup is pending. "
+            "Retry delete_terminal after any remaining provider processes exit."
+        )
         mock_delete.return_value.raise_for_status.assert_not_called()
+
+    def test_deferred_cleanup_conflict_exception_returns_retryable_failure(self):
+        response = requests.Response()
+        response.status_code = 409
+        with patch(
+            "cli_agent_orchestrator.utils.orchestration.requests.delete",
+            side_effect=requests.HTTPError(response=response),
+        ):
+            result = delete_terminal("t1")
+        assert result == {
+            "success": False,
+            "message": (
+                "Terminal t1 cleanup is pending. "
+                "Retry delete_terminal after any remaining provider processes exit."
+            ),
+        }
 
     def test_not_found_returns_false(self):
         with patch("cli_agent_orchestrator.utils.orchestration.requests.delete") as mock_delete:

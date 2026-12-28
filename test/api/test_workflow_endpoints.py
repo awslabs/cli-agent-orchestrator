@@ -15,6 +15,7 @@ from cli_agent_orchestrator.clients.database import _migrate_workflow_index
 from cli_agent_orchestrator.clients.tmux import tmux_client
 
 _GOOD_SPEC = """\
+version: 2
 name: {name}
 description: a workflow
 mode: sequential
@@ -23,6 +24,7 @@ steps:
     provider: claude_code
     agent: developer
     prompt: do it
+    next:
 """
 
 

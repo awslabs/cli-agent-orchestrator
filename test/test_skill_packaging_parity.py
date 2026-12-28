@@ -101,14 +101,18 @@ class TestPackagingParity:
         assert metadata.name == name
         assert metadata.description
 
-    def test_shipped_set_is_subset_of_package_set(self):
+    def test_package_set_equals_shipped_set(self):
+        """Every shipped skill is packaged, and every packaged skill is in ``SHIPPED_SKILLS``."""
         package_skill_dirs = {
             child.name
             for child in PACKAGE_SKILLS_DIR.iterdir()
             if child.is_dir() and (child / "SKILL.md").is_file()
         }
-        missing = set(SHIPPED_SKILLS) - package_skill_dirs
-        assert not missing, f"Shipped skills missing from package: {sorted(missing)}."
+        shipped = set(SHIPPED_SKILLS)
+        assert package_skill_dirs == shipped, (
+            f"Shipped but not packaged: {sorted(shipped - package_skill_dirs)}; "
+            f"packaged but not in SHIPPED_SKILLS: {sorted(package_skill_dirs - shipped)}."
+        )
 
     @pytest.mark.parametrize("name", ["cao-event-plugin", "cao-provider"])
     def test_plugin_and_provider_skills_are_packaged(self, name):
@@ -127,7 +131,13 @@ class TestSeedDefaultSkillsClassroom:
         seeded_count = seed_default_skills()
 
         assert seeded_count >= len(SHIPPED_SKILLS)
-        for name in ["cao-mcp-apps", "mcp-apps-builder", "cao-event-plugin", "cao-provider"]:
+        for name in [
+            "cao-mcp-apps",
+            "mcp-apps-builder",
+            "cao-event-plugin",
+            "cao-provider",
+            "cao-code-coach",
+        ]:
             assert (skill_store / name / "SKILL.md").is_file(), f"{name} not seeded by cao init"
         # references/ subdirs must survive the seed copy.
         assert (skill_store / "cao-event-plugin" / "references").is_dir()

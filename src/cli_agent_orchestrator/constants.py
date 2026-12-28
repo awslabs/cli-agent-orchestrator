@@ -35,16 +35,20 @@ def _env_float(name: str, default: float) -> float:
 def _env_positive_float(name: str, default: float) -> float:
     """Read a float env var, falling back when the value is invalid, non-finite OR non-positive.
 
-    For env vars that feed a ``threading.Event.wait(timeout)``-style poll
-    interval, a non-positive value isn't just atypical, it's actually
-    invalid for the parameter's meaning: ``Event.wait(0)``/``wait(negative)``
-    returns immediately, turning a periodic poll loop into a hot spin (round-3
-    Copilot review on #397, ``PIPE_LIVENESS_CHECK_INTERVAL_S``). Treated the
-    same way ``_env_float`` already treats a malformed string — fall back to
-    the default — rather than introducing a separate arbitrary floor value.
+    A zero or negative poll interval turns ``Event.wait(timeout)`` into a hot
+    spin, so it is invalid for the parameter's meaning, not just atypical.
     """
     value = _env_float(name, default)
     return value if math.isfinite(value) and value > 0 else default
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    """Read an int env var, falling back when the value is invalid OR non-positive."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 # =============================================================================
@@ -219,6 +223,14 @@ PIPE_LIVENESS_CHECK_INTERVAL_S = _env_positive_float("CAO_PIPE_LIVENESS_CHECK_IN
 # tail is enough: a stall diverges the visible screen, and comparing only the
 # tail keeps each check to one cheap capture-pane call.
 PIPE_LIVENESS_TAIL_LINES = _env_int("CAO_PIPE_LIVENESS_TAIL_LINES", 80)
+# Minimum folded (whitespace-stripped) length of the pane's trailing rows
+# before the folded suffix match in _fifo_reached_frame may decide that the
+# FIFO side reached the frame: below it a bare prompt row ("$" after a
+# clear) is a suffix of far too much stale content, and latching such a
+# frame would hide the stall this watchdog exists to catch.
+PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED = _env_positive_int(
+    "CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED", 32
+)
 # Consecutive diverging checks (pane advanced, FIFO delivered nothing) before
 # re-arming. Default 2, not 1: a single diverging check can be a false
 # positive on a healthy-but-bursty pipe (a burst lands just before the check
@@ -364,6 +376,20 @@ INBOX_RECONCILE_GRACE_SECONDS = 30
 # never retried.
 INBOX_MAX_DELIVERY_ATTEMPTS = 3
 
+# A message that waited at least this long gets a note in front saying when it
+# was sent (issue #1904). Waiting for the receiver's current turn is normal and
+# not worth a note. 10 minutes is CAO's own default for one whole step (the
+# handoff timeout, WORKFLOW_STEP_TIMEOUT), and few turns take longer.
+INBOX_LATE_MESSAGE_SECONDS = 600
+
+# Waiting messages are typed together (issue #1904) up to this many characters,
+# labels included. A single message can be longer.
+INBOX_BATCH_MAX_CHARS = 30_000
+
+# A message shares a paste only once it is this old: its wait is opened just after
+# it is stored, and a message that opened a wait is typed alone.
+INBOX_BATCH_MIN_AGE_SECONDS = 5
+
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the
 # receiving TUI is input-ready; when it guesses wrong the TUI swallows the Enter
@@ -389,6 +415,8 @@ INBOX_SUBMIT_CONFIRMATION = (
 )
 
 # Per-attempt wait for evidence that the receiver began processing this delivery.
+# Where no confirmation runs, the next message stays PENDING until the
+# first delivery attempt after this long (#1495).
 INBOX_SUBMIT_CONFIRM_TIMEOUT = 8.0
 
 # Re-submit attempts after the first unconfirmed wait. Kept lower than the
@@ -916,7 +944,7 @@ MEMORY_ARCHIVE_MAX_GZIP_RATIO = 100  # reject > 100x expansion
 # Tool Restriction Configuration
 # =============================================================================
 # Built-in role defaults. A role is a named bundle of allowedTools.
-# Users can define custom roles in settings.json under "roles".
+# Users can define custom roles in settings.json under "agents.roles".
 # CAO vocabulary: execute_bash, fs_read, fs_write, fs_list, fs_*, web_fetch,
 # @builtin, @cao-mcp-server, discovery.
 # web_fetch is granted only to developer: supervisor/reviewer/workflow_scout
@@ -1116,6 +1144,14 @@ HANDOFF_RESULTS_ROUTE = "/handoff-results/{job_id}"
 # ``workflow_index`` SQLite table is a derived, droppable projection (B2-BR-2).
 WORKFLOW_SPEC_DIR = CAO_HOME_DIR / "workflows"
 
+# The YAML workflow format this CAO reads and writes, as a spec's top-level ``version:``.
+# A spec with no ``version`` is format 1. A file in an older format validates as
+# ``upgrade_required`` and is refused at run start until it is upgraded; a run snapshot
+# in an older format is upgraded in memory, so a run journaled before the upgrade still
+# resumes. A newer format is refused. Raise this by one, and add one step to
+# ``models.workflow.UPGRADES``, whenever an older CAO would run a new spec differently.
+WORKFLOW_FORMAT_VERSION = 2
+
 # Soft cap on the in-memory structured-return store (Bolt 2, N4, ADR-4 / Q1=A).
 # On ``put`` the oldest entry is evicted first when ``len > cap`` — a best-effort,
 # non-blocking eviction that NEVER raises (the store is transient and process-local;
@@ -1230,7 +1266,7 @@ SCRIPT_LINT_NONDETERMINISM_MODULES = frozenset({"random", "secrets", "uuid", "ti
 #     ``if``/``else``, ``lambda``) stop at the parser's fixed stack depth with
 #     ``MemoryError`` long before the C stack is at risk.
 #   - Largest workflow script shipped in this repo is
-#     ``examples/workflows/pr-health/pr_health.py`` at ~58 KiB, so this leaves
+#     ``examples/showcases/pr-health/pr_health.py`` at ~58 KiB, so this leaves
 #     ~2.3x headroom for a legitimately large hand-written script.
 # Step 4 of ``test_ast_parse_depth_guard.py``'s child-process crash probe parses
 # a worst-case source at exactly this cap on every run, so a cap past the host's

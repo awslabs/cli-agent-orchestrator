@@ -45,6 +45,24 @@ _HISTORICAL = {
     "24/18/48 = 90",
     "24/18/49 = 91",
     "24/18/53 = 95",
+    "24/18/75 = 117",
+    "24/18/76 = 118",
+    "24/18/77 = 119",
+    "24/18/79 = 121",
+    "24/18/80 = 122",
+    "24/18/85 = 127",
+    "24/18/107 = 149",
+    "24/18/108 = 150",
+    "24/18/110 = 152",
+    "24/18/111 = 153",
+    "24/18/112 = 154",
+    "24/18/113 = 155",
+    "24/18/114 = 156",
+    "24/18/115 = 157",
+    "24/18/116 = 158",
+    "24/18/117 = 159",
+    "24/18/118 = 160",
+    "24/18/119 = 161",
     "33/5/22",
     "33 IN-APP / 5 HANDOFF / 23 HIDE = 61",
     "22/16/23",
@@ -55,6 +73,12 @@ _HISTORICAL = {
 def _source() -> str:
     assert CATALOG.is_file(), f"expected the catalog at {CATALOG}"
     return CATALOG.read_text()
+
+
+def test_task_catalog_history_accounts_for_new_hidden_leaves():
+    source = _source()
+    assert "24/18/76 = 118" in source
+    assert "six" in source[source.index("24/18/76 = 118") : source.index("24/18/85 = 127")].lower()
 
 
 def _declared_count(source: str) -> int:
@@ -162,14 +186,37 @@ def test_the_distribution_test_name_matches_its_assertions():
         "fiftyfive": 55,
         "sixtythree": 63,
         "sixtyseven": 67,
+        "seventytwo": 72,
         "seventyone": 71,
         "seventyfive": 75,
+        "seventysix": 76,
+        "seventyseven": 77,
+        "onehundredeight": 108,
+        "onehundredseven": 107,
+        "onehundrednine": 109,
+        "onehundredten": 110,
+        "onehundredeleven": 111,
+        "onehundredtwelve": 112,
+        "onehundredthirteen": 113,
+        "onehundredfourteen": 114,
+        "onehundredfifteen": 115,
+        "onehundredsixteen": 116,
+        "onehundredseventeen": 117,
+        "onehundredeighteen": 118,
+        "onehundrednineteen": 119,
+        "onehundredtwenty": 120,
+        "eightyfive": 85,
+        "seventynine": 79,
+        "eighty": 80,
         "seventy": 70,
         "five": 5,
         "sixteen": 16,
     }
-    parts = [words[w] for w in re.findall("|".join(words), spelled)]
-    assert len(parts) == 3, f"expected three numbers in {spelled!r}, parsed {parts}"
+    number_words = spelled.split("_")
+    assert len(number_words) == 3 and all(
+        word in words for word in number_words
+    ), f"expected three numbers in {spelled!r}"
+    parts = [words[word] for word in number_words]
 
     asserted = [
         int(n) for n in re.findall(r"assert_eq!\((?:in_app|handoff|hidden), (\d+),", source)

@@ -179,11 +179,11 @@ The E2E test suite validates the full orchestration matrix (handoff, assign, sen
 
 1. **Cursor CLI** (`agent` or `cursor-agent`) installed and authenticated.
 2. **CAO server** running (`uv run cao-server`).
-3. **Agent profiles** installed for the cursor_cli provider (the profiles shipped in `examples/assign/` are provider-agnostic; you can pin them to `cursor_cli` either at install time or via frontmatter `provider: cursor_cli`):
+3. **Agent profiles** installed for the cursor_cli provider (the profiles shipped in `examples/basics/assign/` are provider-agnostic; you can pin them to `cursor_cli` either at install time or via frontmatter `provider: cursor_cli`):
 
    ```bash
-   cao install examples/assign/data_analyst.md --provider cursor_cli
-   cao install examples/assign/report_generator.md --provider cursor_cli
+   cao install examples/basics/assign/data_analyst.md --provider cursor_cli
+   cao install examples/basics/assign/report_generator.md --provider cursor_cli
    cao install developer --provider cursor_cli  # for handoff / send_message tests
    ```
 
@@ -222,21 +222,21 @@ uv run pytest -m e2e test/e2e/test_supervisor_orchestration.py -v -k cursor_cli 
 | 8 | `TestCursorCliAllowedTools::test_unrestricted_developer_can_bash` | Developer with `--yolo` (allowedTools=`["*"]`) can execute bash |
 | 9 | `TestCursorCliAllowedTools::test_allowed_tools_stored_in_metadata` | `allowedTools` is persisted and returned by `GET /terminals/{id}` |
 | 10 | `TestCursorCliSupervisorOrchestration::test_supervisor_handoff` | Supervisor agent autonomously calls the `handoff()` MCP tool to delegate to `report_generator` |
-| 11 | `TestCursorCliSupervisorOrchestration::test_supervisor_assign_three_analysts` | **The canonical `examples/assign/` smoke test.** Supervisor parallel-assigns 3x data analysts, sequential-handoffs the report generator, receives all 3 inbox callbacks, and finalizes the report without doing the analysis work itself. The supervisor must NOT complete the jobs itself — the test asserts the final output references delegated results. |
+| 11 | `TestCursorCliSupervisorOrchestration::test_supervisor_assign_three_analysts` | **The canonical `examples/basics/assign/` smoke test.** Supervisor parallel-assigns 3x data analysts, sequential-handoffs the report generator, receives all 3 inbox callbacks, and finalizes the report without doing the analysis work itself. The supervisor must NOT complete the jobs itself — the test asserts the final output references delegated results. |
 
-### Manual `examples/assign/` Smoke Test
+### Manual `examples/basics/assign/` Smoke Test
 
 For a quick interactive validation outside the pytest harness:
 
 ```bash
-cao install examples/assign/analysis_supervisor.md --provider cursor_cli
-cao install examples/assign/data_analyst.md --provider cursor_cli
-cao install examples/assign/report_generator.md --provider cursor_cli
+cao install examples/basics/assign/analysis_supervisor.md --provider cursor_cli
+cao install examples/basics/assign/data_analyst.md --provider cursor_cli
+cao install examples/basics/assign/report_generator.md --provider cursor_cli
 
 cao launch --agents analysis_supervisor --provider cursor_cli
 ```
 
-Then in the supervisor terminal, paste the example task from `examples/assign/README.md` (3 datasets, calculate mean/median/stdev, generate a report). The supervisor should:
+Then in the supervisor terminal, paste the example task from `examples/basics/assign/README.md` (3 datasets, calculate mean/median/stdev, generate a report). The supervisor should:
 
 1. Use `assign()` to dispatch 3x data analysts in parallel
 2. Use `handoff()` to get a report template from the report generator

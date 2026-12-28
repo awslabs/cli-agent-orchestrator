@@ -1,6 +1,7 @@
 """Agent profile models."""
 
 import logging
+import math
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
@@ -325,8 +326,60 @@ class ProfileParamDecl(BaseModel):
         return data
 
 
+def _non_finite_segments(value: Any, seen: set[int]) -> Optional[List[str]]:
+    """Return the path segments to the first non-finite float in ``value``, deepest first.
+
+    The path is built on the way back out of the recursion, only once there is a hit. Each
+    live frame holds a reference to its own key or index and no path string, so memory
+    during the walk is O(depth), where a path built for every child on the way in held
+    one growing string per active frame, O(depth squared) in the key bytes. Returns
+    ``None`` when there is no hit and ``[]`` when ``value`` itself is the hit.
+    """
+    if isinstance(value, float):
+        return None if math.isfinite(value) else []
+    if isinstance(value, dict):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for key, item in value.items():
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f".{key}")
+                return found
+    elif isinstance(value, (list, tuple)):
+        if id(value) in seen:
+            return None
+        seen.add(id(value))
+        for index, item in enumerate(value):
+            found = _non_finite_segments(item, seen)
+            if found is not None:
+                found.append(f"[{index}]")
+                return found
+    return None
+
+
+def _first_non_finite_number(value: Any, path: str, seen: set[int]) -> Optional[str]:
+    """Return the key path of the first non-finite float in ``value``, or ``None``.
+
+    Walks nested dicts, lists, and tuples. A container already visited is skipped, which
+    bounds the walk on a YAML document whose anchors alias one structure many times
+    or make it contain itself. ``path`` names ``value`` and prefixes the result.
+    """
+    segments = _non_finite_segments(value, seen)
+    if segments is None:
+        return None
+    return path + "".join(reversed(segments))
+
+
 class AgentProfile(BaseModel):
     """Agent profile configuration with Q CLI agent fields."""
+
+    # ``load_agent_profile`` resolves ``${VAR}`` from the managed .env before it builds
+    # this model, so ``mcpServers`` (env values, Authorization headers) can hold real
+    # credentials. Without this, pydantic copies a truncated repr of the failing input
+    # into the error text, which reaches HTTP responses (``detail=str(e)``) and logs.
+    # Our own messages name the profile and the key path, which is all a user needs.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     name: str
     description: str
@@ -410,6 +463,34 @@ class AgentProfile(BaseModel):
     model: Optional[str] = None
     permissionMode: Optional[PermissionMode] = None
     native_agent: Optional[str] = None  # Claude Code native agent name (thin-wrapper mode)
+
+    @field_validator("mcpServers", mode="after")
+    @classmethod
+    def _reject_non_finite_numbers(
+        cls, value: Optional[Dict[str, Any]], info: ValidationInfo
+    ) -> Optional[Dict[str, Any]]:
+        """Refuse a non-finite number in ``mcpServers``, once, when the profile loads.
+
+        YAML reads ``.inf``, ``-.inf``, ``.nan`` and an overflowing float such as
+        ``1.0e+400`` as non-finite floats. Providers write ``mcpServers`` out with
+        ``json.dumps``, which turns them into ``Infinity`` or ``NaN``. Neither is JSON,
+        so the CLI that reads the file starts without its MCP servers. Checking here
+        covers every provider, and runs before any provider writes a file.
+        """
+        if value is None:
+            return None
+        bad_path = _first_non_finite_number(value, "mcpServers", set())
+        if bad_path is not None:
+            name = info.data.get("name")
+            subject = (
+                f"agent profile '{name}'" if isinstance(name, str) and name else "agent profile"
+            )
+            raise ValueError(
+                f"{subject} has a non-finite number (inf or nan) at {bad_path}. "
+                "JSON cannot hold it, so no provider can pass it to its CLI. "
+                "Fix the profile: use a finite number or a quoted string."
+            )
+        return value
 
     # Codex-only. Names a $CODEX_HOME/<name>.config.toml file (by default
     # ~/.codex/<name>.config.toml), which codex layers on top of the base user

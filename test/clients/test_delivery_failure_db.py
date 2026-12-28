@@ -515,6 +515,36 @@ class TestReplyInFlight:
         after = find_open_edge("sup", "w1")
         assert (after.state, after.reply_message_id) == (EdgeState.OPEN, None)
 
+    @pytest.mark.parametrize("opener", ["failed", "delivered", "gone", "assign"])
+    @pytest.mark.parametrize("worker_ended", [False, True])
+    def test_clear_closes_the_wait_of_a_failed_message(self, db, monkeypatch, opener, worker_ended):
+        """In its own commit, so that nothing comes between (#1904). An ended worker's stays open."""
+        database.create_terminal("w1", "s", "w1", "claude_code")
+        if opener == "assign":
+            edge = create_delegation_edge("sup", "w1", EdgeSource.ASSIGN)
+        else:
+            asked = 999 if opener == "gone" else create_inbox_message("sup", "w1", "question").id
+            edge = create_delegation_edge("sup", "w1", EdgeSource.SEND_MESSAGE, message_id=asked)
+            if opener != "gone":
+                database.update_message_status(asked, MessageStatus(opener))
+        database.mark_reply_in_flight(edge.id, 41)
+        if worker_ended:
+            with db() as s:
+                s.query(database.TerminalModel).delete()
+                s.commit()
+        events = []
+        monkeypatch.setattr(database, "_closed_event", lambda *event: events.append(event))
+
+        (cleared,) = database.clear_reply_in_flight([41])
+
+        closes = opener == "failed" and not worker_ended
+        state = EdgeState.WORKER_ENDED if closes else EdgeState.OPEN
+        after = find_any_edge("sup", "w1")
+        assert (after.state, after.closed_at is not None) == (state, closes)
+        assert after.reply_message_id is None
+        assert (cleared.state, cleared.reply_message_id) == (state, 41)
+        assert events == ([(edge.id, EdgeState.WORKER_ENDED)] if closes else [])
+
     def test_clear_of_an_empty_list_returns_nothing(self, db):
         edge = create_delegation_edge("sup", "w1", EdgeSource.ASSIGN)
         database.mark_reply_in_flight(edge.id, 41)

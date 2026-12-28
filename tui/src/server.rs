@@ -287,6 +287,11 @@ fn route(id: CommandId) -> Option<Route> {
         // below IS this route, reached through the guided launch flow rather than through `run`.
         CommandId::Launch => None,
 
+        // ── `cao act check` — HIDE, no route: it reads the current folder (issue #2056) ───
+        CommandId::ActCheck => None,
+        // `cao act rules` — HIDE, no route: only a person in a terminal confirms the rules.
+        CommandId::ActRules => None,
+
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a
         // fallback for when a terminal's cao-mcp-server connection is unavailable. Unclassified
@@ -465,7 +470,9 @@ fn route(id: CommandId) -> Option<Route> {
         // compiler and lint repair in-process; `memory doctor` inspects local files).
         CommandId::MemoryCompact => None,
         CommandId::MemoryDoctor => None,
+        CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
+        CommandId::MemoryStore => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
         // in-process call site is named on each catalog row.
@@ -487,6 +494,7 @@ fn route(id: CommandId) -> Option<Route> {
         // HIDE: U11-A vault maintenance commands intentionally have no TUI route or MCP
         // equivalent. A rescan may read a curator's files, so only an operator-selected CLI
         // invocation can trigger it. U11-B may add a read-only status endpoint separately.
+        CommandId::MemoryVaultInit => None,
         CommandId::MemoryVaultMigrate => None,
         CommandId::MemoryVaultRebuild => None,
         CommandId::MemoryVaultReconcile => None,
@@ -502,7 +510,7 @@ fn route(id: CommandId) -> Option<Route> {
         // gives. (Note `skeleton-endpoint-verify` asserts the LIST shape only, for that reason.)
         //
         // **The field is `name_or_path`, the placeholder is `{name}`.** The CLI declares
-        // `@click.argument("name_or_path")` (`profile.py:166`) while the route is
+        // `@click.argument("name_or_path")` (`profile.py:147`) while the route is
         // `/agents/profiles/{name}`. Binding by placeholder name alone would find no field called
         // `name` and leave the command unrunnable; binding by field name alone would substitute
         // nothing into `{name}` and send a literal brace. The pair is the fix.
@@ -517,11 +525,13 @@ fn route(id: CommandId) -> Option<Route> {
             &[],
         ),
         // **`profile find` is the one IN-APP command with no route** — 23 routes for 24
-        // commands. `search_profiles` is reachable only from the CLI (`profile.py:385`) and the
-        // **stdio-only** MCP server (`mcp_server/server.py:2120`, `mcp.run()`), so it is not
+        // commands. `search_profiles` is reachable only from the CLI (`profile.py:453`) and the
+        // **stdio-only** MCP server (`find_profiles` in `mcp_server/server.py`), so it is not
         // HTTP-reachable at all. Served client-side by `find_profiles` over `GET
         // /agents/profiles`; `None` here is correct, not an omission. (OQ-6 Q2)
         CommandId::ProfileFind => None,
+        // The local profile preview has no server route.
+        CommandId::ProfilePreview => None,
         // HANDOFF, all four — OQ-6. `profile create`/`templates` call `agent_scaffold`
         // in-process, `profile validate` runs `Draft202012Validator` locally, and `profile
         // remove` is a local `unlink()` with **no DELETE on `/agents/*`** anywhere.
@@ -609,7 +619,7 @@ fn route(id: CommandId) -> Option<Route> {
         // ── `cao plugin *` — HIDE, all four ───────────────────────────────────────────────
         // Routeless on purpose, not for want of endpoints: `/plugins` exists (and now carries a
         // read-scope gate). `catalog.rs` classifies all four as `Policy::Hidden`, which is what
-        // the surface requires until it graduates (#1244): a HANDOFF row is
+        // the surface requires until it graduates (#1393): a HANDOFF row is
         // offered in navigation and drives the terminal, so it would ship the surface just as
         // much as IN-APP, and only HIDE is "not offered at all" (FR-4.3).
         //
@@ -625,8 +635,13 @@ fn route(id: CommandId) -> Option<Route> {
         // Experimental Remote CAO is hidden and deliberately has no local API mapping.
         CommandId::RemoteAdd => None,
         CommandId::RemoteCheck => None,
+        CommandId::RemoteConnect => None,
         CommandId::RemoteList => None,
         CommandId::RemoteRemove => None,
+
+        // `cao setup *` — HIDE, reads guides packaged with the CLI.
+        CommandId::SetupList => None,
+        CommandId::SetupShow => None,
 
         // ── `cao skills *` — HANDOFF, all three (OQ-6) ───────────────────────────────────
         // The entire group is routeless. `GET/POST /settings/skill-dirs` is NOT this: it returns
@@ -657,6 +672,41 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::WorkerSend => None,
         CommandId::WorkerSessions => None,
         CommandId::WorkerStatus => None,
+        CommandId::TaskAccept => None,
+        CommandId::TaskApprove => None,
+        CommandId::TaskCancel => None,
+        CommandId::TaskHold => None,
+        CommandId::TaskList => None,
+        CommandId::TaskShow => None,
+        CommandId::BacklogAccept => None,
+        CommandId::BacklogAdd => None,
+        CommandId::BacklogApprove => None,
+        CommandId::BacklogCancel => None,
+        CommandId::BacklogDepend => None,
+        CommandId::BacklogHistory => None,
+        CommandId::BacklogHold => None,
+        CommandId::BacklogList => None,
+        CommandId::BacklogPark => None,
+        CommandId::BacklogPrioritise => None,
+        CommandId::BacklogPropose => None,
+        CommandId::BacklogRefresh => None,
+        CommandId::BacklogRelease => None,
+        CommandId::BacklogRequest => None,
+        CommandId::BacklogSetCheck => None,
+        CommandId::BacklogShow => None,
+        CommandId::BacklogStatus => None,
+        CommandId::BacklogUndepend => None,
+        CommandId::BacklogUnpark => None,
+        CommandId::BacklogWeight => None,
+        CommandId::BacklogWorkplaceAdd => None,
+        CommandId::BacklogWorkplaceShow => None,
+        CommandId::BacklogAttempts => None,
+        CommandId::BacklogCloseAttempt => None,
+        CommandId::BacklogWakes => None,
+        CommandId::BacklogNeedsYou => None,
+        CommandId::ConductorBacklogSet => None,
+        CommandId::ConductorBacklogClear => None,
+        CommandId::WorkplaceInit => None,
 
         // ── `cao workflow *` ─────────────────────────────────────────────────────────────
         //
@@ -780,6 +830,7 @@ fn route(id: CommandId) -> Option<Route> {
         // (#583 Bolt 3, authoring-cli-verbs)
         CommandId::WorkflowCreate => None,
         CommandId::WorkflowUpdate => None,
+        CommandId::WorkflowUpgrade => None,
         // HIDE (issue #640), so it is unreachable through `commands()` and needs no route — the
         // arm exists because this `match` is exhaustive, not because a route was withheld. A route
         // does exist (`POST /workflows/runs/{run_id}/steps/{step_id}:replay`); it is unrouted here
@@ -1337,9 +1388,9 @@ impl ServerClient {
     /// claim to keep.
     ///
     /// Why it is client-side at all: **no search route exists.** `search_profiles` is called
-    /// only from the CLI (`profile.py:385`) and from the stdio-only MCP server
-    /// (`mcp_server/server.py:2120`), so it is not HTTP-reachable — but `GET /agents/profiles`
-    /// returns exactly the fields the tokenizer reads.
+    /// only from the CLI (`profile.py:453`) and from the stdio-only MCP server
+    /// (`find_profiles` in `mcp_server/server.py`), so it is not HTTP-reachable — but
+    /// `GET /agents/profiles` returns exactly the fields the tokenizer reads.
     ///
     /// One deliberate divergence beyond ranking, and it is the FR-1.5 rule again: the Python
     /// scorer **drops unloadable profiles** (`profile_search.py:116`,
