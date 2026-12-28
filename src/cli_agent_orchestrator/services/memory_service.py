@@ -1840,7 +1840,7 @@ class MemoryService:
                 self._sync_content_link_edges(key, scope, scope_id, new_content)
             except Exception:  # noqa: BLE001 — derived edges are repairable
                 logger.warning(
-                    "Memory content-link sync deferred after durable write " "(scope=%s failed=1)",
+                    "Memory content-link sync deferred after durable write (scope=%s failed=1)",
                     scope,
                 )
             try:
@@ -3796,6 +3796,101 @@ class MemoryService:
     # Recall
     # -------------------------------------------------------------------------
 
+    def _exact_native_note_matches(
+        self,
+        given_key: str,
+        scope: Optional[str],
+        selected_scope_id: Optional[str],
+        search_dirs: list[Path],
+        vault_config: Any,
+        private_scope_ids: Any,
+        *,
+        count_entries: bool = False,
+        include_history: bool = False,
+    ) -> list[Memory]:
+        """Native notes whose file name is exactly given_key, when sanitising changes it.
+
+        Recall lists a hand-made note file under its file name, for example
+        Old_Note or my--key. The index lookup only knows the sanitised
+        key, so without this an exact read of that name opens the note stored
+        under the sanitised key, or nothing. The name is only compared with the
+        files in each scope directory; it is never joined into a path unless it
+        is a single safe path component.
+        """
+        try:
+            validate_path_component(given_key, "key")
+        except ValueError:
+            return []
+        found: list[Memory] = []
+        for project_dir in search_dirs:
+            wiki_root = project_dir / "wiki"
+            if not wiki_root.is_dir():
+                continue
+            for scope_dir in sorted(wiki_root.iterdir()):
+                if not scope_dir.is_dir() or scope_dir.is_symlink():
+                    continue
+                file_scope = scope_dir.name
+                if file_scope not in {item.value for item in MemoryScope}:
+                    continue
+                if scope is not None and file_scope != scope:
+                    continue
+                note_dirs: list[tuple[Path, Optional[str]]]
+                if file_scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):
+                    note_dirs = [
+                        (child, child.name)
+                        for child in sorted(scope_dir.iterdir())
+                        if child.is_dir() and not child.is_symlink()
+                    ]
+                else:
+                    project_scope_id: Optional[str] = (
+                        project_dir.name
+                        if file_scope == MemoryScope.PROJECT.value and project_dir.name != "global"
+                        else None
+                    )
+                    note_dirs = [(scope_dir, project_scope_id)]
+                for note_dir, entry_scope_id in note_dirs:
+                    if selected_scope_id is not None and entry_scope_id != selected_scope_id:
+                        continue
+                    if self._native_entry_is_vault_mapped(file_scope, entry_scope_id, vault_config):
+                        continue
+                    if not self._private_scope_is_visible(
+                        file_scope, entry_scope_id, private_scope_ids
+                    ):
+                        continue
+                    try:
+                        names = {child.name for child in note_dir.iterdir()}
+                    except OSError:
+                        continue
+                    if f"{given_key}.md" not in names:
+                        continue
+                    note = note_dir / f"{given_key}.md"
+                    if note.is_symlink() or not note.is_file():
+                        continue
+                    try:
+                        resolved = Path(os.path.realpath(str(note)))
+                        if not str(resolved).startswith(os.path.realpath(str(note_dir)) + os.sep):
+                            continue
+                        content = resolved.read_text(encoding="utf-8")
+                    except (OSError, UnicodeError):
+                        continue
+                    memory = self._parse_wiki_file(
+                        resolved,
+                        content,
+                        {
+                            "key": given_key,
+                            "scope": file_scope,
+                            "scope_id": entry_scope_id,
+                            "memory_type": "",
+                            "tags": "",
+                        },
+                        count_entries=count_entries,
+                    )
+                    if memory is not None:
+                        if include_history:
+                            memory._history_source = content
+                        found.append(memory)
+        return found
+
     async def read_exact_key(
         self,
         key: str,
@@ -3953,6 +4048,21 @@ class MemoryService:
             ):
                 results.append(memory)
 
+        if given_key != key:
+            exact_native = self._exact_native_note_matches(
+                given_key,
+                scope,
+                selected_scope_id,
+                search_dirs,
+                vault_config,
+                private_scope_ids,
+                count_entries=count_entries,
+                include_history=include_history,
+            )
+            if exact_native:
+                # A note filed under the given name wins over the note stored
+                # under the sanitised name, which is a different note.
+                results = exact_native + [memory for memory in results if memory.key == given_key]
         results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
@@ -4291,7 +4401,9 @@ class MemoryService:
             rank_reason = (
                 "related"
                 if memory.is_related
-                else "listing" if not query else f"{search_mode} match"
+                else "listing"
+                if not query
+                else f"{search_mode} match"
             )
             if (
                 terms
@@ -6536,7 +6648,9 @@ class MemoryService:
             latest_start = (
                 timestamp_matches[-1].end()
                 if timestamp_matches
-                else file_content.find(body_lines[0]) if body_lines else len(file_content)
+                else file_content.find(body_lines[0])
+                if body_lines
+                else len(file_content)
             )
         elif not use_legacy_split:
             latest_start = heading_matches[-1].end("timestamp")
