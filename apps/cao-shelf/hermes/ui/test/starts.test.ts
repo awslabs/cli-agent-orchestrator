@@ -111,6 +111,20 @@ describe('starts: one rule for Start on a machine', () => {
     expect(heldReason('local')).toBe(MACHINE_TEXT.startCheck)
   })
 
+  it('pr-review F2: a REST Start that Hermes Desktop ended (no envelope) holds its machine; a backend error does not', async () => {
+    // what pluginCtx.rest rejects with: a plain Error at Desktop's 30 s deadline
+    // (electron/api-transport.ts withRequestDeadline), an HTTP error as "<status>: <body>" (httpStatusError)
+    let fail: unknown = new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms")
+    const rest = onMachine(makeApi(vi.fn(() => Promise.reject(fail))), 'local')
+    const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+    await expect(rest.start(START)).rejects.toMatchObject({ error: { code: 'result_unknown' }, message: MACHINE_TEXT.startUnknown })
+    expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
+    clearStarts()
+    fail = new Error(`502: ${JSON.stringify(known)}`)
+    await expect(rest.start(START)).rejects.toMatchObject({ status: 502, error: { code: 'cao_error' } })
+    expect(startHeld('local')).toBe(false)
+  })
+
   it('a read while a Start is in flight does nothing to it', async () => {
     const s = pending()
     void startOn('vm-1', () => s.p)

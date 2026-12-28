@@ -1,5 +1,6 @@
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { ShelfError } from './shared/api'
+import { MACHINE_TEXT } from './shared/machines'
 import type {
   AnswerRequest,
   AnswerResponse,
@@ -125,6 +126,18 @@ async function call<T>(rest: PluginRest, path: string, options?: { method?: stri
   return result as T
 }
 
+/** A REST Start's failure as the page reads it (pr-review F2): one with the backend's envelope is
+ *  its answer (a known failure, or its own `result_unknown`). Any other failure is not known:
+ *  Hermes Desktop ends a REST call after 30 s with a plain error (desktop
+ *  `electron/api-transport.ts` `withRequestDeadline`), and a transport failure is the socket's
+ *  own error, while the backend may still make that session (its create call takes up to 32 s). */
+function startFailure(e: unknown): unknown {
+  const env = e as { error?: { code?: unknown } } | null
+  if (env?.error && typeof env.error.code === 'string') return e
+  const text = MACHINE_TEXT.startUnknown
+  return Object.assign(new Error(text), { error: { code: 'result_unknown', message: text, retryable: false } })
+}
+
 export function makeApi(rest: PluginRest): ShelfApi {
   return {
     // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
@@ -136,7 +149,9 @@ export function makeApi(rest: PluginRest): ShelfApi {
     ask: (name: string, body: AskRequest) => call<AskResponse>(rest, `/sessions/${enc(name)}/ask`, { method: 'POST', body }),
     answer: (id: string, body: AnswerRequest) => call<AnswerResponse>(rest, `/terminals/${enc(id)}/answer`, { method: 'POST', body }),
     profiles: () => call<Profiles>(rest, '/profiles'),
-    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body }),
+    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body }).catch((e: unknown) => {
+      throw startFailure(e)
+    }),
     stopPlan: (body: StopPlanRequest) => call<StopPlan>(rest, '/stop/plan', { method: 'POST', body }),
     stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>(rest, '/stop/execute', { method: 'POST', body }),
     getConfig: () => call<Config>(rest, '/config'),

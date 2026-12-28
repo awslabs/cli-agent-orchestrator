@@ -1060,6 +1060,37 @@ test('5064862657, 5065350435, 5065981858: without the multi-machine door and wit
   assert.equal(button('Start session').disabled, false, 'a new load of the plugin did not end the hold')
 })
 
+// ------------------------------- PR #2040 round 22 (pr-review F2): a REST Start Desktop ended
+// Hermes Desktop ends a REST call after 30 s with a plain Error (electron/api-transport.ts
+// withRequestDeadline), while the backend may still make the session: not known, so the Start
+// record holds. A backend error with its envelope stays a known failure: the form stays.
+test('pr-review F2: without the multi-machine door, a REST Start that Desktop timed out is not known and holds Start; an envelope failure keeps the form', async () => {
+  const refused = { error: { code: 'cao_error', message: 'CAO refused to start the session.', retryable: false } }
+  let started = () => { throw new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms") }
+  const routes = {
+    'GET /shelf': () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 }),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => started()
+  }
+  await mount(routes)
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(document.querySelector('[role=dialog]') === null, true, 'the dialog stayed open after a Start that is not known')
+  assert.ok(text().includes('it is not known whether the session started'), text())
+  assert.equal(button('Start session').disabled, true, 'Start is on again after a Start Desktop timed out')
+  // a new load of the plugin: a backend error with its envelope is a known failure
+  await act(async () => root.unmount())
+  started = () => { throw new Error(`502: ${JSON.stringify(refused)}`) }
+  await mount(routes)
+  await click(button('Start session'))
+  await type(input('Working directory'), '/tmp/x')
+  await click(button('Start'))
+  assert.ok(document.querySelector('[role=dialog]').textContent.includes('CAO refused to start the session.'))
+  assert.equal(button('Start').disabled, false, 'a known failure did not keep the form')
+  assert.equal(sent('/sessions').length, 1)
+})
+
 // ------------------------------- PR #2040 round 18b: Start anyway over REST
 // This branch's REST shelf route names the backend's clock as it answers (`served_at`), so the
 // one-machine page gets Start anyway as the machines page does over RPC (Copilot 5065981858): the

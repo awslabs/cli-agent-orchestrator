@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { makeApi, toShelfError, messageOf, servedAt } from '../src/api'
 import { resultUnknown } from '../src/rpc'
+import { MACHINE_TEXT } from '../src/shared/machines'
 
 describe('toShelfError', () => {
   it('extracts a shelf-core error envelope', () => {
@@ -191,6 +192,38 @@ describe('makeApi', () => {
       // a rejection that is not an Error is passed on as it is
       const raw = `502: ${body}`
       expect(await failing(raw).shelf(null).catch(x => x)).toBe(raw)
+    })
+  })
+
+  // pr-review F2 (round 22): Hermes Desktop ends a REST call after 30 s with a plain Error
+  // ("Timed out connecting to Hermes backend after 30000ms", electron/api-transport.ts
+  // withRequestDeadline), and a transport failure is the socket's own error. Neither carries the
+  // backend's envelope, and the backend may still make that session (up to 32 s): not known
+  describe('a REST Start that fails without the backend\'s envelope', () => {
+    const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+    const failing = (e: unknown) => makeApi(vi.fn(() => Promise.reject(e)))
+
+    it('is not known: a Desktop timeout, a transport error, a body that is not the envelope', async () => {
+      for (const sent of [
+        new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms"),
+        new Error('socket hang up'), new Error('read ECONNRESET'), new Error('502: Bad Gateway'), 'raw',
+      ]) {
+        const e = await failing(sent).start(START).catch(x => x)
+        expect(resultUnknown(e)).toBe(true)
+        expect(messageOf(e)).toBe(MACHINE_TEXT.startUnknown)
+      }
+    })
+
+    it('a backend error with its envelope stays a known failure; the backend\'s result_unknown stays its own', async () => {
+      const refused = JSON.stringify({ error: { code: 'cao_error', message: 'CAO refused', retryable: false } })
+      const e = await failing(new Error(`Error invoking remote method 'hermes:api': Error: 502: ${refused}`)).start(START).catch(x => x)
+      expect(resultUnknown(e)).toBe(false)
+      expect(toShelfError(e)).toMatchObject({ status: 502, code: 'cao_error', message: 'CAO refused' })
+      const inBody = await makeApi(vi.fn(async () => ({ error: { code: 'cao_error', message: 'no', retryable: false } }))).start(START).catch(x => x)
+      expect(toShelfError(inBody).code).toBe('cao_error')
+      const unknown = JSON.stringify({ error: { code: 'result_unknown', message: 'CAO did not answer', retryable: false } })
+      const u = await failing(new Error(`502: ${unknown}`)).start(START).catch(x => x)
+      expect(messageOf(u)).toBe('CAO did not answer')
     })
   })
 
