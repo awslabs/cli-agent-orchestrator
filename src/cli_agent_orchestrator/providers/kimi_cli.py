@@ -81,6 +81,7 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers import kimi_transcript as kt
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionError,
     OutputExtractionRejected,
 )
@@ -657,7 +658,7 @@ NEW_TUI_STATUS_PATTERN = r"context:\s*\d+(?:\.\d+)?%|agent\s*\([^)●]{0,80}●"
 
 # The composer reader accepts only a complete meter at the end of the pane.
 _CONTEXT_METER_RE = re.compile(r"context:\s*\d+(?:\.\d+)?%(?:\s*\([^()]*\))?")
-_PASTE_TOKEN_RE = re.compile(r"\[paste #\d+\b", re.IGNORECASE)
+_PASTE_TOKEN_RE = re.compile(r"\[paste #\d+ (?:\+(\d+) lines|(\d+) chars)\]", re.IGNORECASE)
 
 # Live working indicator: a braille glyph (U+2800-U+28FF). Kimi Code 0.43.1
 # animates "⠙ working…" and clears it when the turn finishes.
@@ -2984,10 +2985,13 @@ class KimiCliProvider(BaseProvider):
                 return None
             lines.append(line[len(prefix) : -1].rstrip())
         draft = "\n".join(lines)
-        # Long pastes are replaced by a token. Treating it as a different
-        # draft would make the inbox paste the whole message a second time.
-        if _PASTE_TOKEN_RE.search(draft):
-            return None
+        # Long pastes are replaced by a token. Say so: None would read as "box
+        # unknown", and the first-task and step paths then paste the task again.
+        # The inbox never pastes twice into Kimi (requires_whole_draft_for_inbox).
+        token = _PASTE_TOKEN_RE.fullmatch(draft)
+        if token:
+            unit = "lines" if token.group(1) else "chars"
+            return ComposerPasteToken(draft, int(token.group(1) or token.group(2)), unit)
         return draft
 
     def has_execution_evidence(self, current_turn_output: str) -> bool:

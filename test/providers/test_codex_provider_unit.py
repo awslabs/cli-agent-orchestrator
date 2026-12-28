@@ -2050,6 +2050,72 @@ class TestCodexProviderCodexConfig:
         parts = shlex.split(command)
         assert parts.count('model_reasoning_effort="high"') == 1
 
+    def test_a_per_launch_effort_applies_with_no_agent_profile(self):
+        assert CodexProvider.honors_effort(None, None) is True
+
+        provider = CodexProvider("tid", "sess", "win", None, effort="high")
+        command = provider._build_codex_command()
+
+        parts = shlex.split(command)
+        assert parts.count('model_reasoning_effort="high"') == 1
+        effort_idx = parts.index('model_reasoning_effort="high"')
+        assert effort_idx > 0 and parts[effort_idx - 1] == "-c"
+        assert effort_idx < parts.index("check_for_update_on_startup=false")
+
+    def test_no_effort_with_no_agent_profile_omits_reasoning_override(self):
+        """Pins existing behavior: no-profile launches without effort omit the override."""
+        provider = CodexProvider("tid", "sess", "win", None, effort=None)
+        command = provider._build_codex_command()
+
+        assert "model_reasoning_effort=" not in command
+
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_mcp_server_null_args_and_env_vars_do_not_crash(self, mock_load):
+        """YAML empty args:/env_vars: keys parse as None and must not raise TypeError."""
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.codexProfile = None
+        mock_profile.codexConfig = None
+        mock_profile.mcpServers = {
+            "demo": {
+                "command": "demo-mcp",
+                "args": None,
+                "env_vars": None,
+            }
+        }
+        mock_load.return_value = mock_profile
+
+        provider = CodexProvider("tid", "sess", "win", "agent")
+        command = provider._build_codex_command()
+        parts = shlex.split(command)
+
+        assert 'mcp_servers.demo.command="demo-mcp"' in parts
+        assert not any(p.startswith("mcp_servers.demo.args=") for p in parts)
+        assert 'mcp_servers.demo.env_vars=["CAO_TERMINAL_ID"]' in parts
+
+    @patch("cli_agent_orchestrator.providers.codex.agent_profiles.load_agent_profile")
+    def test_mcp_server_empty_args_list_still_emits_empty_array(self, mock_load):
+        """Pins existing behavior: an explicit empty args list emits args=[]."""
+        mock_profile = MagicMock()
+        mock_profile.model = None
+        mock_profile.system_prompt = None
+        mock_profile.codexProfile = None
+        mock_profile.codexConfig = None
+        mock_profile.mcpServers = {
+            "demo": {
+                "command": "demo-mcp",
+                "args": [],
+            }
+        }
+        mock_load.return_value = mock_profile
+
+        provider = CodexProvider("tid", "sess", "win", "agent")
+        command = provider._build_codex_command()
+        parts = shlex.split(command)
+
+        assert "mcp_servers.demo.args=[]" in parts
+
 
 class TestCodexProviderStatusDetection:
     def test_get_status_idle(self):

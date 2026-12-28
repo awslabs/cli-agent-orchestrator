@@ -38,6 +38,7 @@ os.environ.update({
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     "CAO_PROVIDER_INIT_TIMEOUT": "180",
     "CAO_MCP_REQUEST_TIMEOUT": "240",
+    "MCP_TIMEOUT": "120000",
     "CAO_ELASTIC_REAPER_INTERVAL": "1",
     "CAO_ELASTIC_COMPLETION_TIMEOUT": "3",
 })
@@ -251,6 +252,8 @@ check("all four model tiers pinned",
                                "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL")))
 check("both timeouts forwarded",
       env.get("CAO_PROVIDER_INIT_TIMEOUT") == "180" and env.get("CAO_MCP_REQUEST_TIMEOUT") == "240")
+check("Claude Code's MCP startup timeout forwarded",
+      env.get("MCP_TIMEOUT") == "120000", env.get("MCP_TIMEOUT"))
 check("max terminals still 1", env.get("CAO_MAX_TERMINALS") == "1")
 check("worker memory uses the authenticated broker gateway",
       env.get("CAO_MEMORY_API_URL") == "http://cao-worker-broker:9890",
@@ -1532,6 +1535,29 @@ _probe = subprocess.run(
 check("broker refuses to start with a passthrough var unset",
       _probe.returncode != 0 and "ANTHROPIC_DEFAULT_HAIKU_MODEL" in _probe.stderr,
       (_probe.stderr or _probe.stdout)[-300:])
+
+# --- 9b. the manifests must set every variable the broker forwards --------
+#
+# The checks above set the variables themselves, so they pass even when a
+# manifest is missing one.
+import yaml  # noqa: E402  (a dependency of the Kubernetes client)
+
+
+def _broker_env(manifest):
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), manifest)
+    with open(path, encoding="utf-8") as f:
+        deployment = next(d for d in yaml.safe_load_all(f) if d["kind"] == "Deployment")
+    return {e["name"]: e for e in deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+_base_env = _broker_env("broker.yaml")
+_missing = [n for n in broker.WORKER_ENV_PASSTHROUGH if not _base_env.get(n, {}).get("value")]
+check("broker.yaml sets every variable forwarded by default", not _missing, _missing)
+
+_kiro_env = {**_base_env, **_broker_env("components/kiro/broker-provider.yaml")}
+_kiro_names = _kiro_env["CAO_ELASTIC_WORKER_ENV_PASSTHROUGH"]["value"].split(",")
+_missing = [n for n in _kiro_names if not _kiro_env.get(n, {}).get("value")]
+check("the kiro overlay sets every variable it forwards", not _missing, _missing)
 
 # --- 11. the orphan sweep, which replaced activeDeadlineSeconds -----------
 #

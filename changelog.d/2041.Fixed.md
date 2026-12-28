@@ -1,0 +1,1 @@
+- Recognize the `/mcp` completion hint in Kiro CLI 3.14.0 during v3 startup checks.

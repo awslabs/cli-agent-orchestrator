@@ -26,7 +26,15 @@ The scan is an AST walk over KNOWN SHAPES, not a behavior test. It recognises:
 
 - a POST as a call whose callee name contains ``post`` (``requests.post``,
   ``_post_json``) or any call carrying a string argument equal to ``post`` in
-  any case (``requests.request("POST", ...)``, ``_request_json("post", ...)``);
+  any case (``requests.request("POST", ...)``, ``_request_json("post", ...)``).
+  The same two rules apply through a worker thread: ``requests.<verb>`` handed to
+  ``to_thread``, ``functools.partial`` or ``run_in_executor`` is read as the call it
+  makes (through the bearer census's view), and any other named callable whose name
+  contains ``post`` handed to one of those (``to_thread(_post_json, url, ...)``, a
+  ``partial`` of it, in a hop or alone) is a POST too, read as the call it makes through
+  the census's ``_call_through_a_hop``, whatever ``to_thread`` is imported under at module
+  level and bound nowhere else (``_to_thread_aliases`` states the rule). A
+  helper that hands the call on under a name without ``post`` is not seen;
 - a create route as a string or f-string whose shape (interpolations reduced to
   ``{}``, any query string dropped) ends in ``/sessions`` or
   ``/sessions/{}/terminals``, including when the string is a module-level
@@ -53,7 +61,16 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Set
+from test.test_bearer_call_site_census import (
+    READER_ALIAS_SOURCES,
+    _call_through_a_hop,
+    _requests_call_view,
+    _to_thread_aliases,
+    alias_source,
+)
+from typing import Dict, FrozenSet, Iterable, Iterator, List, NamedTuple, Optional, Set
+
+import pytest
 
 import cli_agent_orchestrator
 from cli_agent_orchestrator.utils.init_allowance import init_allowance
@@ -163,7 +180,26 @@ def _shape(node: ast.AST, module_strings: Dict[str, str]) -> str:
     return ""
 
 
-def _is_post_call(call: ast.Call) -> bool:
+def _is_post_call(call: ast.Call, to_thread_names: FrozenSet[str] = frozenset()) -> bool:
+    # A POST handed to a worker thread is the same create: ``to_thread(requests.post, url, ...)``,
+    # ``functools.partial(requests.post, url, ...)`` and ``run_in_executor`` are read as the
+    # ``requests.post(...)`` call they make, through the bearer census's view, which the other
+    # guards over this call shape use too. ``to_thread_names`` are the names ``to_thread`` is
+    # imported under at module level and bound nowhere else (``_to_thread_aliases``, which states
+    # the rule and what it does not read).
+    call_made = _requests_call_view(call, to_thread_names)
+    if call_made is not None:
+        call = call_made
+    else:
+        # A helper handed to a hop the same way, ``to_thread(_post_json, url, ...)``, is read as
+        # the call it makes, by the census's ``_call_through_a_hop`` (the one read of a hop, a
+        # ``partial`` or a ``run_in_executor`` that the launch guard uses too), and then like a
+        # direct call: by its name below. ``requests.<attr>`` is left to the view above, which
+        # owns it, so that this scan cannot go on seeing those hops if the view stops reading
+        # them. Any call that is neither is read as written.
+        handed = _call_through_a_hop(call, to_thread_names)
+        if handed is not None and not _is_requests_attribute(handed.func):
+            call = handed
     if "post" in _callee_name(call.func).lower():
         return True
     arguments: Iterable[ast.AST] = (*call.args, *(kw.value for kw in call.keywords))
@@ -172,6 +208,15 @@ def _is_post_call(call: ast.Call) -> bool:
         and isinstance(argument.value, str)
         and argument.value.lower() == "post"
         for argument in arguments
+    )
+
+
+def _is_requests_attribute(func: ast.AST) -> bool:
+    """``requests.<anything>``: the census's view reads those, not the helper rule."""
+    return (
+        isinstance(func, ast.Attribute)
+        and isinstance(func.value, ast.Name)
+        and func.value.id == "requests"
     )
 
 
@@ -304,11 +349,12 @@ def _create_post_functions(root: Path = _PACKAGE_ROOT) -> Dict[str, _Site]:
     for path in sorted(root.rglob("*.py")):
         tree = ast.parse(path.read_text())
         module_strings = _module_strings(tree)
+        aliases = _to_thread_aliases(tree)
         for func in _functions(tree):
             posts = [
                 node
                 for node in _body_nodes(func)
-                if isinstance(node, ast.Call) and _is_post_call(node)
+                if isinstance(node, ast.Call) and _is_post_call(node, aliases)
             ]
             if not posts or not _names_a_create_route(func, module_strings):
                 continue
@@ -550,3 +596,209 @@ def test_the_init_allowance_is_not_the_mcp_request_budget():
     # Raising the server's init budget must move the client's allowance with it.
     raised = {**stock, "provider_init_timeout": 600}
     assert init_allowance(None, raised) > init_allowance(None, stock)
+
+
+_HOP_PROBE_MODULE = '''
+"""Scratch module: a create POST handed to a worker thread, six ways, and their controls."""
+import asyncio
+import functools
+from functools import partial
+
+import requests
+
+from cli_agent_orchestrator.utils.init_allowance import synchronous_create_timeout
+
+API_BASE_URL = "http://127.0.0.1:9889"
+
+
+async def probe_to_thread(params):
+    return await asyncio.to_thread(
+        requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30
+    )
+
+
+async def probe_long_to_thread(params):
+    return await _long_to_thread(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_partial_in_a_hop(params):
+    return await asyncio.to_thread(
+        partial(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+    )
+
+
+async def probe_functools_partial_in_run_in_executor(loop, params):
+    return await loop.run_in_executor(
+        None, functools.partial(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+    )
+
+
+async def probe_bare_run_in_executor(loop):
+    # ``run_in_executor`` takes no keywords, so a bare ``requests.post`` has no budget to send.
+    return await loop.run_in_executor(None, requests.post, f"{API_BASE_URL}/sessions")
+
+
+def probe_partial_standing_alone(params):
+    return partial(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_control_to_thread(params, profile):
+    return await asyncio.to_thread(
+        requests.post,
+        f"{API_BASE_URL}/sessions",
+        params=params,
+        timeout=synchronous_create_timeout(profile),
+    )
+
+
+async def probe_control_partial_in_a_hop(params, profile):
+    return await asyncio.to_thread(
+        partial(requests.post, f"{API_BASE_URL}/sessions", params=params),
+        timeout=synchronous_create_timeout(profile),
+    )
+
+
+async def probe_control_a_hop_that_is_not_a_post(params):
+    return await asyncio.to_thread(requests.get, f"{API_BASE_URL}/sessions", params=params)
+'''
+
+
+def test_the_scanner_sees_a_create_post_handed_to_a_worker_thread(tmp_path):
+    """A create POST through ``to_thread``, a ``functools.partial`` or ``run_in_executor`` is a
+    create site like a direct ``requests.post``. Before the scanner read the request through the
+    census's view, all six probes were invisible, because the callee of each is not named ``post``.
+    The bare ``run_in_executor`` probe exercises that branch of the view itself; the
+    ``functools.partial`` one would be read as a standalone partial even without it. The controls
+    (a derived budget passed to a bare ``to_thread``, one passed by the hop to a partial, and a
+    GET) pass."""
+
+    (tmp_path / "zz_hop_sites.py").write_text(_HOP_PROBE_MODULE)
+
+    assert _unsized_sites(tmp_path) == [
+        "zz_hop_sites.py::probe_bare_run_in_executor",
+        "zz_hop_sites.py::probe_functools_partial_in_run_in_executor",
+        "zz_hop_sites.py::probe_long_to_thread",
+        "zz_hop_sites.py::probe_partial_in_a_hop",
+        "zz_hop_sites.py::probe_partial_standing_alone",
+        "zz_hop_sites.py::probe_to_thread",
+    ]
+
+
+_ALIASED_HOP_PROBE_MODULE = """
+import requests
+from asyncio import to_thread as tt
+from functools import partial
+
+API_BASE_URL = "http://127.0.0.1:9889"
+
+
+async def probe_aliased_to_thread(params):
+    return await tt(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_partial_in_an_aliased_to_thread(params):
+    return await tt(partial(requests.post, f"{API_BASE_URL}/sessions", params=params, timeout=30))
+
+
+async def probe_control_aliased_to_thread(params, profile):
+    return await tt(
+        requests.post,
+        f"{API_BASE_URL}/sessions",
+        params=params,
+        timeout=synchronous_create_timeout(profile),
+    )
+
+
+async def probe_control_aliased_hop_that_is_not_a_post(params):
+    return await tt(requests.get, f"{API_BASE_URL}/sessions", params=params)
+"""
+
+
+def test_the_scanner_sees_a_create_post_handed_to_an_aliased_to_thread(tmp_path):
+    """``from asyncio import to_thread as tt`` is the same hop: its create POSTs are create sites."""
+
+    (tmp_path / "zz_aliased_hop_sites.py").write_text(_ALIASED_HOP_PROBE_MODULE)
+
+    assert _unsized_sites(tmp_path) == [
+        "zz_aliased_hop_sites.py::probe_aliased_to_thread",
+        "zz_aliased_hop_sites.py::probe_partial_in_an_aliased_to_thread",
+    ]
+
+
+_HELPER_HOP_PROBE_MODULE = """
+import asyncio
+from asyncio import to_thread as tt
+from functools import partial
+
+API_BASE_URL = "http://127.0.0.1:9889"
+
+
+async def probe_helper_in_to_thread(params):
+    return await asyncio.to_thread(_post_json, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_helper_in_an_aliased_to_thread(params):
+    return await tt(_post_json, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_attribute_helper_in_to_thread(client, params):
+    return await asyncio.to_thread(client.post_json, f"{API_BASE_URL}/sessions", timeout=30)
+
+
+async def probe_partial_of_a_helper_in_a_hop(params):
+    return await asyncio.to_thread(partial(_post_json, f"{API_BASE_URL}/sessions", timeout=30))
+
+
+async def probe_helper_in_run_in_executor(loop):
+    return await loop.run_in_executor(None, _post_json, f"{API_BASE_URL}/sessions")
+
+
+def probe_partial_of_a_helper_standing_alone(params):
+    return partial(_post_json, f"{API_BASE_URL}/sessions", timeout=30)
+
+
+async def probe_control_helper_with_a_derived_budget(params, profile):
+    return await asyncio.to_thread(
+        _post_json,
+        f"{API_BASE_URL}/sessions",
+        params=params,
+        timeout=synchronous_create_timeout(profile),
+    )
+
+
+async def probe_control_helper_that_is_not_a_post(params):
+    return await asyncio.to_thread(_send_json, f"{API_BASE_URL}/sessions", params=params, timeout=30)
+
+
+async def probe_control_a_post_helper_that_is_not_a_create_route(body):
+    return await asyncio.to_thread(_post, "/internal/memory/store", body)
+"""
+
+
+def test_the_scanner_sees_a_post_helper_handed_to_a_worker_thread(tmp_path):
+    """A create POST made by a helper whose name contains ``post``, handed to a hop, is a create
+    site. ``_is_post_call`` read ``to_thread`` as the callee, which has no ``post``, so the helper
+    was invisible before. The controls (a derived budget, a helper without ``post`` in its name,
+    and a POST to a route that is not a create, as ``memory_gateway.py`` makes) pass."""
+
+    (tmp_path / "zz_helper_hop_sites.py").write_text(_HELPER_HOP_PROBE_MODULE)
+
+    assert _unsized_sites(tmp_path) == [
+        "zz_helper_hop_sites.py::probe_attribute_helper_in_to_thread",
+        "zz_helper_hop_sites.py::probe_helper_in_an_aliased_to_thread",
+        "zz_helper_hop_sites.py::probe_helper_in_run_in_executor",
+        "zz_helper_hop_sites.py::probe_helper_in_to_thread",
+        "zz_helper_hop_sites.py::probe_partial_of_a_helper_in_a_hop",
+        "zz_helper_hop_sites.py::probe_partial_of_a_helper_standing_alone",
+    ]
+
+
+@pytest.mark.parametrize("name", READER_ALIAS_SOURCES)
+def test_a_create_post_through_a_hop_alias_is_read_through_the_census(tmp_path, name):
+    """A create POST handed to the alias is a create site only if the alias is a hop
+    (``_to_thread_aliases``); otherwise the call is made through ``tt``, which is no POST."""
+    call = "tt(requests.post, f'{API_BASE_URL}/sessions', params=params, timeout=30)"
+    source, is_hop = alias_source(name, call)
+    (tmp_path / "zz_alias_sites.py").write_text("import requests\n" + source)
+
+    assert bool(_unsized_sites(tmp_path)) is is_hop, name

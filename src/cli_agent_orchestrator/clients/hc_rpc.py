@@ -13,7 +13,7 @@ import subprocess
 import threading
 from typing import Any, Callable, Dict, Optional, cast
 
-from cli_agent_orchestrator.backends.base import TerminalBackendError
+from cli_agent_orchestrator.backends.base import TerminalBackendError, TerminalReplyTimeoutError
 
 SUPPORTED_GENERATION = 1
 REQUIRED_METHODS = frozenset(
@@ -220,7 +220,12 @@ class HcRpcClient:
             except (EOFError, TimeoutError) as exc:
                 # Sent but unanswered: it may have run, so never resend.
                 self._drop()
-                raise TerminalBackendError(f"herdr-core lost {method}: {exc}") from None
+                error = (
+                    TerminalReplyTimeoutError
+                    if isinstance(exc, TimeoutError)
+                    else TerminalBackendError
+                )
+                raise error(f"herdr-core lost {method}: {exc}") from None
         return _result(message)
 
     def hello(self) -> Dict[str, Any]:

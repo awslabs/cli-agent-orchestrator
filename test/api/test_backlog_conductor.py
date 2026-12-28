@@ -28,6 +28,7 @@ from test.api.test_backlog_attempts import (  # noqa: F401
     rows,
     tables,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import click
@@ -1730,7 +1731,7 @@ def test_click_leaf_count_with_the_conductor_group(cao):
     from test.test_command_catalog_matches_click import _click_leaves
 
     leaves = _click_leaves()
-    assert len(leaves) == 155
+    assert len(leaves) == 160
     assert {"conductor backlog set", "conductor backlog clear"} <= leaves
     assert not {leaf for leaf in leaves if leaf.startswith("backlog conductor")}
     from test.test_command_catalog_matches_click import _catalog_rows

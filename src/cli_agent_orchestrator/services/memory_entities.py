@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 from typing import Any, Optional
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from cli_agent_orchestrator.constants import MCP_REQUEST_TIMEOUT
@@ -205,6 +205,24 @@ def sync_topic(engine: Any, scope: str, scope_id: Optional[str], key: str, topic
                     "origin": origin,
                 },
             )
+
+
+def topic_has_mentions(engine: Any, scope: str, scope_id: Optional[str], key: str) -> bool:
+    """Whether ``forget_topic`` would remove a row. Reads only: never creates the table."""
+    enabled, _ = configuration()
+    if not enabled:
+        return False
+    with engine.connect() as connection:
+        if not inspect(connection).has_table("memory_mentions"):
+            return False
+        row = connection.execute(
+            text(
+                "SELECT 1 FROM memory_mentions "
+                "WHERE scope=:scope AND scope_id=:scope_id AND key=:key LIMIT 1"
+            ),
+            {"scope": scope, "scope_id": scope_id or "", "key": key},
+        ).first()
+        return row is not None
 
 
 def forget_topic(engine: Any, scope: str, scope_id: Optional[str], key: str) -> None:

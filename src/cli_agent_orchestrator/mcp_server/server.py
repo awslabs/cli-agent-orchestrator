@@ -77,7 +77,7 @@ from cli_agent_orchestrator.utils.orchestration import (
     _current_terminal_id,
     _delete_terminal_impl,
     _extract_error_detail,
-    _handoff_impl,
+    _handoff_impl_sync,
     _mcp_timeout,
     _resolve_target_base_url,
     _send_message_impl,
@@ -103,8 +103,10 @@ def _path_segment(value: str) -> str:
 
 
 # The long pool is for calls that can outlive any client timeout: the workflow_run and
-# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s). A cancelled ``asyncio.to_thread``
-# keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
+# workflow_resume POSTs (WORKFLOW_RUN_REQUEST_TIMEOUT, 8820 s), and the handoff body, whose
+# run-step POST reads up to ``timeout + 180`` s (780 s by default, 3780 s at the tool's
+# timeout cap) in one hop with the claim and context resolution before it (issue #1898).
+# A cancelled ``asyncio.to_thread`` keeps its thread until the call returns, and the default pool (``min(32, cpu + 4)``) also runs
 # the allowlist gate and every other tool, so enough cancelled runs there would stall them all.
 #
 # Every other threaded call in this file stays on the default pool. They are shorter, not short:
@@ -117,8 +119,11 @@ def _path_segment(value: str) -> str:
 #     (WORKFLOW_EVENTS_MCP_MAX_SECONDS), then one more read of up to 60 s, since the window is
 #     checked only when a line arrives: about 175 s at worst, 115 s when the response is prompt;
 #   - ``assign_elastic``: the broker POST reads up to 360 s; the assignment waits for the worker,
-#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT).
-# ``handoff`` and ``assign`` still run on the event loop; that is out of scope here.
+#     120 s by default (CAO_ELASTIC_WORKER_READY_WAIT);
+#   - ``assign``: creating the worker uses deferred init, so the create POST returns
+#     quickly (under 2 s by design) and is bounded by ``mcp_request_timeout``, 30 s by
+#     default; only the handoff create path waits out provider readiness server-side,
+#     bounded by the synchronous-create timeout.
 #
 # 8 threads: one MCP process per terminal serves one agent, which rarely holds more than a few
 # runs at once. When the pool is full a further call queues, with no bound beyond a worker freeing
@@ -510,10 +515,11 @@ if ENABLE_WORKING_DIRECTORY:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -524,6 +530,7 @@ if ENABLE_WORKING_DIRECTORY:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 else:
@@ -625,10 +632,11 @@ else:
         Returns:
             HandoffResult with success status, message, and agent output
         """
-        denied = _tool_denied_reason("handoff")
+        denied = await asyncio.to_thread(_tool_denied_reason, "handoff")
         if denied:
             return HandoffResult(success=False, message=denied, output=None, terminal_id=None)
-        return await _handoff_impl(
+        return await _long_to_thread(
+            _handoff_impl_sync,
             agent_profile,
             message,
             timeout,
@@ -639,6 +647,7 @@ else:
             target_host=target_host,
             description=description,
             memory=_memory_pack_arg(memory),
+            _tool="handoff",
         )
 
 
@@ -789,10 +798,11 @@ if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             working_directory,
@@ -832,10 +842,11 @@ elif not TASKS_ENABLED:
             description=_expect_callback_field_desc,
         ),
     ) -> Dict[str, Any]:
-        denied = _tool_denied_reason("assign")
+        denied = await asyncio.to_thread(_tool_denied_reason, "assign")
         if denied:
             return {"success": False, "error": denied}
-        return _assign_impl(
+        return await asyncio.to_thread(
+            _assign_impl,
             agent_profile,
             message,
             None,
@@ -1006,10 +1017,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 working_directory,
@@ -1049,10 +1061,11 @@ if TASKS_ENABLED:
             ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
-            denied = _tool_denied_reason("assign")
+            denied = await asyncio.to_thread(_tool_denied_reason, "assign")
             if denied:
                 return {"success": False, "error": denied}
-            return _assign_impl(
+            return await asyncio.to_thread(
+                _assign_impl,
                 agent_profile,
                 message,
                 None,
@@ -2416,6 +2429,19 @@ async def memory_store(
         default=None,
         description="Comma-separated tags for search (e.g. 'testing,pytest')",
     ),
+    kind: Annotated[
+        Optional[Literal["fact", "ruling", "state"]],
+        Field(
+            description=(
+                "Use fact for lasting knowledge, including lessons. Use ruling only for what the user decided. "
+                "The operator approves standing rules in settings.\n"
+                "Use state for current progress. Reuse the same project or session key. "
+                "State is recallable and never injected.\n"
+                "Omit kind for vault-mapped scopes. Without it, new notes have no kind "
+                "and existing notes keep theirs."
+            )
+        ),
+    ] = None,
 ) -> Dict[str, Any]:
     """Store a persistent memory. Content is saved to a wiki file and indexed.
 
@@ -2434,6 +2460,7 @@ async def memory_store(
     eligible notes from session, project and global; it does not show every stored note.
     """
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
+    from cli_agent_orchestrator.services.memory_kind import validate_kind
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import (
         is_memory_enabled,
@@ -2446,6 +2473,7 @@ async def memory_store(
         return {"success": False, "disabled": True, "error": MEMORY_DISABLED_MESSAGE}
 
     try:
+        validate_kind(kind)
         terminal_context = await asyncio.to_thread(_get_terminal_context_from_env)
         if remote_memory_url():
             memory = await store_memory(
@@ -2454,6 +2482,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         else:
@@ -2463,6 +2492,7 @@ async def memory_store(
                 memory_type=memory_type,
                 key=key,
                 tags=tags or "",
+                kind=kind,
                 terminal_context=terminal_context,
             )
         result = {
@@ -2573,9 +2603,16 @@ async def memory_recall(
     recency). When no scope is specified, results follow scope precedence:
     session > project > global > agent > federated.
 
+    In a script, print only `structuredContent` (or the text if there is none),
+    not the whole reply: the reply holds the same notes twice.
+
     Use this to check if relevant knowledge already exists before asking the user.
     """
-    from cli_agent_orchestrator.services.memory_gateway import recall_memory, remote_memory_url
+    from cli_agent_orchestrator.services.memory_gateway import (
+        recall_memory,
+        record_served,
+        remote_memory_url,
+    )
     from cli_agent_orchestrator.services.memory_service import MemoryService
     from cli_agent_orchestrator.services.settings_service import is_memory_enabled
 
@@ -2605,10 +2642,10 @@ async def memory_recall(
             ),
             "detail": detail_value,
         }
+        # With a remote owner there is no local service: the owner writes the usage receipt.
+        service = None if remote_memory_url() else MemoryService()
         memories = (
-            await recall_memory(**kwargs)
-            if remote_memory_url()
-            else await MemoryService().recall(**kwargs)
+            await recall_memory(**kwargs) if service is None else await service.recall(**kwargs)
         )
         # Defence in depth for mocked/legacy services. MemoryService owns this
         # restriction for real local and remote reads.
@@ -2616,7 +2653,11 @@ async def memory_recall(
 
         if (terminal_context or {}).get("agent_profile") == MEMORY_MANAGER_PROFILE:
             injectable_scopes = {"session", "project", "global"}
-            memories = [memory for memory in memories if memory.scope in injectable_scopes]
+            memories = [
+                memory
+                for memory in memories
+                if memory.scope in injectable_scopes and getattr(memory, "kind", None) != "state"
+            ]
         from cli_agent_orchestrator.services.settings_service import (
             is_memory_recall_v2_fields_enabled,
         )
@@ -2626,7 +2667,7 @@ async def memory_recall(
 
         # One serializer for both recall surfaces (this tool and
         # POST /internal/memory/recall); see models/memory.py.
-        return {
+        reply = {
             "success": True,
             "memories": [
                 mcp_recall_wire_dict(
@@ -2637,6 +2678,18 @@ async def memory_recall(
                 for m in memories
             ],
         }
+        if service is not None:
+            await record_served(
+                service,
+                memories,
+                reply,
+                terminal_context,
+                origin="local",
+                query=query,
+                mode=search_mode,
+                detail=detail_value,
+            )
+        return reply
     except MemoryDisabledError as e:
         return {"success": False, "disabled": True, "error": str(e)}
     except Exception as e:

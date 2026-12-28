@@ -77,8 +77,8 @@ cao install examples/integrations/fxmacrodata-macro/fxmacrodata_analyst.md \
 ```
 
 `load_agent_profile` substitutes `${FXMACRODATA_API_KEY}` from that file. Only
-add the header once the variable is set: `resolve_env_vars` uses
-`Template.safe_substitute`, so a missing variable leaves the literal placeholder
+add the header once the variable is set: `resolve_env_vars` only replaces a
+`${VAR}` that has a value, so a missing variable leaves the literal placeholder
 in the header, and the server rejects an unrecognised key with `401
 invalid_api_key` instead of falling back to keyless access.
 

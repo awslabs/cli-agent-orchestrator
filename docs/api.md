@@ -51,7 +51,9 @@ unaffected.
   `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
   (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
-  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Two kinds:
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan.
+  **A client must skip a `kind` it doesn't know**, because new kinds can be added. Three kinds are
+  always on, and the backlog's two are off by default:
   - `worker_question`: a terminal whose current status reading (see below for each backend) is
     `waiting_user_answer`. The list
     never re-detects a status, reads a pane or runs a command. Where the status comes from
@@ -116,6 +118,26 @@ unaffected.
     requests show again if it is turned back on. A request stays listed after its script is edited
     (the edit has a new `plan_id`) or deleted. There is no way to dismiss one yet; dismissal is
     planned for a later change. See [Plan approval](workflows.md#plan-approval-script-tier).
+  - `unconfirmed_messages`: a terminal whose inbox messages may not have arrived. Several were
+    typed together and it has shown no work since, or typing them failed half way, or messages
+    that were not typed could not be queued again, or a message whose delivery failed could not
+    be marked as failed. The last two can happen on every backend. Its keys are `kind`, `id`
+    (the terminal id) and `waiting_since` (the time of the attempt). The list is kept in memory,
+    so it is empty after a restart.
+    [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
+    leaves the list.
+  - `backlog_item` and `backlog_workplace`: what waits for a person in the
+    [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
+    are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.
+    Their keys are `kind`, `id` and `waiting_since`. The `id` is
+    `backlog:<workplace>:<item id>:<reason>`, without the item id for a `backlog_workplace`. A
+    group that waits for approval is one item. Its `id` has `group-` and a short digest of the
+    group's name in place of the item id, so it stays the same until the whole group is approved,
+    while `waiting_since` is that of the oldest item that is left. An `id` has no title, key or
+    group name. For those and for the command to run, use `cao backlog needs-you`. In a dry run a
+    `late` item is listed too, without the `simulated` mark. The rows are only for a request that
+    the backlog's own read routes accept ([direct connection](backlog.md#authorization-and-roots));
+    any other request gets the list as if the setting were off.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.
@@ -196,13 +218,17 @@ Attempts also add the [conductor and start](backlog.md#conductor) routes:
 | PUT | `WPATH/conductor` | Bind by `session` or `terminal_id`: 202 pending, 409 with the terminal list |
 | DELETE | `WPATH/conductor` | Clear the binding: 202 pending |
 
-With `backlog.wake.mode` set to `"dry_run"` (see [wakes](backlog.md#wakes)), two read
-routes are added. Neither writes anything, and nothing is delivered.
+With `backlog.wake.mode` set to `"dry_run"` or `"on"` (see [wakes](backlog.md#wakes)), three
+read routes and the claim are added. Items in the list and `show` also gain `late` (null, or
+`reason`, `since` and `simulated`).
 
 | Method | Path | Result |
 |---|---|---|
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
-| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass would pick in `would_send` |
+| GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass or claim would pick in `would_send` |
+| POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"`, `"reason": "error"` (the claim failed) or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
+| POST | `WPATH/wakes/withdraw` | Only with `backlog.wake.message` on: takes back the [message](backlog.md#waking-an-idle-conductor) that waits to be typed. `{"withdrawn": true, "wake_id": ...}`, or `false` and null when none waits. 403 for a request with a `caller_id`, or one that is not from the local operator |
+| GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
 `read_only`), and workplace status adds `live_attempts` and `heavy_live`. An
@@ -477,6 +503,12 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   the ops MCP `launch_session` send. It is lineage only, recorded as the new
   launch's parent in `spawn_edges`; it is never a caller identity or a ceiling key,
   and it is ignored unless it names a local terminal.
+- `POST /sessions` accepts an optional `stop_hook_workplace` in the JSON body, a workplace
+  slug that `cao launch --workplace` sends. The new Claude Code agent then gets the
+  [Stop hook](backlog.md#handing-work-to-the-conductor) for that workplace. The request is
+  refused with 400 for another provider, for a launch that names a calling terminal
+  (`caller_id`, `launched_from_terminal_id` or `caller_ceiling`), and when this install has
+  no `cao-stop-hook` program.
 - `POST /sessions` also accepts an optional `caller_id` query parameter, the terminal
   that ran `cao launch` (`cao launch` sends its `CAO_TERMINAL_ID`). It is recorded as
   the new terminal's creator, which lets that terminal `send_message` to it, and the
@@ -960,6 +992,11 @@ The spec-route scope checks apply when authentication is enabled.
   `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
   when the run's journaled spec sets a loop field, which a run journaled before that refusal
   existed can do.
+  Cancel answers `409` once the run has ended, even while the server is still cleaning up
+  after it (`… is already finishing; cannot cancel`). For a script run, the first of these
+  decides its final state: the cancel, the script's exit, a failed start or its time limit.
+  A cancel that arrives after the script process has exited gets `409`, even while the run
+  still reads as running.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*

@@ -10,7 +10,9 @@
 //           (host.js) that answers ui/initialize, tools/call, etc.
 //   GET  /bundles/<view>.html
 //        -> the built single-file bundle from ext_apps/apps_static.
-//   GET  /host.js                     -> the in-browser host peer.
+//   GET  /host.js                     -> the in-browser host peer (an ES module).
+//   GET  /sdkContract.mjs             -> the SDK-schema check the host peer applies to every
+//                                        frame from a view (also used by the unit-test host).
 //   GET  /events                      -> a text/event-stream SSE feed.
 //   POST /emit            {event}     -> push one SSE frame to every subscriber.
 //
@@ -54,6 +56,14 @@ async function handle(req, res) {
 
   if (path === "/" || path === "/host.html") {
     sendFile(res, resolve(__dirname, "host.html"), "text/html; charset=utf-8");
+    return;
+  }
+  if (path === "/sdkContract.mjs") {
+    sendFile(
+      res,
+      resolve(__dirname, "sdkContract.mjs"),
+      "text/javascript; charset=utf-8",
+    );
     return;
   }
   if (path === "/host.js") {

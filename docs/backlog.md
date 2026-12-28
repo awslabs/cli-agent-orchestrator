@@ -4,7 +4,95 @@ The backlog records long-lived work in a workplace. Each item has an approval,
 a frozen check, and a projection that the server refreshes. Requests record
 operator intent. The server marks an item done when its frozen check passes.
 
-## Enable and run it
+## Set it up with three commands
+
+`cao workplace init`, `cao-server` and `cao launch` set it up. Two more commands put a
+first item on the list. Use your own terminal, not an agent's.
+
+You need:
+
+- a [provider](../README.md) that is installed and signed in, such as Kiro CLI or Claude Code;
+- a profile for the conductor, the agent that works through the list. This page uses
+  `code_supervisor`; install it with `cao install code_supervisor`;
+- a project folder that you control.
+
+1. In the project folder, choose a name for the workplace:
+
+   ```bash
+   cao workplace init demo
+   ```
+
+   It shows which settings it wants to change and asks before it writes them.
+
+2. When it says that it is waiting, start the server in a second terminal. If a
+   server already runs without these settings, restart it.
+
+   ```bash
+   cao-server
+   ```
+
+   Setup then registers the folder and prints the next commands.
+
+3. Back in the first terminal, put a first item on the list and approve it. The check
+   says when the item is done: here, when the project folder has a file `hello.txt`.
+
+   ```bash
+   cao backlog add first:hello --workplace demo --title "Write hello.txt" \
+     --check '{"kind":"artifact_present@1","path":"hello.txt"}'
+   cao backlog approve first:hello --workplace demo
+   ```
+
+   Both answer `pending`. The server applies them about 2 seconds later, and
+   `cao backlog list --workplace demo` then shows the item as `ready`.
+
+4. Start the conductor. Setup prints this line for your folder and provider:
+
+   ```bash
+   cao launch --agents code_supervisor --working-directory /path/to/project --workplace demo --provider claude_code
+   ```
+
+   It asks you to confirm, starts the agent and makes it the workplace's conductor.
+   `--provider NAME` picks the program that runs the agent. Without it, CAO uses the
+   profile's provider, or Kiro CLI. When setup finds exactly one provider on this
+   machine, it fills in the name.
+
+5. Say this to the conductor:
+
+   > For workplace demo, use `backlog_list` to find the next approved item, start it with
+   > `backlog_start`, and tell me what needs my approval.
+
+What to know about `cao workplace init`:
+
+- `--dry-run` shows the plan and changes nothing. `--root DIR` names another folder.
+- The settings count for everything in this CAO home. It turns on `tasks.enabled`,
+  `backlog.enabled`, `backlog.attempts.enabled` and `backlog.mcp.enabled`, and it sets
+  `backlog.wake.mode` to `dry_run` when that is absent or `off`. It turns on the event
+  journal only when `events.enabled` isn't set. A journal that you turned off stays off.
+- A second question offers real wakes: when the conductor ends a turn, CAO
+  [hands it ready work](#handing-work-to-the-conductor). Both questions default to no.
+- It asks at a terminal, and refuses a pipe and an agent's terminal. This is advisory,
+  like the other operator commands.
+- It never starts or stops a server. It waits up to 3 minutes for one on this machine.
+  If it stops before the folder is registered, run the command it prints. Running it
+  again is safe.
+- It refuses a `settings.json` that is a link or isn't valid, and leaves it as it is.
+
+What to know about `cao launch --workplace`:
+
+- It always asks, also with `--auto-approve` or `--yolo`. It uses the workplace's folder
+  unless you pass `--working-directory`.
+- It starts nothing while a live conductor is bound, and prints how to replace that one.
+  If it can't find that conductor's session, it names the conductor before it asks. Answer
+  no if that conductor still runs.
+- If two launches run at the same time, both agents start and the later one becomes the
+  conductor.
+- If the agent starts but can't be bound, it keeps running, and the command to bind it is
+  printed.
+
+To turn the backlog off, run `cao config set backlog.enabled false` and restart the
+server. Your list stays saved.
+
+## Enable and run it by hand
 
 Set both flags in the server's settings.json and restart.
 
@@ -165,7 +253,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `source_health` | `healthy` or `degraded`. A full `facts` record requires `healthy` |
 | `facts.prs` | Up to 80 PRs. Each has a unique `pr` number from 1 through 9,999,999, a `state` of `open`, `closed` or `merged`, a `base` containing the first 16 lower-case hex digits of the SHA-256 of its target branch name, and a `head` containing the full 40-character lower-case commit SHA |
 | `facts.issues` | Up to 40 issues. Each has a unique `issue` number from 1 through 9,999,999 and a `state` of `open` or `closed` |
-| `ci` | Optional PR field for the stated head. Omit it when the outcome is unknown |
+| `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
 
 Omit either list if you read none of its entries. A full record replaces both
@@ -174,7 +262,8 @@ generation of the last applied full record in place of `facts`. After a
 rejection, resend the full facts.
 
 Every observation on a `github:` key needs a later generation and may be at
-most 60 seconds ahead when received. If the last stored generation is more
+most 60 seconds ahead when received. A reading beyond that limit is rejected
+as `stale_generation`. If the last stored generation is more
 than 60 seconds ahead of the current clock, a new reading can replace it.
 Facts expire after one hour, measured from the reading time or receipt time,
 whichever came first. Facts observed more than 60 seconds ahead of the current
@@ -191,15 +280,23 @@ freshness limit.
 | `incomplete` | A required check did not run and no checks are failing or running | `fail` |
 
 An open PR is undecided for `pr_merged@1`. A closed PR or a PR merged into
-another branch fails it. With a known PR reading, an approved item whose
-GitHub leaf still needs to pass and whose check has no worker artifact reads
-`waiting / github_pending` after other blockers have been evaluated. An
+another branch fails it. With usable GitHub facts and no other blocker, an
+approved item whose check has no `artifact_present@1` leaf waits while its
+GitHub leaf still needs to pass. The reason is `ci_repo_wide` when an open
+PR has a shared CI failure and no open PR in the item's check has a failure
+of its own. Otherwise the reason is `github_pending`. An
 `all` check can ask for your acceptance after the PR merges. If the feeder
 stops, the next refresh after expiry shows `unknown / source_unavailable`.
 The workplace status counts the source as degraded. Running attempts stay
 attached while source health blocks the item. The next healthy record
 restores evaluation. You can include `person_accepted@1` in an `any` check
 before approving the item, then use `cao backlog accept` to finish by hand.
+
+On a binary that predates GitHub checks, open items using either check read
+`unknown / invalid_check`, and pending fact requests are rejected as
+`invalid_intent`. A binary that predates GitHub waits rejects queued GitHub
+holds as `invalid_intent`. It keeps already applied holds until their return
+time or a release. Holds on `user` still require a release.
 
 The operator files facts directly on loopback. Requests carrying `caller_id`
 get 403. Identity-provider installations allow scoped reads and refuse fact
@@ -214,13 +311,18 @@ your own item titles.
   `usable`. Age is measured from the current confirmed observation, or the
   original full record when unconfirmed.
 - `wanted` uses `owner/name` keys with sorted `prs` and `issues` lists. It
-  names the PRs checked by approved open items. The issue lists are empty
-  because issue records have no backlog checks in this release.
+  names the PRs checked and the PRs and issues actively waited on by approved
+  open items, including refs from holds filed by a conductor or worker.
 - `stuck` lists each affected item and PR once as `{key, repo, pr}`. These
   entries have a current reading for a PR that closed or merged and a check
   that still needs to pass.
 
-For a CI item a worker may take, add a report leaf for the worker's own file.
+List the repositories your feeder may read in the feeder's own
+configuration, and filter `wanted` against that list before any GitHub
+request. CAO does not check this list.
+
+A fix-CI item lets a worker investigate a pull request's CI failure. Add a
+report leaf for the worker's own file.
 
 ```json
 {"any":[{"kind":"ci_green@1","repo":"owner/name","pr":1889},{"all":[{"kind":"artifact_present@1","path":"reports/pr-1889.md"},{"kind":"ci_green@1","repo":"owner/name","pr":1889}]}]}
@@ -229,10 +331,12 @@ For a CI item a worker may take, add a report leaf for the worker's own file.
 The task gets the report check. The backlog item finishes when CI is green,
 even before a report arrives. Use a separate report path for each item. When a
 feeder marks a check as shared, a PR-specific failure in that same check job
-may stay hidden until the shared failure clears. With a current reading for
-the PR, the worker item stays `ready` while checks run, when CI fails, or when
-the PR closes before CI is green. File this kind of item for a failure of the
-PR’s own checks.
+may stay hidden until the shared failure clears. With current facts, a worker
+item is ready when an open PR's CI reads `red` or `incomplete`. Shared failures
+read `waiting / ci_repo_wide` when no open PR in the item's check has a failure
+of its own. Running CI and finished PRs with non-green CI read
+`waiting / github_pending` under the same condition. An item with a CI leaf
+waits as a whole. File separate work in a separate item.
 
 ### File a single reading
 
@@ -308,7 +412,9 @@ The first matching rule wins.
 | The item is parked | `queued` with `parked` |
 | An active structured hold exists | `waiting` on the hold |
 | An otherwise eligible item awaits approval | `waiting` for approval |
+| An open PR's unpassed CI leaf reads `red_shared`, with no open PR's CI reading `red` or `incomplete` | `waiting` with `ci_repo_wide` |
 | An approved item has a GitHub leaf that still needs to pass and its check contains no worker artifact | `waiting` with `github_pending` |
+| A CI leaf still needs to pass, with no open PR's CI reading `red` or `incomplete` | `waiting` with `github_pending` |
 | All eligibility blockers have cleared | `ready` |
 
 The same batch evaluates all final latches before dependencies and referenced
@@ -322,14 +428,33 @@ health, a dependency, parking, or a hold supplies the primary rule.
 
 Use `depend KEY DEPENDENCY_KEY` and `undepend KEY DEPENDENCY_KEY` to edit the
 dependency graph. The server rejects cycles and unknown keys at application.
-A hold takes `--waiting-on WHO --on item:KEY|none --ask TEXT`. An item
-reference clears when that item is done. With `--on none`, a hold returns
-after seven days by default or the supplied `--return-days`. A hold filed
-with `--waiting-on user` keeps blocking after its return time, and item
+A hold takes `--waiting-on WHO --on REF --ask TEXT`. An `item:KEY` reference
+clears when that item is done. With `--on none` or a GitHub wait reference, a
+hold returns after seven days by default or the supplied `--return-days`.
+A hold filed with `--waiting-on user` keeps blocking after its return time, and item
 details show it with `overdue: true`. Other returned holds stop blocking and
 suggest a recheck when dependencies, remaining holds, and source health allow
 it. The filer or local operator can run `release KEY HOLD_REQUEST_ID`. Group approval freezes
 the current group members' open, unapproved checks as one operation.
+
+Use these references to wait on confirmed [GitHub facts](#github-checks).
+Use lower-case repository names and positive numbers without leading zeros.
+
+| Reference | When it clears |
+|---|---|
+| `pr:owner/name:N:merged` | A reading taken at or after filing shows the PR merged or closed unmerged. To require a merge, depend on an item with a `pr_merged@1` check. |
+| `pr:owner/name:N:review` | An outside review arrives after filing the hold. |
+| `pr:owner/name:N:comment` | An outside comment arrives after filing the hold. |
+| `issue:owner/name:N:comment` | An outside comment arrives after filing the hold. |
+| `issue:owner/name:N:closed` | A reading taken at or after filing shows the issue closed. |
+
+Any outside reviewer or commenter can clear the wait. A hold on `user` can
+wait for a merge or closure and refuses review and comment references. Item
+details show the reference as `ref`. Once the wait clears, it stays cleared
+if the PR or issue reopens or the facts expire. Dismissing a review leaves
+its cleared hold closed. Deleting a comment leaves its cleared hold closed.
+A review or comment timestamp can clear a hold once that time arrives.
+Timestamps more than 60 seconds later than the latest reading cannot clear a hold.
 
 A hold can't name a git ref yet: `git:REPO:REF` references are a planned
 follow-up. To wait until a commit is on a branch, add a helper item whose
@@ -364,6 +489,7 @@ With auth off or a standalone shared bearer, reads and every other backlog
 request need the same direct connection: a loopback client, a `localhost`,
 `127.0.0.1` or `::1` host, and no `Forwarded`, `X-Real-IP`,
 `X-Original-Forwarded-For` or `X-Forwarded-*` header. Anything else gets 403.
+The shared `GET /needs-you` answers such a request without the backlog's rows.
 
 IdP callers can read, refresh, and submit ordinary requests within their
 installation scopes. For recorded intent the server derives an opaque actor
@@ -418,7 +544,7 @@ limits each JSON body to 32 KiB and derives the actor, channel and trust.
 | `prioritise` | `key`, `priority` | |
 | `set_weight` | `key`, `weight` | |
 | `park` | `key`, `reason` (up to 160 characters) | |
-| `hold` | `key`, `who`, `on` (`item:KEY` or `none`), `ask` | `return_days` (1 to 365, for `none`) |
+| `hold` | `key`, `who`, `on` (`item:KEY`, `none`, PR or issue reference), `ask` | `return_days` (1 to 365, for `none` or a GitHub reference) |
 | `release` | `key`, `hold_id` (the hold's request ID) | |
 | `observe_source` | `source_key`, `source_generation`, `source_health` | `facts` or `unchanged_since` for [GitHub checks](#github-checks) |
 
@@ -473,7 +599,8 @@ at the source. Like an item key, it is 1 to 128 characters from `A-Z`, `a-z`,
 slashes. Any other value gets 422. The request applies only when the
 source's current generation equals `source_generation` (otherwise
 `stale_generation`). That generation must also be healthy (otherwise
-`source_degraded`).
+`source_degraded`). This check reads the recorded health only, not the age of
+the observation.
 
 - `open` renews the item's live attempt for the same source and reference.
   Renewing sets `expires_at` to the time received plus the TTL. If the item has
@@ -486,12 +613,13 @@ source's current generation equals `source_generation` (otherwise
 
 An active attempt turns `stale` when its TTL passes or its source becomes
 unavailable. A source becomes unavailable 10 minutes after its last
-`observe_source`, so an attempt also goes stale then, whatever
-`external_ttl_seconds` says. A source is also unavailable while its latest
-observation is `degraded`, so reporting `degraded` makes its active attempts
-stale at the next refresh. A TTL above 600 seconds lasts only while the
-feeder keeps posting new source generations. Once stale, an attempt changes
-only through a renewal or a close. Derive the
+`observe_source` (one hour for a source with confirmed GitHub facts), so an
+attempt also goes stale then, whatever `external_ttl_seconds` says. A source
+is also unavailable while its latest observation is `degraded`, so reporting
+`degraded` makes its active attempts stale at the next refresh. A TTL longer
+than the source's limit lasts only while the feeder keeps posting new source
+generations. Once stale, an attempt changes only through a renewal or a
+close. Derive the
 `Idempotency-Key` from `["observe_attempt", source_key, external_ref,
 source_generation, observation]`, so a retry never appends twice. The list
 itself is not a valid header value, so send a digest of it, such as its
@@ -731,7 +859,7 @@ Any other caller, an unbound workplace, or a binding that isn't `live` gets
 |---|---|---|
 | Conductor | `add`, `propose` | nothing |
 | Conductor | `set_check` | the item is a draft, and this launch created it |
-| Conductor | `depend`, `hold`, `park` | nothing: each only adds a blocker |
+| Conductor | `depend`, `hold`, `park` | no additional ownership check |
 | Conductor | `release` | its own holds only (otherwise `hold_refused`) |
 | Conductor | `undepend`, `unpark`, `prioritise` | this launch created the item |
 | Worker | `propose` | nothing |
@@ -792,10 +920,18 @@ See the [route table](api.md#manual-backlog-opt-in) and
 
 ## Wakes
 
-A wake is a short note to the bound conductor that ready work is waiting. This
-release has only the **dry run**: CAO decides, on every refresh, which ready
-items it would wake the conductor about and records that decision. It sends
-nothing. No inbox message, hook or terminal input is written in any mode.
+A wake is a short note to the bound conductor that ready work is waiting. There
+are two modes, and wakes are off by default:
+
+- **`dry_run`**: CAO decides, on every refresh, which ready items it would wake
+  the conductor about and records that decision. It hands over nothing.
+- **`on`**: when a Claude Code conductor ends a turn, a small program asks CAO
+  for ready work and keeps the conductor going with it. See
+  [Handing work to the conductor](#handing-work-to-the-conductor).
+
+With `backlog.wake.message` on as well, `on` also sends an idle conductor a
+message. See [Waking an idle conductor](#waking-an-idle-conductor). Without it,
+no mode sends an inbox message or types into a terminal.
 
 Wakes need effective attempts. Add a `wake` block to the `backlog` block and
 restart the server:
@@ -808,10 +944,11 @@ restart the server:
 
 `GET /backlog/status` then reports `"wake": "dry_run"`. Without the block, or
 with `"mode": "off"`, status has no `wake` key, the wake routes and the
-`cao backlog wakes` command don't exist, and no wake table is created.
-`"mode": "on"` reports `"wake": "unavailable"` with
-`"wake_reason": "no_delivery_path"`, because this release can't deliver a wake;
-with `backlog.mcp.enabled` off the reason is `mcp_off`. With attempts not
+`cao backlog wakes` and `cao backlog needs-you` commands don't exist, items have
+no `late` field, and no wake table is created.
+`"mode": "on"` also needs `backlog.mcp.enabled`, because a wake asks the
+conductor to use `backlog_start`. Without it, status reports
+`"wake": "unavailable"` with `"wake_reason": "mcp_off"`. With attempts not
 effective the reason is `attempts_not_effective`. An unavailable mode behaves
 as off.
 
@@ -822,13 +959,13 @@ as off.
 | `backlog.wake.spacing_seconds` | 1800 | integer 60–86400 | now |
 | `backlog.wake.min_interval_seconds` | 300 | integer 60–3600 | now |
 | `backlog.wake.max_items` | 3 | integer 1–10 | now |
-| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | validated only |
-| `backlog.wake.message` | absent = false | `true`, `false` | validated only |
-| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | validated only |
+| `backlog.wake.late_ready_hours` | 6 | integer 1–168 | now |
+| `backlog.wake.message` | absent = false | `true`, `false` | now, in `on` |
+| `backlog.wake.needs_you_feed` | absent = false | `true`, `false` | now |
 | `backlog.max_heavy` | 2 | integer 0–16 | shared with attempts |
 
-With a mode of `dry_run` or `on`, every key in the table is checked, even the
-ones this release doesn't use yet. An integer must be a JSON integer, not
+With a mode of `dry_run` or `on`, every key in the table is checked, also
+one that has no effect in that mode. An integer must be a JSON integer, not
 `true` or `false`, and a boolean must be exactly `true` or `false`. A bad
 value, an unknown mode, or a `wake` value that isn't an object (such as
 `"wake": "dry_run"`) makes status report `"wake": "invalid_settings"`, and the
@@ -854,17 +991,234 @@ An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
 of them, highest priority first, then longest ready, then by key. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
-than `min_interval_seconds` ago. A last wake time later than now, which happens
+than `min_interval_seconds` ago. [Messages](#waking-an-idle-conductor) have three
+more of their own. In `on` that interval counts per workplace and conductor
+launch, so a newly bound conductor doesn't wait for the last one's, and a conductor
+of two workplaces can get a wake from each. A last wake time later than now, which happens
 when the clock steps back, counts as elapsed for spacing and for the interval;
 the episode cap still limits the repeats.
 
 Each item's wakes are counted per ready episode. An item that leaves `ready`
 and comes back starts a new episode with a count of zero.
 
+### Handing work to the conductor
+
+This works for a conductor that runs Claude Code. Other providers have no such
+hook in CAO yet.
+
+The short way: answer yes to the second question of
+[`cao workplace init`](#set-it-up-with-three-commands), then start the conductor with
+`cao launch --agents code_supervisor --workplace SLUG --provider claude_code`. CAO passes
+the hook to that one agent and writes no Claude Code settings file. If the managed
+settings files on this machine block such a hook, the launch says so and passes none.
+
+To set it up by hand, or for a conductor that you start another way:
+
+1. Set the mode and restart the server. This comes first, because the
+   `cao conductor` commands exist only while attempts are on:
+
+   ```json
+   {"backlog": {"enabled": true, "attempts": {"enabled": true},
+                "mcp": {"enabled": true}, "wake": {"mode": "on"}},
+    "tasks": {"enabled": true}}
+   ```
+
+2. Add the hook to the Claude Code settings that the conductor reads, such as
+   `.claude/settings.json` in its project, with your workplace's slug:
+
+   ```json
+   {"hooks": {"Stop": [{"hooks": [
+     {"type": "command", "command": "cao-stop-hook --workplace SLUG || true", "timeout": 10}
+   ]}]}}
+   ```
+
+   CAO doesn't edit these settings. Keep the `|| true`: it lets the conductor
+   stop even where `cao-stop-hook` isn't installed. If your managed settings
+   allow only managed hooks, Claude Code ignores the hook in a project file, so
+   add it to the managed settings.
+
+3. Start the conductor, then [bind it](#conductor) to the workplace. If it was
+   already running and `backlog.mcp.enabled` is new, start it again first: its
+   MCP server reads that setting only when it starts. A binding names one launch,
+   so bind again each time you restart the conductor.
+
+When the conductor ends a turn and work is ready, it goes on with a note like
+this one:
+
+```text
+ready: b-117 (light) "Fix the doctor sweep"; x-9 (heavy) "Port the hook" [backlog cao wake 3f2a9c1d0b7e, as of 14:05Z]
+This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready --workplace cao`.
+Start one with backlog_start or say why not.
+```
+
+The note lists the items the [wake rule](#the-wake-rule) picks. A title is cut
+to 60 characters and quoted, and each control or invisible character in it is a
+space. The first line has at most 600 characters. An item that doesn't fit isn't
+counted, so a later note can list it. `cao backlog wakes --workplace SLUG` lists
+every handover, newest first, as `stop_hook  claimed` with its items.
+
+The hook never keeps a conductor from stopping for long:
+
+- It hands over work once per stop. When Claude Code says that the turn is
+  already a continued one, the hook does nothing.
+- One conductor launch gets at most one note per `min_interval_seconds`. An item
+  comes back only after `spacing_seconds`, and at most `max_per_episode` times
+  in a ready episode. The limits are stored, so they hold over a restart.
+- It gives up after 3 seconds, and every path of the program exits 0. When the
+  server is down, slow or has nothing, the conductor stops as usual.
+
+**Known limit: a claim that finishes too late still counts.** The server doesn't
+know when the hook gives up. If a slow server finishes a claim after the hook's
+3 seconds, the conductor never sees the note, but the work counts as handed over.
+The ledger has its `stop_hook  claimed` row and `last_result` is `items`. The
+next note waits `min_interval_seconds`, and the item waits `spacing_seconds` and
+has used one of its `max_per_episode` wakes. The item stays `ready`, so
+`cao backlog list --state ready --workplace SLUG` still shows it.
+
+**The hook doesn't tell an idle conductor about new work.** It asks only when a
+turn ends, and CAO applies a change to the list about 2 seconds after it is made.
+Work that becomes ready after the hook has asked, including work that the
+conductor unblocked just before it ended its turn, waits for the next turn end,
+or for a message if you switch those on.
+
+A session that isn't a CAO terminal makes no request. Any other CAO terminal,
+such as a worker's, gets an empty answer, and nothing is written. A second
+Claude Code session that runs inside the conductor's own terminal counts as the
+conductor, so it can take the note.
+
+**To see whether the hook runs,** look at `wake.hook` in
+`cao backlog status --workplace SLUG`:
+
+| Field | Meaning |
+|---|---|
+| `calls_since_start` | The bound conductor's calls since the server started |
+| `last_call_at` | When the last one came (epoch ms), or null |
+| `last_result` | `items` (work handed over), `empty` (nothing was ready at that moment, or a limit held it back), `busy` (a refresh or the database was busy; the next stop asks again), `replay` (a repeated request got its first answer), `dry_run`, or `error` (the claim failed and handed over nothing; the next stop asks again, and the server log has a line `Backlog wake claim failed` with the type of the error) |
+
+If `calls_since_start` stays 0 while the conductor ends turns, the hook isn't
+reaching the server, or its terminal isn't the bound conductor. In a dry run
+the hook gets no work, and `wake.hook` appears after its first call, so you can
+test the setup before you turn wakes on. For the reason of a single run, set
+`CAO_HOOK_DEBUG=1` in the hook's environment: it then prints one line to standard
+error. The hook uses `CAO_API_HOST`, `CAO_API_PORT` and, when set,
+`CAO_AUTH_LOCAL_TOKEN`, and calls only a server on this machine.
+
+### Waking an idle conductor
+
+With `backlog.wake.message` set to `true`, a refresh that finds ready work also
+puts a message in the bound conductor's inbox. The inbox types it as it types
+every message, once the conductor is ready for input, whatever its provider and
+with or without the hook. The [wake rule](#the-wake-rule) and its
+limits are shared with the hook.
+
+Add the key to the `wake` block and restart the server:
+
+```json
+{"backlog": {"enabled": true, "attempts": {"enabled": true},
+             "mcp": {"enabled": true}, "wake": {"mode": "on", "message": true}},
+ "tasks": {"enabled": true}}
+```
+
+The conductor then sees the first two lines of the hook's note:
+
+```text
+ready: b-117 (light) "Fix the doctor sweep" [backlog cao wake 3f2a9c1d0b7e, as of 14:05Z]
+This list may be out of date by the time you read it; check backlog_list or `cao backlog list --state ready --workplace cao`.
+```
+
+If the message waited 10 minutes or longer, the inbox puts its
+[late note](inbox-delivery.md#late-messages) in front. If other messages wait too, the
+inbox may [type them together](inbox-delivery.md#messages-typed-together), each under
+its own label.
+
+The message is a system notice, with the conductor as its own sender. It answers
+nobody: it opens and closes no delegation.
+
+**One message at a time.** While a message for this conductor launch waits or is
+being typed, no second one is sent. A conductor that is bound to several workplaces
+also has only one waiting: the other workplaces read `outstanding_message`, and one of
+them sends next once it is typed. Their hook calls aren't held back, but their messages
+are, for as long as the first one waits. In rare cases two messages can wait: when the
+inbox puts a message back that CAO already took for typed, or when storing one takes
+more than 30 seconds while another workplace sends. CAO takes a waiting message back, and a newer
+one may replace it, when:
+
+- none of its items can be started any more;
+- the hook hands over work. It takes the message back first, so no item comes both
+  ways;
+- the conductor is unbound, has ended or is another launch;
+- it has waited for `spacing_seconds`, unless messages have stopped arriving (see
+  below).
+
+A message that was taken back was never typed, so it doesn't count as a wake. It
+stays in the inbox as `failed`, with an error that says the backlog withdrew it. A
+message that is already being typed can't be taken back. The hook gets nothing
+until its outcome is known.
+
+`spacing_seconds` and `min_interval_seconds` count from when CAO saw that the
+message was typed, not from when it was sent, so they also hold for a conductor that
+was busy for hours. A message is stored and recorded in separate steps. If the
+server stops between them, the next refresh finds the message by its text, or
+records it as `lost`. It never sends that message again. The items get a new one
+after `spacing_seconds`.
+
+**When messages don't arrive,** `cao backlog needs-you` says so:
+
+- `wake_stalled`: three messages were taken back because they waited for
+  `spacing_seconds`, and none was typed in between. Work that the hook hands over, or a
+  message that failed, doesn't restart the count. The next message then stays in the
+  inbox while one of its items can be started. The state clears when one is typed or
+  when a new launch is bound. It stays although the hook hands over work. A conductor
+  that is busy with one turn for three times `spacing_seconds` sets it too, because each
+  waiting message is taken back after `spacing_seconds`.
+- `wake_failing`: the inbox gave up on three messages in a row. CAO then sends at most
+  one message an hour for this workplace, to find out whether the conductor can be
+  reached again. That message stays in the inbox while one of its items can be
+  started. The state clears when one is typed, when the hook hands over work or when a new launch
+  is bound.
+
+Neither stops the hook.
+
+You also see one of these when the conductor's tmux session ended outside CAO. CAO
+can still show that terminal as idle and its binding as `live`, but a message to it
+is never recorded as `pasted`. Start a conductor and [bind it](#conductor). A failed
+message counts as a wake only for the launch it was sent to, so the new conductor is
+offered the same items. If you later bind the old launch again, its failed messages
+don't count for it either.
+
+An item that reached `max_per_episode` isn't sent again to the same launch, not even
+as the hourly try, because a failed message may have been typed. It stays `ready` and
+shows as [`late`](#late-items). If no ready item is below the limit, no try goes out.
+Then start the conductor again and bind the new launch, or start the items yourself.
+With `max_per_episode` below 3, or after earlier wakes, an item can reach the limit
+before the third failure, and then there is no `wake_failing` row.
+
+To take a waiting message back yourself, run this in a terminal outside CAO:
+
+```bash
+cao backlog wakes --workplace SLUG --withdraw
+```
+
+It says whether a message was waiting. The option exists only while the setting is
+on, and its route until the server restarts. The next refresh may send a new message.
+
+To switch messages off, follow these steps in this order:
+
+1. Take the waiting message back:
+   `cao backlog wakes --workplace SLUG --withdraw`. Do this for each workplace.
+2. Set `backlog.wake.message` to `false`. From now on `--withdraw` is gone.
+3. Restart the server right away.
+
+A refresh before the restart can still send a new message. The inbox then delivers
+that one as usual, and CAO no longer takes it back when it is out of date. After the
+restart no more are sent, and the hook hands over the items of the last one only
+after `spacing_seconds`. CAO doesn't record its outcome any more either: even after it is
+typed, it stays `queued` in the ledger and `outstanding` in the status.
+
 ### Preview, ledger and status
 
 ```bash
-cao backlog wakes --workplace SLUG --preview   # what the next pass would do
+cao backlog wakes --workplace SLUG --preview   # what the next pass or claim would pick
 cao backlog wakes --workplace SLUG             # the wake ledger, newest first
 cao backlog wakes --workplace SLUG --after CURSOR --json
 ```
@@ -873,11 +1227,29 @@ The preview reads the last committed projection and writes nothing. For each
 such item it shows the decision, the episode, the wake count and
 `ready_before_counts`, which is true when the item passes gates 1 to 6 and only
 the episode cap or spacing can hold it back. It
-lists the items a pass would wake in `would_send`, which is empty while a
-workplace gate is closed. A conductor bind or clear that is still pending reads
+lists the items a dry-run pass, or in `on` the hook's next claim, would pick in
+`would_send`, which is empty while a workplace gate is closed. With messages on it
+lists what the next message would hold. The three gates for messages are
+`outstanding_message` (one is waiting or being typed), `wake_stalled` and
+`wake_failing`. A conductor bind or clear that is still pending reads
 as `unbound` in the preview and in status, as it will in the next pass.
 
-Each pass that picks items writes one ledger row with path and status
+In `on`, each claim that hands over work writes one ledger row with path
+`stop_hook` and status `claimed`. Each message writes one with path `message`, and
+its status follows what became of it:
+
+| Status | Meaning |
+|---|---|
+| `enqueuing` | About to be stored in the inbox |
+| `queued` | In the inbox, or typed a moment ago |
+| `pasted` | Typed into the terminal, and still marked delivered 30 seconds or more later |
+| `withdrawn` | Taken back before it was typed; its wake count is given back |
+| `failed` | The inbox gave up on it. It may have been typed, so it still counts as a wake for that conductor launch |
+| `orphaned` | The conductor's terminal was gone. It doesn't count for the next launch |
+| `lost` | There is no message in the inbox: the server stopped before it was stored, storing it failed, or the inbox no longer has it. It still counts as a wake for that conductor launch, so an item whose message can't be stored ends at `max_per_episode` and shows as [`late`](#late-items) |
+
+Statuses are updated by a refresh, a hook call or `--withdraw`. In a dry run, each pass
+that picks items writes one with path and status
 `dry_run`, the conductor gate, the refresh it came from and the picked items.
 The pass runs once, after a refresh succeeds, and spacing then holds back the
 items it picked. A unique index also allows only one row per refresh and path.
@@ -886,24 +1258,117 @@ stores IDs, times and counts, never titles or other item text; the route adds ea
 
 Per workplace, `GET /backlog/status?workplace=SLUG` reports `wake` with the
 mode, the conductor gate, the workplace gate (null when open),
-`message_path` (`off`), when the state last changed and the last skip reason.
+`message_path` (`off`, or with messages on `ok`, `stalled` or `failing`), the
+wake ID of a message with no outcome yet in `outstanding`, when the state last
+changed, the last skip reason and
+[`hook`](#handing-work-to-the-conductor).
 `cao backlog show` adds the item's `wake`: its episode, wake count, last wake
 time and path, and `"simulated": true` in a dry run.
 
+### Late items
+
+A ready item is late when it should have been started by now. The wake pass
+marks it with one of two reasons:
+
+- `woken_not_started`: it has had `max_per_episode` wakes in this ready episode,
+  the last one at least `spacing_seconds` ago, and it still passes gates 1 to 6.
+- `ready_too_long`: it has been ready for `late_ready_hours` or more in the same
+  episode, even if it was never woken.
+
+When both hold, the reason is `woken_not_started`. An item marked
+`ready_too_long` can change to `woken_not_started` later and keeps its first
+time; no other change happens. The mark lasts until the episode ends. If the
+clock steps back, a last wake time later than now counts as elapsed, as with
+spacing, but a ready time later than now counts as zero hours.
+
+Late is only a mark. It never changes an item's state, rule, `ready_since` or
+episode. While the item isn't `ready / eligible`, for example during a short
+source outage, the mark is kept but not shown.
+
+`cao backlog show` and the item list (`cao backlog list --json`) add `late` to
+each item: null, or its `reason`, the time it was marked in `since`, and
+`simulated`. In a dry run `simulated` is true, because a dry run writes its
+marks to their own columns, and they never count as real ones.
+
+### What needs you
+
+```bash
+cao backlog needs-you --workplace SLUG          # a line per row, then its group or ask
+cao backlog needs-you --workplace SLUG --json
+```
+
+This lists what in the workplace waits for a person, from the last refresh. It
+writes nothing. Rows come in this order, then oldest first, then by key:
+
+| Reason | When | Suggested action |
+|---|---|---|
+| `conductor_unbound` | A wake pass found no live conductor, there is still none, and an item is ready | Bind one with `cao conductor backlog set` |
+| `wake_failing` | The inbox gave up on three [messages](#waking-an-idle-conductor) to the conductor in a row | `cao backlog wakes`, then look at the conductor's inbox and terminal. If it can't be reached, start it again and bind the new launch |
+| `wake_stalled` | Three messages to the conductor waited too long, and none was typed in between | The same |
+| `approval_required` | Items wait for approval: one row per group, named after its oldest waiting item, or one per item with no group | `cao backlog approve` |
+| `person_accept` | An item is delivered, or is ready with a check only a person can pass, and your acceptance can change the outcome | `cao backlog accept` |
+| `delivered_check_failing` | An item is delivered, its check fails, and the check has no person leaf | `cao backlog close-attempt` |
+| `user_hold` | An active hold waits on exactly `user` | `cao backlog release`, once you have done what `ask` says |
+| `late` | The item is late | `cao backlog show` |
+
+An item is listed once, under the first reason it meets. For `person_accept`,
+your acceptance counts as able to change the outcome when every other leaf of the
+check passes or is unknown, or when the acceptance passes the check by itself, as
+in an `any`. The rule counts leaves and doesn't follow nesting, such as `all`
+inside `any` or `any` inside `all`, so it can miss an item your acceptance would
+finish. A delivered item whose check
+has a person leaf and fails isn't listed either when your acceptance can't change
+the outcome, for example when an artifact leaf fails too, or the person leaf is
+for someone else; `cao backlog show` still shows it.
+
+An item with no valid check can't be approved: `cao backlog approve` is refused
+with `invalid_check`, for its whole group too. Give it a check first with
+`cao backlog set-check`.
+
+Each row has `kind` (`backlog_item` or `backlog_workplace`), `id`,
+`waiting_since` (ISO 8601, UTC), `workplace`, `reason`, `who` and `action`, and
+an item's row also has `item_id` and `key`. In a dry run a `late` row has
+`"simulated": true`. `action` is a command built only from checked ids, so it is
+safe to paste. Text that a person or an agent wrote is never in it: a `user_hold`
+row has the hold's `ask`, and a group's approval row has its `group`. A group name
+goes into the command only if it starts with a letter or digit and has only
+letters, digits and `._:/-`. Any other name shows as `<group>`, for you to fill
+in. The text output prints `group` and `ask` on their own line and
+shows control characters as `?`. The shared [`GET /needs-you`](api.md#events-and-ag-ui)
+lists the rows too, as `kind`, `id` and `waiting_since` only, when
+`backlog.wake.needs_you_feed` is `true`. It is off by default.
+
 ### Events
 
-A dry-run pass records `wake_sent` (the wake, its path and item count, with
-`simulated: true`) and one `wake_item` per picked item, with its wake count. A
-pass that wakes nothing records `wake_skipped` with the reason, but only when
-the reason changes from the last pass. Recording a skip is best effort: a pass
-that meets a busy database only logs it. These events go to the backlog history
-and, with `events.enabled`, to the event journal.
+A dry-run pass, a message, or a claim that hands over work, records `wake_sent` (the wake,
+its path and item count) and one `wake_item` per picked item, with its wake
+count. `simulated` is true only for the dry run. A message also records
+`wake_queued` with its inbox row number once it is stored, and `wake_delivered` with
+its outcome in `delivery`.
+
+These passes record `wake_skipped` with the reason, but only when the reason changes
+from the last pass:
+
+- a dry-run pass that wakes nothing;
+- with messages on, any pass that sends nothing;
+- in `on`, any pass that finds a workplace gate closed;
+- in every mode, a pass that finds that the list has changed since its refresh.
+
+Recording a skip is best effort: a pass that meets a busy database only logs it.
+
+Marking an item late records `late` on the item, with the reason, the episode,
+`ready_since` and `simulated`, once per episode, reason and mode. If a stored number is
+out of range, the event leaves it out and the server log names the field; the wake itself
+goes on. These events go to the backlog history and, with `events.enabled`, to the event
+journal.
 
 ### Turning wakes off
 
 Remove the `wake` block, or set `"mode": "off"`, and restart the server. The
-wake routes and the command go away, and the tables and their rows stay in
-place for a later release. The wake events stay in the backlog history too, so
-an item's history still lists its earlier `wake_item` events. Wakes never
+Stop hook can stay in the Claude Code settings: it does nothing then. The
+wake routes, the two commands and the `late` fields go away, and the tables and
+their rows stay in place for a later release. The wake events stay in the
+backlog history too, so an item's history still lists its earlier `wake_item`
+and `late` events. Wakes never
 change items, attempts, requests or the projection, so there is nothing to roll
 back.

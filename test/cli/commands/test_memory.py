@@ -5,6 +5,9 @@ CLI command tests mock MemoryService to isolate command logic.
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from test.fixtures.vault_factory import build_vault_fixture
@@ -23,7 +26,42 @@ from cli_agent_orchestrator.cli.commands.memory import (
     lint_cmd,
     list_memories,
     show,
+    store_note,
 )
+
+
+@pytest.mark.parametrize("scope", ["session", "agent"])
+def test_store_rejects_unresolvable_scope(scope):
+    result = CliRunner().invoke(store_note, ["sample", "--scope", scope])
+    assert result.exit_code == 2
+    assert "Invalid value for '--scope'" in result.output
+
+
+def test_store_help_lists_supported_scopes():
+    result = CliRunner().invoke(store_note, ["--help"])
+    assert result.exit_code == 0
+    assert "global|project|federated" in result.output
+
+
+@patch("cli_agent_orchestrator.cli.commands.memory._get_memory_service")
+def test_store_reports_partial_write_with_written_file_and_repair(mock_get_svc):
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+
+    mock_get_svc.return_value.store = AsyncMock(
+        side_effect=MemoryPartialWriteError(
+            key="state-note", scope="global", scope_id=None, file_path="/tmp/state-note.md"
+        )
+    )
+
+    result = CliRunner().invoke(store_note, ["sample", "--scope", "global", "--key", "state-note"])
+
+    assert result.exit_code == 1
+    assert result.exception.__class__.__name__ == "SystemExit"
+    assert "written" in result.output.lower()
+    assert "/tmp/state-note.md" in result.output
+    assert "cao memory repair --apply" in result.output
+
+
 from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.models.memory import Memory
 from cli_agent_orchestrator.services import memory_service, settings_service, wiki_compiler
@@ -1073,3 +1111,46 @@ class TestNonAccessingInspection:
 
     def test_default_passes_false(self, monkeypatch):
         self._assert_record_access(monkeypatch, None)
+
+
+_STORE_TWICE = """
+import shutil, sys
+
+assert shutil.which("claude") == sys.argv[1], "a real model CLI must never run here"
+from cli_agent_orchestrator.cli.commands.memory import store_note
+from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.services.settings_service import get_compile_mode
+
+assert get_compile_mode() == "llm"
+init_db()
+for content in ("first text", "second text"):
+    store_note.main([content, "--scope", "global", "--key", "deploy-state"], standalone_mode=False)
+print("done")
+"""
+
+
+def test_store_on_an_existing_note_ends(tmp_path):
+    """``asyncio.run`` cancels a compile that is starting; Python 3.12 then waits forever."""
+    fake = tmp_path / "bin" / "claude"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexec /bin/sleep 5\n")
+    fake.chmod(0o755)
+    env = {
+        **os.environ,
+        "CAO_HOME_DIR": str(tmp_path / "cao"),
+        "CAO_MEMORY_COMPILE_MODE": "llm",
+        "HOME": str(tmp_path),
+        "PATH": str(fake.parent),
+    }
+    try:
+        done = subprocess.run(
+            [sys.executable, "-c", _STORE_TWICE, str(fake)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("the second store did not end within 60 s")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[-1] == "done"

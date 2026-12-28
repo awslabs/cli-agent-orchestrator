@@ -758,6 +758,19 @@ def test_routes_precede_packaged_ui_mount(isolated, tmp_path):
     assert TestClient(app, base_url="http://localhost").get("/backlog/status").status_code == 404
 
 
+@pytest.mark.parametrize("tasks", [True, False], ids=["effective", "diagnostic"])
+def test_a_restarted_app_keeps_its_own_lifespan_and_routes(isolated, tasks):
+    """Each start used to wrap the app's lifespan once more, until starting hit the stack limit."""
+    configure(isolated[1], tasks=tasks)
+    lifespan = main.app.router.lifespan_context
+    routes = list(main.app.router.routes)
+    for _ in range(2):
+        with client() as api:
+            assert api.get("/backlog/status").status_code == 200
+        assert main.app.router.lifespan_context is lifespan
+        assert main.app.router.routes == routes
+
+
 def test_local_operator_requires_local_host_and_accepts_ipv6_loopback(isolated, tmp_path):
     from cli_agent_orchestrator.api.backlog import serve
     from cli_agent_orchestrator.services.backlog import migration

@@ -775,7 +775,7 @@ bypass-mode warning is deny only and the model-upgrade prompt has no action. The
 can be approved are:
 
 - the plan dialog's "Yes, manually approve edits", reached by moving the cursor to it;
-- the workspace trust prompt's "Yes, I trust this folder";
+- the workspace trust prompt's "Yes, I trust this folder" (or "Yes, I trust this repository" in a git worktree);
 - in any other permission dialog (Write, Edit, Bash), a numbered row whose text is exactly
   "Yes", the single-use approve. "Yes, and don't ask again", "Yes, allow all edits during this
   session" and "Yes, and use auto mode" are never approved this way, and neither is a row

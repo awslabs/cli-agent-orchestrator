@@ -30,7 +30,7 @@ import pytest
 from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
-from cli_agent_orchestrator.services import audit_log, wiki_healer
+from cli_agent_orchestrator.services import audit_log, settings_service, wiki_healer
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.wiki_healer import (
     STALE_CLAIM_PRESTRIP_PARAGRAPH_MAX_BYTES,
@@ -223,6 +223,89 @@ class TestDryRun:
 
 
 class TestOrphanFix:
+    def test_dry_run_skips_approved_before_caps(self, svc, audit_base, monkeypatch):
+        listed = _make_orphan(svc, "listed-orphan")
+        ordinary = _make_orphan(svc, "ordinary-orphan")
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
+        )
+        monkeypatch.setitem(wiki_healer.ISSUE_CAPS, "orphan_page", 1)
+        issues = [
+            _make_issue(issue_type="orphan_page", key="listed-orphan"),
+            _make_issue(issue_type="orphan_page", key="ordinary-orphan"),
+        ]
+
+        plan = _run(heal(issues, scope="global", scope_id=None, apply=False, svc=svc))
+        assert [(action.key, action.status) for action in plan.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "planned"),
+        ]
+        assert plan.total_suppressed == 0
+        assert listed.exists() and ordinary.exists()
+
+        applied = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
+        assert [(action.key, action.status) for action in applied.actions] == [
+            ("listed-orphan", "skipped"),
+            ("ordinary-orphan", "applied"),
+        ]
+
+    def test_dry_run_skips_when_approval_settings_unreadable(self, svc, audit_base, monkeypatch):
+        def unreadable():
+            raise ValueError("invalid settings")
+
+        monkeypatch.setattr(settings_service, "get_approved_note_rulings", unreadable)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=False,
+                svc=svc,
+            )
+        )
+        assert report.actions[0].status == "skipped"
+        assert "approval settings unavailable" in report.actions[0].description
+
+    def test_unreadable_approval_settings_skip_heal(self, svc, audit_base, monkeypatch, tmp_path):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        settings_file = tmp_path / "home" / "settings.json"
+        settings_file.parent.mkdir()
+        settings_file.write_text("{")
+        monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
+    def test_approved_key_is_not_healed(self, svc, audit_base, monkeypatch):
+        wiki_path = _make_orphan(svc, "listed-orphan")
+        monkeypatch.setattr(
+            settings_service,
+            "get_memory_injection_v2_settings",
+            lambda: {"note_rulings": ["listed-orphan"]},
+        )
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: ["listed-orphan"]
+        )
+        report = _run(
+            heal(
+                [_make_issue(issue_type="orphan_page", key="listed-orphan")],
+                scope="global",
+                scope_id=None,
+                apply=True,
+                svc=svc,
+            )
+        )
+        assert wiki_path.exists()
+        assert report.actions[0].status == "skipped"
+
     def test_orphan_applied_deletes_everything(self, svc, audit_base):
         wiki_path = _make_orphan(svc, "stale-orphan")
         assert wiki_path.exists()
@@ -1141,3 +1224,78 @@ class TestNoteLock:
 
         assert free_at_commit.count(False) == 1  # each issue type commits; one of them is ours
         assert _lock_is_free(lock)
+
+
+# ===========================================================================
+# Forget and heal both take the note's lock: neither may wait for the other for ever
+# ===========================================================================
+
+
+class TestHealAndForget:
+    @pytest.mark.parametrize("first", ["forget", "heal"])
+    def test_forget_and_heal_never_wait_for_each_other(self, first, svc, audit_base, monkeypatch):
+        """Whichever holds the note first, the other gives up or finishes in bounded time.
+
+        Forget waits at most MEMORY_FORGET_LOCK_TIMEOUT_SECONDS for the note, then says
+        busy; heal never waits for a note. So neither can block the other for ever.
+        """
+        from cli_agent_orchestrator.services import memory_service as memory_service_module
+        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
+
+        monkeypatch.setattr(memory_service_module, "MEMORY_FORGET_LOCK_TIMEOUT_SECONDS", 0.3)
+        key = "shared"
+        _store(svc, key, "See src/gone.py.")
+        note = svc.get_wiki_path("global", None, key)
+        paused, release = threading.Event(), threading.Event()
+        results: dict = {}
+
+        def forget():
+            try:
+                results["forget"] = _run(forgetter.forget(key, "global")).action
+            except MemoryNoteBusyError:
+                results["forget"] = "busy"
+
+        def heal_once():
+            results["heal"] = [(a.status, a.description) for a in _apply(svc, _stale(key))]
+
+        forgetter = MemoryService(base_dir=svc.base_dir, db_engine=svc._db_engine)
+        if first == "forget":
+            real_update_index = forgetter._update_index
+
+            def pause_in_forget(*args, **kwargs):
+                paused.set()
+                assert release.wait(30)
+                return real_update_index(*args, **kwargs)
+
+            forgetter._update_index = pause_in_forget  # forget now holds the note's lock
+            holder, other = threading.Thread(target=forget, daemon=True), heal_once
+        else:
+            real_strip = wiki_healer._strip_stale_paragraph
+
+            def pause_in_heal(*args):
+                paused.set()
+                assert release.wait(30)
+                return real_strip(*args)
+
+            monkeypatch.setattr(wiki_healer, "_strip_stale_paragraph", pause_in_heal)
+            holder, other = threading.Thread(target=heal_once, daemon=True), forget
+
+        holder.start()
+        assert paused.wait(30), "the first operation never took the note's lock"
+        second = threading.Thread(target=other, daemon=True)
+        second.start()
+        second.join(timeout=10)
+        assert not second.is_alive(), "the second operation waited for the first for ever"
+        release.set()
+        holder.join(timeout=30)
+        assert not holder.is_alive(), "the first operation never finished"
+
+        if first == "forget":
+            assert results["forget"] == "deleted"
+            assert results["heal"] == [("skipped", f"{key} is being written; not healed")]
+        else:
+            assert results["forget"] == "busy"
+            assert [status for status, _ in results["heal"]] == ["applied"]
+            assert note.exists()
+            assert _run(forgetter.forget(key, "global")).action == "deleted"
+        assert _lock_is_free(_note_lock_path(note))

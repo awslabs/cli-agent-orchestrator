@@ -447,7 +447,7 @@ def test_mcp_tools_forward_explicit_pack():
         patch.object(server, "_tool_denied_reason", return_value=None),
         patch.object(server, "_assign_impl", return_value={"success": True}) as assign,
         patch.object(
-            server, "_handoff_impl", return_value=HandoffResult(success=True, message="ok")
+            server, "_handoff_impl_sync", return_value=HandoffResult(success=True, message="ok")
         ) as handoff,
     ):
         assert asyncio.run(server.assign(agent_profile="worker", message="task", memory=pack))[

@@ -16,6 +16,8 @@
 [![PyPI version](https://img.shields.io/pypi/v/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Python versions](https://img.shields.io/pypi/pyversions/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/awslabs/cli-agent-orchestrator)
+[![CI](https://github.com/awslabs/cli-agent-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/awslabs/cli-agent-orchestrator/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/awslabs/cli-agent-orchestrator/blob/main/LICENSE)
 
 **CLI Agent Orchestrator (CAO)** 是一个开源的多 Agent 编排框架，面向 Claude Code、Kiro CLI、Codex CLI、Antigravity CLI、Hermes Agent、Kimi CLI、Qwen Code、MiniMax Code、Mistral Vibe、GitHub Copilot CLI、OpenCode、Oh My Pi、Cursor CLI 和 Grok Build CLI 等 AI 编程 CLI。CAO 会把每个 Agent 运行在隔离的 tmux 会话中，并通过 Model Context Protocol (MCP) 以 supervisor-worker 模式协调它们。一个 supervisor Agent 可以并行、串行，或以 swarm 方式把任务分派给多个专长不同的 Agent。
 
@@ -122,7 +124,7 @@ uv tool install cli-agent-orchestrator --upgrade
 uv tool install cli-agent-orchestrator==2.1.0
 ```
 
-本地开发（`git clone` + `uv sync`）以及测试 / 质量检查流程，请参考 [DEVELOPMENT.md](DEVELOPMENT.md)。
+本地开发（`git clone` + `uv sync --locked --all-extras --dev`）以及测试 / 质量检查流程，请参考 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ## Devcontainer Feature
 

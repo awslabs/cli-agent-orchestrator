@@ -22,12 +22,17 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.done_checks import validate_check
 
 from .models import (
+    GITHUB_CLOCK_SKEW_MS,
     GITHUB_SOURCE_PREFIX,
     LOCAL_OPERATOR,
+    GitHubIssue,
     GitHubPullRequest,
+    GitHubRecord,
+    Hold,
     Result,
     Source,
     Workplace,
+    parse_github_wait,
 )
 
 
@@ -135,33 +140,62 @@ def _children(spec: dict) -> list[dict] | None:
     return spec.get("all", spec.get("any"))
 
 
-def _leaves(spec: dict) -> Iterator[dict]:
+def leaves(spec: dict) -> Iterator[dict]:
     children = _children(spec)
     if children is None:
         yield spec
     else:
         for child in children:
-            yield from _leaves(child)
+            yield from leaves(child)
 
 
 def github_leaves(spec: dict) -> Iterator[dict]:
-    return (leaf for leaf in _leaves(spec) if leaf["kind"] in GITHUB_KINDS)
+    return (leaf for leaf in leaves(spec) if leaf["kind"] in GITHUB_KINDS)
 
 
 def addressed_to_local_operator(check: dict | None) -> bool:
     return check is not None and any(
         leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity
-        for leaf in _leaves(check)
+        for leaf in leaves(check)
     )
+
+
+def _available_github(source: Source, now: int) -> GitHubRecord | None:
+    return source.github if source.github_confirmed and source.available(now) else None
 
 
 def github_prs(sources: dict[str, Source], now: int) -> dict[tuple[str, int], GitHubPullRequest]:
     return {
         (key.removeprefix(GITHUB_SOURCE_PREFIX), pr.pr): pr
         for key, source in sources.items()
-        if source.github is not None and source.github_confirmed and source.available(now)
-        for pr in source.github.facts.prs
+        if (record := _available_github(source, now)) is not None
+        for pr in record.facts.prs
     }
+
+
+def github_wait_satisfied(hold: Hold, sources: dict[str, Source], now: int) -> bool:
+    wait = parse_github_wait(hold.ref)
+    if wait is None or hold.filed_at is None:
+        return False
+    kind, repo, number, event = wait
+    source = sources.get(GITHUB_SOURCE_PREFIX + repo)
+    if source is None:
+        return False
+    record = _available_github(source, now)
+    if record is None:
+        return False
+    entry: GitHubPullRequest | GitHubIssue | None
+    if kind == "pr":
+        entry = next((pr for pr in record.facts.prs if pr.pr == number), None)
+    else:
+        entry = next((issue for issue in record.facts.issues if issue.issue == number), None)
+    if entry is None:
+        return False
+    if event in {"merged", "closed"}:
+        return entry.state != "open" and source.observed_at >= hold.filed_at
+    answered_at = getattr(entry, f"{event}_at")
+    latest_answer = min(now, source.generation + GITHUB_CLOCK_SKEW_MS)
+    return answered_at is not None and hold.filed_at < answered_at <= latest_answer
 
 
 def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
@@ -170,11 +204,16 @@ def github_observation(spec: dict, pr: GitHubPullRequest | None) -> dict | None:
     return {"state": pr.state, "base": pr.base, "ci": pr.ci}
 
 
-def has_pending_github(spec: dict, observed: Any) -> bool:
+def pending_github(spec: dict, observed: Any) -> Iterator[tuple[str, Any]]:
+    """GitHub leaves that can still change the result: none under a node that passes."""
     children = _children(spec)
     if children is not None:
-        return any(has_pending_github(child, fact) for child, fact in zip(children, observed))
-    return spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass"
+        if evaluate_facts(spec, observed) == "pass":
+            return
+        for child, fact in zip(children, observed):
+            yield from pending_github(child, fact)
+    elif spec["kind"] in GITHUB_KINDS and evaluate_facts(spec, observed) != "pass":
+        yield spec["kind"], observed
 
 
 def read_check(
@@ -231,6 +270,21 @@ def _acceptance(
         "trust": row["trust"],
         "accepted_at": row["accepted_at"],
     }
+
+
+def with_acceptances(
+    connection: sqlite3.Connection, subject: BacklogItemSubject, spec: dict, observed: Any
+) -> Any:
+    """``observed`` with each person leaf, which no source reads, filled from its acceptance."""
+    children = _children(spec)
+    if children is not None:
+        return [
+            with_acceptances(connection, subject, child, fact)
+            for child, fact in zip(children, observed)
+        ]
+    if spec["kind"] == "person_accepted@1":
+        return _acceptance(connection, subject, spec["who"])
+    return observed
 
 
 def evaluate(

@@ -433,6 +433,7 @@ def test_cdk_dev_alias_is_not_recorded(cdk_repository):
 
 
 KIRO_PAGE_LOCKFILE = "apps/cao-shelf/kiro-crew/ui/package-lock.json"
+HERMES_PAGE_BUILD_LOCKFILE = "apps/cao-shelf/hermes/ui/package-lock.json"
 
 
 def _lockfile(root: Path, lockfile: str, packages: dict) -> None:
@@ -444,8 +445,9 @@ def _lockfile(root: Path, lockfile: str, packages: dict) -> None:
 def test_the_cao_shelf_lockfiles_have_measured_producers():
     producers = audit._producers(ROOT)
     assert producers[KIRO_PAGE_LOCKFILE][0] == "bundled-packages.json"
+    assert producers[HERMES_PAGE_BUILD_LOCKFILE][0] == "bundled-packages.json"
     assert producers[audit.HERMES_PAGE_LOCKFILE][0] == "plugin.js runtime imports"
-    for lockfile in (KIRO_PAGE_LOCKFILE, audit.HERMES_PAGE_LOCKFILE):
+    for lockfile in (KIRO_PAGE_LOCKFILE, HERMES_PAGE_BUILD_LOCKFILE, audit.HERMES_PAGE_LOCKFILE):
         assert not audit.ships_nothing(lockfile)
     policy = json.loads((ROOT / ".github/dependency-security/policy.json").read_text())
     entries = [e for e in policy["expected_outputs"] if e["lockfile"] == KIRO_PAGE_LOCKFILE]
@@ -457,7 +459,19 @@ def test_the_cao_shelf_lockfiles_have_measured_producers():
             "output_dir": "apps/cao-shelf/kiro-crew/ui/bundle",
         }
     ]
+    hermes_entries = [
+        e for e in policy["expected_outputs"] if e["lockfile"] == HERMES_PAGE_BUILD_LOCKFILE
+    ]
+    assert hermes_entries == [
+        {
+            "project": "apps/cao-shelf/hermes/ui",
+            "config": "hermes-page",
+            "lockfile": HERMES_PAGE_BUILD_LOCKFILE,
+            "output_dir": "apps/cao-shelf/hermes/desktop",
+        }
+    ]
     assert policy["sentinels"][KIRO_PAGE_LOCKFILE] == ["react"]
+    assert policy["sentinels"][HERMES_PAGE_BUILD_LOCKFILE] == ["react"]
     assert policy["sentinels"][audit.HERMES_PAGE_LOCKFILE] == ["react"]
 
 

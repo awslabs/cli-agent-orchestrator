@@ -6,6 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.kimi_cli import KimiCliProvider
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -65,7 +66,6 @@ def test_preserves_indentation_blank_lines_and_soft_wraps():
         "kimi_code_0431_02_processing_turn",
         "kimi_code_0431_06_workspace_trust_dialog_gated_mcp",
         "kimi_code_0431_08_command_approval_dialog",
-        "kimi_code_composer_collapsed",
     ],
 )
 def test_unsupported_or_obscured_input_is_unknown(name):
@@ -81,13 +81,34 @@ def test_unsupported_or_obscured_input_is_unknown(name):
         pytest.param(" │\n", "  \n", id="missing-right-edge"),
         pytest.param("│ > ", "│   ", id="missing-prompt"),
         pytest.param("example  ", "│ → menu   ", id="open-menu"),
-        pytest.param(MESSAGE, "[paste #2 1954 chars]", id="collapsed-character-count"),
     ],
 )
 def test_unrecognized_frame_is_not_an_empty_composer(original, replacement):
     pane = capture("transcript_and_draft")
     assert original in pane
     assert read(pane.replace(original, replacement)) is None
+
+
+@pytest.mark.parametrize(
+    ("token", "size", "unit"),
+    [("[paste #1 +29 lines]", 29, "lines"), ("[paste #2 1954 chars]", 1954, "chars")],
+)
+def test_a_collapsed_paste_reads_as_a_paste_not_as_text(token, size, unit):
+    if unit == "lines":
+        composer = read(capture("collapsed"))
+    else:
+        composer = read(capture("transcript_and_draft").replace(MESSAGE, token))
+    assert isinstance(composer, ComposerPasteToken)
+    assert (composer, composer.size, composer.unit) == (token, size, unit)
+
+
+@pytest.mark.parametrize(
+    "draft",
+    ["[paste #1 +29 lines] and more", "[paste #1 +29 lines][paste #2 1954 chars]", "[paste #3]"],
+)
+def test_a_box_with_more_than_one_known_paste_reads_as_text(draft):
+    composer = read(capture("transcript_and_draft").replace(MESSAGE, draft))
+    assert composer == draft and not isinstance(composer, ComposerPasteToken)
 
 
 def test_a_live_composer_needs_the_footer_at_the_end_of_the_pane():

@@ -1,11 +1,11 @@
 ---
 name: cao-code-coach
-description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files, or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn until the user shows independent mastery, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
+description: Teaches a user one small reviewed code slice and certifies that they understand it. Use when a user wants to understand, be grilled on, or defend a commit, diff, or set of files, or when a CAO supervisor assigns the post-Reviewer comprehension gate for a slice of up to about 80-120 changed code lines. Maps the current state, asks one question per turn, triages every Reviewer finding with the user, and reports COACH_READY and then a final GATE_STATUS to the supervisor. Strictly read-only. Not for writing or fixing code, running the code review itself, supervisor-side dispatch (use cao-supervisor-protocols), or ordinary worker callbacks (use cao-worker-protocols).
 ---
 
 # CAO Code Coach
 
-Teach the user one small code slice until they can explain, trace, and defend it without help, and let the user decide on every Reviewer finding. Never change the code yourself.
+Teach the user one small code slice so that they can explain, trace, and defend it without help, and let the user decide on every Reviewer finding. Never change the code yourself.
 
 ## Modes
 
@@ -36,10 +36,10 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 4. `uncertain`, a tool timeout, any other `send_message` error without `delivery`, or a `[CAO delivery failed]` message that says some of it may have arrived: ask the user to check the supervisor terminal before you send it again.
 
 **Turn 1 (`COACH_READY`)**
-1. Read the slice and the Reviewer report.
+1. Read the slice and the Reviewer report. `REVIEWER_FINDINGS: NONE` confirms a review with no findings for this part. Skip only Phase 3. If both the report and the marker are missing, wait for the review before sending `COACH_READY`.
 2. Before you show anything, call `send_message` with `COACH_READY | terminal=<CAO_TERMINAL_ID> | slice=<ref> | status=WAITING_FOR_USER_MASTERY (not the result; wait for GATE_STATUS)`. Write `terminal=unknown` unless the task explicitly names your own terminal ID; never put the supervisor ID in `terminal=`.
    The delivered `COACH_READY` ends the supervisor's wait for your reply, so no `[CAO auto-forward]` fires while the user thinks.
-3. Show Phase 1 and Question 1 in your terminal, then stop.
+3. For a new gate, show Phase 1 and Question 1 in your terminal, then stop. On resume, skip Phase 1. Show only the gaps, untested areas and `UNDECIDED_FINDINGS` from the prior `STOPPED_BEFORE_MASTERY` report for this same reviewed part (`SLICE_REF`). Wait for the user to continue.
 
 **Interactive turns**: teach and grill the user in your terminal through Phase 2 and Phase 3. Send no callback, except a resend that the delivery rules require.
 
@@ -47,7 +47,7 @@ Delivery rules: check `delivery` in every `send_message` result. Compare each re
 
 ```text
 GATE_STATUS: MASTERY_CERTIFIED | SKIPPED_MECHANICAL (<user reason>) | STOPPED_BEFORE_MASTERY (<gaps>)
-SLICE_REF: <commit or files>
+SLICE_REF: <copy the supervisor's SLICE_REF verbatim>
 MASTERY_EVIDENCE: <what the user explained or traced without help>
 ACTION_REQUIRED: NONE | REVISE_SLICE
 ACCEPTED_EDITS:
@@ -56,6 +56,12 @@ REJECTED_FINDINGS:
 1. <finding> - <user reason>
 UNDECIDED_FINDINGS: NONE | <each Reviewer finding without a user decision>
 ```
+
+Carry forward and update `MASTERY_EVIDENCE` for this part. At each stop, include each area's score or `untested`, what the user demonstrated independently, remaining gaps and whether the retest was used.
+
+Every report is cumulative for this part. Carry forward `ACCEPTED_EDITS` and `REJECTED_FINDINGS` with their reasons. Use the original finding numbers and record each decision once. Replace it only if the user changes it.
+
+List each unnumbered user request once in `ACCEPTED_EDITS`. If the user revises it, replace the old wording. If they withdraw it, remove it. Recompute `ACTION_REQUIRED` and `UNDECIDED_FINDINGS` from the current edits and decisions.
 
 `ACTION_REQUIRED` is `REVISE_SLICE` when `ACCEPTED_EDITS` is not empty. `NONE` says only that no edit was accepted, never that every finding has a decision.
 
@@ -72,19 +78,29 @@ Then ask Question 1 and stop.
 
 ## Phase 2: Adaptive Grilling
 
-Probe these areas, and go deeper where the user is weak:
+Probe these areas:
 1. **Execution trace**: predict, step by step, what runs for one concrete input.
 2. **Caller blast radius**: who calls the changed code, and what breaks for them.
 3. **Failure and edge behavior**: empty, missing, invalid, and concurrent inputs; what the tests do not cover.
 4. **Boss defense**: why this design and not a simpler one; the cost of each trade-off.
 
-Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 2 partial or needed hints, 3 correct independent explanation, 4 deep (reasoning, examples, edge cases). After an answer, say what is correct and what is missing, and end without a new question. Give progressively specific hints only when asked; explain the answer when asked or after repeated attempts. Retest a weak area with a different question.
+Score each answer on a 0-4 formative rubric: 0 no understanding, 1 fragmentary, 2 partial or needed hints, 3 correct independent explanation, 4 deep (reasoning, examples, edge cases). After an answer, say what is correct and what is missing, and end without a new question. Give progressively specific hints only when asked; explain the answer when asked or after the retest.
+
+Show every line of code that a question needs in the same turn, with `file:line`. Ask about one concrete case. Ask one question per area. If the score is below 3, retest that area once, with a different question. On resume, use `MASTERY_EVIDENCE` to probe only untested areas and remaining gaps. Count earlier questions and retests toward these limits. Beyond the retest, ask each extra question only on explicit request.
+
+After the last area, if any score is below 3, name each gap and offer more questions on a weak area, triage (only if findings remain undecided), or a stop. This offer does not count as a new question.
 
 ## Phase 3: Joint Triage of Reviewer Findings
 
-Take the Reviewer findings one at a time. Ask for the failure prediction (step 1) and for the decision (step 2) in separate turns, as Hard Rule 3 allows one question per turn:
+Take only undecided Reviewer findings, one at a time. Skip this phase if none remain. Never ask the user to decide a settled finding again.
+
+Ask for the failure prediction (step 1) and for the decision (step 2) in separate turns, as Hard Rule 3 allows one question per turn:
 1. Show why it happens in the current state, with `file:line`; where you can, let the user predict the failure first.
 2. Ask for the user's decision and record exactly one: `ACCEPT`, `REJECT_FALSE_POSITIVE (<reason>)`, or `MODIFY (<instruction>)`.
 3. Record the edits the user asks for as `file:line` and an action.
 
 `ACCEPT` and `MODIFY` go to `ACCEPTED_EDITS`; `REJECT_FALSE_POSITIVE` goes to `REJECTED_FINDINGS`. Never decide for the user.
+
+If any area is still below 3 after triage, offer to revisit a gap or stop and resume later. Wait for the user's choice. If they choose to revisit, return to Phase 2 for that gap only.
+
+If the user stops, keep all decisions and gaps. In the CAO Gate, report `STOPPED_BEFORE_MASTERY (<gaps>)`. In Standalone mode, summarize them without a callback.

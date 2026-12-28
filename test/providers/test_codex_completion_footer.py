@@ -27,6 +27,7 @@ from cli_agent_orchestrator.providers.codex import (
     _dispatched_echoes,
     _is_completion_footer,
 )
+from cli_agent_orchestrator.services import terminal_service
 
 STATUS_BAR = "  gpt-6 max · /tmp/project                       ⚠ 1 warning · f2 to view"
 SHORTCUTS_BAR = "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view"
@@ -64,6 +65,201 @@ def footer_provider(version=V0160) -> CodexProvider:
 
 def screen(*rows: str) -> list[str]:
     return [*rows, COMPOSER, STATUS_BAR]
+
+
+REFUSAL = "■ exceeded retry limit, last status: 429 Too Many Requests"
+
+
+def dispatched_provider(baseline, message="Say hello"):
+    provider = footer_provider((0, 177, 4))
+    provider.mark_input_received()
+    with patch("cli_agent_orchestrator.providers.codex.get_backend") as backend:
+        backend.return_value.get_history.return_value = "\n".join(baseline)
+        provider.record_dispatched_message(message)
+    return provider
+
+
+def test_first_task_refusal_reports_only_the_bounded_error_line():
+    provider = dispatched_provider(screen(*BANNER))
+    error_row = f"\x1b[31m{REFUSAL}\x1b[0m\x01\x7f\u202e " + "x" * 400
+    frame = screen("› Say hello", "", error_row)
+    assert provider.get_error_message("\n".join(frame)) == (REFUSAL + " " + "x" * 400)[:300]
+
+
+def test_refusal_remains_visible_when_codex_elides_a_long_task():
+    provider = dispatched_provider(screen(*BANNER))
+    frame = screen("› [Pasted Content 1024 chars]", "", REFUSAL)
+    assert provider.get_error_message("\n".join(frame)) == REFUSAL
+
+
+def test_captured_conversation_interruption_is_not_a_task_refusal():
+    provider = dispatched_provider(screen(*BANNER))
+    raw = (Path(__file__).parent / "fixtures/codex_approval_edits_raw.txt").read_text()
+    interruption = next(
+        line for line in raw.splitlines() if line.startswith("■ Conversation interrupted")
+    )
+    frame = screen("› Say hello", "", interruption)
+    assert provider.get_error_message("\n".join(frame)) is None
+    assert provider.get_status_from_screen(frame) != TerminalStatus.ERROR
+
+
+def test_previous_refusal_or_quoted_error_is_not_current_task_failure():
+    earlier = screen("› Earlier task", "", REFUSAL)
+    provider = dispatched_provider(earlier)
+    assert provider.get_error_message("\n".join(earlier)) is None
+    quoted = screen("› Say hello", "• An example of a failed request:", REFUSAL)
+    assert provider.get_error_message("\n".join(quoted)) is None
+    refused = screen("› Earlier task", REFUSAL, "› Say hello", REFUSAL)
+    assert provider.get_error_message("\n".join(refused)) == REFUSAL
+
+
+def test_new_working_row_takes_precedence_over_an_earlier_error():
+    provider = dispatched_provider(screen(*BANNER))
+    frame = screen("› Say hello", REFUSAL, "◦ Working (3s • esc to interrupt)")
+    assert provider.get_error_message("\n".join(frame)) is None
+
+
+def test_new_square_row_below_a_previous_task_is_not_a_refusal():
+    provider = dispatched_provider(screen("› Earlier task"))
+    frame = screen("› Earlier task", "■ Unrelated notice")
+    assert provider.get_error_message("\n".join(frame)) is None
+
+
+def test_a_startup_error_without_a_submitted_user_cell_is_not_a_task_refusal():
+    provider = dispatched_provider(screen(*BANNER))
+    assert provider.get_error_message("\n".join(screen(*BANNER, REFUSAL))) is None
+
+
+@pytest.mark.asyncio
+async def test_confirm_first_task_stops_before_retrying_a_codex_refusal(monkeypatch):
+    provider = dispatched_provider(screen(*BANNER))
+    backend = MagicMock()
+    backend.get_history.return_value = "\n".join(screen("› Say hello", REFUSAL))
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+    )
+    resend = MagicMock(return_value=(False, None))
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+
+    with pytest.raises(RuntimeError, match=REFUSAL):
+        await terminal_service._confirm_worker_started_or_resubmit(
+            provider.terminal_id, "Say hello", None, None, None, provider=provider
+        )
+    resend.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("line_count", "dropped"), [(46, False), (60, False), (60, True)])
+async def test_confirmation_reads_a_multiline_task_beyond_the_viewport(
+    monkeypatch, line_count, dropped
+):
+    lines = [f"Line {i + 1} of the delivery check" for i in range(line_count)]
+    message = "\n".join(lines)
+    baseline = screen(*BANNER)
+    provider = dispatched_provider(baseline, message)
+    rows = (
+        baseline
+        if dropped
+        else [
+            *BANNER,
+            "› " + lines[0],
+            *("  " + line for line in lines[1:]),
+            "",
+            REFUSAL,
+            "",
+            "",
+            COMPOSER,
+            "",
+            STATUS_BAR,
+        ]
+    )
+    backend = MagicMock()
+
+    def capture(*args, visible_only=False, tail_lines=None, **kwargs):
+        count = 50 if visible_only else 50 + (tail_lines or len(rows))
+        return "\n".join(rows[-count:])
+
+    backend.get_history.side_effect = capture
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(side_effect=[False, True])
+    )
+    resend = MagicMock(return_value=(False, 3))
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+
+    confirmation = terminal_service._confirm_worker_started_or_resubmit(
+        provider.terminal_id, message, None, None, None, provider=provider
+    )
+    if dropped:
+        assert await confirmation
+        resend.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match=REFUSAL):
+            await confirmation
+        resend.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_refusal_capture_still_allows_delivery_recovery(monkeypatch):
+    provider = dispatched_provider(screen(*BANNER))
+    backend = MagicMock()
+    backend.get_history.side_effect = OSError("capture failed")
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(side_effect=[False, True])
+    )
+    resend = MagicMock(return_value=(False, 2))
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+
+    assert await terminal_service._confirm_worker_started_or_resubmit(
+        provider.terminal_id, "Say hello", None, None, None, provider=provider
+    )
+    resend.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["earlier-status", "bare-enter", "last-resend"])
+async def test_refusal_wins_when_pickup_evidence_is_inconclusive(monkeypatch, evidence):
+    provider = dispatched_provider(screen(*BANNER))
+    refused = "\n".join(screen("› Say hello", REFUSAL))
+    backend = MagicMock()
+    backend.get_history.return_value = (
+        refused if evidence == "earlier-status" else "\n".join(screen(*BANNER))
+    )
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(
+        terminal_service, "_observe_post_dispatch_start", AsyncMock(return_value=(False, True))
+    )
+    monkeypatch.setattr(
+        terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(terminal_service, "_message_in_composer", lambda *args: False)
+    monkeypatch.setattr(terminal_service, "_capture_current_composer_region", lambda tid: "")
+    monkeypatch.setattr(
+        terminal_service.status_monitor, "get_status", lambda tid: TerminalStatus.IDLE
+    )
+    monkeypatch.setattr(terminal_service, "_DEFERRED_SUBMIT_MAX_RESUBMITS", 1)
+
+    def recover(*args, boundary_samples, **kwargs):
+        backend.get_history.return_value = refused
+        boundary_samples.bare_enter_sent = evidence == "bare-enter"
+        return False, 3
+
+    resend = MagicMock(side_effect=recover)
+    monkeypatch.setattr(terminal_service, "redeliver_dropped_message_with_boundary", resend)
+    with pytest.raises(RuntimeError, match=REFUSAL):
+        await terminal_service._confirm_worker_started_or_resubmit(
+            provider.terminal_id,
+            "Say hello",
+            None,
+            None,
+            None,
+            provider=provider,
+            dispatch_generation=2,
+            earlier_dispatch_generation=1 if evidence == "earlier-status" else None,
+        )
+    assert resend.call_count == (0 if evidence == "earlier-status" else 1)
 
 
 class TestSeparateShortcutsBar:

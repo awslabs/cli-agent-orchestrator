@@ -325,3 +325,69 @@ def test_the_module_names_its_public_api():
         "run_git",
         "scrubbed_git_environment",
     }
+
+
+@PATHS
+def test_given_stdin_bytes_reach_git(tmp_path, monkeypatch, new_session):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "cat"))
+    outcome = run_git([], timeout=10, new_session=new_session, output="bytes", stdin=b"a\0\xff\n")
+    assert _completed(outcome).stdout == b"a\0\xff\n"
+
+
+def test_a_timeout_still_applies_while_stdin_is_fed(tmp_path, monkeypatch):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "sleep 30"))
+    outcome = run_git([], timeout=0.5, new_session=True, output="bytes", stdin=b"x" * 1_000_000)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "timeout"
+
+
+@PATHS
+@pytest.mark.parametrize(
+    "options",
+    [{"stdin": b"x"}, {"stdin": b""}, {"max_output": 9}],
+    ids=["stdin", "empty-stdin", "max-output"],
+)
+def test_text_output_goes_with_neither_stdin_nor_a_limit(
+    tmp_path, monkeypatch, new_session, options
+):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "cat"))
+    outcome = run_git([], timeout=10, new_session=new_session, output="text", **options)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "invalid"
+
+
+def test_a_limit_needs_a_session(tmp_path, monkeypatch):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "cat"))
+    outcome = run_git([], timeout=10, output="bytes", max_output=9)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "invalid"
+
+
+def test_output_up_to_the_limit_is_returned_and_more_is_a_failure(tmp_path, monkeypatch):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "cat; echo warned >&2; exit 3"))
+    options = {"timeout": 10, "new_session": True, "output": "bytes", "max_output": 200_000}
+    done = _completed(run_git([], stdin=b"x" * 200_000, **options))
+    assert (done.stdout, done.stderr, done.returncode) == (b"x" * 200_000, b"warned\n", 3)
+    outcome = run_git([], stdin=b"x" * 200_001, **options)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "too_large"
+
+
+def test_a_slow_git_still_gets_all_of_its_input(tmp_path, monkeypatch):
+    # More input than a pipe holds, and git starts to read after the first look at its output.
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "sleep 0.3; cat"))
+    options = {"timeout": 5, "new_session": True, "output": "bytes", "max_output": 200_000}
+    done = _completed(run_git([], stdin=b"x" * 200_000, **options))
+    assert done.stdout == b"x" * 200_000
+
+
+def test_endless_output_is_stopped_long_before_the_timeout(tmp_path, monkeypatch):
+    # The child of git writes, so the whole group has to be stopped.
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "(while :; do echo line; done) & wait"))
+    started = time.monotonic()
+    outcome = run_git([], timeout=30, new_session=True, output="bytes", max_output=1000)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "too_large"
+    assert time.monotonic() - started < 10
+
+
+def test_a_timeout_still_applies_with_a_limit(tmp_path, monkeypatch):
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "sleep 30"))
+    options = {"new_session": True, "output": "bytes", "max_output": 9}
+    outcome = run_git([], timeout=0.5, stdin=b"x" * 1_000_000, **options)
+    assert isinstance(outcome, GitFailure) and outcome.kind == "timeout"

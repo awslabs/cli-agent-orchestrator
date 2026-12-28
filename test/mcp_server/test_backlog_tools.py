@@ -9,7 +9,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from test.mcp_server.test_backlog_defaults import BASE_DESCRIPTIONS
+from test.mcp_server.test_backlog_defaults import assert_tools_pinned
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -33,18 +33,23 @@ Path.home = classmethod(lambda cls: sandbox / "host")
 from cli_agent_orchestrator.mcp_server.server import mcp
 
 tools = asyncio.run(mcp.list_tools())
-print(json.dumps(sorted((tool.name, tool.description) for tool in tools)))
+if sys.argv[2] == "hold-schema":
+    tool = next(tool for tool in tools if tool.name == "backlog_request")
+    fields = tool.parameters["properties"]
+    print(json.dumps([(name, fields[name]["description"]) for name in ("on", "return_days")]))
+else:
+    print(json.dumps(sorted((tool.name, tool.description) for tool in tools)))
 """
 
 
-def catalog(tmp_path, settings):
+def catalog(tmp_path, settings, *, probe="catalog"):
     sandbox = tmp_path / uuid4().hex
     home = sandbox / "cao"
     home.mkdir(parents=True)
     if settings is not None:
         (home / "settings.json").write_text(json.dumps(settings))
     result = subprocess.run(
-        [sys.executable, "-c", PROBE, str(sandbox)],
+        [sys.executable, "-c", PROBE, str(sandbox), probe],
         env={
             "CAO_HOME_DIR": str(home),
             "CAO_TUI_AUTOBUILD": "0",
@@ -55,11 +60,6 @@ def catalog(tmp_path, settings):
         check=True,
     )
     return [tuple(pair) for pair in json.loads(result.stdout)]
-
-
-def description_hash(tools):
-    data = json.dumps(sorted(tools), ensure_ascii=True, separators=(",", ":")).encode()
-    return hashlib.sha256(data).hexdigest()
 
 
 def settings(mcp=True, *, attempts=True, tasks=True, backlog=True, ttl=None):
@@ -81,9 +81,17 @@ def test_all_three_conditions_register_exactly_the_four_tools(tmp_path):
     assert {name for name in names if name.startswith("backlog")} == BACKLOG_TOOLS
     # Every other description is the base's, byte for byte.
     others = [pair for pair in tools if pair[0] not in BACKLOG_TOOLS]
-    assert description_hash(others) == BASE_DESCRIPTIONS[True]
+    assert_tools_pinned(others, True)
     for forbidden in ("approve", "accept", "bind", "observe", "close", "cancel", "weight", "done"):
         assert not any(forbidden in name for name in names if name.startswith("backlog")), forbidden
+
+
+def test_backlog_hold_parameter_descriptions(tmp_path):
+    descriptions = catalog(tmp_path, settings(), probe="hold-schema")
+    data = json.dumps(sorted(descriptions), ensure_ascii=True, separators=(",", ":")).encode()
+    assert hashlib.sha256(data).hexdigest() == (
+        "b0026ca693963ca2e08cf976b4905f6bf144c62cd22c7c786582b30bd395e3f5"
+    )
 
 
 @pytest.mark.parametrize(
@@ -114,7 +122,7 @@ def test_all_three_conditions_register_exactly_the_four_tools(tmp_path):
 def test_any_condition_missing_keeps_the_base_description_bytes(tmp_path, variant, tasks_on):
     tools = catalog(tmp_path, variant)
     assert not BACKLOG_TOOLS & {name for name, _ in tools}
-    assert description_hash(tools) == BASE_DESCRIPTIONS[tasks_on]
+    assert_tools_pinned(tools, tasks_on)
 
 
 def test_backlog_tool_registration_reads_settings_once(tmp_path):

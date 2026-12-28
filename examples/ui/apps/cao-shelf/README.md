@@ -12,7 +12,7 @@ is different:
 | Part | Kiro Crew | Hermes |
 |------|-----------|--------|
 | Routes | `backend/server.py` with signed proxy | `dashboard/plugin_api.py`, mounted at `/api/plugins/cao-shelf/` |
-| Page | `ui/` React bundle | `desktop/plugin.js` (plain JavaScript, no build step) |
+| Page | `ui/` React bundle | `ui/` React bundle, written to `desktop/plugin.js` |
 | Remote control | Yes (chat on `cao-remote-control` agent) | Not in this version |
 
 ## What you can try
@@ -37,8 +37,8 @@ troubleshooting): [`kiro-crew/README.md`](kiro-crew/README.md).
 
 ### Hermes
 
-The Hermes plugin adds a sidebar page with session cards, a Show stale button, ask, answer,
-start and stop. No remote control in this version. You need Hermes, `cao-server` and this
+The Hermes plugin adds a sidebar page with session cards, tier toggles, history, settings,
+ask, answer, start and stop. No remote control in this version. You need Hermes, `cao-server` and this
 repository checkout.
 
 Full documentation (install, configure, tour, troubleshooting, remove):

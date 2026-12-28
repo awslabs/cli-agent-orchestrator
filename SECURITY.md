@@ -86,8 +86,8 @@ We use [Trivy](https://github.com/aquasecurity/trivy) to scan for:
 - **Secret detection**: Identifies accidentally committed secrets
 
 Security scans run:
-- On every push to the `main` branch
-- On every pull request targeting `main`
+- On every push to `main` and `3.*` branches
+- On every pull request, whatever its base branch
 
 ### Full dependency gate
 
@@ -99,8 +99,8 @@ This is separate from the existing
 Trivy `Security Scan` and PR-delta `Dependency Review` checks; neither replaces
 this whole-graph gate. The older scan fails on a committed secret of any severity and on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are reported to the Security tab without failing CI.
 
-The job runs inside every CI run on PRs targeting `main` (including forks) and
-pushes to `main`, without path filters. The
+The job runs inside every CI run on PRs, whatever their base branch (including forks), and
+pushes to `main` and `3.*` branches, without path filters. The
 [scheduled workflow](.github/workflows/dependency-security.yml) uses the same
 [action](.github/actions/dependency-security/action.yml) every Monday at 08:00
 UTC and on manual dispatch, so newly published advisories are detected without
@@ -442,8 +442,8 @@ from newly published or subsequently indexed advisories.
 
 The [CI workflow](.github/workflows/ci.yml) includes four CodeQL jobs that
 analyze Python, JavaScript/TypeScript, GitHub Actions, and Rust with CodeQL's
-default query suite. They run alongside the other CI jobs on pushes to `main`
-and pull requests targeting `main` (including forks), without path filters,
+default query suite. They run alongside the other CI jobs on pushes to `main` and `3.*`
+branches and on every pull request, whatever its base branch (including forks), without path filters,
 fork exclusions, or dependencies on other jobs. Re-running all jobs in that
 CI run includes CodeQL; it does not rely on a separate PR workflow trigger.
 Fork runs remain subject to the repository's contributor-workflow approval

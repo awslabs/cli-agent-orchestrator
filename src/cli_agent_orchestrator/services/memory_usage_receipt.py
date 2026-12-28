@@ -10,8 +10,10 @@ written also writes a ``gap`` row with that count.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -31,6 +33,7 @@ BUSY_TIMEOUT_MS = 250
 LOCK_ATTEMPTS = 20
 NOTES_PER_EVENT = 50
 EVENTS_PER_TERMINAL = 2_000
+# Each total holds for the note rows and, because an empty recall has none, for the events too.
 MAX_NOTE_ROWS = 300_000
 # Apart from the local rows: a remote node can claim any number of terminal ids.
 MAX_REMOTE_NOTE_ROWS = 50_000
@@ -41,6 +44,8 @@ MAX_IDENTITY_CHARS = 128
 NoteIdentity = tuple[str, str, Optional[str], str]
 
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
+# Never saved, so once this process ends nobody can test a guessed query against a mark.
+_QUERY_SALT = secrets.token_bytes(32)
 _lost = 0
 _lost_lock = threading.Lock()
 
@@ -58,6 +63,19 @@ def stored_scope_id(scope: str, scope_id: Optional[str]) -> Optional[str]:
     if scope in ("session", "agent"):
         return hashlib.sha256(f"{scope}:{scope_id}".encode("utf-8")).hexdigest()[:16]
     return scope_id[:MAX_IDENTITY_CHARS]
+
+
+def _query_mark(terminal_id: Optional[str], query: Optional[str]) -> Optional[str]:
+    """A mark that repeats when one terminal asks the same again in this process.
+
+    ``None`` without a query, or without a terminal: then nothing says that two recalls
+    came from the same caller.
+    """
+    words = " ".join((query or "").split()).casefold()
+    if not words or terminal_id is None:
+        return None
+    asked = f"{terminal_id}:{words}".encode("utf-8", "replace")
+    return hmac.new(_QUERY_SALT, asked, hashlib.sha256).hexdigest()[:16]
 
 
 def _stamp(moment: datetime) -> str:
@@ -108,15 +126,22 @@ def _insert_event(
     result_count: int,
     outcome: str,
     result_bytes: Optional[int] = None,
+    mode: Optional[str] = None,
+    detail: Optional[str] = None,
+    query_mark: Optional[str] = None,
 ) -> Optional[int]:
     return connection.execute(
         "INSERT INTO memory_usage_events "
-        "(kind, terminal_id, origin, result_count, result_bytes, outcome, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "(kind, terminal_id, origin, mode, detail, query_mark, "
+        "result_count, result_bytes, outcome, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             kind,
             terminal_id,
             origin,
+            mode,
+            detail,
+            query_mark,
             result_count,
             result_bytes,
             outcome,
@@ -125,16 +150,20 @@ def _insert_event(
     ).lastrowid
 
 
-def _over_limit(connection: sqlite3.Connection, terminal_id: Optional[str], origin: str) -> bool:
-    """Whether this terminal is at its limit. If so, count the event in its one gap row.
+def _over_limit(
+    connection: sqlite3.Connection, kind: str, terminal_id: Optional[str], origin: str
+) -> bool:
+    """Whether this terminal is at its limit for ``kind``. If so, count it in its one gap row.
+
+    Each kind has its own limit, so many recalls never push out what was opened.
 
     Local and remote are counted apart: a remote terminal id is only a claim, so it must
     not use up the limit of the local terminal it names.
     """
     held = connection.execute(
         "SELECT COUNT(*) FROM memory_usage_events "
-        "WHERE terminal_id IS ? AND origin = ? AND kind != 'gap'",
-        (terminal_id, origin),
+        "WHERE terminal_id IS ? AND origin = ? AND kind = ?",
+        (terminal_id, origin, kind),
     ).fetchone()[0]
     if held < EVENTS_PER_TERMINAL:
         return False
@@ -162,10 +191,14 @@ def record(
     origin: str,
     notes: Sequence[NoteIdentity],
     result_bytes: Optional[int] = None,
+    mode: Optional[str] = None,
+    detail: Optional[str] = None,
+    query: Optional[str] = None,
 ) -> None:
     """Write one receipt, and a ``gap`` row for any lost before it. Never raises.
 
     ``result_count`` is the true number of notes; at most ``NOTES_PER_EVENT`` are named.
+    ``query`` is not stored, only its mark.
     """
     global _lost
     with _lost_lock:
@@ -183,7 +216,7 @@ def record(
                     result_count=pending,
                     outcome="write_failed",
                 )
-            if _over_limit(connection, terminal_id, origin):
+            if _over_limit(connection, kind, terminal_id, origin):
                 return
             event_id = _insert_event(
                 connection,
@@ -193,6 +226,9 @@ def record(
                 result_count=len(notes),
                 result_bytes=result_bytes,
                 outcome="ok",
+                mode=mode,
+                detail=detail,
+                query_mark=_query_mark(terminal_id, query),
             )
             connection.executemany(
                 "INSERT INTO memory_usage_notes "
@@ -249,30 +285,30 @@ def _maintain(
     return 0
 
 
-def blank_note(
-    key: str,
-    scope: str,
-    scope_id: Optional[str],
-    source_kind: str,
+def blank_notes(
+    notes: Sequence[NoteIdentity],
     *,
     database_file: Optional[Union[str, Path]] = None,
     attempts: Optional[int] = None,
 ) -> int:
-    """Remove a forgotten note's name from every receipt; the counts stay. May raise.
+    """Remove forgotten notes' names from every receipt; the counts stay. May raise.
 
-    Looks first, so a note without receipts never waits for the write lock.
+    Looks first, so notes without receipts never wait for the write lock.
     """
     where = "WHERE key = ? AND scope = ? AND scope_id IS ? AND source_kind = ?"
-    note = (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind)
+    stored = [
+        (key[:MAX_IDENTITY_CHARS], scope, stored_scope_id(scope, scope_id), source_kind)
+        for key, scope, scope_id, source_kind in notes
+    ]
     target = database_file or constants.DATABASE_FILE
 
     def look(connection: sqlite3.Connection) -> int:
-        found = connection.execute(f"SELECT 1 FROM memory_usage_notes {where} LIMIT 1", note)
-        return int(found.fetchone() is not None)
+        first = f"SELECT 1 FROM memory_usage_notes {where} LIMIT 1"
+        return int(any(connection.execute(first, note).fetchone() for note in stored))
 
     def blank(connection: sqlite3.Connection) -> int:
-        return connection.execute(
-            f"UPDATE memory_usage_notes SET key = '', scope_id = NULL {where}", note
+        return connection.executemany(
+            f"UPDATE memory_usage_notes SET key = '', scope_id = NULL {where}", stored
         ).rowcount
 
     if not _maintain(target, look, write=False, attempts=attempts):
@@ -281,7 +317,7 @@ def blank_note(
 
 
 def sweep() -> int:
-    """Delete events past ``RETENTION_DAYS`` and the oldest over the row totals. May raise.
+    """Delete events past ``RETENTION_DAYS`` and the oldest over the totals. May raise.
 
     Local and remote rows have a total each, so remote ones never push out local ones.
     Returns the number of events deleted. Runs whether or not the switch is on.
@@ -297,7 +333,12 @@ def sweep() -> int:
                 "ORDER BY n.event_id DESC, n.position DESC LIMIT 1 OFFSET ?",
                 (origin, most),
             ).fetchone()
-            expired = (origin, cutoff, over[0] if over else 0)
+            too_many = connection.execute(
+                "SELECT id FROM memory_usage_events WHERE origin = ? "
+                "ORDER BY id DESC LIMIT 1 OFFSET ?",
+                (origin, most),
+            ).fetchone()
+            expired = (origin, cutoff, max(row[0] for row in (over, too_many, (0,)) if row))
             which = "WHERE origin = ? AND (created_at < ? OR id <= ?)"
             connection.execute(
                 "DELETE FROM memory_usage_notes WHERE event_id IN "

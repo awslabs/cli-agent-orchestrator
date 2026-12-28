@@ -1,7 +1,7 @@
 """Backlog wakes, part 3a-1: activation, the ledger, the dry-run pass and the preview (#1648).
 
 The wake rule's gates, its episodes and its ledger, simulated with ``backlog.wake.mode: dry_run``.
-3a-1 never delivers: no inbox row, no claim route and no hook. With the mode absent or ``off``
+A pass never delivers: no inbox row in any mode. With the mode absent or ``off``
 every surface is byte-identical to the fixtures captured at the 2c merge
 (``test/fixtures/backlog_wakes_off``).
 """
@@ -38,6 +38,7 @@ from test.api.test_backlog_conductor import (  # noqa: F401
     end_launch,
     terminal,
 )
+from test.fixtures.backlog_refresh import only_the_tests_own_passes  # noqa: F401
 from uuid import uuid4
 
 import pytest
@@ -59,26 +60,12 @@ WAKE_TABLES = {
 WAKE_ROUTES = {
     "/backlog/workplaces/{workplace}/wakes",
     "/backlog/workplaces/{workplace}/wakes/preview",
+    "/backlog/workplaces/{workplace}/needs-you",
 }
 WORLD_KEYS = ("g-1", "h-a", "h-b", "h-live", "l-a", "l-b", "l-c", "p-1")
 DRY = {"mode": "dry_run"}
 TITLE_CANARY = "Wake title canary 4f1e"
 KEY_CANARY = "roadmap:wakecanary"
-
-
-@pytest.fixture(autouse=True)
-def only_the_tests_own_passes(monkeypatch):
-    """Keep the server's background refresh from running a wake pass between a test's steps.
-
-    Its first pass starts with the server and can run late, after the conductor's bind. It then
-    writes a skip or uses up a one-shot hook. Every test here calls the refreshes it needs.
-    """
-    from cli_agent_orchestrator.services.backlog import refresh as runtime
-
-    async def no_pass(self, workplaces=None):
-        pass
-
-    monkeypatch.setattr(runtime.RefreshLoop, "_refresh_due", no_pass)
 
 
 # ------------------------------------------------------------------ settings and the world
@@ -398,17 +385,6 @@ def test_unavailable_and_invalid_differ_from_off_only_in_status(
     assert wake_events(database) == []
 
 
-def test_on_in_a_3a1_binary_is_unavailable_with_no_delivery_path(cao, tmp_path, clock):
-    database, settings, _ = cao
-    configure(settings, {"mode": "on"}, mcp=True)
-    with client() as api:
-        build_world(api, tmp_path, clock)
-        body = api.get("/backlog/status").json()
-        assert (body["wake"], body["wake_reason"]) == ("unavailable", "no_delivery_path")
-        assert backlog_paths(api).isdisjoint(WAKE_ROUTES)
-    assert not tables(database) & WAKE_TABLES
-
-
 def test_wakes_need_effective_attempts(isolated, tmp_path):
     _, settings = isolated
     settings.write_text(
@@ -436,7 +412,7 @@ def test_no_wake_route_answers_unlike_an_unknown_path(cao, tmp_path, clock, wake
     with client() as api:
         small(api, tmp_path, clock, "one", bound=False)
         unknown = api.get(f"{WORKPLACE}/nothing-here")
-        for suffix in ("/wakes", "/wakes/preview"):
+        for suffix in ("/wakes", "/wakes/preview", "/needs-you"):
             response = api.get(WORKPLACE + suffix)
             assert (response.status_code, response.content) == (
                 unknown.status_code,
@@ -473,11 +449,11 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
 @pytest.mark.parametrize(
     ("wake", "count"),
     [
-        (None, 155),
-        ({"mode": "off"}, 155),
-        ({"mode": "bogus"}, 155),
-        ({"mode": "on"}, 155),
-        (DRY, 156),
+        (None, 160),
+        ({"mode": "off"}, 160),
+        ({"mode": "bogus"}, 160),
+        ({"mode": "on"}, 160),
+        (DRY, 162),
     ],
 )
 def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):

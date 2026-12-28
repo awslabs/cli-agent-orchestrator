@@ -20,10 +20,11 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
+from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
@@ -31,6 +32,7 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.stop_hook import stop_hook_settings
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import plain_screen_text, strip_terminal_escapes
 
@@ -338,7 +340,9 @@ _REVIEW_ANSWERS_CHOICES_BOTTOM_ROWS = 6
 # The rule a NAMED session draws as the last row under a dialog, e.g. "──────── my-session ─"
 # (claude_code_896_herdr_named_session_*.txt). A plain rule has no text in it.
 _SESSION_NAME_RULE_PATTERN = re.compile(r"^[ \t]*─{8,}[ \t]+\S(?:.*\S)?[ \t]+─+[ \t]*$")
-TRUST_PROMPT_PATTERN = r"Yes, I trust this folder"  # Workspace trust dialog
+# Workspace trust dialog. Claude Code 2.1.354 says "repository" instead of "folder" when it
+# starts in a git worktree.
+TRUST_PROMPT_PATTERN = r"Yes, I trust this (?:folder|repository)"
 BYPASS_PROMPT_PATTERN = r"Yes, I accept"  # Bypass permissions confirmation dialog
 # Claude Code's startup banner. A resumed session is ready on it; on a fresh launch it
 # only starts the startup handler's idle-gap clock (see _handle_startup_prompts).
@@ -913,6 +917,7 @@ class ClaudeCodeProvider(BaseProvider):
         resume_session_id: Optional[str] = None,
         session_id: Optional[str] = None,
         ephemeral: bool = False,
+        stop_hook_workplace: Optional[str] = None,
     ):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
@@ -924,6 +929,8 @@ class ClaudeCodeProvider(BaseProvider):
         # launch's ephemeral binding, never from the profile: the launch also
         # cuts tool_mapping.EPHEMERAL_ALWAYS_DISALLOWED.
         self._ephemeral = ephemeral is True
+        # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
+        self._stop_hook_workplace = stop_hook_workplace
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1081,6 +1088,10 @@ class ClaudeCodeProvider(BaseProvider):
             # exclusive on self.
             command_parts.extend(["--session-id", self._session_id])
 
+        # For every profile branch, and for this process only: no settings file is written.
+        if self._stop_hook_workplace:
+            command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
+
         # Route based on profile state
         native = getattr(profile, "native_agent", None) if profile else None
         if profile is not None and isinstance(native, str) and native:
@@ -1214,6 +1225,13 @@ class ClaudeCodeProvider(BaseProvider):
                         "--strict-mcp-config",
                     ]
                 )
+        else:
+            # No agent profile: still honor per-launch model and effort overrides,
+            # matching honors_model(None, None, ...) and honors_effort(None, None).
+            if self._model:
+                command_parts.extend(["--model", self._model])
+            if self._effort:
+                command_parts.extend(["--effort", str(self._effort)])
 
         # Apply tool restrictions via --disallowedTools flags.
         # --dangerously-skip-permissions bypasses prompts but --disallowedTools
@@ -1564,7 +1582,8 @@ class ClaudeCodeProvider(BaseProvider):
            ``--permission-mode bypassPermissions``) and the dialog is on the
            visible screen now (:meth:`_bypass_dialog_on_screen`); the phrase in
            scrollback, a file preview or a shell banner is not the dialog.
-        2. **Workspace trust dialog** – shows "Yes, I trust this folder".
+        2. **Workspace trust dialog** – shows "Yes, I trust this folder" (or "Yes, I trust this
+           repository" in a git worktree).
            Older releases preselect "Yes"; v2.1.250 preselects "No, exit".
            The handler moves to "Yes" only when needed, then presses ``Enter``.
         3. **Bedrock model-upgrade nudge** – offers to repoint a pinned
@@ -1630,6 +1649,20 @@ class ClaudeCodeProvider(BaseProvider):
         if outer_timeout is None:
             outer_timeout = get_server_settings()["provider_init_timeout"]
         outer_deadline = time.monotonic() + outer_timeout
+        read_retry_available = True
+
+        async def read_history(**options: Any) -> str:
+            nonlocal read_retry_available
+            read = get_backend().get_history
+            try:
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+            except TerminalReplyTimeoutError:
+                # herdr-app waits up to 10 seconds each for the terminal lookup and screen read.
+                if not read_retry_available or outer_deadline - time.monotonic() < 20:
+                    raise
+                read_retry_available = False
+                return await asyncio.to_thread(read, self.session_name, self.window_name, **options)
+
         last_prompt_time = time.monotonic()
         any_prompt_handled = False
         # Fresh launch only: the banner was seen, so the idle-gap clock runs even
@@ -1661,9 +1694,7 @@ class ClaudeCodeProvider(BaseProvider):
                     )
                 return  # no new prompt within the idle gap — startup settled
 
-            output = await asyncio.to_thread(
-                get_backend().get_history, self.session_name, self.window_name
-            )
+            output = await read_history()
             if not output:
                 await asyncio.sleep(1.0)
                 continue
@@ -1683,12 +1714,7 @@ class ClaudeCodeProvider(BaseProvider):
                 and asked_for_bypass
                 and re.search(BYPASS_PROMPT_PATTERN, clean_output)
             ):
-                viewport = await asyncio.to_thread(
-                    get_backend().get_history,
-                    self.session_name,
-                    self.window_name,
-                    visible_only=True,
-                )
+                viewport = await read_history(visible_only=True)
                 bypass_cursor_on = self._bypass_dialog_cursor_option(viewport)
                 if bypass_cursor_on is None:
                     mismatch = self._bypass_dialog_mismatch(viewport)
@@ -1749,8 +1775,9 @@ class ClaudeCodeProvider(BaseProvider):
                 # default to "No, exit". Inspect the latest matching option line
                 # so we remain compatible with both layouts. The prompt's prior
                 # rendering can remain in scrollback, hence rfind rather than
-                # examining the first occurrence.
-                trust_pos = clean_output.rfind("Yes, I trust this folder")
+                # examining the first occurrence. Both labels count: the folder row and the
+                # repository row (2.1.354 in a git worktree).
+                trust_pos = [m.start() for m in re.finditer(TRUST_PROMPT_PATTERN, clean_output)][-1]
                 line_start = clean_output.rfind("\n", 0, trust_pos) + 1
                 line_end = clean_output.find("\n", trust_pos)
                 if line_end == -1:
@@ -2954,6 +2981,8 @@ class ClaudeCodeProvider(BaseProvider):
     # etc. must NOT trigger the stop condition.
     _SOL_IDLE_RE = re.compile(r"^\s*(?:\x1b\[[0-9;]*m)*[>❯](?:\x1b\[[0-9;]*m)*[\s\xa0]")
 
+    batches_inbox_messages = True
+
     # The boxed input prompt's rail (the "────" lines above and below ❯).
     _COMPOSER_RAIL_RE = re.compile(r"─{8,}")
     # The prompt row inside the box: the glyph, then a space / NBSP (the TUI
@@ -2961,7 +2990,8 @@ class ClaudeCodeProvider(BaseProvider):
     # The indent before the text is possessive: ``.*`` would take any blanks it
     # gave back, so splitting them differently can never change the match.
     _COMPOSER_PROMPT_RE = re.compile(r"^[ \t]*[>❯](?:[ \t\xa0]++(.*)|[ \t\xa0]*)$")
-    # Placeholder the empty box shows: ❯ Try "fix typecheck errors"
+    # Placeholder the empty box shows: ❯ Try "fix typecheck errors". Without colours a
+    # one-line draft that is exactly Try "..." looks the same, and reads as empty too.
     _COMPOSER_PLACEHOLDER_RE = re.compile(r'^Try "[^"]*"$')
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
@@ -3011,6 +3041,9 @@ class ClaudeCodeProvider(BaseProvider):
         if self._COMPOSER_PLACEHOLDER_RE.match(first):
             first = ""
         continuation = [row.strip() for row in body[prompt_index + 1 :] if row.strip()]
+        token = re.fullmatch(r"\[Pasted text #\d+ \+(\d+) lines\]", first)
+        if token and not continuation:
+            return ComposerPasteToken(first, int(token.group(1)), "newlines")
         return "\n".join([first] + continuation).strip()
 
     def extract_last_message_from_script(self, script_output: str) -> str:

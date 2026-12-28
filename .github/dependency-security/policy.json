@@ -49,6 +49,12 @@
       "config": "kiro-crew-page",
       "lockfile": "apps/cao-shelf/kiro-crew/ui/package-lock.json",
       "output_dir": "apps/cao-shelf/kiro-crew/ui/bundle"
+    },
+    {
+      "project": "apps/cao-shelf/hermes/ui",
+      "config": "hermes-page",
+      "lockfile": "apps/cao-shelf/hermes/ui/package-lock.json",
+      "output_dir": "apps/cao-shelf/hermes/desktop"
     }
   ],
   "sentinels": {
@@ -74,6 +80,9 @@
       "react"
     ],
     "apps/cao-shelf/hermes/tests/page/package-lock.json": [
+      "react"
+    ],
+    "apps/cao-shelf/hermes/ui/package-lock.json": [
       "react"
     ]
   },

@@ -439,7 +439,8 @@ def _plan_cursor_on_keep_mode(screen: Optional[str]) -> bool:
 
 
 def _trust_cursor_on_trust_row(screen: Optional[str]) -> bool:
-    """Whether the cursor is seen on "Yes, I trust this folder" on this screen."""
+    """Whether the cursor is seen on the trust row ("Yes, I trust this folder" or
+    "Yes, I trust this repository") on this screen."""
     return claude_trust_cursor_on_trust_row(plain_screen_text(screen or ""))
 
 
@@ -1171,7 +1172,8 @@ class AgentHandoffWithApproval(AguiConstruct):
         ):
             raise _EnterRefused(
                 "Cannot approve this trust prompt: the cursor is not on 'Yes, I trust this "
-                "folder', so Enter was not sent. Answer it in the terminal."
+                "folder' or 'Yes, I trust this repository', so Enter was not sent. Answer it in "
+                "the terminal."
             )
         await self._send_key(terminal_id, "Enter")
 

@@ -1,5 +1,6 @@
 """Backlog wire and projection types."""
 
+import re
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
@@ -39,6 +40,7 @@ Rule = Literal[
     "dependency_pending",
     "parked",
     "active_hold",
+    "ci_repo_wide",
     "github_pending",
     "eligible",
     "check_passed",
@@ -107,7 +109,7 @@ StatusReason = Literal[
     "task_done",
 ]
 Observed = Literal["live", "ended", "missing"]
-# Slice 3 (3a-1): why a wake pass wrote no wake. 3b adds the message path's reasons.
+# Slice 3 (3a-1): why a wake pass wrote no wake. The last three are the message path's (3b).
 SkipReason = Literal[
     "pass_error",
     "db_busy",
@@ -115,7 +117,12 @@ SkipReason = Literal[
     "conductor_unbound",
     "conductor_spacing",
     "no_wake_ready",
+    "outstanding_message",
+    "wake_failing",
+    "wake_stalled",
 ]
+# Slice 3 (3a-2): why a ready item is late. The first wins when both hold.
+LateReason = Literal["woken_not_started", "ready_too_long"]
 # Every slice 2 kind name. `start` rows always carry their outcome, so none is ever pending.
 SLICE2_KINDS = ("observe_attempt", "close_attempt", "start", "bind_conductor", "clear_conductor")
 APPLIED_SLICE2_KINDS = frozenset(
@@ -315,6 +322,20 @@ class ChangeWeight(Body):
     weight: Weight
 
 
+_GITHUB_WAIT = re.compile(r"(pr|issue):([^:]+):([1-9][0-9]{0,6}):([a-z]+)")
+_GITHUB_WAIT_EVENTS = {"pr": {"merged", "review", "comment"}, "issue": {"closed", "comment"}}
+
+
+def parse_github_wait(value: object) -> tuple[str, str, int, str] | None:
+    match = _GITHUB_WAIT.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        return None
+    kind, repo, number, event = match.groups()
+    if event in _GITHUB_WAIT_EVENTS[kind] and valid_github_repo(repo):
+        return kind, repo, int(number), event
+    return None
+
+
 class HoldIntent(Body):
     kind: Literal["hold"]
     key: Key
@@ -325,6 +346,9 @@ class HoldIntent(Body):
 
     def model_post_init(self, __context: object) -> None:
         if self.on == "none":
+            return
+        wait = parse_github_wait(self.on)
+        if wait is not None and (self.who != "user" or wait[3] not in {"comment", "review"}):
             return
         if not self.on.startswith("item:") or self.return_days is not None:
             raise ValueError("invalid hold reference")
@@ -607,6 +631,8 @@ class Hold:
     created_at: int
     returns_at: int | None
     closed_at: int | None = None
+    ref: str | None = None
+    filed_at: int | None = None
 
 
 @dataclass(frozen=True)

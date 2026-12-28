@@ -18,6 +18,16 @@ from cli_agent_orchestrator.services.settings_service import SettingsUnreadableE
 from cli_agent_orchestrator.utils import atomic_file
 
 
+def test_cli_reports_invalid_approved_rule_setting():
+    from click.testing import CliRunner
+
+    from cli_agent_orchestrator.cli.commands.config import config
+
+    result = CliRunner().invoke(config, ["set", "memory.injection.note_rulings", "true"])
+    assert result.exit_code != 0
+    assert "note_rulings must be a list" in result.output
+
+
 def test_memory_store_scope_feedback_round_trips_through_config_service(_isolated_settings):
     assert ConfigService.get("memory.store_scope_feedback.enabled") is False
     assert ConfigService.get_config().memory.store_scope_feedback == {"enabled": False}
@@ -580,6 +590,60 @@ class TestSavePrivateAndSymlinkSafe:
             ConfigService.set("terminal.backend", "tmux")
         assert victim.read_text() == "do not touch"
         assert settings.is_symlink()
+
+
+class TestSetOneRoleKeepsTheOthers:
+    """``cao config set agents.roles.<name>`` changes one role and keeps the rest,
+    whichever of the two supported formats settings.json uses."""
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param({"agents": {"roles": {"analyst": ["fs_read"]}}}, id="nested"),
+            pytest.param({"roles": {"analyst": ["fs_read"]}}, id="flat"),
+            pytest.param(
+                {"agents": {"extra_dirs": ["/x"]}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-beside-another-agents-key",
+            ),
+            pytest.param(
+                {"agents": {"roles": "broken"}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-behind-a-malformed-nested",
+            ),
+        ],
+    )
+    def test_adding_a_role_keeps_the_existing_one(self, _isolated_settings, existing):
+        settings = _isolated_settings["settings"]
+        settings.write_text(json.dumps(existing))
+        expected = {"analyst": ["fs_read"], "auditor": ["fs_list"]}
+
+        assert ConfigService.set("agents.roles.auditor", ["fs_list"]) == expected
+
+        assert ConfigService.get("agents.roles") == expected
+        data = json.loads(settings.read_text())
+        assert data["agents"]["roles"] == expected
+        assert data["roles"] == expected
+        assert data["agents"].get("extra_dirs") == existing.get("agents", {}).get("extra_dirs")
+
+    def test_replacing_a_role_changes_only_that_role(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"agents": {"roles": {"analyst": ["fs_read"], "auditor": ["fs_list"]}}})
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_read"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_read"]}
+
+    def test_a_stale_flat_copy_does_not_replace_the_nested_roles(self, _isolated_settings):
+        """An earlier set wrote both formats, then the user edited the nested one by
+        hand. The nested one is in effect, so a role removed there stays removed."""
+        _isolated_settings["settings"].write_text(
+            json.dumps(
+                {
+                    "agents": {"roles": {"analyst": ["fs_read"]}},
+                    "roles": {"analyst": ["*"], "removed": ["*"]},
+                }
+            )
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_list"]}
 
 
 # Every ConfigService.set path that persists: the generic nested writer, the

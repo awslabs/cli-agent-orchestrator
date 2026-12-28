@@ -19,6 +19,7 @@ from cli_agent_orchestrator.utils.backlog_mode import (
     attempts_mode,
     configured_mode,
     mcp_enabled,
+    wake_numbers,
     wakes_active,
     wakes_mode,
 )
@@ -33,6 +34,7 @@ _PKG = "cli_agent_orchestrator.cli.commands."
 # (name, module, attribute, short help, hidden). The short help must equal the
 # command's own get_short_help_str(); test/cli/test_agent_help.py enforces it.
 _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
+    ("act", _PKG + "act", "act", "Check what an outward action would make public.", False),
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),
     ("backlog", _PKG + "backlog", "backlog", "Inspect and manage the checked backlog.", False),
     (
@@ -109,17 +111,21 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
     ("update", _PKG + "update", "update", "Update CAO to the latest version.", False),
     ("worker", _PKG + "worker", "worker", "Inspect and talk to workers in a CAO cluster.", False),
     ("workflow", _PKG + "workflow", "workflow", "Author and inspect CAO workflow specs.", False),
+    ("workplace", _PKG + "workplace", "workplace", "Set CAO up to work through a list.", False),
 )
 _BY_NAME = {entry[0]: entry for entry in _COMMANDS}
 
 
-def _cli_settings() -> dict:
+def _cli_home() -> Path:
     raw_home = os.environ.get("CAO_HOME_DIR", "").strip()
-    home = (
+    return (
         Path(raw_home).expanduser() if raw_home else Path.home() / ".aws" / "cli-agent-orchestrator"
     )
+
+
+def _cli_settings() -> dict:
     try:
-        settings = json.loads((home / "settings.json").read_text(encoding="utf-8"))
+        settings = json.loads((_cli_home() / "settings.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return settings if isinstance(settings, dict) else {}
@@ -139,12 +145,20 @@ def _attempts_visible() -> bool:
     return attempts_active(attempts_mode(_cli_settings(), True))
 
 
-def _wakes_visible() -> bool:
+def _wakes_mode(settings: dict) -> str:
     # Slice 3: the same rule as the server's, on one settings read, assuming a local installation.
-    settings = _cli_settings()
     attempts = attempts_mode(settings, True)
     numbers = {"mcp_enabled": int(mcp_enabled(settings, True))}
-    return wakes_active(wakes_mode(settings, attempts, numbers))
+    return wakes_mode(settings, attempts, numbers)
+
+
+def _wakes_visible() -> bool:
+    return wakes_active(_wakes_mode(_cli_settings()))
+
+
+def _messages_visible() -> bool:
+    settings = _cli_settings()
+    return _wakes_mode(settings) == "on" and bool((wake_numbers(settings) or {}).get("message"))
 
 
 def _visible(name: str) -> bool:

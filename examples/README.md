@@ -28,10 +28,12 @@ start with **basics**, end with **showcases**.
 
 - [`codex-basic/`](basics/codex-basic/README.md): agents on the Codex CLI
 - [`assign/`](basics/assign/README.md): `assign` and `handoff` together
+- [`worktree/`](basics/worktree/README.md): parallel workers, each in its own Git worktree
 - [`cross-provider/`](basics/cross-provider/README.md): a supervisor and workers on different providers
 - [`model-mix/`](basics/model-mix/README.md): the same roles on different models
 - [`tool-restrictions/`](basics/tool-restrictions/README.md): tool access per role
 - [`skills/`](basics/skills/README.md): the skill lifecycle
+- [`comprehension-gate/`](basics/comprehension-gate/README.md): a coach helps you understand a slice after its first review
 - [`headless-ci/`](basics/headless-ci/README.md): one agent in CI
 - [`workflow/`](basics/workflow/README.md): a Python `cao workflow`
 - [`scheduled-flow/`](basics/scheduled-flow/README.md): a prompt on a cron schedule
@@ -49,8 +51,9 @@ start with **basics**, end with **showcases**.
 - [`tinyfish-research/`](integrations/tinyfish-research/README.md): research with web, news and research-paper search
 - [`health-vietnam/`](integrations/health-vietnam/README.md): zero-auth medical reference and clinical calculators over remote MCP
 - [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
+- [`flatkey-media/`](integrations/flatkey-media/README.md): images and short clips with a key that has its own spending limit
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
-- [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
+- [`plugins/`](integrations/plugins/README.md): event plugins (Discord, account quotas)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
 
 ### [UI](ui/README.md)

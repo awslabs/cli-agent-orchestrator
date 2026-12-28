@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **156 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree — **162 of them** — each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **156 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// **162 as of this merged branch.** Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -117,7 +117,7 @@ use std::vec::Vec;
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
 // Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 156;
+const COMMAND_COUNT: usize = 162;
 
 /// What the TUI does with a command.
 ///
@@ -214,7 +214,7 @@ pub struct Command {
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 156 commands in a second place, which is a worse trade than
+/// other way would mean re-listing 162 commands in a second place, which is a worse trade than
 /// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
 /// this crate exists, and the table is not a public API. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
@@ -226,6 +226,8 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::Shutdown,
     CommandId::Tui,
     CommandId::Update,
+    CommandId::ActCheck,
+    CommandId::ActRules,
     CommandId::AgentAssign,
     CommandId::AgentCancel,
     CommandId::AgentHandoff,
@@ -280,6 +282,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::MemoryRelationshipsReject,
     CommandId::MemoryRepair,
     CommandId::MemoryShow,
+    CommandId::MemoryStore,
     CommandId::MemoryVaultInit,
     CommandId::MemoryVaultMigrate,
     CommandId::MemoryVaultRebuild,
@@ -293,6 +296,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::ProfileCreate,
     CommandId::ProfileFind,
     CommandId::ProfileList,
+    CommandId::ProfilePreview,
     CommandId::ProfileRemove,
     CommandId::ProfileShow,
     CommandId::ProfileTemplates,
@@ -347,6 +351,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::BacklogAttempts,
     CommandId::BacklogCloseAttempt,
     CommandId::BacklogWakes,
+    CommandId::BacklogNeedsYou,
     CommandId::ConductorBacklogSet,
     CommandId::ConductorBacklogClear,
     CommandId::TerminalRestore,
@@ -374,9 +379,10 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkflowUpgrade,
     CommandId::WorkflowWait,
     CommandId::WorkflowValidate,
+    CommandId::WorkplaceInit,
 ];
 
-/// One variant per leaf command — **all 156**, the same figure [`COMMAND_COUNT`] pins.
+/// One variant per leaf command — **all 162**, the same figure [`COMMAND_COUNT`] pins.
 ///
 /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
 /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
@@ -422,6 +428,12 @@ pub enum CommandId {
     Tui,
     /// `cao update`
     Update,
+
+    // cao act *
+    /// `cao act check` (#2056)
+    ActCheck,
+    /// `cao act rules` (#2056)
+    ActRules,
 
     // `cao agent *`
     /// `cao agent assign`
@@ -512,6 +524,8 @@ pub enum CommandId {
     MemoryRepair,
     /// `cao memory show`
     MemoryShow,
+    /// `cao memory store`
+    MemoryStore,
     /// `cao memory vault init`
     MemoryVaultInit,
     /// `cao memory vault migrate`
@@ -542,6 +556,8 @@ pub enum CommandId {
     ProfileFind,
     /// `cao profile list`
     ProfileList,
+    /// `cao profile preview`
+    ProfilePreview,
     /// `cao profile remove`
     ProfileRemove,
     /// `cao profile show`
@@ -637,6 +653,7 @@ pub enum CommandId {
     BacklogAttempts,
     BacklogCloseAttempt,
     BacklogWakes,
+    BacklogNeedsYou,
     ConductorBacklogSet,
     ConductorBacklogClear,
 
@@ -695,6 +712,8 @@ pub enum CommandId {
     WorkflowWait,
     /// `cao workflow validate`
     WorkflowValidate,
+    /// `cao workplace init`
+    WorkplaceInit,
 }
 
 /// The one place a command's row is written.
@@ -801,6 +820,39 @@ fn entry(id: CommandId) -> Command {
         // particular `handoff` blocks for up to an hour (--timeout, default 600s) driving a
         // worker terminal, exactly the unbounded-duration shape this crate's HANDOFF rows exist
         // for, which a future reviewer will want to weigh before offering it captured in-pane.
+        CommandId::ActCheck => Command {
+            id: CommandId::ActCheck,
+            parent: Some("act"),
+            leaf_name: "check",
+            summary: "Measure an action and send nothing.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "kind", required: true, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
+                Param { name: "--repo", required: true, kind: ParamKind::Text },
+                Param { name: "--base", required: false, kind: ParamKind::Text },
+                Param { name: "--local-base", required: false, kind: ParamKind::Text },
+                Param { name: "--head", required: false, kind: ParamKind::Text },
+                Param { name: "--branch", required: false, kind: ParamKind::Text },
+                Param { name: "--title-file", required: false, kind: ParamKind::Text },
+                Param { name: "--body-file", required: false, kind: ParamKind::Text },
+                Param { name: "--online", required: false, kind: ParamKind::Flag },
+                Param { name: "--json", required: false, kind: ParamKind::Flag },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::ActRules => Command {
+            id: CommandId::ActRules,
+            parent: Some("act"),
+            leaf_name: "rules",
+            summary: "Show your rules for a workplace, or confirm them.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "action", required: false, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::AgentAssign => Command {
             id: CommandId::AgentAssign,
             parent: Some("agent"),
@@ -1307,6 +1359,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "--scope", required: false, kind: ParamKind::Text }, Param { name: "--type", required: false, kind: ParamKind::Text }, Param { name: "--all", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::MemoryStore => Command {
+            id: CommandId::MemoryStore,
+            parent: Some("memory"),
+            leaf_name: "store",
+            summary: "Store a local operator note.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::MemoryPromote => Command {
             id: CommandId::MemoryPromote,
             parent: Some("memory"),
@@ -1535,7 +1596,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "--template", required: true, kind: ParamKind::Text }, Param { name: "--config", required: true, kind: ParamKind::Text }, Param { name: "--output-dir", required: false, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:318); OQ-6",
+                "no HTTP route: agent_scaffold.render_template is in-process (profile.py:409); OQ-6",
             ),
         },
         CommandId::ProfileFind => Command {
@@ -1556,6 +1617,21 @@ fn entry(id: CommandId) -> Command {
             params: &[],
             handoff_reason: None,
         },
+        CommandId::ProfilePreview => Command {
+            id: CommandId::ProfilePreview,
+            parent: Some("profile"),
+            leaf_name: "preview",
+            summary: "Preview worker grants and workflow step arguments.",
+            // Searches the CLI's configured stores. Keep CLI-only until the TUI can
+            // distinguish the server's installation and home from its own.
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "--provider", required: true, kind: ParamKind::Text },
+                Param { name: "--step-tools-json", required: false, kind: ParamKind::Text },
+                Param { name: "name", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::ProfileRemove => Command {
             id: CommandId::ProfileRemove,
             parent: Some("profile"),
@@ -1564,7 +1640,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name", required: true, kind: ParamKind::Text }, Param { name: "--yes", required: false, kind: ParamKind::Flag }],
             handoff_reason: Some(
-                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:250); OQ-6",
+                "no HTTP route: unlink() locally; no DELETE on /agents/* (profile.py:336); OQ-6",
             ),
         },
         CommandId::ProfileShow => Command {
@@ -1584,7 +1660,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[],
             handoff_reason: Some(
-                "no HTTP route: agent_scaffold.list_templates (profile.py:277); OQ-6",
+                "no HTTP route: agent_scaffold.list_templates (profile.py:347); OQ-6",
             ),
         },
         CommandId::ProfileValidate => Command {
@@ -1595,7 +1671,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[Param { name: "name_or_path", required: true, kind: ParamKind::Text }],
             handoff_reason: Some(
-                "no HTTP route: schema validation is local (profile.py:207); OQ-6",
+                "no HTTP route: schema validation is local (profile.py:298); OQ-6",
             ),
         },
 
@@ -2164,6 +2240,15 @@ fn entry(id: CommandId) -> Command {
             params: &[],
             handoff_reason: None,
         },
+        CommandId::BacklogNeedsYou => Command {
+            id: CommandId::BacklogNeedsYou,
+            parent: Some("backlog"),
+            leaf_name: "needs-you",
+            summary: "List what in the workplace is waiting for you.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
         CommandId::ConductorBacklogSet => Command {
             id: CommandId::ConductorBacklogSet,
             parent: Some("conductor backlog"),
@@ -2410,6 +2495,15 @@ fn entry(id: CommandId) -> Command {
             params: &[Param { name: "file", required: true, kind: ParamKind::Text }, Param { name: "--json", required: false, kind: ParamKind::Flag }],
             handoff_reason: None,
         },
+        CommandId::WorkplaceInit => Command {
+            id: CommandId::WorkplaceInit,
+            parent: Some("workplace"),
+            leaf_name: "init",
+            summary: "Set up workplace NAME for a project folder.",
+            policy: Policy::Hidden,
+            params: &[],
+            handoff_reason: None,
+        },
     }
 }
 
@@ -2482,7 +2576,7 @@ mod tests {
     ///
     /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
     /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredfourteen`].
+    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty`].
     fn distribution() -> (usize, usize, usize) {
         let mut counts = (0, 0, 0);
         for id in DISPLAY_ORDER {
@@ -2495,7 +2589,7 @@ mod tests {
         counts
     }
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 114 HIDE, totalling 156.**
+    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 120 HIDE, totalling 162.**
     ///
     /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
     /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
@@ -2504,7 +2598,7 @@ mod tests {
     /// would look like if it had it.
     ///
     /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 156` stays green when a command moves from IN-APP to HIDE,
+    /// `in_app + handoff + hidden == 162` stays green when a command moves from IN-APP to HIDE,
     /// because the total is conserved. Reclassification is exactly the change most likely to
     /// happen by accident, so each policy is pinned separately and the failure names *which* one
     /// moved.
@@ -2573,30 +2667,38 @@ mod tests {
     /// HIDE too, giving **24/18/110 = 152**. The two `cao conductor backlog` leaves, shown
     /// under the same flag, are HIDE as well, giving **24/18/112 = 154**. The backlog `wakes` leaf,
     /// shown only while `backlog.wake.mode` makes wakes active, is HIDE too, giving
-    /// **24/18/113 = 155**. `cao memory vault init` (#722) adds one more HIDE leaf, giving
-    /// **24/18/114 = 156**.
+    /// **24/18/113 = 155**. Two changes then landed side by side, each adding one more HIDE leaf:
+    /// `cao memory vault init` (#722), and the backlog `needs-you` leaf, shown under the same
+    /// setting as `wakes`. Together they give **24/18/115 = 157**. `cao workplace init` asks a
+    /// person at a terminal two questions, so it is HIDE too, giving **24/18/116 = 158**.
+    /// `cao act check` (#2056) is one more HIDE: it reads the repository of the current folder and
+    /// has no HTTP route, giving **24/18/117 = 159**.
+    /// The local `cao profile preview` command adds one HIDE, giving **24/18/118 = 160** on main.
+    /// Adding the hidden `cao memory store` leaf gives **24/18/119 = 161**.
+    /// `cao act rules` (#2056) is one more HIDE: its rules file is on this machine and it has no
+    /// HTTP route, giving **24/18/120 = 162**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_onehundredfourteen() {
+    fn the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty() {
         let (in_app, handoff, hidden) = distribution();
 
         assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
         assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 114, "expected 114 HIDE commands, found {hidden}");
+        assert_eq!(hidden, 120, "expected 120 HIDE commands, found {hidden}");
         assert_eq!(
             in_app + handoff + hidden,
-            156,
-            "the three policy counts must account for all 156 leaf commands of the Click tree"
+            162,
+            "the three policy counts must account for all 162 leaf commands of the Click tree"
         );
 
-        // The three counts summing to 156 does not prove 156 *distinct* commands were counted: a
+        // The three counts summing to 162 does not prove 162 *distinct* commands were counted: a
         // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
         // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
         // this is a live hazard rather than a theoretical one.
         let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
         assert_eq!(
             distinct.len(),
-            156,
-            "DISPLAY_ORDER must list 156 DISTINCT commands; a duplicate would let one command go \
+            162,
+            "DISPLAY_ORDER must list 162 DISTINCT commands; a duplicate would let one command go \
              uncounted while the totals still summed correctly"
         );
     }
@@ -2616,9 +2718,9 @@ mod tests {
     /// production. "The compiler has my back" is exactly where a contributor stops checking, so
     /// the uncovered case needs a test rather than a caveat in a doc comment.
     ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredfourteen`]
+    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundredtwenty`]
     /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 156` assertion detects a **duplicate**, which is the
+    /// counted; and its `distinct.len() == 162` assertion detects a **duplicate**, which is the
     /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
     ///
     /// # Why an exhaustive match and NOT a discriminant trick
@@ -2687,6 +2789,8 @@ mod tests {
                     CommandId::Shutdown => CommandId::Shutdown,
                     CommandId::Tui => CommandId::Tui,
                     CommandId::Update => CommandId::Update,
+                    CommandId::ActCheck => CommandId::ActCheck,
+                    CommandId::ActRules => CommandId::ActRules,
                     CommandId::AgentAssign => CommandId::AgentAssign,
                     CommandId::AgentCancel => CommandId::AgentCancel,
                     CommandId::AgentHandoff => CommandId::AgentHandoff,
@@ -2719,6 +2823,7 @@ mod tests {
                     CommandId::MemoryImport => CommandId::MemoryImport,
                     CommandId::MemoryLint => CommandId::MemoryLint,
                     CommandId::MemoryList => CommandId::MemoryList,
+                    CommandId::MemoryStore => CommandId::MemoryStore,
                     CommandId::MemoryPromote => CommandId::MemoryPromote,
                     CommandId::MemoryRelationshipsInspect => CommandId::MemoryRelationshipsInspect,
                     CommandId::MemoryRelationshipsList => CommandId::MemoryRelationshipsList,
@@ -2739,6 +2844,7 @@ mod tests {
                     CommandId::ProfileCreate => CommandId::ProfileCreate,
                     CommandId::ProfileFind => CommandId::ProfileFind,
                     CommandId::ProfileList => CommandId::ProfileList,
+                    CommandId::ProfilePreview => CommandId::ProfilePreview,
                     CommandId::ProfileRemove => CommandId::ProfileRemove,
                     CommandId::ProfileShow => CommandId::ProfileShow,
                     CommandId::ProfileTemplates => CommandId::ProfileTemplates,
@@ -2801,6 +2907,7 @@ mod tests {
                     CommandId::BacklogAttempts => CommandId::BacklogAttempts,
                     CommandId::BacklogCloseAttempt => CommandId::BacklogCloseAttempt,
                     CommandId::BacklogWakes => CommandId::BacklogWakes,
+                    CommandId::BacklogNeedsYou => CommandId::BacklogNeedsYou,
                     CommandId::ConductorBacklogSet => CommandId::ConductorBacklogSet,
                     CommandId::ConductorBacklogClear => CommandId::ConductorBacklogClear,
                     CommandId::WorkflowApprove => CommandId::WorkflowApprove,
@@ -2820,6 +2927,7 @@ mod tests {
                     CommandId::WorkflowUpgrade => CommandId::WorkflowUpgrade,
                     CommandId::WorkflowWait => CommandId::WorkflowWait,
                     CommandId::WorkflowValidate => CommandId::WorkflowValidate,
+                    CommandId::WorkplaceInit => CommandId::WorkplaceInit,
                 }
             }
 
@@ -2848,6 +2956,8 @@ mod tests {
                 CommandId::Shutdown,
                 CommandId::Tui,
                 CommandId::Update,
+                CommandId::ActCheck,
+                CommandId::ActRules,
                 CommandId::AgentAssign,
                 CommandId::AgentCancel,
                 CommandId::AgentHandoff,
@@ -2887,6 +2997,7 @@ mod tests {
                 CommandId::MemoryRelationshipsReject,
                 CommandId::MemoryRepair,
                 CommandId::MemoryShow,
+                CommandId::MemoryStore,
                 CommandId::MemoryVaultInit,
                 CommandId::MemoryVaultMigrate,
                 CommandId::MemoryVaultRebuild,
@@ -2900,6 +3011,7 @@ mod tests {
                 CommandId::ProfileCreate,
                 CommandId::ProfileFind,
                 CommandId::ProfileList,
+                CommandId::ProfilePreview,
                 CommandId::ProfileRemove,
                 CommandId::ProfileShow,
                 CommandId::ProfileTemplates,
@@ -2954,6 +3066,7 @@ mod tests {
                 CommandId::BacklogAttempts,
                 CommandId::BacklogCloseAttempt,
                 CommandId::BacklogWakes,
+                CommandId::BacklogNeedsYou,
                 CommandId::ConductorBacklogSet,
                 CommandId::ConductorBacklogClear,
                 CommandId::TerminalRestore,
@@ -2981,6 +3094,7 @@ mod tests {
                 CommandId::WorkflowUpgrade,
                 CommandId::WorkflowWait,
                 CommandId::WorkflowValidate,
+                CommandId::WorkplaceInit,
             ]
             .into_iter()
             .map(identity)

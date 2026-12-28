@@ -3,18 +3,18 @@ name: Release key proof
 # Proves that the `release-deploy` environment hands a job a working
 # RELEASE_DEPLOY_KEY, without cutting a release.
 #
-# Why it exists: release.yml and publish-to-pypi.yml are moving to read the key
-# from that environment (#1460). In publish-to-pypi.yml the key is first used
-# after the PyPI upload, so a wrong environment secret would be found only once
-# a release is already out. This job finds it with nothing at stake.
+# Why it exists: release.yml and repin-agent-plugin.yml read the key from that
+# environment. repin-agent-plugin.yml first uses it after the PyPI upload, so a
+# wrong environment secret would be found only once a release is already out.
+# This job finds it with nothing at stake.
 #
 # It reads the remote and does a dry-run push. It pushes nothing. The
 # environment must already exist (docs/RELEASING.md, "Configure GitHub
 # Environments"): GitHub creates a missing environment on first use, with no
 # rules and no secrets, and the run would then pass on a secret from outside it.
 #
-# Dispatch it from `main` (or a `v*` tag). The environment's deployment policy
-# refuses any other ref, and that refusal is itself the policy working.
+# Dispatch it from `main`. The environment's deployment policy refuses any
+# other ref, and that refusal is itself the policy working.
 #
 # What a green run shows depends on the `source` job. A job in an environment
 # gets the environment's secret if it has one, and otherwise the repository or

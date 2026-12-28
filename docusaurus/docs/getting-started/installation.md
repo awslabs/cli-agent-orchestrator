@@ -121,5 +121,6 @@ guide names the steps that need your OK and the ones only you may do, such as lo
 | `cao-server` | API server for session coordination (port 9889) |
 | `cao-mcp-server` | MCP server exposing orchestration tools to agents |
 | `cao-ops-mcp-server` | Ops MCP server for external integrations |
+| `cao-stop-hook` | Claude Code Stop hook that hands ready backlog work to the conductor |
 
 Configuration and data are stored in `~/.aws/cli-agent-orchestrator/`. This path is used regardless of which provider you use — no AWS account is required unless you're using Kiro CLI specifically.

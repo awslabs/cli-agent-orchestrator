@@ -31,7 +31,8 @@ stop). Each host folder adds the page and the HTTP routes for one desktop app.
  │     └── install.sh        installer
  └── hermes/            ◄── Hermes desktop plugin (page + routes, no remote control)
        ├── dashboard/        FastAPI routes + manifest
-       └── desktop/          page (plain JavaScript)
+       ├── ui/               React page (TSX), built into desktop/
+       └── desktop/          built page (plugin.js)
 ```
 
 | Folder | What it is | Version |

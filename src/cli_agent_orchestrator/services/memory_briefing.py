@@ -72,6 +72,7 @@ def persist_briefing_record(terminal_id: str) -> None:
 
 def validate_memory_pack(pack: Mapping[str, Any]) -> dict[str, Any]:
     from cli_agent_orchestrator.services.memory_service import normalize_memory_key
+    from cli_agent_orchestrator.services.vault.identity import is_cao_key
 
     if not isinstance(pack, dict) or set(pack) - {"keys", "query", "access"}:
         raise ValueError("memory accepts only keys, query and access")
@@ -95,7 +96,11 @@ def validate_memory_pack(pack: Mapping[str, Any]) -> dict[str, Any]:
     if access != "read_write":
         raise ValueError("memory.access only supports read_write; read_only is not yet available")
     try:
-        normalized_keys = [normalize_memory_key(key)[:60] for key in keys]
+        # A valid vault key such as ``my--key`` stays as given: that is how it is stored.
+        sanitised_keys = [normalize_memory_key(key)[:60] for key in keys]
+        normalized_keys = [
+            key if is_cao_key(key) else sanitised for key, sanitised in zip(keys, sanitised_keys)
+        ]
     except ValueError as exc:
         raise ValueError("memory.keys must contain valid keys") from exc
     return {"keys": normalized_keys, "query": query, "access": access}
@@ -140,6 +145,7 @@ def resolve_memory_pack(
 ) -> tuple[list[Any], list[dict[str, str]]]:
     """Filter already-loaded candidates; missing and invisible keys look identical."""
     from cli_agent_orchestrator.services.memory_injection_v2 import _eligible
+    from cli_agent_orchestrator.services.memory_service import normalize_memory_key
 
     request = validate_memory_pack(pack)
     if service is None:
@@ -178,8 +184,11 @@ def resolve_memory_pack(
         match = next(
             (
                 item
+                for stored_key in (key, normalize_memory_key(key)[:60])
                 for item in available
-                if item.key == key and _visible(item, project_ids, session_id) and _eligible(item)
+                if item.key == stored_key
+                and _visible(item, project_ids, session_id)
+                and _eligible(item)
             ),
             None,
         )

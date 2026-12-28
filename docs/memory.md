@@ -6,8 +6,8 @@ CAO's memory system gives agents persistent, cross-session storage. Agents store
 ## Capabilities
 
 - **Five scopes** (`global`, `project`, `session`, `agent`, `federated`) and four type labels.
-- **Store / recall / get / related / forget** via MCP tools; **list / show / delete** via
-  the `cao memory` CLI.
+- **Store / recall / get / related / forget** via MCP tools; **store / list / show / delete**
+  via the `cao memory` CLI.
 - **Markdown wiki storage** with a SQLite metadata index.
 - **Search**: keyword (BM25), recency, or hybrid; results ranked by recency, a
   composite 3-factor score (BM25 + recency + usage), or usage.
@@ -126,19 +126,34 @@ client-supplied terminal ID.
 
 ## Usage receipts
 
-Run `cao config set memory.usage_receipt.enabled true` to record which notes
-agents open (default: `false`). Each successful `memory_get` call then adds one
-receipt to the CAO database. Failed reads, `cao memory show`, the web page,
-`memory_related` and `memory_map` add none. What `memory_get` returns does not
-change.
+Run `cao config set memory.usage_receipt.enabled true` to record what agents
+recall and which notes they open (default: `false`). Each successful
+`memory_recall` or `memory_get` call then adds one receipt to the CAO database.
+A recall that finds nothing adds one too. Failed calls, `cao memory show`, the
+web page, `memory_related` and `memory_map` add none. What the two tools return
+does not change.
 
 **What a receipt holds:** the time, the calling terminal's ID (empty outside a
-CAO terminal), whether the read was local or came from another node, the size of
-the reply in bytes, and the note's key, scope, scope ID and source (`native` or
-`vault`). For session and agent notes the scope ID is stored as a digest,
-because it is the session or profile name. The digest has no salt: anyone who
-can read the database can test a guessed session or profile name against it, and
-the terminal ID links to launch records that hold those names.
+CAO terminal), whether the call was local or came from another node, the size of
+the reply in bytes, the number of notes returned, and each note's key, scope,
+scope ID and source (`native` or `vault`). A recall's receipt lists the notes in
+the order they were returned, after every filter, and names the first 50 at
+most. It also holds the search mode that was asked for, the detail (`full` or
+`snippet`), and a query mark. For session and agent notes the scope ID is stored
+as a digest, because it is the session or profile name. The digest has no salt:
+anyone who can read the database can test a guessed session or profile name
+against it, and the terminal ID links to launch records that hold those names.
+
+**The query mark** shows that one terminal asked the same thing again. It is a
+short keyed hash of the terminal ID and the query, ignoring case and extra
+spaces. Each process makes its own random key in memory and never saves it, so
+once the process has ended, nobody can test a guessed query against the mark.
+The same query therefore gets another mark in another terminal, or after the
+process that wrote the receipt restarts: the agent's CAO MCP server for a local
+recall, and the memory owner's `cao-server` for a remote one. A recall without a
+query or without a terminal ID has no mark. The list of returned notes can still
+give a query away: someone who can read the database and the notes can run a
+guessed query and compare the results.
 
 **What a receipt never holds:** note text, titles, tags, file paths, queries,
 task text, the working directory, or the profile or session name in plain text.
@@ -147,27 +162,35 @@ from the first six words of the note.
 
 **Remote memory owners:** with `CAO_MEMORY_API_URL` set, the node that owns the
 notes writes the receipt, and that node's switch decides. The terminal ID in
-such a receipt is the caller's claim, so the receipt is marked `remote`.
+such a receipt is the caller's claim, so the receipt is marked `remote`. For a
+remote recall, the stored size is that of the owner's reply. The agent gets
+less, because its CAO MCP server leaves out some fields, so the doctor's sizes
+mix the two when both kinds are present.
 
-**Failures:** a receipt never fails or changes a read, but the reply waits for
-it. If the database is busy, the write waits at most 250 ms and is then dropped.
-After the write, CAO checks that the note still exists, and if it was forgotten
-in the meantime, takes its name out of the new receipt (see Forgetting). For a
-native note the check only looks for the file. For a vault note it is an
-ordinary database query, so if another process locks the database even for
-reading just then, it can wait about five seconds. The process counts the drops
-and adds a `gap` row with that count at its next successful write. If the
-process ends first, the count is lost, so reports say "at least".
+**Failures:** a receipt never fails or changes a reply, but the reply waits for
+it. It waits at most 250 ms for a free worker thread, and then at most 250 ms
+for a busy database; after that the receipt is dropped. After the write, CAO
+checks that each note still exists, and if one was forgotten in the meantime,
+takes its name out of the new receipt (see Forgetting). For a native note the
+check only looks for the file. For a vault note it is an ordinary database
+query, so if another process locks the database even for reading just then, it
+can wait about five seconds. If the check of a vault note fails, the other vault
+notes of that receipt are not checked. A name that can't be checked stays, and
+the log says so. The process counts the drops and adds a `gap` row with that
+count at its next successful write. If the process ends first, the count is
+lost, so reports say "at least".
 
-**Limits:** one terminal keeps at most 2,000 receipts; later ones are only
-counted, in one `gap` row. All reads without a terminal ID share one such limit,
-as if they came from one terminal. Local and remote receipts are counted apart,
-so each has its own 2,000. The server deletes receipts older than 90 days, and
-the oldest ones above 300,000 stored note names, when it starts and then once a
-day. This also happens with the switch off. Receipts marked `remote` have a
-total of their own, 50,000 names, and never push out local ones. Ages follow the
-system clock: if it jumps far ahead, a sweep can delete receipts early, and a
-receipt written during the jump stays longer.
+**Limits:** one terminal keeps at most 2,000 receipts of recalls and 2,000 of
+opened notes; later ones are only counted, in one `gap` row. All calls without a
+terminal ID share these limits, as if they came from one terminal. Local and
+remote receipts are counted apart, so each has its own limits. The server
+deletes receipts older than 90 days, and the oldest ones above 300,000 stored
+note names, when it starts and then once a day. This also happens with the
+switch off. Receipts marked `remote` have a total of their own, 50,000 names,
+and never push out local ones. Both totals also apply to the number of receipts,
+because an empty recall names no note. Ages follow the system clock: if it jumps
+far ahead, a sweep can delete receipts early, and a receipt written during the
+jump stays longer.
 
 **Forgetting:** when a note is forgotten or expires, its key and scope ID are
 removed from its receipts and the counts stay. This also happens with the switch
@@ -184,17 +207,18 @@ forgets the old note first.
 Recall, injection, ranking and expiry never read receipts, so a receipt never
 causes a note to be deleted.
 
-If a note is forgotten while an agent opens it, CAO checks again after writing
-the receipt and removes the name. That can add up to 250 ms for each of two
-short database steps. The name can still stay until the receipt ages out if the
-process stops before it is removed, or if the database stays busy longer than
-that, which the log then says. If the note is saved and opened again at the
-moment it is forgotten, the new receipt can lose its name too; its count stays.
+If a note is forgotten while an agent recalls or opens it, CAO checks again
+after writing the receipt and removes the name. That can add up to 250 ms for
+each of two short database steps. The name can still stay until the receipt ages
+out if the process stops before it is removed, if the note can't be checked, or
+if the database stays busy longer than that; the log reports the last two. If
+the note is saved and opened again at the moment it is forgotten, the new
+receipt can lose its name too; its count stays.
 
-**Who can read them:** `cao memory doctor --check usage`, on the server host,
-is the only reader. No HTTP route, MCP tool or web page shows receipts. CAO
-keeps the database file readable by its owner only, but any program running as
-that user, including an agent with a shell, can read it.
+**Who can read them:** `cao memory doctor`, with `--check recall` or `--check
+usage` on the server host, is the only reader. No HTTP route, MCP tool or web
+page shows receipts. CAO keeps the database file readable by its owner only, but
+any program running as that user, including an agent with a shell, can read it.
 
 ## How It Works
 
@@ -224,8 +248,8 @@ keyword search runs over the wiki **content**, while recency, usage, and the com
 STORE
   agent (MCP) ─┐
                ├─▶ memory_store ─▶ MemoryService ─┬─▶ Markdown wiki file  (CONTENT)
-  (no CLI      │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
-   store path) ┘                                  │
+  cao memory   │   (resolves scope_id)            │   memory/.../wiki/{scope}/{key}.md
+  store ───────┘                                  │
                                                   └─▶ SQLite: memory_metadata  (upsert)
                                                       (METADATA / INDEX — source of truth)
                                                       1 row/file: key, scope, scope_id,
@@ -244,7 +268,7 @@ RECALL
 
 SQLite is the index and source of truth for metadata queries; the wiki files hold the
 content. The CLI read/maintenance commands (`list`, `show`, `lint`, `compact`, `heal`)
-go through the same `MemoryService` — only **writing new memories** is MCP-exclusive.
+go through the same `MemoryService`; the local operator CLI can also write with `cao memory store`.
 
 ## Scope vs. Type — the one distinction that trips people up
 
@@ -360,20 +384,25 @@ memory_store(
   scope="project",          # optional, default: "project"
   memory_type="feedback",   # optional, default: "project"
   key="testing-framework",  # optional, auto-generated from content if omitted
-  tags="testing,pytest"     # optional
+  tags="testing,pytest",    # optional
+  kind="fact"               # optional
 )
 ```
+
+Use `fact` for lasting knowledge (including lessons), `ruling` only for a user decision, and `state` for current progress. For state, use `project` or `session` scope and save to the same key again. State can be recalled and stays out of startup context.
+Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and existing notes keep theirs.
 
 A successful result may include `superseded`: the versions this store replaced,
 each as `{key, scope, reason, undo}`. See
 [Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
 absent when nothing was superseded.
 
-> **Storing is MCP-only.** There is no `cao memory store` command — the CLI can
-> `list`/`show`/`delete`/`clear`/`lint`/`compact`/`heal`/`export`/`import`, but *writing* a
-> memory always goes through the `memory_store` MCP tool (`import` is the one
-> exception: it bulk-writes bundle topics, each routed through the same store
-> pipeline).
+> Agents can write `kind=ruling` via `memory_store`, and the operator can write
+> it via `cao memory store`. `import` bulk-writes bundle topics through the same
+> store pipeline. A ruling becomes an approved standing rule only when its key
+> is listed in `memory.injection.note_rulings` in settings. Approval follows the
+> key, not a snapshot of its text: list the key first, then write or re-check its
+> contents with `cao memory store … --approved-rule` before relying on it.
 
 #### Storing into each scope
 
@@ -662,6 +691,10 @@ completed the forget operation, not necessarily that a vault file was removed.
 For a vault-backed memory, CAO de-indexes the note and retains its file; inspect
 the returned `path` for the retained vault location.
 
+If another process is using the same note, for example saving, healing or
+repairing it, forget waits up to 2 seconds for it, then changes nothing and fails
+with "Memory note '<key>' is busy; try again shortly."
+
 ```
 memory_forget(
   key="testing-framework",
@@ -691,10 +724,12 @@ How restore works:
   never matches.
 - Unchanged repeated writes do not invalidate an earlier version. A later
   different write does: the old version then returns `stale_version`.
-- Restore brings back the previous type and tags when their version metadata is
-  present. Version metadata is a bounded comment per version in the topic file,
-  written while automatic supersede is on. Without it, restore keeps the current
-  type and tags and returns `metadata_restored: false`.
+- Restore brings back the previous type, tags and kind when their version
+  metadata is present. Version metadata is a bounded comment per version in the
+  topic file, written while automatic supersede is on. Without it, restore keeps
+  the current type, tags and kind and returns `metadata_restored: false`.
+- Restoring a prior kind can change whether a note is eligible for first-message
+  injection (for example, from `state` to unset or back).
 - A successful restore returns `reverse_undo`: an undo hint in the same format
   that reverses this restore. It is returned only when the topic header parses,
   that is, the block at the top of the file holds one well-formed
@@ -753,7 +788,7 @@ Result fields:
 | --- | --- |
 | `restored` | `previous_version` when the entry was appended again; `already_restored` when the same request is repeated, with no second write. |
 | `restored_from` | The requested `version`. |
-| `metadata_restored` | `true` when the previous type and tags came from version metadata; `false` when the current values were kept. Not returned with `already_restored`. |
+| `metadata_restored` | `true` when the previous type, tags and kind came from version metadata; `false` when the current values were kept. Not returned with `already_restored`. |
 | `reverse_undo` | The hint that reverses this restore. Not returned when the topic header does not parse, or with `already_restored` when no earlier different entry is left to pin. |
 
 Failures return `success: false` and one of these `error_kind` values:
@@ -819,6 +854,12 @@ imports; an explicit recall can make an imported note eligible. A metadata DB
 query failure excludes every native candidate in that batch (`lookup-failed`),
 while a file/index lookup failure excludes only its candidate. Row-less
 untagged candidates use index tags without loading their note bodies.
+The built-in `kind.state` source is also always on for curator recall and for
+`cao memory list --query --explain` injection verdicts. It reads each native
+candidate's topic file and excludes a `kind=state` note (`state-note`). If it
+cannot find, read or decode that file (an `OSError` or `ValueError`), it
+excludes the candidate (`state-unreadable`): it fails closed. Vault candidates
+have no kind and pass it.
 
 Native entries, vault candidates and related targets are checked before their
 caps; vault exclusions happen before body loading. The same check also covers
@@ -944,8 +985,8 @@ Fixes are out of scope; the doctor only shows what a later step would change.
 | `state` | Notes that look like working state rather than lasting knowledge: the notes a later cleanup step may retire. The check only lists them (a dry run) and retires nothing. A note with one of the state tags that injection excludes (`state`, `kind=state`, `kind:state` or `kind = state`) is a candidate. Otherwise a word rule on the key and title applies. Per note: key, scope, type, age in days (from the newest dated section, or the database creation time when the note has no dated section), last read (from the access counters) and whether a newer note of the same family exists. A family member is a note linked by an active `supersedes` edge, or a family pair (below). When the edges cannot be read (no database, or a failed read of the relationships table), the report's `store.relationships` says so, a note with no newer family pair shows this as unknown (`null`) rather than no, and the summary line gives the unknown count. A note with no newer family member also shows unknown when one of its family pairs cannot be compared, because that note or the other one has no date (no dated section and no database creation time). |
 | `families` | Candidate pairs of notes in one scope. The main signal is word overlap (Jaccard) on the title and the first body lines, not the key, so a title that only repeats the key (the `# <key>` title CAO writes for a new note) is left out. Shared leading key tokens are a second, separate signal. It reports pair counts at several thresholds and the false-match rate. The rate needs labels, so it shows "needs labels" until a labelled sample is passed back with `--labels`. |
 | `expiry` | Notes the expiry sweep never reaches: index dates it cannot parse, index lines it cannot read, and notes missing from every index. For notes subject to expiry, the sweep reads only each index line's `updated:` stamp, so it can still reach a note with no dated section: its stamp is the time it was saved or, after `cao memory repair --apply` rebuilds the index (with `memory.parser.lenient` on, the default), the database row's dates or else the file's modification time. The report lists such notes as notes with no timestamp, because their age does not come from the note itself. A topic file the doctor cannot read is counted as unreadable instead, not as a note with no timestamp. The check also reports notes already past their scope's retention that are still present, because the sweep runs only at server start. The retention table comes from the expiry code. CAO does not record when expiry last ran, so the report says "unknown". |
-| `recall` | From the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. CAO does not write a recall event to the audit log today, so on a CAO store the event count prints "not measurable from the audit log", as does each figure whose field the log lines lack. Save counts come from the topic files (notes and dated entries) and the database (native metadata rows, not vault rows, and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
-| `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" comes from [usage receipts](#usage-receipts): how many times notes were opened, how many different notes, since when, how many of those reads came from remote nodes or were of notes since forgotten, how many opened native notes no longer exist, and how many receipts were lost. It prints "not measurable yet" while the switch is off and no receipt was kept. |
+| `recall` | From [usage receipts](#usage-receipts): the number of recalls, the median and p90 reply size, the share of recalls that found nothing, and the share that repeat a query within one terminal. Repeats are a lower bound, because a restarted process starts new query marks: the agent's CAO MCP server for local recalls, the owner's `cao-server` for remote ones. These figures print "not measurable yet" while the switch is off and no receipt was kept. Separately, and never added to them, from the audit log: the number of recall events, the median and p90 result size, and the share of recalls that repeat a query or key within one session. CAO does not write a recall event to the audit log today, so on a CAO store the event count prints "not measurable from the audit log", as does each figure whose field the log lines lack. Save counts come from the topic files (notes and dated entries) and the database (native metadata rows, not vault rows, and write events), never from the audit log, which has gaps. Both counts are printed, and the report says when they differ. |
+| `usage` | Handed out (items in briefing records), returned (native notes whose access counter is above zero, and the counter sum) and opened. "Opened" comes from [usage receipts](#usage-receipts): how many times notes were opened, how many different notes, since when, how many of those reads came from remote nodes or were of notes since forgotten, how many opened native notes no longer exist, and how many receipts of any kind, opened or recalled, were lost. It prints "not measurable yet" while the switch is off and no receipt was kept. |
 
 A dated entry, in the `state`, `expiry` and `recall` checks, is an entry heading as the recall parser finds it. That is a `## <ISO>` heading or, with `memory.parser.lenient` on, a heading that starts with a minute- or second-precision timestamp. A heading whose time comes later, such as `## Status (<ISO>)`, is body text.
 
@@ -1053,6 +1094,12 @@ diagnostic. This switch does not gate opt-in `sort_by="relevance"`.
 ## CLI Commands
 
 ```bash
+# Store a note; approval is controlled by memory.injection.note_rulings
+cao memory store 'Ship after review' --scope global --key release-check --kind ruling
+cao memory store 'Deployment pending' --scope project --key deploy-state --kind state
+# Update an already listed key explicitly
+cao memory store 'Ship after review and checks' --scope global --key release-check --kind ruling --approved-rule
+
 # List memories (shows global + current project by default)
 cao memory list
 cao memory list --all              # all projects
@@ -1321,6 +1368,12 @@ In a note with no canonical entry heading, export also does not carry the text a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
 
+An import does not start the LLM compile, so a merged note is compacted at its next save or
+with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
+its next save. A script of your own that saves to an existing note with
+`asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
+`CAO_MEMORY_COMPILE_MODE=append` for it.
+
 To import Claude Code auto-memory **one way**, locate the relevant project's
 `~/.claude/projects/<project>/memory/` directory. Preview its direct notes, then
 run the same command without `--dry-run`:
@@ -1439,15 +1492,108 @@ visibility when auditing v2 results.
 Related notes follow active `relates_to` edges, falling back to legacy
 `related_keys`, even when lifecycle checks are disabled. Cross-key supersede
 exclusion requires `memory.lifecycle.enabled=true`.
-The v2 selector does not schedule follow-up actions or write project files. A rule is text the operator
-explicitly placed in `memory.injection.pinned_rules`; memory notes are never
-promoted into rules based on their type or source alone. A note written by a
-different provider is marked unconfirmed in the task index. Genuine provider imports
-(the `provider-import` tag plus the provenance marker) with `access_count=0` are held
-back from every slot; a legacy tag without the marker is ordinary.
-notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
-There is no persisted `kind` field yet, so unlabelled state notes cannot
-reliably be identified.
+The v2 selector does not schedule follow-up actions or write project files. By default,
+only `memory.injection.pinned_rules` text is a standing rule.
+
+#### Approving ruling notes
+
+`memory.injection.note_rulings` defaults to `[]`: list native ruling-note keys
+there to place their text after the settings rules in the same six-rule slot.
+The list is an explicit approval, not a provenance check: agents may store
+`kind=ruling` notes under unlisted keys, but only a listed `kind=ruling` note in
+**global scope** enters the standing-rules slot. Remove its key from
+`memory.injection.note_rulings` to unpin it.
+Listing a key immediately pins the note's **current text**: a global ruling written
+before listing (including one written by an agent) is pinned as is. Approval is
+key-based rather than bound to inspected text.
+
+Pinned rulings require an unmapped global scope. Approve the ruling in this order.
+
+1. Set the injection mode to v2; only v2 pins listed rulings:
+   `cao config set memory.injection.mode v2`.
+2. Set the approval list. The value is a JSON list and replaces the whole list,
+   so include every approved key:
+   `cao config set memory.injection.note_rulings '["deploy-review"]'`.
+3. Re-check or rewrite the note before relying on it, with the explicit flag:
+   `cao memory store 'Deploy only after review' --scope global --key deploy-review --kind ruling --approved-rule`.
+   Once the key is listed, the same command without `--approved-rule` is refused.
+
+The store command accepts `--scope`, `--memory-type`, `--key`, `--tags`, `--kind` and
+`--approved-rule`; only the explicit flag permits writing listed keys.
+The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
+any invalid entry or non-list value, including either boolean, invalidates the whole
+setting. Injection uses `[]` and logs a warning for invalid values other than `false`.
+An unreadable settings file or an invalid `note_rulings` value blocks all stores,
+restores and forgets until the operator corrects the settings.
+
+#### Write guards for listed keys
+
+Paths that change a listed note's text are
+guarded in every scope: MCP, HTTP, remote stores, importers, restore,
+compilation and the local CLI without `--approved-rule` refuse such writes;
+forget is also refused. Vault migration with `--delete-source` fails for listed
+keys: the vault copy is already written and counted as migrated, but the attempted
+forget is refused and the item is also counted failed; both copies remain. A
+global-scope vault binding causes v2 to
+skip pinned native rulings; fixture quarantine and a `supersedes` relationship
+can also unpin a listed rule without changing its text. The operator can change a listed native global rule through the local
+`cao memory store … --approved-rule` command. A listed ruling must fit on one
+line and at most 300 characters after normalization: `--approved-rule` refuses
+one that does not fit. A ruling written before its key was listed is skipped at
+pin time with a warning naming the key if it does not fit; its text is never
+silently truncated into a standing rule. The settings file and CLI flag are
+operator controls, not an OS security boundary: an agent with shell access could
+invoke the flag or edit settings and native topic files.
+
+#### Provenance and note kinds
+
+A note written by a
+different provider is marked unconfirmed in the task index. Notes tagged
+`provider-import` and carrying the provenance marker do not enter ordinary slots
+until their access count is above zero; a legacy tag without the marker is ordinary.
+An imported ruling remains ineligible for the standing-rules slot even after an
+explicit recall; listing its key logs a warning instead of pinning it.
+Notes tagged `state`, `kind=state`, `kind:state`, or `kind = state` are excluded.
+Native notes can optionally persist `kind=fact|ruling|state`; `kind=state` is never
+injected (v1 or v2), but remains recallable. Omitted kind leaves a new note unset
+and keeps an existing note's kind on append. Older and vault notes remain unset;
+vault-mapped stores reject an explicit `kind` rather than silently dropping it.
+Native-to-vault migration refuses the whole scope before writing anything if
+any source note has `kind=state`; dry-run and apply exit non-zero, naming only
+the affected keys.
+Migration of other kinds still reports `kind` under `lossy_fields` for each
+affected key because vault notes do not preserve kind.
+CAO does not infer kind from prose or tags. State pointers are text, never executed.
+
+#### Removing state notes before vault migration
+
+1. In `settings.json`, temporarily set `memory.vault.enabled` to `false`.
+   This unmaps all vault scopes while retaining the mapping configuration.
+   The migration scope is the vault's writable mapping, which the configuration
+   requires while the vault is configured. A delete while mapped targets the vault.
+2. Remove the named keys from the native store. For global or project scope, run
+   `cao memory delete KEY --scope global` or `cao memory delete KEY --scope project`.
+   Run the project command from the mapped project's folder. For agent scope,
+   have an agent with the mapped profile call `memory_forget` with the key and
+   `scope="agent"`. An admin can also use `DELETE /memory/{key}?scope=agent&scope_id=PROFILE`.
+   If a key is listed in `memory.injection.note_rulings`, remove it from that list
+   before deleting the note.
+3. Set `memory.vault.enabled` back to `true` and retry `cao memory vault migrate`
+   with the original scope and options.
+
+Vault mappings support global, project and agent scopes. Session and federated
+notes are outside vault migration.
+
+#### Remote memory owners
+
+MCP `memory_store` and the remote owner store route accept `kind`, but cannot
+change listed keys. Upgrade both the worker and remote memory owner before using
+`kind`: an older owner ignores the field and stores the note without a kind,
+even when the worker requested `state`. The worker then reports that the owner
+does not support kind (the note may already have been stored); that unset note
+can enter first-message injection.
+
+#### Other injection settings
 
 `memory.injection.pinned_rules` defaults to `[]` and accepts up to six single-line
 strings of at most 300 characters each. `memory.injection.lessons` defaults to
@@ -1574,6 +1720,9 @@ Each wiki file is a markdown document with YAML-like comment header and timestam
 Always use pytest for testing in this project. Do not use unittest.
 ```
 
+When a native note has a kind, a separate `cao-kind` HTML comment immediately
+follows the ID header and carries the value `fact`, `ruling`, or `state`.
+
 ### What each scope looks like on disk
 
 The **same key** (`review-notes`) stored at different scopes lands in different files —
@@ -1640,6 +1789,10 @@ Retention is keyed on **scope**, with one override for memory type:
 Memories with `memory_type` of `user` or `feedback` are operator-curated knowledge and never expire regardless of scope.
 
 Cleanup runs automatically in the background when `cao-server` starts.
+Listed keys in any scope, including project and session, are exempt from expiry:
+forget refuses them, and cleanup logs `Failed to expire memory` for each key.
+If approval settings are unreadable, forget refuses every key and expiry is
+deferred until the settings can be read again.
 
 Only `session` notes are deleted by age. Project notes stay until someone forgets them, so the store can grow.
 

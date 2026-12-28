@@ -14,6 +14,7 @@ from typing import (
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
     TypeVar,
     cast,
@@ -37,7 +38,7 @@ from sqlalchemy import (
     or_,
     text,
 )
-from sqlalchemy.orm import Session, declarative_base, sessionmaker
+from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -2645,18 +2646,27 @@ def _migrate_needs_you_record() -> None:
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
     never duplicate or reopen closed rows.
+
+    With the event journal on, every row the backfill opens or the reconcile closes also gets a
+    ``needs_you.*`` event in the same transaction, so a failed event write rolls back the whole
+    migration step and the next start tries again. With it off, ``cao_events`` is not touched.
     """
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services import event_store
     from cli_agent_orchestrator.services.needs_you_record import (
         backfill_plan_records,
         reconcile_plan_approvals,
     )
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
     try:
+        journal = get_event_settings()["enabled"] is True
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
             _ensure_needs_you_record_schema(conn)
+            if journal:
+                event_store.migrate(conn)
             existing = {
                 row[0]
                 for row in conn.execute(
@@ -2665,9 +2675,11 @@ def _migrate_needs_you_record() -> None:
                 )
             }
             if "workflow_plan_request" in existing:
-                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+                backfill_plan_records(
+                    conn, approvals_table="workflow_plan_approval" in existing, journal=journal
+                )
             if "workflow_plan_approval" in existing:
-                reconcile_plan_approvals(conn)
+                reconcile_plan_approvals(conn, journal=journal)
     except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
         logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
@@ -5296,9 +5308,64 @@ def update_message_status(
         message = db.query(InboxModel).filter(InboxModel.id == message_id).first()
         if message:
             message.status = status.value
+            if status == MessageStatus.PENDING:  # back in the queue: its wait has not started
+                db.query(DelegationEdgeModel).filter_by(
+                    message_id=message_id, closed_at=None
+                ).update({DelegationEdgeModel.delivered_at: None}, synchronize_session=False)
             db.commit()
             return True
         return False
+
+
+def withdraw_pending_message(message_id: int, note: str) -> bool:
+    """Take back a system notice that no delivery has claimed yet: FAILED, with ``note``.
+
+    For the server code that queued the notice and no longer wants it typed. It is one
+    compare-and-set, as in :func:`update_message_status`. True means that the text was never
+    typed and never will be. False means that a delivery came first, or that the row is not a
+    pending system notice.
+    """
+    with SessionLocal() as db:
+        changed = (
+            db.query(InboxModel)
+            .filter(
+                InboxModel.id == message_id,
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 1,
+            )
+            .update(
+                {InboxModel.status: MessageStatus.FAILED.value, InboxModel.last_error: note},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return bool(changed == 1)
+
+
+def move_messages(message_ids: List[int], old: MessageStatus, new: MessageStatus) -> List[int]:
+    """Move the messages that still have status ``old`` to ``new`` in one commit; return them.
+
+    A claim (``new`` is DELIVERED) takes nothing without the first message. It ends
+    before one that an open wait is about, or after the first if that is one (#1904).
+    """
+    waits = DelegationEdgeModel
+    moved: List[int] = []
+    with SessionLocal() as db:
+        for message_id in message_ids:
+            row = db.query(InboxModel).filter_by(id=message_id, status=old.value)
+            # From the first UPDATE on, SQLite's write lock keeps new waits out.
+            about = db.query(waits).filter(waits.message_id.in_([message_id, *moved[:1]]))
+            behind = new == MessageStatus.DELIVERED and message_id != message_ids[0]
+            if behind and (not moved or about.filter_by(closed_at=None).first()):
+                break
+            if row.update({InboxModel.status: new.value}, False):
+                moved.append(message_id)
+        if new == MessageStatus.PENDING:  # back in the queue: their waits have not started
+            db.query(waits).filter(waits.message_id.in_(moved)).filter_by(closed_at=None).update(
+                {waits.delivered_at: None}, False
+            )
+        db.commit()
+    return moved
 
 
 # Delegation edge functions (assign-callback-guarantee)
@@ -5329,6 +5396,105 @@ def _edge_from_row(row: DelegationEdgeModel) -> DelegationEdge:
     )
 
 
+def _task_state(db: Session, edge: Any) -> Optional[str]:
+    """``pending``, ``delivered`` or ``failed``: the message or first task ``edge`` waits for.
+
+    None if nothing is stored about it, or if the worker was created without a task.
+    """
+    if edge.message_id is not None:
+        found = db.query(InboxModel.status).filter(InboxModel.id == edge.message_id).first()
+        return found[0] if found else None
+    row = db.query(TerminalModel.initial_delivery_json).filter_by(id=edge.worker_id).first()
+    try:
+        return (_json.loads((row and row[0]) or "null") or {}).get("state")
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _take_over(db: Session, edge: Any) -> None:
+    """Give an OPEN, unarmed ``edge`` the state that its message or first task has by now.
+
+    Call it after a write in the same transaction. That write holds the lock: a delivery
+    has stored its result before it, or stores it later and then finds the edge (#1977).
+    If the edge stays open although its worker is gone or did not start, its caller has
+    not been told yet: ``end_late_wait`` does that, or the start that failed.
+    """
+    if edge.message_id is None and edge.source != EdgeSource.ASSIGN.value:
+        return  # not known which message it is for
+    state = _task_state(db, edge)
+    lost = db.query(TerminalModel.id).filter_by(id=edge.worker_id).first() is None
+    if not lost and state not in ("delivered", "failed"):
+        return
+    since = db.query(InboxModel.id).filter(
+        InboxModel.sender_id == edge.worker_id,
+        InboxModel.receiver_id == edge.caller_id,
+        InboxModel.id > (edge.message_id or 0),
+    )
+    answers = since.filter(InboxModel.is_system_notice == 0)
+    # Only the notice about a failed start has no "[CAO ...]" in front.
+    told_of_its_end = since.filter(
+        InboxModel.is_system_notice == 1,
+        or_(
+            InboxModel.message.startswith("[CAO worker ended]", autoescape=True),
+            ~InboxModel.message.startswith("[CAO ", autoescape=True),
+        ),
+    )
+    coming = answers.filter(InboxModel.status == MessageStatus.PENDING.value)
+    newest = coming.order_by(InboxModel.id.desc()).first()
+    if state == "failed" and edge.message_id is not None:  # its sender is told on its own
+        if edge.source == EdgeSource.ASSIGN.value:
+            edge.message_id = None  # see give_waits_back
+            return
+        edge.state = EdgeState.WORKER_ENDED.value
+    elif answers.filter(InboxModel.status == MessageStatus.DELIVERED.value).first():
+        edge.state = EdgeState.REPLIED.value
+    elif newest:
+        edge.reply_message_id = newest[0]
+    elif (lost or state == "failed") and told_of_its_end.first():
+        edge.state = EdgeState.WORKER_ENDED.value
+    if edge.state != EdgeState.OPEN.value:
+        edge.closed_at = _utcnow()
+    elif state == "delivered":
+        edge.delivered_at = _utcnow()
+
+
+def take_over_state(edge_id: int, message_id: Optional[int] = None) -> Optional[EdgeState]:
+    """``_take_over`` for an edge that is open already; with ``message_id``, it waits for that.
+
+    Only an edge without a message, whose worker had no first task, gets one. Returns
+    its state after that, or None if it was closed, started, or had a message or a reply for it.
+    """
+    with SessionLocal() as db:
+        found = db.query(DelegationEdgeModel).filter_by(
+            id=edge_id, state=EdgeState.OPEN.value, delivered_at=None, message_id=None
+        )
+        if message_id is not None:
+            found = found.filter_by(reply_message_id=None)  # that reply is about to end it
+        if not found.update({DelegationEdgeModel.message_id: message_id}):
+            return None
+        edge = db.query(DelegationEdgeModel).filter_by(id=edge_id).one()
+        _take_over(db, edge)
+        state = EdgeState(edge.state)
+        db.commit()
+        if state != EdgeState.OPEN:
+            _closed_event(edge_id, state)
+        return state
+
+
+def give_waits_back(message_ids: List[int]) -> None:
+    """Let the open waits that these failed messages took over wait for the next message.
+
+    Only a wait on a worker created without a task has a message and the source ``assign``.
+    """
+    with SessionLocal() as db:
+        db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.message_id.in_(message_ids),
+            DelegationEdgeModel.source == EdgeSource.ASSIGN.value,
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+        ).update({"message_id": None, "delivered_at": None}, synchronize_session=False)
+        db.commit()
+
+
 def create_delegation_edge(
     caller_id: str,
     worker_id: str,
@@ -5336,7 +5502,10 @@ def create_delegation_edge(
     reason: EdgeReason = EdgeReason.NO_CALLBACK,
     message_id: Optional[int] = None,
 ) -> DelegationEdge:
-    """Insert an OPEN, unarmed edge caller -> worker."""
+    """Insert an edge caller -> worker: OPEN and unarmed, unless its task was faster.
+
+    What is already stored about the task or message counts (``_take_over``).
+    """
     with SessionLocal() as db:
         row = DelegationEdgeModel(
             caller_id=caller_id,
@@ -5377,6 +5546,7 @@ def create_delegation_edge(
                     db.add(row)
                     db.flush()
                     row.receipt_after_id = -1
+        _take_over(db, row)
         edge = _edge_from_row(row)
         db.commit()
         _event(
@@ -5385,6 +5555,8 @@ def create_delegation_edge(
             subject_id=str(edge.id),
             payload={"caller_id": caller_id, "worker_id": worker_id, "source": source.value},
         )
+        if edge.state != EdgeState.OPEN:
+            _closed_event(edge.id, edge.state)
         return edge
 
 
@@ -5405,7 +5577,7 @@ def mark_assign_edges_delivered(worker_id: str) -> int:
         return count
 
 
-def _arm_message_edges(db: Session, message_ids: List[int]) -> int:
+def _arm_message_edges(db: Session, message_ids: Any) -> int:
     return (
         db.query(DelegationEdgeModel)
         .filter(
@@ -5479,7 +5651,8 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
     after the edge opened, is delivered, even when the mark now names a later
     reply. An edge with no reply in flight is left open: it was opened by a
     follow-up, which an older reply must not answer. An edge whose mark is
-    one of ``message_ids`` is closed too, whoever sent that message.
+    one of ``message_ids`` is closed too, whoever sent that message. A notice
+    that CAO wrote about the worker is not a message from it (#1929).
 
     Args:
         message_ids: Inbox ids of messages just delivered.
@@ -5491,7 +5664,9 @@ def close_edges_replied_by(message_ids: List[int]) -> int:
         return 0
     with SessionLocal() as db:
         marked_by_these = DelegationEdgeModel.reply_message_id.in_(message_ids)
-        delivered = db.query(InboxModel).filter(InboxModel.id.in_(message_ids)).all()
+        delivered = db.query(InboxModel).filter(
+            InboxModel.id.in_(message_ids), InboxModel.is_system_notice == 0
+        )
         answered_by_these = [
             and_(
                 DelegationEdgeModel.worker_id == message.sender_id,
@@ -5526,7 +5701,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
     settling was lost (a restart between the paste and the settlement). An
     edge ``caller_id -> worker`` whose mark names ``message_id`` is closed when
     some message from the worker to the caller, sent after the edge opened, is
-    DELIVERED.
+    DELIVERED. A notice that CAO wrote does not count (#1929).
 
     Returns:
         The number of edges this call closed.
@@ -5549,6 +5724,7 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
                 .filter(
                     InboxModel.sender_id == edge.worker_id,
                     InboxModel.receiver_id == caller_id,
+                    InboxModel.is_system_notice == 0,
                     InboxModel.status == MessageStatus.DELIVERED.value,
                     InboxModel.created_at >= edge.created_at,
                 )
@@ -5565,14 +5741,15 @@ def close_edges_with_delivered_reply(caller_id: str, message_id: int) -> int:
         return closed
 
 
-def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
+def clear_reply_in_flight(message_ids: List[int], keep_open: bool = False) -> List[DelegationEdge]:
     """Clear the reply mark of OPEN edges carrying one of ``message_ids`` (design D7).
 
     Args:
         message_ids: Inbox ids of replies that failed for good.
 
     Returns:
-        The edges as they were before clearing, so ``reply_message_id`` still
+        The edges. One whose own message failed too is closed in this commit, unless its
+        worker is gone or ``keep_open`` is set. Its state is new, but ``reply_message_id`` still
         names the failed reply. Closed edges are neither returned nor changed.
     """
     if not message_ids:
@@ -5595,7 +5772,21 @@ def clear_reply_in_flight(message_ids: List[int]) -> List[DelegationEdge]:
             row.reply_message_id = None
             if receipts_enabled and row.source == EdgeSource.ASSIGN.value:
                 row.receipt_after_id = -1
+        # Takes the write lock: a message that fails from here on finds its edge without the mark.
+        db.flush()
+        for row, edge in zip(rows, edges):
+            asked = None if keep_open else db.get(InboxModel, edge.message_id or 0)
+            taken_over = edge.source == EdgeSource.ASSIGN  # see give_waits_back
+            if asked and asked.status == MessageStatus.FAILED.value and not taken_over:
+                if db.get(TerminalModel, edge.worker_id):
+                    edge.state = EdgeState.WORKER_ENDED
+                    row.state, row.closed_at = edge.state.value, _utcnow()
+            elif row.message_id is None and _task_state(db, row) == "failed":
+                # It answered although its start failed: only its next stop can end this wait.
+                row.delivered_at = row.delivered_at or _utcnow()
         db.commit()
+        for edge in [e for e in edges if e.state != EdgeState.OPEN]:
+            _closed_event(edge.id, edge.state)
         return edges
 
 
@@ -5666,9 +5857,8 @@ def list_unarmed_assign_edges(worker_id: str) -> List[DelegationEdge]:
                 DelegationEdgeModel.delivered_at.is_(None),
             )
             .order_by(DelegationEdgeModel.id)
-            .all()
         )
-        return [_edge_from_row(r) for r in rows]
+        return _read_each(rows, DelegationEdgeModel, _edge_from_row)
 
 
 def close_delegation_edge(
@@ -5709,6 +5899,7 @@ def close_delegation_edge_with_message(
     message: str,
     *,
     is_system_notice: bool = False,
+    also_close: Collection[int] = (),
 ) -> bool:
     """Close an OPEN edge and queue ``message`` for ``receiver_id`` in one commit.
 
@@ -5723,6 +5914,8 @@ def close_delegation_edge_with_message(
     answered, so no auto-forward or worker-ended notice may go out for it, even
     when the reply was marked after the caller listed the edge (design D2, D8).
     ``is_system_notice`` marks the queued message as a notice CAO wrote.
+    ``also_close`` names edges the same message covers. Those still open with no
+    reply in flight close in the same commit, so a restart cannot leave one behind.
     """
     with SessionLocal() as db:
         from cli_agent_orchestrator.services.settings_service import is_memory_receipt_enabled
@@ -5778,6 +5971,15 @@ def close_delegation_edge_with_message(
                 synchronize_session=False,
             )
         )
+        closed_ids = [edge_id] if count else []
+        # The update above holds the write lock, so no reply can be marked in between.
+        for other in db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.id.in_(also_close if count else ()),
+            DelegationEdgeModel.state == EdgeState.OPEN.value,
+            DelegationEdgeModel.reply_message_id.is_(None),
+        ):
+            other.state, other.closed_at = state.value, _utcnow()
+            closed_ids.append(other.id)
         if count and edge is not None and last_id is not None:
             edge.receipt_after_id = last_id
         queued = None
@@ -5793,11 +5995,186 @@ def close_delegation_edge_with_message(
             db.flush()
             queued_id = queued.id
         db.commit()
-        if count:
-            _closed_event(edge_id, state)
+        for closed_id in closed_ids:
+            _closed_event(closed_id, state)
         if queued is not None:
             _queued_event(queued_id, sender_id, receiver_id, message)
         return count > 0
+
+
+def _read_each(query: Any, model: Any, read: Any) -> List[Any]:
+    """``read`` the rows of ``query`` by age; a damaged one is logged by its id and skipped.
+
+    Damaged means that a value cannot be read, now or by ``read``. A database error, such as a
+    lock, says nothing about the row: it goes to the caller, who would else miss a good row.
+    """
+    damage = (ValueError, TypeError)
+    try:
+        return [read(row) for row in query.order_by(model.id)]
+    except damage:  # find the damaged row and keep the others
+        found = []
+        for (row_id,) in query.with_entities(model.id).order_by(model.id).all():
+            try:
+                row = query.filter(model.id == row_id).one_or_none()
+                if row is not None:  # else it was deleted or settled in between
+                    found.append(read(row))
+            except damage as exc:  # its text could hold a message's text
+                name = f"{model.__tablename__} row {row_id}: {type(exc).__name__}"
+                logger.warning("Skipped damaged %s", name)
+        return found
+
+
+def list_terminal_ids() -> Set[str]:
+    """The id of every terminal CAO still has a row for."""
+    with SessionLocal() as db:
+        return {row.id for row in db.query(TerminalModel.id)}
+
+
+def list_open_edges() -> List[DelegationEdge]:
+    """Every readable OPEN edge, oldest first."""
+    with SessionLocal() as db:
+        query = db.query(DelegationEdgeModel).filter_by(closed_at=None)
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
+
+
+def _readable() -> Any:
+    """That CAO knows the status and the date of a message, so that it can still settle it."""
+    known = InboxModel.status.in_([status.value for status in MessageStatus])
+    return and_(known, func.julianday(InboxModel.created_at).isnot(None))
+
+
+def list_unreadable_messages() -> List[int]:
+    """The ids of the messages that no delivery and no sweep will ever settle."""
+    with SessionLocal() as db:
+        return [row.id for row in db.query(InboxModel.id).filter(~_readable())]
+
+
+def _newest_messages(db: Session) -> Any:
+    """The newest message of each sender to each receiver, failed ones apart; no CAO notices."""
+    pair = [InboxModel.sender_id, InboxModel.receiver_id]
+    failed = (InboxModel.status == MessageStatus.FAILED.value).label("failed")
+    query = db.query(*pair, failed, func.max(InboxModel.id).label("id")).filter(_readable())
+    return query.filter(InboxModel.is_system_notice == 0).group_by(*pair, failed).subquery()
+
+
+def newest_replies() -> Dict[Tuple[int, bool], int]:
+    """The worker's newest message since each OPEN edge opened, by (edge id, whether it failed)."""
+    with SessionLocal() as db:
+        edge, newest = DelegationEdgeModel, _newest_messages(db).c
+        rows = db.query(edge.id, newest.failed, newest.id).filter(
+            edge.state == EdgeState.OPEN.value,
+            newest.sender_id == edge.worker_id,
+            newest.receiver_id == edge.caller_id,
+            InboxModel.id == newest.id,
+            InboxModel.created_at >= edge.created_at,
+        )
+        return {(edge_id, bool(failed)): reply_id for edge_id, failed, reply_id in rows}
+
+
+def arm_typed_edges() -> None:
+    """Arm each OPEN edge whose message was typed, is gone, or cannot be read."""
+    with SessionLocal() as db:
+        not_typed = InboxModel.status != MessageStatus.DELIVERED.value
+        others = db.query(InboxModel.id).filter(not_typed, _readable())
+        opener = DelegationEdgeModel.message_id
+        _arm_message_edges(db, db.query(opener).filter(opener.notin_(others)))
+        db.commit()
+
+
+def list_untracked_messages() -> List[InboxMessage]:
+    """PENDING messages to the sender's own worker that should have opened an edge but did not."""
+    with SessionLocal() as db:
+        newest = _newest_messages(db).c
+        sender, receiver = InboxModel.sender_id, InboxModel.receiver_id
+        stored, wait, both = InboxModel.created_at, aliased(DelegationEdgeModel), [sender, receiver]
+        is_open = and_(wait.closed_at.is_(None), wait.created_at <= stored)
+        # A wait of the two that ended later shows that the server ran on: nothing was cut off.
+        covering = db.query(wait).filter(
+            wait.caller_id.in_(both),
+            wait.worker_id.in_(both),
+            or_(wait.closed_at >= stored, and_(wait.caller_id == receiver, is_open)),
+        )
+        answer = and_(newest.sender_id == receiver, newest.receiver_id == sender, ~newest.failed)
+        query = (
+            db.query(InboxModel)
+            .join(TerminalModel, TerminalModel.id == receiver)
+            .outerjoin(DelegationEdgeModel, DelegationEdgeModel.message_id == InboxModel.id)
+            .outerjoin(newest.id.table, answer)
+            .filter(
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 0,
+                TerminalModel.caller_id == sender,
+                DelegationEdgeModel.id.is_(None),
+                # Any later message of the worker ends the wait, also one that this message shares.
+                func.coalesce(newest.id, 0) < InboxModel.id,
+                ~covering.exists(),
+            )
+        )
+        return _read_each(query, InboxModel, _inbox_message_from_row)
+
+
+def list_waits_without_a_task() -> List[Tuple[int, int]]:
+    """OPEN edges of workers created without a task, each with the first message they can wait for.
+
+    That is the caller's oldest message to the worker since then that has no edge of its own.
+    ``take_over_state`` leaves out an edge that has started, or has a message or a reply.
+    """
+    with SessionLocal() as db:
+        edge, message, own = DelegationEdgeModel, InboxModel, aliased(DelegationEdgeModel)
+        rows = (
+            db.query(edge.id, func.min(message.id))
+            .join(TerminalModel, TerminalModel.id == edge.worker_id)
+            .join(
+                message,
+                and_(message.sender_id == edge.caller_id, message.receiver_id == edge.worker_id),
+            )
+            .outerjoin(own, own.message_id == message.id)
+            .filter(
+                edge.state == EdgeState.OPEN.value,
+                TerminalModel.initial_delivery_json.is_(None),
+                message.is_system_notice == 0,
+                message.status != MessageStatus.FAILED.value,
+                message.created_at >= edge.created_at,
+                own.id.is_(None),
+            )
+            .group_by(edge.id)
+        )
+        return [(edge_id, message_id) for edge_id, message_id in rows]
+
+
+def list_failed_wait_messages() -> List[InboxMessage]:
+    """The FAILED messages that hold an OPEN edge and may not be reported yet, oldest first."""
+    with SessionLocal() as db:
+        edge, is_open = DelegationEdgeModel, DelegationEdgeModel.state == EdgeState.OPEN.value
+        ids = db.query(edge.message_id).filter(is_open, edge.delivered_at.is_(None))
+        ids = ids.union(db.query(edge.reply_message_id).filter(is_open))
+        failed = InboxModel.status == MessageStatus.FAILED.value
+        query = db.query(InboxModel).filter(failed, InboxModel.id.in_(ids))
+        return _read_each(query, InboxModel, _inbox_message_from_row)
+
+
+def has_system_notice(
+    sender_id: str, receiver_id: str, starts_with: str, *, other_than: bool = False
+) -> bool:
+    """True if CAO wrote ``receiver_id`` a notice about ``sender_id`` that starts this way.
+
+    With ``other_than``: one that starts in any other way.
+    """
+    with SessionLocal() as db:
+        notices = db.query(InboxModel.id).filter_by(
+            sender_id=sender_id, receiver_id=receiver_id, is_system_notice=1
+        )
+        start = InboxModel.message.startswith(starts_with, autoescape=True)
+        return notices.filter(~start if other_than else start).first() is not None
+
+
+def has_written_to(worker_id: str, caller_id: str) -> bool:
+    """True if ``worker_id`` wrote to ``caller_id``, and that arrived or is still on its way."""
+    with SessionLocal() as db:
+        wrote = db.query(InboxModel.id).filter_by(
+            sender_id=worker_id, receiver_id=caller_id, is_system_notice=0
+        )
+        return wrote.filter(InboxModel.status != MessageStatus.FAILED.value).first() is not None
 
 
 def list_open_edges_into(
@@ -5817,7 +6194,7 @@ def list_open_edges_into(
             query = query.filter(DelegationEdgeModel.delivered_at.isnot(None))
         if exclude_reply_in_flight:
             query = query.filter(DelegationEdgeModel.reply_message_id.is_(None))
-        return [_edge_from_row(r) for r in query.order_by(DelegationEdgeModel.id).all()]
+        return _read_each(query, DelegationEdgeModel, _edge_from_row)
 
 
 def list_open_edges_out_of(caller_id: str) -> List[DelegationEdge]:
@@ -5854,18 +6231,49 @@ def count_open_edges_by_caller() -> Dict[str, int]:
         return {caller_id: int(count) for caller_id, count in rows}
 
 
-def find_any_edge(caller_id: str, worker_id: str) -> Optional[DelegationEdge]:
-    """The oldest edge caller -> worker in any state, open or closed."""
+def was_asked_something_else(edge: DelegationEdge) -> bool:
+    """True if the worker's last answer may not be for ``edge``, whose wait has started.
+
+    Either another wait on the worker, or an older one of the worker itself, still
+    had no reply when this one started. Or this wait was opened or started late, after
+    the worker had its first task or message and then another message.
+    """
     with SessionLocal() as db:
-        row = (
-            db.query(DelegationEdgeModel)
+        other, start = DelegationEdgeModel, edge.delivered_at
+        at_the_same_time = (
+            db.query(other.id)
+            .outerjoin(InboxModel, InboxModel.id == other.reply_message_id)
             .filter(
-                DelegationEdgeModel.caller_id == caller_id,
-                DelegationEdgeModel.worker_id == worker_id,
+                or_(
+                    and_(other.worker_id == edge.worker_id, other.delivered_at.isnot(None)),
+                    and_(other.caller_id == edge.worker_id, other.created_at < start),
+                ),
+                other.id != edge.id,
+                or_(other.closed_at.is_(None), other.closed_at > start),
+                or_(InboxModel.id.is_(None), InboxModel.created_at > start),
             )
-            .order_by(DelegationEdgeModel.id)
-            .first()
         )
+        since_then = db.query(InboxModel.id).filter(
+            InboxModel.receiver_id == edge.worker_id,
+            InboxModel.status == MessageStatus.DELIVERED.value,
+            InboxModel.created_at < (start if edge.message_id else edge.created_at),
+            InboxModel.id > (edge.message_id or 0),
+        )
+        return bool(since_then.first() or at_the_same_time.first())
+
+
+def find_any_edge(
+    caller_id: str, worker_id: str, source: Optional[EdgeSource] = None
+) -> Optional[DelegationEdge]:
+    """The oldest edge caller -> worker in any state, open or closed; only of ``source`` if given."""
+    with SessionLocal() as db:
+        query = db.query(DelegationEdgeModel).filter(
+            DelegationEdgeModel.caller_id == caller_id,
+            DelegationEdgeModel.worker_id == worker_id,
+        )
+        if source is not None:
+            query = query.filter(DelegationEdgeModel.source == source.value)
+        row = query.order_by(DelegationEdgeModel.id).first()
         return _edge_from_row(row) if row else None
 
 

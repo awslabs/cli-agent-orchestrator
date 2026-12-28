@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, projector, requests, store, tasks, wakes
+from . import conductor, history, person_rows, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -42,6 +42,7 @@ DEBOUNCE_SECONDS = 2
 HEARTBEAT_MS = 3_600_000
 REFRESH_WAIT_SECONDS = 5.0
 GUARD_WAIT_SECONDS = 10.0
+_BUSY = {"items": [], "reason": "busy"}
 
 
 class RefreshConflict(Exception):
@@ -200,6 +201,11 @@ class RefreshCoordinator:
         self.pause_after_unlock: Callable[[str], None] | None = None
         # Slice 3: after a refresh commits and before its wake pass, under the workplace lock.
         self.pause_before_wake: Callable[[str], None] | None = None
+        # Slice 3 (3c): per workplace, the bound conductor's claims since this server started.
+        self._hook_calls: dict[str, dict[str, Any]] = {}
+        self._hook_calls_guard = Lock()
+        # Slice 3 (3b): the wakes whose message this server is storing now.
+        self._sending: set[str] = set()
 
     def register(
         self, slug: str, root: str, actor: Principal = LOCAL_OPERATOR
@@ -321,6 +327,14 @@ class RefreshCoordinator:
                 if self.wakes is not None:
                     # Per workplace, `wake` is the detail; it carries the mode as `wake.mode`.
                     result["wake"] = wakes.workplace_status(connection, slug, self.wakes, now)
+                    calls = self._hook_calls.get(slug)
+                    # In a dry run it appears with the first call: the hook is optional there.
+                    if calls is not None or not self.wakes.simulated:
+                        result["wake"]["hook"] = calls or {
+                            "last_call_at": None,
+                            "last_result": None,
+                            "calls_since_start": 0,
+                        }
         return result
 
     def github(self, slug: str) -> dict:
@@ -329,7 +343,12 @@ class RefreshCoordinator:
 
     def list_items(self, slug: str, **filters: Any) -> dict:
         with connect(self.database, "read") as connection:
-            return store.list_items(connection, slug, **filters)
+            page = store.list_items(connection, slug, **filters)
+            if self.wakes is not None:
+                late = wakes.late_items(connection, slug, self.wakes)
+                for item in page["items"]:
+                    item["late"] = late.get(item["item_id"])
+            return page
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:
@@ -340,6 +359,7 @@ class RefreshCoordinator:
                 body["wake"] = wakes.item_wake(
                     connection, slug, item_id, body["episode_id"], self.wakes
                 )
+                body["late"] = wakes.late_items(connection, slug, self.wakes).get(item_id)
             return body
 
     def wake_preview(self, slug: str) -> dict:
@@ -348,9 +368,110 @@ class RefreshCoordinator:
         with connect(self.database, "read") as connection:
             return wakes.preview(connection, slug, self.wakes, self.attempts.max_heavy, now_ms())
 
+    def wake_claim(self, slug: str, key: str, caller_id: str) -> dict:
+        """Slice 3 (3c): ready work for the bound conductor's Stop hook. It never raises.
+
+        Anyone else is answered from a plain read, with no lock, no write and no count.
+        """
+        assert self.wakes is not None
+        body: dict[str, Any] = {"items": []}
+        known = False
+        try:
+            with connect(self.database, "read", timeout=wakes.CLAIM_WAIT_SECONDS) as connection:
+                if wakes.claimant(connection, slug, caller_id) is None:
+                    return body
+                known = True
+                stored = None if self.wakes.simulated else wakes.replay(connection, slug, key)
+            if self.wakes.simulated:
+                result, body = "dry_run", {"items": [], "mode": "dry_run"}
+            elif stored is not None:
+                result, body = "replay", stored
+            else:
+                result, body = self._claim(slug, key, caller_id)
+        except Exception as exc:
+            busy = isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc).lower()
+            logger.warning("Backlog wake claim failed (%s)", type(exc).__name__)
+            result = "busy" if busy else "error"
+            body = {"items": [], "reason": result}
+        if known:
+            with self._hook_calls_guard:
+                before = self._hook_calls.get(slug, {"calls_since_start": 0})
+                self._hook_calls[slug] = {
+                    "last_call_at": now_ms(),
+                    "last_result": result,
+                    "calls_since_start": before["calls_since_start"] + 1,
+                }
+        return body
+
+    def _claim(self, slug: str, key: str, caller_id: str) -> tuple[str, dict]:
+        assert self.wakes is not None and self.attempts is not None
+        lock = self._lock(slug)
+        # A refresh may hold it for long, and the hook has 3 s. It asks again after the next turn.
+        if not lock.acquire(timeout=wakes.CLAIM_WAIT_SECONDS):
+            return "busy", _BUSY
+        try:
+            if self.wakes.sends and not wakes.make_way(
+                self.database,
+                slug,
+                self.wakes,
+                caller_id=caller_id,
+                max_heavy=self.attempts.max_heavy,
+                sending=self._sending,
+                now=now_ms(),
+            ):
+                return "busy", _BUSY
+            return wakes.claim(
+                self.database,
+                slug,
+                self.wakes,
+                caller_id=caller_id,
+                key=key,
+                max_heavy=self.attempts.max_heavy,
+                server_instance_id=self.server_instance_id,
+                mirror=_mirror_enabled(),
+                clock=now_ms,
+                sending=self._sending,
+            )
+        finally:
+            lock.release()
+
+    def wake_withdraw(self, slug: str) -> dict:
+        """Slice 3 (3b): the operator takes a waiting message back."""
+        lock = self._lock(slug)
+        if not lock.acquire(timeout=REFRESH_WAIT_SECONDS):
+            raise RefreshConflict
+        try:
+            return wakes.withdraw(self.database, slug, self._sending, now_ms(), _mirror_enabled())
+        finally:
+            lock.release()
+
     def wake_ledger(self, slug: str, after: int | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
             return wakes.ledger(connection, slug, after, limit)
+
+    def needs_you(self, slug: str) -> dict:
+        """Slice 3 (3a-2): what waits for a person here, in a read transaction. Writes nothing."""
+        assert self.wakes is not None
+        with connect(self.database, "read") as connection:
+            return {"items": person_rows.rows(connection, slug, self.wakes)}
+
+    def shared_needs_you(self) -> list[dict]:
+        """Slice 3 (3d): every workplace's rows for the shared ``GET /needs-you``. Writes nothing.
+
+        One short read transaction per workplace, so a writer never waits for all of them.
+        """
+        return [
+            person_rows.shared(row)
+            for slug in self._slugs()
+            for row in self.needs_you(slug)["items"]
+        ]
+
+    def _slugs(self) -> list[str]:
+        with connect(self.database) as connection:
+            return [
+                row[0]
+                for row in connection.execute("SELECT slug FROM backlog_workplaces ORDER BY slug")
+            ]
 
     def item_attempts(self, slug: str, item_id: str, after: str | None, limit: int) -> dict:
         with connect(self.database, "read") as connection:
@@ -466,6 +587,7 @@ class RefreshCoordinator:
         lock = self._lock(slug)
         if not lock.acquire(timeout=REFRESH_WAIT_SECONDS if wait else 0):
             raise RefreshConflict
+        outgoing = None
         try:
             # One git budget for the whole call, so a retry can't hold the lock for a second one.
             git_budget = git_facts.GitBudget(git_facts.GIT_REFRESH_BUDGET_SECONDS)
@@ -481,20 +603,29 @@ class RefreshCoordinator:
                     if attempt == retries:
                         raise RefreshConflict from exc
                 else:
-                    self._wake_pass(slug, receipt)
+                    outgoing = self._wake_pass(slug, receipt)
                     return receipt
         finally:
             lock.release()
+            if outgoing is not None:
+                self._send(slug, outgoing)
         raise RuntimeError("refresh had no attempts")
 
-    def _wake_pass(self, slug: str, receipt: dict) -> None:
+    def _send(self, slug: str, outgoing: wakes.Send) -> None:
+        """Slice 3 (3b): store the pass's message, after the lock: the inbox has its own session."""
+        try:
+            wakes.send(self.database, slug, outgoing, mirror=_mirror_enabled(), clock=now_ms)
+        finally:
+            self._sending.discard(outgoing.wake_id)
+
+    def _wake_pass(self, slug: str, receipt: dict) -> wakes.Send | None:
         """Slice 3: the wake pass after a refresh, still under its lock. Never after start's
         pre-pass, which calls `_refresh` directly. Its own failures never fail the refresh."""
         if self.wakes is None or self.attempts is None:
-            return
+            return None
         if self.pause_before_wake is not None:
             self.pause_before_wake(slug)
-        wakes.after_refresh(
+        outgoing = wakes.after_refresh(
             self.database,
             slug,
             self.wakes,
@@ -504,7 +635,11 @@ class RefreshCoordinator:
             server_instance_id=self.server_instance_id,
             mirror=_mirror_enabled(),
             now=now_ms(),
+            sending=self._sending,
         )
+        if outgoing is not None:
+            self._sending.add(outgoing.wake_id)
+        return outgoing
 
     # ------------------------------------------------------------- conductor binding (2b)
 
@@ -997,13 +1132,7 @@ class RefreshCoordinator:
 
     def refresh_due(self, workplaces: list[str] | None = None) -> list[dict]:
         if workplaces is None:
-            with connect(self.database) as connection:
-                workplaces = [
-                    row[0]
-                    for row in connection.execute(
-                        "SELECT slug FROM backlog_workplaces ORDER BY slug"
-                    )
-                ]
+            workplaces = self._slugs()
         receipts = []
         for slug in workplaces:
             try:
