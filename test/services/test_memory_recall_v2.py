@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from test.fixtures.vault_factory import build_vault_fixture
+from typing import IO, Any
 
 import pytest
 from sqlalchemy import create_engine
@@ -1403,15 +1404,15 @@ def test_get_history_uses_validated_topic_read(
     service: MemoryService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = _topic(service, "single-history-read", "Body.")
-    original = Path.read_text
+    original_open = Path.open
     reads = []
 
-    def tracked(path_to_read: Path, *args, **kwargs) -> str:
-        if path_to_read == path:
+    def tracked(path_to_read: Path, mode: str = "r", *args, **kwargs) -> IO[Any]:
+        if mode.startswith("r") and path_to_read == path:
             reads.append(path_to_read)
-        return original(path_to_read, *args, **kwargs)
+        return original_open(path_to_read, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", tracked)
+    monkeypatch.setattr(Path, "open", tracked)
     assert asyncio.run(
         service.get_memory("single-history-read", scope="global", include_history=True)
     )["history"]
@@ -1977,15 +1978,15 @@ def test_memory_get_does_not_read_unrelated_topic_files(
 ) -> None:
     wanted = _topic(service, "wanted-note", "Wanted body.")
     unrelated = _topic(service, "unrelated-note", "Unrelated body.")
-    original_read_text = Path.read_text
+    original_open = Path.open
     topic_reads: list[Path] = []
 
-    def recording_read_text(path: Path, *args, **kwargs) -> str:
-        if path.suffix == ".md":
+    def recording_open(path: Path, mode: str = "r", *args, **kwargs) -> IO[Any]:
+        if mode.startswith("r") and path.suffix == ".md":
             topic_reads.append(path)
-        return original_read_text(path, *args, **kwargs)
+        return original_open(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", recording_read_text)
+    monkeypatch.setattr(Path, "open", recording_open)
 
     result = asyncio.run(service.get_memory("wanted-note", scope="global"))
 

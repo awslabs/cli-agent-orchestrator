@@ -991,14 +991,14 @@ def test_curator_rowless_ordinary_does_not_read_note(svc, monkeypatch):
         db.query(MemoryMetadataModel).filter_by(key="rowless").delete()
         db.commit()
     note_path = svc.get_wiki_path("global", None, "rowless")
-    original_read = Path.read_text
+    original_open = Path.open
 
-    def guarded_read(path, *args, **kwargs):
-        if path == note_path:
+    def guarded_open(path, mode="r", *args, **kwargs):
+        if mode.startswith("r") and path == note_path:
             raise AssertionError("ordinary rowless note body must not be read")
-        return original_read(path, *args, **kwargs)
+        return original_open(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", guarded_read)
+    monkeypatch.setattr(Path, "open", guarded_open)
     identity = MemoryIdentity("rowless", "global", None, "native")
     request = EligibilityRequest.from_context("curated_recall", None)
     assert CuratorImportSource(svc).excluded(request, [identity]) == {}

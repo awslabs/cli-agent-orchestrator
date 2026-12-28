@@ -990,14 +990,14 @@ def test_an_unreadable_topic_file_is_counted_apart_from_notes_with_no_timestamp(
     locked = store.note("locked-note")
     store.note("no-heading", dates=())
     refuse = [True]
-    real_read_text = Path.read_text
+    real_open = Path.open
 
-    def read_text(self, *args, **kwargs):
-        if refuse[0] and self == locked:
+    def guarded_open(self, mode="r", *args, **kwargs):
+        if mode.startswith("r") and refuse[0] and self == locked:
             raise PermissionError(13, "Permission denied", str(self))
-        return real_read_text(self, *args, **kwargs)
+        return real_open(self, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(Path, "open", guarded_open)
 
     report = _run("--check", "expiry")["checks"]["expiry"]
     text = _text("--check", "expiry")
