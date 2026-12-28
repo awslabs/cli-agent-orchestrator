@@ -1496,11 +1496,17 @@ class TestHasRecentClientInput:
     NOW = 1_800_000_000.5
 
     def _ask(self, tmux, clients):
-        """Ask about the last 60 s. ``clients`` are attached: (seconds ago, pane shown)."""
+        """Ask about the last 60 s. ``clients`` are attached: (seconds ago, pane shown).
+
+        The clock goes on by a second while tmux answers.
+        """
         tmux.server.cmd.return_value.stdout = [
             f"{int(self.NOW) - age} {pane_id}" for age, pane_id in clients
         ]
-        with patch("cli_agent_orchestrator.clients.tmux.time.time", return_value=self.NOW):
+        with patch(
+            "cli_agent_orchestrator.clients.tmux.time.time",
+            side_effect=lambda: self.NOW if tmux.server.cmd.called else self.NOW - 1,
+        ):
             return tmux.has_recent_client_input("ses", "win", 60)
 
     @pytest.mark.parametrize(
