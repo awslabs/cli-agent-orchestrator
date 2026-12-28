@@ -415,7 +415,8 @@ INBOX_SUBMIT_CONFIRMATION = (
 )
 
 # Per-attempt wait for evidence that the receiver began processing this delivery.
-# Where no confirmation runs, the next message stays PENDING for up to this long (#1495).
+# Where no confirmation runs, the next message stays PENDING until the
+# first delivery attempt after this long (#1495).
 INBOX_SUBMIT_CONFIRM_TIMEOUT = 8.0
 
 # Re-submit attempts after the first unconfirmed wait. Kept lower than the
