@@ -1320,10 +1320,10 @@ class TestOpenCodeInboxRecoveryOnRealCaptures:
         send.assert_not_called()
 
     @pytest.mark.parametrize("capture", ["multiline", "wrapped"])
-    def test_collapsed_paste_token_is_unknown_so_nothing_is_sent(self, capture):
+    def test_collapsed_paste_token_hides_the_text_so_nothing_is_sent(self, capture):
         message = "first line of a long inbox message\nsecond line\nthird line"
         (started, boundary), key, send, log = self._recover(1, capture, message)
         assert (started, boundary) == (False, None)
         key.assert_not_called()
         send.assert_not_called()
-        assert any("composer cannot be read" in str(c.args[0]) for c in log.warning.call_args_list)
+        assert any("holds a collapsed paste" in c.args for c in log.warning.call_args_list)

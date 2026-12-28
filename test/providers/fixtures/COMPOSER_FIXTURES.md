@@ -233,7 +233,8 @@ home directory was replaced with `/home/user`.
   right, so the reader keeps only the columns inside the box.
 - v1 collapses a multi-line or long paste into a `[Pasted ~N lines]` token
   (`multiline`, `wrapped`). The text is not on screen, so the reader returns
-  `None` and the inbox sends nothing rather than a second copy.
+  a `ComposerPasteToken` with that line count. The inbox sends nothing, and a new
+  worker's first task gets one bare Enter instead of a second copy.
 - v1's empty-box placeholder is `Ask anything… "<example>"` at 1.19.6 and
   `Ask anything... "<example>"` (three dots) in the 1.14.19
   `opencode_cli_idle_splash.txt`. Both read as an empty composer.

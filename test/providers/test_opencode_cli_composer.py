@@ -7,11 +7,14 @@ from pathlib import Path
 
 import pytest
 
+from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.services.terminal_service import (
     _CURRENT_COMPOSER_PROBE_MAX_CHARS,
     _normalized_box_text,
 )
+from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PONG = "Reply with exactly PONG. Do not use tools."
@@ -82,10 +85,19 @@ class TestTuiComposer:
         assert composer == PONG
         assert _probe_found(composer, PONG)
 
-    @pytest.mark.parametrize("name", ["multiline", "wrapped"])
-    def test_paste_token_is_unknown_not_empty(self, name):
-        assert "[Pasted ~" in _capture(1, name)
-        assert _read(1, name) is None
+    @pytest.mark.parametrize("name, lines", [("multiline", 3), ("wrapped", 1)])
+    def test_paste_token_reads_as_a_paste_not_as_text(self, name, lines):
+        composer = _read(1, name)
+        assert isinstance(composer, ComposerPasteToken)
+        assert (composer.size, composer.unit) == (lines, "lines")
+
+    def test_paste_token_with_typed_text_is_not_one_paste(self):
+        token = "[Pasted ~3 lines]"
+        pane = _capture(1, "multiline")
+        assert pane.count(token) == 1
+        composer = _provider(1).extract_current_composer(pane.replace(token, token + " hi"))
+        assert composer == token + " hi"
+        assert not isinstance(composer, ComposerPasteToken)
 
     def test_no_box_means_no_composer(self):
         assert _provider(1).extract_current_composer("PONG\n") is None
@@ -100,11 +112,17 @@ def test_each_reader_rejects_the_other_generation(name):
 def test_v1_legacy_splash_placeholder_reads_as_empty():
     """opencode 1.14.19 (opencode_cli_idle_splash.txt) writes the placeholder
     with three dots instead of an ellipsis; it is still an empty composer."""
-    from pathlib import Path
+    screen = (FIXTURES / "opencode_cli_idle_splash.txt").read_text()
+    assert _provider(1).extract_current_composer(screen) == ""
 
-    from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 
-    provider = OpenCodeCliProvider.__new__(OpenCodeCliProvider)
-    provider._cli_major = 1
-    screen = (Path(__file__).parent / "fixtures" / "opencode_cli_idle_splash.txt").read_text()
-    assert provider.extract_current_composer(screen) == ""
+def test_v1_permission_dialog_is_not_a_composer():
+    """The dialog guard does not cover OpenCode: it does not set
+    blocks_orchestrated_input_while_waiting_user_answer. The direct probe takes an
+    open dialog as started; this pins the second barrier. No composer is read from
+    the dialog, so a bare Enter cannot answer it. Real 1.14.19 capture
+    (OPENCODE_FIXTURES.md)."""
+    screen = strip_terminal_escapes((FIXTURES / "opencode_cli_permission.ansi.txt").read_text())
+    provider = OpenCodeCliProvider("t1", "s", "w")
+    assert provider.get_status(screen) == TerminalStatus.WAITING_USER_ANSWER
+    assert provider.extract_current_composer(screen) is None

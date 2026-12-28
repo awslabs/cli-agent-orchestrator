@@ -34,6 +34,7 @@ from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerPasteToken,
     OutputExtractionRejected,
     ProviderExitedError,
 )
@@ -822,7 +823,7 @@ class OpenCodeCliProvider(BaseProvider):
     # 1.19.6 renders an ellipsis; the 1.14.19 splash (opencode_cli_idle_splash.txt) three dots.
     _TUI_COMPOSER_PLACEHOLDER_RE = re.compile(r'^Ask anything(?:…|\.\.\.) ".*"$')
     _MINI_COMPOSER_PLACEHOLDER_RE = re.compile(r"^Ask anything, / for commands, @ for context…$")
-    _PASTE_TOKEN_RE = re.compile(r"\[Pasted ~\d+ lines?\]")
+    _PASTE_TOKEN_RE = re.compile(r"\[Pasted ~(\d+) lines?\]")
 
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
         """Return the text sitting unsubmitted in OpenCode's input box (#1747).
@@ -833,8 +834,9 @@ class OpenCodeCliProvider(BaseProvider):
         and Mini prefixes them with ``›`` instead of the composer's ``┃``.
 
         OpenCode v1 collapses a long or multi-line paste into a
-        ``[Pasted ~N lines]`` token, so the box does not show the text. That
-        token returns None (unknown), so the inbox presses and pastes nothing.
+        ``[Pasted ~N lines]`` token, so the box does not show the text. A box
+        holding just that token returns ``ComposerPasteToken``: None would read
+        as "box unknown", and the first-task path then pastes the task again.
         """
         rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
         if self._cli_major == 2:
@@ -866,8 +868,9 @@ class OpenCodeCliProvider(BaseProvider):
         if len(body) < 4 or body[0].strip() or body[-2].strip():
             return None
         text = "\n".join(row[2:] for row in body[1:-2]).strip()
-        if self._PASTE_TOKEN_RE.search(text):
-            return None
+        token = self._PASTE_TOKEN_RE.fullmatch(text)
+        if token:
+            return ComposerPasteToken(text, int(token.group(1)), "lines")
         if self._TUI_COMPOSER_PLACEHOLDER_RE.match(text):
             return ""
         return text
