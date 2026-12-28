@@ -1669,7 +1669,7 @@ class MemoryService:
                 newest = None if unchanged else f"\n## {timestamp}\n{appended.entry_body}\n"
                 new_content = state_topic.write(header, newest, replace_state)
                 created_at = datetime.fromisoformat(state_topic.first)
-                if unchanged:
+                if unchanged and _CANONICAL_ENTRY_HEADING_RE.fullmatch(f"## {previous_stamp}"):
                     timestamp = previous_stamp
             elif is_update and not is_memory_auto_supersede_enabled():
                 new_content = _strip_version_preamble(new_content)

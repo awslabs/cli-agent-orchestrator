@@ -139,6 +139,27 @@ def test_edited_current_heading_survives_replacement_and_undo(service, edit):
     assert [row["content"] for row in history(service)["history"]] == [bodies[2], *bodies[::-1]]
 
 
+@pytest.mark.parametrize(
+    "heading",
+    [rb"\1 ", rb"\1 from a hand edit", b"## Current status"],
+    ids=["space", "remark", "status"],
+)
+def test_same_text_save_after_heading_edit_stays_indexed(service, heading):
+    store(service, "Waiting.", kind="state")
+    text = "Deployment is running."
+    saved = store(service, text)
+    path = Path(saved.file_path)
+    path.write_bytes(re.sub(rb"(?m)^(## [^\n]+)$", heading, path.read_bytes(), count=1))
+
+    repeated = store(service, text)
+    assert repeated.superseded == []
+    current = asyncio.run(service.get_memory("status", scope="global"))
+    assert current is not None and current["content"] == text
+    for options in ({}, {"query": "Deployment", "search_mode": "metadata"}):
+        [found] = asyncio.run(service.recall(scope="global", **options))
+        assert (found.key, found.content) == ("status", text)
+
+
 def test_retyped_ruling_with_crlf_pins_current_text(service):
     store(service, "Before.", kind="state")
     store(service, "Second\r\nline.")
