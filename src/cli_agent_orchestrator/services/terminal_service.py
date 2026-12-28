@@ -47,6 +47,7 @@ from typing import (
 
 import requests
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError
 
 from cli_agent_orchestrator.backends.base import (
     InputNotSentError,
@@ -88,9 +89,11 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
+    list_damaged_initial_delivery_terminal_ids,
     list_pending_deferred_init_external_owner_terminal_ids,
     list_pending_initial_delivery_terminal_ids,
     list_siblings_by_group_prefix,
+    list_terminal_ids,
     list_terminals_by_session,
     mark_assign_edges_delivered,
     mark_terminal_identity_verified,
@@ -2863,9 +2866,25 @@ async def _create_terminal_unguarded(
             # (no `working_directory` on the model, `metadata` vs
             # `metadata_json`), so a future column rename reaches this arm; it
             # must fail loudly rather than silently duplicate the job.
+            #
+            # A damaged first-task record would fail that model, or the read of
+            # the row itself, and the caller would never hear about that task
+            # (#882). So it is repaired before the row is read.
+            _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError:
+            except ValueError as exc:
+                # A row that is there but cannot be read raises a ValueError too
+                # (a JSONDecodeError is one). Only a missing row is absent: for
+                # the other one the worker may be live, and a second one would
+                # run the same task.
+                if existing_terminal_id in list_terminal_ids():
+                    raise TerminalRecordCorruptError(
+                        f"terminal {existing_terminal_id!r} is mapped by "
+                        f"idempotency_key {idempotency_key!r} but its stored row "
+                        f"cannot be read: {exc}. Check the worker's terminal, and use a "
+                        "new idempotency key if the worker is gone."
+                    ) from exc
                 # A failed original deletes its row during rollback before it
                 # removes its waiter (review on PR #773). A replay that lands in
                 # that window must report the original's failure, keeping the
@@ -2925,13 +2944,6 @@ async def _create_terminal_unguarded(
                         raise _failed_replay_error(
                             existing_terminal_id, idempotency_key, waiter.error
                         ) from waiter.error
-                    row = get_terminal(existing_terminal_id)
-                # A damaged first-task record would fail the model below, and the
-                # caller would never hear about that task (#882).
-                if row.get("initial_delivery") is not None and not isinstance(
-                    row["initial_delivery"], dict
-                ):
-                    _repair_damaged_initial_delivery(existing_terminal_id)
                     row = get_terminal(existing_terminal_id)
                 try:
                     _bind_decision_launch(launch_plan, launch_status="not_launched")
@@ -5101,9 +5113,13 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
         # only after it stores ``delivered``. ``cao launch`` rows are such rows
         # (no caller, so the bit is set), and this sweep reaches them before
         # recover_interrupted_initial_deliveries does. Say what that sweep
-        # says, not "Re-assign the task." (#882).
+        # says, not "Re-assign the task." (#882). The same goes for a damaged
+        # record, and for one that the startup repair marked as possibly typed.
         delivery = metadata.get("initial_delivery")
-        may_be_typed = isinstance(delivery, dict) and delivery.get("state") == "pending"
+        if isinstance(delivery, dict):
+            may_be_typed = delivery.get("state") == "pending" or delivery.get("typed") is True
+        else:
+            may_be_typed = delivery is not None
         if may_be_typed:
             interrupted_message = (
                 f"Worker {terminal_id} deferred initialization was interrupted by "
@@ -5231,6 +5247,36 @@ def _repair_damaged_initial_delivery(terminal_id: str) -> None:
             terminal_id,
             delivery["state"],
         )
+
+
+async def repair_damaged_initial_deliveries() -> None:
+    """Repair every damaged ``initial_delivery`` at startup, before the restart sweeps read it.
+
+    ``GET /terminals/{id}`` cannot return a terminal with such a record, so a live
+    worker looked deleted until its create was repeated. The repair is best-effort:
+    a row that stays damaged is repaired by a repeated create or the next start. It
+    stops at the first locked database: every further row would wait for the same
+    lock until SQLite's timeout, and nothing is served meanwhile.
+    """
+    try:
+        terminal_ids = await asyncio.to_thread(list_damaged_initial_delivery_terminal_ids)
+    except Exception as exc:  # noqa: BLE001 — startup remains resilient
+        logger.warning("Could not list damaged initial deliveries: %s", type(exc).__name__)
+        return
+    for terminal_id in terminal_ids:
+        try:
+            await asyncio.to_thread(_repair_damaged_initial_delivery, terminal_id)
+        except Exception as exc:  # noqa: BLE001 — the other rows are still repaired
+            if isinstance(exc, OperationalError) and "database is locked" in str(exc.orig):
+                logger.warning(
+                    "The database is locked; damaged initial deliveries from %s on are not "
+                    "repaired. A repeated create or the next start repairs them.",
+                    terminal_id,
+                )
+                return
+            logger.warning(
+                "Could not repair the initial delivery of %s: %s", terminal_id, type(exc).__name__
+            )
 
 
 async def recover_interrupted_initial_deliveries() -> bool:

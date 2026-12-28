@@ -2126,6 +2126,8 @@ async def lifespan(app: FastAPI):
     from cli_agent_orchestrator.utils import agent_profiles
 
     agent_profiles.warn_reserved_installed_profiles()
+    # First, because both sweeps below and every reader need a readable record.
+    await terminal_service.repair_damaged_initial_deliveries()
     # Deferred-init tasks are process-local.  Recover any external-owner rows
     # left pending by a prior cao-server crash/restart into durable ERROR before
     # background cleanup can mistake them for ordinary ghosts.
