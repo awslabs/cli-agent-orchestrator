@@ -102,6 +102,28 @@ normalized trailing probe still matches the original, unwrapped message.
 Older empty-prompt variants are additionally covered by the existing
 Qwen 0.19.8 and 0.28.0 status fixtures.
 
+## Oh My Pi composer (issue #1494)
+
+The `omp_composer_*.txt` excerpts come from interactive OMP sessions on
+macOS with tmux 3.6a, a temporary home, Unicode symbols and a local HTTP
+stub that answered "Done." The captures use `tmux capture-pane -p -S 0`.
+We omitted banner rows and viewport padding and replaced the random
+directory suffix with `sample` to preserve column widths.
+
+- On OMP 18.20.2, `band_empty` and `box_empty` show MSG1 above an empty
+  prompt. For `band_draft` and `box_draft`, we pasted MSG1 again with
+  `tmux paste-buffer -p` and withheld Enter. The band was 110 columns
+  wide and the box 92. Both `band_hint` and `box_hint` show a shortcut
+  aligned to the right of a fresh prompt.
+- Both `multiline` captures include an indented line and a blank line.
+  `band_wrapped` shows MSG2. At 60 columns, `box_wrapped` shows a wide
+  character, `picker` shows the suggestions for `/mo` and `collapsed`
+  shows a 35-line paste as an attachment.
+- At 100 columns, `17_draft` (17.2.10) and `19_draft` (19.8.14) repeat
+  MSG1 in the default box and band respectively. In `17_working`, the
+  interrupt hint `⟦esc⟧` above the box is visible while the status row still
+  shows `π`. The hint disappears after the reply in `17_empty`.
+
 ## Status-area fixtures (PR #975, P2-1)
 
 Real `tmux capture-pane -p` snapshots (80x45) of Claude Code 2.1.308 (Bedrock)

@@ -126,6 +126,10 @@ were not run in this check.
 
 ## What usually lies
 
+- **A fresh `PROCESSING` status can come from a draft redraw.** On tmux,
+  [Kimi Code](../inbox-delivery.md#unconfirmed-kimi-code-messages) and
+  [Oh My Pi](../omp-cli.md#inbox-recovery) can still be waiting for Enter.
+  Check the input box before sending another copy (`terminal_service.inbox_draft_pending`).
 - **Symptom:** Sender sees `"delivery": "in_progress"` on `POST /terminals/{id}/inbox/messages`
   and retries, delivering the message twice.
   **Cause:** The POST waits at most `INBOX_IMMEDIATE_DELIVERY_WAIT` (5 s) by default, or

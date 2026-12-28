@@ -379,6 +379,37 @@ class TestInboxSubmitConfirmation:
             assert monitor.status_observation.call_count == 3
             assert pending.call_count == 2
 
+    def test_omp_unreadable_composer_needs_activity_from_this_turn(self):
+        from cli_agent_orchestrator.providers.omp import OmpProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+        provider = OmpProvider("term-1", "s", "w")
+        backend = MagicMock()
+        working = (
+            TestInboxRecoveryNeverDuplicates.FIXTURES / "omp18_band_processing.txt"
+        ).read_text()
+        backend.get_history.return_value = strip_terminal_escapes(working)
+        with (
+            patch.object(ts, "status_monitor", StatusMonitor()),
+            patch.object(ts, "get_backend", return_value=backend),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        ):
+            provider.mark_input_received()
+            provider.record_status_chunk(working, epoch=1)
+            assert ts.inbox_draft_pending("term-1") is False
+            # The previous spinner can remain in history after another send.
+            provider.mark_input_received()
+            provider.record_dispatched_message("Another task")
+            assert ts.inbox_draft_pending("term-1") is None
+        assert (
+            backend.get_history.call_args_list
+            == [call("s", "w", strip_escapes=True, visible_only=True)] * 2
+        )
+
     def test_unreadable_box_is_checked_again_without_a_new_stamp(self):
         """A running spinner can keep one PROCESSING stamp for seconds."""
         from cli_agent_orchestrator.services import inbox_service
@@ -2627,6 +2658,23 @@ class TestInboxRecoveryNeverDuplicates:
         assert pane.enters == 1
         assert events.count("post_send_message") == 1
 
+    @pytest.mark.parametrize(
+        "draft", ["", "other work: " + MESSAGE, MESSAGE[:-4], MESSAGE + " More text", "📄 #1"]
+    )
+    @pytest.mark.parametrize("repaint", [False, True])
+    def test_omp_does_not_submit_a_partial_match_or_paste_again(self, draft, repaint):
+        from cli_agent_orchestrator.providers.omp import OmpProvider
+
+        screen = (self.FIXTURES / "omp_composer_band_empty.txt").read_text()
+        screen = screen.replace(TestSwallowedEnterRecoveryOnRealComposers.MSG1, self.MESSAGE)
+        screen = screen.rstrip() + " " + draft
+        pane, events = self._deliver(
+            self._make_provider(OmpProvider), "omp", screen, draft_repaint=repaint
+        )
+        assert pane.enters == 1
+        assert pane.composer == self.MESSAGE
+        assert events.count("post_send_message") == 1
+
 
 class TestSwallowedEnterRecoveryOnRealComposers:
     """The #78 pile-up on providers with a live composer capture.
@@ -2679,6 +2727,8 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 "kimi_code_composer_transcript_and_draft.txt",
                 MSG1,
             ),
+            ("omp", "omp_composer_band_empty.txt", "omp_composer_band_draft.txt", MSG1),
+            ("omp", "omp_composer_box_empty.txt", "omp_composer_box_draft.txt", MSG1),
             (
                 "antigravity_cli",
                 "agy_composer_transcript_only.txt",
@@ -2731,11 +2781,11 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        # Kimi reports PROCESSING while awaiting evidence. A repaint of the
+        # Kimi and OMP report PROCESSING while awaiting evidence. A repaint of the
         # paste can earn a new stamp even when Enter never reached the CLI.
         pending_status = (
             StatusObservation(TerminalStatus.PROCESSING, 8)
-            if provider_type == "kimi_cli"
+            if provider_type in {"kimi_cli", "omp"}
             else StatusObservation(TerminalStatus.IDLE, 7)
         )
         sm.status_observation.side_effect = lambda tid: (
@@ -3026,7 +3076,6 @@ class TestInboxRecoveryCoverageByProvider:
         "cursor_cli",
         "grok_cli",
         "hermes",
-        "omp",
         "mock_cli",
         # Probe but no composer reader: the probe can confirm a working agent
         # but nothing can be re-sent safely (P2-3), so a swallowed Enter is only
@@ -3082,6 +3131,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "omp": "omp",
         "qwen_cli": "qwen_cli_",
     }
 

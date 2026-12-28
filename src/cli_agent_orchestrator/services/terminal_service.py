@@ -6021,7 +6021,7 @@ def _message_in_composer(
 
 
 def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
-    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
+    """A paste repaint alone can earn a fresh PROCESSING stamp.
 
     ``None`` means the box cannot be read, or holds a collapsed paste, and no
     activity followed the send.
@@ -6036,7 +6036,14 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     if composer is None or isinstance(composer, ComposerPasteToken):
         # A collapsed paste or an unknown frame can still hold the draft, and
         # a running turn hides the box too. Only activity tells them apart.
-        started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
+        if getattr(provider, "supports_direct_status_probe", False) is True:
+            started = _worker_is_started_direct(
+                terminal_id, provider, accept_retained_completed=False
+            )
+        else:
+            # A dispatch-dependent detector can report PROCESSING on an old
+            # frame. Use only activity observed since the send.
+            started = status_monitor.probe_execution_evidence(terminal_id, provider)
         return False if started else None
     # Any readable draft can cause the repaint. Only the recovery path
     # decides if it matches the message closely enough to retry Enter.

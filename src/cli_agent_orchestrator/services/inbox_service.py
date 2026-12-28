@@ -1257,7 +1257,7 @@ class InboxService:
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
         probe-capable, and nothing at all otherwise. Providers that opt into
-        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        whole-draft matching allow only a bare Enter and only
         while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a
