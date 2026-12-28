@@ -2308,7 +2308,7 @@ class TmuxClient:
                 trailing spaces, which the default capture trims.
             input_pane: If True, return ``""`` when a paste would reach another pane
                 than the one read here. A window is read in its first pane, and typed
-                into in its active one. They differ when a person has split it.
+                into in its active one. They can differ when a person has split it.
 
         Raises:
             ValueError: The session or window is genuinely gone.

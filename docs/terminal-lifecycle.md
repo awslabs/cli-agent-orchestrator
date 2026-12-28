@@ -337,8 +337,8 @@ rows keep changing during status probes, CAO stops after three probe rounds, evi
 nothing, and reports that the new agent was not kept. Between the choice and the teardown,
 the chosen agent can start working or get a message, or another part of CAO can check or
 close it. CAO then leaves it alone rather than kill live work: the agent is **no longer
-kept**, and the result says so. If nothing else is closing it, it **stays until you delete
-it**.
+kept**, and the result says so. The keep reaper no longer manages it. If enabled, the
+[idle timeout](#close-idle-agents) can still close it.
 If eviction teardown fails or is deferred, the child is also no longer kept so the cap
 can hold. CAO warns with its terminal ID, and `keep_note` says an operator delete is
 required (`cao agent cancel --delete <id>`); the reaper cannot retry an unmarked child.
