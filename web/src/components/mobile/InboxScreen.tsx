@@ -3,6 +3,7 @@ import { Mail, ChevronRight } from 'lucide-react'
 import { api, type TerminalMeta } from '../../api'
 import { useStore } from '../../store'
 import { usePoller } from '../../hooks/usePoller'
+import { pendingInboxSummary } from '../../inboxSummary'
 
 // The phone Inbox: one list of every running agent with its pending inbox
 // count, busiest first. Tapping a row opens the agent detail.
@@ -15,11 +16,6 @@ interface Row {
   terminal: TerminalMeta
   session: string
   pending: number
-}
-
-function pendingLabel(n: number): string {
-  if (n === 0) return 'No pending messages'
-  return `${n} pending message${n === 1 ? '' : 's'}`
 }
 
 export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void }) {
@@ -90,11 +86,12 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
         <ul aria-label="Agent inboxes" className="divide-y divide-gray-800 overflow-hidden rounded-xl border border-gray-800 bg-gray-900/60">
           {rows.map(({ terminal: t, session, pending }) => {
             const profile = t.agent_profile || 'default'
+            const { age, label } = pendingInboxSummary(t)
             return (
               <li key={t.id}>
                 <button
                   type="button"
-                  aria-label={`${profile} in ${session}: ${pendingLabel(pending)}`}
+                  aria-label={`${profile} in ${session}: ${label}`}
                   onClick={() => onOpenAgent(t.id)}
                   className="flex w-full min-h-14 items-center gap-3 px-4 py-3 text-left active:bg-gray-800"
                 >
@@ -104,6 +101,7 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
                     <span className="block truncate text-sm text-gray-500">
                       {session} · <span className="font-mono">{t.id}</span>
                     </span>
+                    {age && <span className="block text-xs text-gray-400">Oldest {age}</span>}
                   </span>
                   {pending > 0 ? (
                     <span aria-hidden="true" className="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-sm font-semibold text-white">{pending}</span>

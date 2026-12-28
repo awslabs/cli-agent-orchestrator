@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
 import { useStore } from '../store'
 import { api, AgentProfileInfo, ProviderInfo } from '../api'
-import { Bot, Play, Trash2, ChevronRight, Terminal as TermIcon, Monitor, Package, FolderOpen, Tag, Search, Mail, Plus, LogOut, Send, FileText, X } from 'lucide-react'
+import { Bot, Play, Trash2, ChevronRight, Terminal as TermIcon, Monitor, Package, FolderOpen, Tag, Search, Plus, LogOut, Send, FileText, X } from 'lucide-react'
 import { PromptPresets } from './PromptPresets'
 import { TerminalView } from './TerminalView'
 import { ConfirmModal } from './ConfirmModal'
 import { InboxPanel } from './InboxPanel'
+import { InboxButton } from './InboxButton'
 import { CustomSelect, SelectOption } from './CustomSelect'
 import { TerminalMeta } from '../api'
 import { StatusBadge } from './StatusBadge'
@@ -419,20 +420,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                     {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => setInboxTerminalId(t.id)}
-                      className="relative flex items-center gap-2 px-3 py-1.5 bg-gray-700 hover:bg-gray-600 text-white text-xs font-medium rounded-lg transition-colors"
-                      title="View inbox"
-                      aria-label={(t.pending_inbox_count ?? 0) > 1 ? `Inbox: ${t.pending_inbox_count} pending messages` : 'Inbox'}
-                    >
-                      <Mail size={14} />
-                      Inbox
-                      {(t.pending_inbox_count ?? 0) > 1 && (
-                        <span aria-hidden="true" className="pointer-events-none absolute -top-2.5 -right-1 flex h-4 min-w-4 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white">
-                          {t.pending_inbox_count}
-                        </span>
-                      )}
-                    </button>
+                    <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} />
                     <button
                       onClick={() => openTerminal(t.id, t.provider, t.agent_profile)}
                       className="flex items-center gap-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition-colors"

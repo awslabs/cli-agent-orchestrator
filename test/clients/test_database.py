@@ -3019,6 +3019,7 @@ class TestPendingInboxCounts:
     def test_counts_are_exact_grouped_and_independent_of_sender(self, test_db):
         # Inbox persistence has no orchestration-type column: all delivery modes
         # share these rows and the counter must not inspect their payloads.
+        oldest = datetime(2026, 1, 2, tzinfo=timezone.utc)
         with test_db() as db:
             for receiver, count in [("first", 123), ("second", 2), ("excluded", 5)]:
                 db.add(
@@ -3036,6 +3037,7 @@ class TestPendingInboxCounts:
                             receiver_id=receiver,
                             message=f"synthetic message {index}",
                             status=MessageStatus.PENDING.value,
+                            created_at=oldest + timedelta(minutes=count - index),
                         )
                     )
                 for status in (MessageStatus.DELIVERED, MessageStatus.FAILED):
@@ -3045,6 +3047,7 @@ class TestPendingInboxCounts:
                             receiver_id=receiver,
                             message="not pending",
                             status=status.value,
+                            created_at=oldest,
                         )
                     )
             db.commit()
@@ -3058,11 +3061,44 @@ class TestPendingInboxCounts:
         event.listen(engine, "before_cursor_execute", observe)
         try:
             with patch.object(db_mod, "SessionLocal", test_db):
-                assert db_mod.get_pending_inbox_counts(["first", "second", "missing"]) == {
-                    "first": 123,
-                    "second": 2,
+                assert db_mod.get_pending_inbox_summaries(["first", "second", "missing"]) == {
+                    "first": (123, oldest + timedelta(minutes=1)),
+                    "second": (2, oldest + timedelta(minutes=1)),
                 }
         finally:
             event.remove(engine, "before_cursor_execute", observe)
         assert len(statements) == 1
         assert "GROUP BY" in statements[0].upper()
+        assert "INBOX.MESSAGE" not in statements[0].upper()
+
+    def test_oldest_follows_claim_and_retry_and_unknown_time_keeps_count(self, test_db):
+        earlier = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        later = earlier + timedelta(minutes=2)
+        with test_db() as db:
+            for created_at in (later, earlier):
+                db.add(
+                    InboxModel(
+                        sender_id="sender",
+                        receiver_id="receiver",
+                        message="synthetic",
+                        status=MessageStatus.PENDING.value,
+                        created_at=created_at,
+                    )
+                )
+            db.commit()
+            oldest_row = db.query(InboxModel).filter_by(created_at=earlier).one()
+            oldest_id = oldest_row.id
+        with patch.object(db_mod, "SessionLocal", test_db):
+
+            def summary():
+                return db_mod.get_pending_inbox_summaries(["receiver"])["receiver"]
+
+            assert summary() == (2, earlier)
+            db_mod.update_message_status(oldest_id, MessageStatus.DELIVERED)
+            assert summary() == (1, later)
+            db_mod.update_message_status(oldest_id, MessageStatus.PENDING)
+            assert summary() == (2, earlier)
+            with test_db() as db:
+                db.get(InboxModel, oldest_id).created_at = None
+                db.commit()
+            assert summary() == (2, None)

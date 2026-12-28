@@ -12,6 +12,9 @@
   Covering dialogs make the phone bar inert; the inline Add Agent form does not,
   even after its session is deselected.
   On desktop, phone-only Inbox and More hashes display Home instead.
+- The Inbox controls on Home and Agents show a count from one pending message.
+  Those controls and the phone Inbox show the oldest wait from one minute on.
+  Both values refresh with the session details.
 - Ephemeral terminals show a small marker beside the profile in Home, the agent
   panel, Workspace agent tabs and switcher, and the phone agent detail view;
   ordinary terminals have no marker.
