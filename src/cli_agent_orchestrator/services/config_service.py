@@ -741,9 +741,10 @@ def _set_value(path: str, value: Any) -> Any:
     if path == "agents.roles" or path.startswith("agents.roles."):
         # Write both nested and flat for backward compat
         roles: Any = {}
+        dropped: Dict[str, Any] = {}
 
         def update_roles(data: Dict[str, Any]) -> None:
-            nonlocal roles
+            nonlocal roles, dropped
             if path == "agents.roles":
                 roles = value
             else:
@@ -752,6 +753,13 @@ def _set_value(path: str, value: Any) -> Any:
                 current = _roles_in_effect(data)
                 roles = dict(current) if isinstance(current, dict) else {}
                 roles[role_name] = value
+                flat = data.get("roles")
+                if isinstance(flat, dict):
+                    dropped = {
+                        name: tools
+                        for name, tools in flat.items()
+                        if name != role_name and roles.get(name) != tools
+                    }
             # Nested format
             agents_section = data.get("agents", {})
             if not isinstance(agents_section, dict):
@@ -762,6 +770,13 @@ def _set_value(path: str, value: Any) -> Any:
             data["roles"] = roles
 
         _mutate_raw(update_roles)
+        if dropped:
+            logger.warning(
+                "The top-level 'roles' in settings.json had definitions that were not in effect, "
+                "because 'agents.roles' is used instead. They are now removed: %s. To use one, "
+                "set it again: cao config set agents.roles.<name> '<tools>'",
+                json.dumps(dropped),
+            )
         return roles
     if path.startswith("memory."):
         key = path.split(".", 1)[1]
