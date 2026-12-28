@@ -578,6 +578,7 @@ def test_the_limits_are_checked_only_after_every_part_is_combined():
 
     ratchet = jobs["coverage-ratchet"]
     assert ratchet["needs"] == ["test", "cao-mcp-apps"]
+    assert 10 <= ratchet["timeout-minutes"] <= 30, "a hang must not hold the gate for 360 min"
     # No `if`: it is skipped when a part fails, and ci-gate counts both as failed.
     assert "if" not in ratchet and "continue-on-error" not in ratchet
     assert not any("if" in s or "continue-on-error" in s for s in ratchet["steps"])

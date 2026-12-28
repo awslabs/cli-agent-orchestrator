@@ -35,6 +35,7 @@
 /SECURITY.md @awslabs/multiq
 # Gate implementations and their policy tests.
 /scripts/mypy_ratchet.py @awslabs/multiq
+/scripts/unit_test_parts.py @awslabs/multiq
 /scripts/risk_label.py @awslabs/multiq
 /scripts/risk_label_github.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
@@ -44,6 +45,7 @@
 /scripts/shipped-packages.d.mts @awslabs/multiq
 /scripts/assert_no_ffi.py @awslabs/multiq
 /test/_must_run.py @awslabs/multiq
+/test/_test_parts.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq
 /test/test_http_only_boundary.py @awslabs/multiq
 # The AST guards over every HTTP call the MCP server makes: that each one carries the right bearer

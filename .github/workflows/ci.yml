@@ -647,6 +647,8 @@ jobs:
     name: Coverage ratchet
     needs: [test, cao-mcp-apps]
     runs-on: ubuntu-latest
+    # A few minutes of work; bounds a hung download or upload (GitHub's default is 360 min).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
