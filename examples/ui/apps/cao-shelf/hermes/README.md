@@ -532,8 +532,8 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 2. Choose the **Machine**. The default is the machine of the focused agent (the chat you have
    open). With no chat open, it is the machine of the Hermes window. The list has only the
    machines whose CAO answers. When the default machine cannot start a session, no machine is
-   chosen: the field says "The focused agent's machine cannot start a session now. Choose a
-   machine.", and **Start** stays off until you choose one.
+   chosen: the field says "The default machine cannot start a session now. Choose a machine.",
+   and **Start** stays off until you choose one.
 3. Select a profile. The list comes from the chosen machine's CAO. When you change the
    machine, the page reads its profiles and clears the working directory. The same happens
    when the machine's Hermes profile changes while the dialog is open. **Start** stays off
@@ -671,8 +671,11 @@ accepted answer, and delivers a stored Ask message when the conductor is ready. 
 still take effect after the page said "not known". How the page sets the time is in
 [api-contract.md](../../../../../apps/cao-shelf/shelf-core/api-contract.md#the-write-expiry-served_at-expires_at).
 
-*The one remaining limit.* A jump of that machine's clock (set by hand, or a large NTP step)
-between the page's read and the write moves that time by the same amount.
+*The remaining limits.* A jump of that machine's clock (set by hand, or a large NTP step)
+between the page's read and the write moves that time by the same amount. And the plugin's last
+check of the time and its send to CAO are two steps: if the machine sleeps, or the plugin is paused,
+between them, the write can still go out after that time. CAO takes no deadline of its own, so
+only CAO could close this.
 
 **Limit: an Answer the machine did not answer.** While an Answer waits for its machine's reply,
 or after the machine did not answer it (the text starts "No answer from this machine in time"),

@@ -143,6 +143,9 @@ So nothing a write sends to CAO is sent after `expires_at`.
 **The limits.**
 
 * Only a jump of the backend's wall clock between its answers can move this time.
+* The last check of the time and the send are two steps. A suspend or a pause of the backend
+  between them lets the send go out after `expires_at`. CAO's API takes no deadline, so no check
+  in the backend can make the two one step.
 * A socket's own waits (a connect, a send, a receive) are the kernel's, and do not count a
   suspend. A request already on the wire when the machine sleeps ends as any request CAO does not
   answer in time: its result is not known (`result_unknown`).

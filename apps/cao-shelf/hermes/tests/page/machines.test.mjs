@@ -50,7 +50,7 @@ let lastMount = null
 
 const RPC = 'plugin.cao-shelf.'
 const START_PROFILE_MOVED = "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again."
-const FOCUSED_CANNOT_START = "The focused agent's machine cannot start a session now. Choose a machine."
+const FOCUSED_CANNOT_START = "The default machine cannot start a session now. Choose a machine."
 const route = id => ({ connectionId: id, mode: id === 'local' ? 'local' : 'remote', profile: 'default', targetProfile: 'default' })
 
 async function flush() {
