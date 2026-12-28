@@ -7,7 +7,9 @@ import stat
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from test.agent_plugins.conftest import build_plugin
+from types import SimpleNamespace
 
+import psutil
 import pytest
 from click.testing import CliRunner
 
@@ -78,6 +80,25 @@ class TestSkillsHelp:
 
         assert result.exit_code == 0
         assert "List installed skills" in result.output
+
+
+def _refuse_removal(monkeypatch, entry: Path, code: int) -> None:
+    """Refuse the removal of ``entry`` as the kernel does: only when its turn comes."""
+    for name in ("rmdir", "unlink"):
+
+        def refuse(path, *args, _remove=getattr(os, name), **kwargs):
+            # `shutil.rmtree` gives only the name, with the descriptor of the folder.
+            if Path(path).name == entry.name:
+                raise OSError(code, os.strerror(code), str(path))
+            return _remove(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, name, refuse)
+
+
+def _mount(monkeypatch, *mount_points: Path) -> None:
+    """Let the system list these mount points."""
+    partitions = [SimpleNamespace(mountpoint=str(path.resolve())) for path in mount_points]
+    monkeypatch.setattr(psutil, "disk_partitions", lambda all=False: partitions if all else [])
 
 
 class TestSkillsAddCommand:
@@ -703,6 +724,112 @@ class TestSkillsAddCommand:
         assert stat.S_IMODE(references.stat().st_mode) == 0o555
         assert not list(tmp_path.glob(".skill.*"))
 
+    @pytest.mark.parametrize("sticky", [".", "python-testing/references"])
+    def test_add_force_refuses_a_skill_that_a_sticky_folder_protects(
+        self, runner, tmp_path, separate_store, monkeypatch, sticky
+    ):
+        """There, only the owner of an entry or of the folder can remove the entry."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        folder = separate_store.parent / sticky
+        folder.chmod(0o1777)
+        protected = separate_store if sticky == "." else folder / "notes.md"
+        # The files belong to the user who runs the test, so the command gets another user.
+        owner = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+        _refuse_removal(monkeypatch, protected, errno.EPERM)
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Installed description" in (separate_store / "SKILL.md").read_text()
+        assert (separate_store / "references" / "notes.md").read_text() == "installed notes"
+        assert f"owns in a sticky folder: '{protected}'" in result.output
+
+    def test_add_force_replaces_a_skill_in_the_users_own_sticky_store(
+        self, runner, tmp_path, separate_store, monkeypatch
+    ):
+        """The owner of a sticky folder can also remove what another user made in it."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        separate_store.parent.chmod(0o1777)
+        real_lstat = os.lstat
+
+        def made_by_another_user(path, *args, **kwargs):
+            info = real_lstat(path, *args, **kwargs)
+            if path == str(separate_store):
+                info = os.stat_result((*info[:4], info.st_uid + 1, *info[5:10]))
+            return info
+
+        monkeypatch.setattr(os, "lstat", made_by_another_user)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (separate_store / "SKILL.md").read_text()
+
+    @pytest.mark.parametrize("store", ["a folder", "a mount", "a link"])
+    def test_add_force_refuses_a_skill_with_a_mount_in_it(
+        self, runner, tmp_path, request, monkeypatch, store
+    ):
+        """The files of the mount are not a part of the skill, so they must stay."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        skill_store = tmp_path / "skill-store"
+        if store == "a mount":
+            request.getfixturevalue("separate_store")
+        elif store == "a link":
+            (tmp_path / "linked").mkdir()
+            skill_store.symlink_to(tmp_path / "linked")
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        mount_point = installed_dir / "shared"
+        mount_point.mkdir()
+        (mount_point / "team.md").write_text("team notes")
+        _mount(monkeypatch, mount_point)
+        _refuse_removal(monkeypatch, mount_point, errno.EBUSY)
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert (mount_point / "team.md").exists(), result.output
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+        assert result.exit_code != 0
+        assert f"a mount in it: '{mount_point.resolve()}'" in result.output
+
+    def test_add_force_ignores_a_mount_outside_the_skill(
+        self, runner, tmp_path, separate_store, monkeypatch
+    ):
+        """The store can be a mount, and so can a skill with a longer name."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        other_skill = separate_store.with_name("python-testing-2")
+        _mount(monkeypatch, separate_store.parent, other_skill)
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (separate_store / "SKILL.md").read_text()
+
+    def test_add_force_replaces_a_link_to_a_skill_with_a_mount_in_it(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """Only the link is removed, so the mount behind it is not in danger."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        target = tmp_path / "elsewhere" / "python-testing"
+        _create_skill(target, "python-testing", "Linked description")
+        skill_store.mkdir()
+        (skill_store / "python-testing").symlink_to(target)
+        _mount(monkeypatch, target / "shared")
+
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code == 0, result.output
+        assert "New description" in (skill_store / "python-testing" / "SKILL.md").read_text()
+        assert "Linked description" in (target / "SKILL.md").read_text()
+
     def test_add_force_puts_a_plugin_link_back_into_a_mounted_store(
         self, runner, tmp_path, monkeypatch, plugin_skill
     ):
@@ -970,6 +1097,32 @@ class TestSkillsRemoveCommand:
         assert result.exit_code == 0
         assert not installed_dir.exists()
         assert "removed successfully" in result.output
+
+    @pytest.mark.parametrize("seen_by", ["the mount list", "the device number"])
+    def test_remove_refuses_a_skill_with_a_mount_in_it(
+        self, runner, tmp_path, monkeypatch, seen_by
+    ):
+        """The list can name the skill in another case, and a bind mount keeps the device."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Pytest conventions")
+        mount_point = installed_dir / "shared"
+        mount_point.mkdir()
+        (mount_point / "team.md").write_text("team notes")
+        if seen_by == "the mount list":
+            _mount(monkeypatch, mount_point)
+        else:
+            _mount(monkeypatch, skill_store / "Python-Testing" / "shared")
+            monkeypatch.setattr(os.path, "ismount", lambda path: Path(path) == mount_point)
+        _refuse_removal(monkeypatch, mount_point, errno.EBUSY)
+
+        result = runner.invoke(skills, ["remove", "python-testing"])
+
+        assert (mount_point / "team.md").exists(), result.output
+        assert (installed_dir / "SKILL.md").exists()
+        assert result.exit_code != 0
+        assert f"a mount in it: '{mount_point.resolve()}'" in result.output
 
     def test_remove_rejects_path_traversal_name(self, runner, tmp_path, monkeypatch):
         """Traversal names should be rejected before touching the filesystem."""

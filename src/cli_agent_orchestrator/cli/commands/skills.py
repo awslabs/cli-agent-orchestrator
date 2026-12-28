@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
 import click
+import psutil
 
 from cli_agent_orchestrator.agent_plugins import installer
 from cli_agent_orchestrator.agent_plugins.projection import (
@@ -143,11 +144,40 @@ def _require_writable(*folders: str) -> None:
             raise PermissionError(errno.EACCES, "Cannot remove from a read-only folder", folder)
 
 
+def _require_no_mount(skill_dir: Path) -> None:
+    """Raise if something is mounted on a skill or below it. A removal would empty the mount."""
+    if skill_dir.is_symlink():  # Only the link is removed.
+        return
+    skill_dir = skill_dir.resolve()
+    mount_points = [Path(partition.mountpoint) for partition in psutil.disk_partitions(all=True)]
+    mounted = [str(path) for path in mount_points if path.is_relative_to(skill_dir)]
+    # `ismount` misses a bind mount of a folder on the same file system, and the list has the
+    # name on the disk, which can differ from ``skill_dir`` in case on macOS.
+    mounted += [folder for folder, _, _ in os.walk(skill_dir) if os.path.ismount(folder)]
+    if mounted:
+        raise OSError(errno.EBUSY, "Cannot remove a skill with a mount in it", mounted[0])
+
+
+def _require_not_sticky(folder: str, names: list[str]) -> None:
+    """Raise if the sticky bit of ``folder`` keeps this user from removing one of its entries."""
+    info = os.stat(folder)
+    if info.st_mode & stat.S_ISVTX and os.geteuid() not in (0, info.st_uid):
+        for path in (os.path.join(folder, name) for name in names):
+            if os.lstat(path).st_uid != os.geteuid():
+                raise PermissionError(
+                    errno.EPERM, "Cannot remove what another user owns in a sticky folder", path
+                )
+
+
 def _prepare_removal(path: Path) -> None:
-    """Make the folders of a skill writable. Raise if one, or the store, stays read-only."""
-    folders = [] if path.is_symlink() else [folder for folder, _, _ in os.walk(path)]
+    """Make the folders of a skill writable. Raise if a part of the skill cannot be removed."""
+    walked = [] if path.is_symlink() else list(os.walk(path))
+    folders = [folder for folder, _, _ in walked]
     # The store and the skill's own folder come first, so a refusal there changes no mode.
     _require_writable(str(path.parent), *folders[:1])
+    _require_not_sticky(str(path.parent), [path.name])
+    for folder, subfolders, files in walked:
+        _require_not_sticky(folder, subfolders + files)
     for folder in folders:
         # A folder of another user refuses this, and can still be writable for the group.
         with contextlib.suppress(OSError):
@@ -214,6 +244,7 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # the swap would otherwise sweep the name while the user's own
             # bytes were landing on it.
             stack.enter_context(_lifecycle_guard())
+            _require_no_mount(destination_dir)
 
             # Copied before anything is released or removed: `source_dir` can be the
             # installed folder itself, and a copy that fails must leave the installed
@@ -388,6 +419,7 @@ def remove(name: str) -> None:
         elif not skill_dir.is_dir():
             raise ValueError(f"Skill path is not a directory: {skill_dir}")
         else:
+            _require_no_mount(skill_dir)
             shutil.rmtree(skill_dir)
 
         click.echo(f"Skill '{skill_name}' removed successfully")

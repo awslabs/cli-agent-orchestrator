@@ -243,6 +243,15 @@ rather than executed live here.
   symlink at `SKILLS_DIR/<name>` unless `--force` is passed
   (`cli/commands/skills.py:146-148`). **Fix:** pass `--force` if you intend to replace
   the installed skill (and take ownership if a plugin previously projected it).
+- **Symptom:** `cao skills add <folder> --force` or `cao skills remove <name>` fails with
+  `Cannot remove a skill with a mount in it`. **Cause:** `_require_no_mount()`
+  (`cli/commands/skills.py`) found a mount point on or below the installed skill, and the
+  removal would delete the mounted files. **Fix:** unmount the path in the message.
+- **Symptom:** `cao skills add <folder> --force` fails with `Cannot remove what another
+  user owns in a sticky folder`. **Cause:** the store is its own mount, so the old skill
+  is copied and removed, and `_require_not_sticky()` (`cli/commands/skills.py`) found an
+  entry that only its owner or the owner of the folder can remove. **Fix:** let the owner
+  of the path in the message replace the skill.
 - **Symptom:** `cao skills remove <name>` refuses to delete a skill that appears in
   `cao skills list`. **Cause:** `projection_owner()` (`cli/commands/skills.py:288`,
   `agent_plugins/projection.py:188-254`) identifies a skill as plugin-owned through
