@@ -516,7 +516,9 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 1. Click **Start session**. It is off when no machine's CAO answers.
 2. Choose the **Machine**. The default is the machine of the focused agent (the chat you have
    open). With no chat open, it is the machine of the Hermes window. The list has only the
-   machines whose CAO answers.
+   machines whose CAO answers. When the default machine cannot start a session, no machine is
+   chosen: the field says "The focused agent's machine cannot start a session now. Choose a
+   machine.", and **Start** stays off until you choose one.
 3. Select a profile. The list comes from the chosen machine's CAO. When you change the
    machine, the page reads its profiles and clears the working directory. The same happens
    when the machine's Hermes profile changes while the dialog is open. **Start** stays off

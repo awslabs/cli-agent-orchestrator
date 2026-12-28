@@ -96,11 +96,15 @@ describe('ownedElsewhere', () => {
 })
 
 describe('defaultMachine', () => {
-  it('the first preferred machine that can start, else the first that can, else none', () => {
+  it('the focused agent\'s machine (the first preferred one) when it can start, else none', () => {
     expect(defaultMachine(['a', 'b'], ['b', 'a'])).toBe('b')
-    expect(defaultMachine(['a', 'b'], [null, undefined, 'c', 'a'])).toBe('a')
-    expect(defaultMachine(['a', 'b'], ['c'])).toBe('a')
+    expect(defaultMachine(['a', 'b'], [null, undefined, 'a', 'b'])).toBe('a')
+    // it cannot start: no other machine in its place, though one can (Copilot 5071889810)
+    expect(defaultMachine(['a', 'b'], [null, undefined, 'c', 'a'])).toBe('')
+    expect(defaultMachine(['a', 'b'], ['c'])).toBe('')
+    expect(defaultMachine(['a'], ['b', 'a'])).toBe('')
     expect(defaultMachine([], ['a'])).toBe('')
+    expect(defaultMachine(['a'], [])).toBe('')
   })
 })
 

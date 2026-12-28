@@ -50,6 +50,7 @@ let lastMount = null
 
 const RPC = 'plugin.cao-shelf.'
 const START_PROFILE_MOVED = "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again."
+const FOCUSED_CANNOT_START = "The focused agent's machine cannot start a session now. Choose a machine."
 const route = id => ({ connectionId: id, mode: id === 'local' ? 'local' : 'remote', profile: 'default', targetProfile: 'default' })
 
 async function flush() {
@@ -398,12 +399,40 @@ test('start: without a focused chat the default is the window\'s own machine; a 
   assert.equal(machineSelect().value, 'local', 'no window connection: the local machine')
   await click(button('Cancel'))
 
-  // the focused machine's CAO is down: Start offers the others, and defaults to the first of them
+  // the focused machine's CAO is down: Start offers the others, and chooses none of them
   await act(async () => root.unmount())
   await mount({ machines: twoMachines({}, { shelf: () => shelf(DOWN, []) }), focused: { connectionId: 'vm-1', profile: 'default' } })
   await click(button('Start session'))
-  assert.deepEqual([...machineSelect().options].map(o => o.value), ['local'])
-  assert.equal(machineSelect().value, 'local')
+  assert.deepEqual([...machineSelect().options].map(o => o.value), ['', 'local'])
+  assert.equal(machineSelect().value, '')
+})
+
+test('start: the focused agent\'s machine cannot start: no other machine is chosen, and nothing is sent until one is', async () => {
+  const machines = twoMachines(
+    { start: () => ({ session: 'cao-otter', conductor_id: 'c1' }) },
+    { shelf: () => shelf(DOWN, []), start: () => assert.fail('B cannot start') }
+  )
+  await mount({ machines, focused: { connectionId: 'vm-1', profile: 'default' }, active: 'local' })
+  assert.equal(status('vm-1'), 'CAO unreachable: connection refused')
+  await click(button('Start session'))
+  assert.equal(machineSelect().value, '', 'no machine chosen for the user')
+  assert.equal(machineSelect().selectedOptions[0].textContent, FOCUSED_CANNOT_START)
+  assert.equal(machineSelect().selectedOptions[0].disabled, true)
+  assert.deepEqual([...machineSelect().options].map(o => o.textContent), [FOCUSED_CANNOT_START, 'MacBook'])
+  assert.deepEqual(profileOptions(), [], 'no machine: no profiles read')
+  await type(dirInput(), '/Users/me/a')
+  assert.equal(button('Start').disabled, true)
+  await click(button('Start'))
+  const sent = () => rpc.filter(c => c.method === `${RPC}start` || c.method === `${RPC}profiles`)
+  assert.deepEqual(sent(), [], 'a call before a machine was chosen')
+
+  // the user chooses the machine: its profiles, then Start
+  await choose(machineSelect(), 'local')
+  assert.deepEqual(profileOptions(), ['dev-a'])
+  await type(dirInput(), '/Users/me/a')
+  await click(button('Start'))
+  assert.deepEqual(sent().map(c => [c.machine, c.method]), [['local', `${RPC}profiles`], ['local', `${RPC}start`]])
+  assert.ok(text().includes('MacBook: Started cao-otter'))
 })
 
 test('start: the chosen machine stops answering while the dialog is open: Start goes off, no other machine takes its place', async () => {

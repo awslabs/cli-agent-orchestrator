@@ -111,7 +111,8 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
 
   const openStart = () => {
     if (machines.some(m => !routeCurrent(getHost(), m))) readAgain()
-    // the focused agent's machine, read when the dialog opens; the page never changes the focus
+    // the focused agent's machine, read when the dialog opens, or none when it cannot start (no
+    // other machine in its place); the page never changes the focus
     setStart({ default: defaultMachine(startable, preferredMachines(getHost())) })
   }
 

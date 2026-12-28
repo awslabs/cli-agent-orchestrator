@@ -34,6 +34,8 @@ export const MACHINE_TEXT = {
   lastRead: 'Showing the last read. CAO is not answering, so actions are off.',
   noStart: 'No machine can start a session now.',
   cannotStart: 'This machine cannot start a session now.',
+  // the Machine field with no machine chosen: the focused agent's machine cannot start
+  chooseMachine: "The focused agent's machine cannot start a session now. Choose a machine.",
   // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
   startProfileMoved:
     "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
@@ -212,13 +214,12 @@ export function machineView(
   return { line: `${shelf.cao.base_url} · ${shelf.cao.version || 'CAO'}`, disabledReason: null, showSessions: true }
 }
 
-/** The machine a new session starts on by default: the first of `preferred` (the focused agent's
- *  machine first) that can start one, else the first that can, else ''. */
+/** The machine a new session starts on by default: the focused agent's machine (the first of
+ *  `preferred`) when it can start one, else '' (none chosen). Another machine in its place would
+ *  start the session where the user did not choose: the user picks one. */
 export function defaultMachine(startable: string[], preferred: Array<string | null | undefined>): string {
-  for (const id of preferred) {
-    if (id && startable.includes(id)) return id
-  }
-  return startable[0] ?? ''
+  const focused = preferred.find(Boolean)
+  return focused && startable.includes(focused) ? focused : ''
 }
 
 /** The working directory placeholder: the path is on the chosen machine. */

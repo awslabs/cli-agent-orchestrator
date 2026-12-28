@@ -57,7 +57,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
 }) {
   useHoldPage()
   const ctx = useContext(ShelfContext)
-  const [machineId, setMachineId] = useState(defaultMachine || machines?.find(m => m.ready)?.id || '')
+  // none ('') when the focused agent's machine cannot start: the user chooses one
+  const [machineId, setMachineId] = useState(defaultMachine ?? '')
   // never another machine in its place: a chosen machine that can no longer start turns Start off
   const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
   const machine = chosen?.ready ? chosen : null
@@ -243,7 +244,9 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
               disabled={locked}
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => chooseMachine(e.target.value)}
             >
-              {machine ? null : <option value={machineId} disabled>{MACHINE_TEXT.cannotStart}</option>}
+              {machine ? null : (
+                <option value={machineId} disabled>{machineId ? MACHINE_TEXT.cannotStart : MACHINE_TEXT.chooseMachine}</option>
+              )}
               {machines.filter(m => m.ready).map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           </label>
