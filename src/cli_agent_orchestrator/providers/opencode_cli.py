@@ -26,6 +26,8 @@ import shlex
 import time
 from typing import List, Optional
 
+from wcwidth import wcwidth
+
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_FILE
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -73,6 +75,8 @@ PERMISSION_PROMPT_PATTERN = r"△\s+(?:Permission required|Always allow)\b"
 # Tool-call in-flight spinner (braille animation): "⠋ Read <path>" etc.
 TOOL_CALL_IN_FLIGHT_PATTERN = r"^\s+[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+"
 
+# Bar under the input box. It ends where the answer column ends.
+INPUT_BAR_PATTERN = r"^[ \t]*╹▀+"
 
 # Bound repeated pane-command lookups while a terminal is busy.
 EXIT_CHECK_INTERVAL_S = 2.0
@@ -677,11 +681,35 @@ class OpenCodeCliProvider(BaseProvider):
         # ── 5. UNKNOWN (fallback) ───────────────────────────────────────
         return TerminalStatus.UNKNOWN
 
+    @staticmethod
+    def _without_sidebar(clean: str) -> str:
+        """Cut each row where the answer column ends.
+
+        On a pane over 120 columns OpenCode shows a sidebar there, and CAO opens 220.
+        """
+        # Below the last ▣ comes the input box, not the answer.
+        bar = re.search(INPUT_BAR_PATTERN, clean[clean.rfind("▣") :], re.MULTILINE)
+        if not bar:
+            return clean
+        rows = []
+        for row in clean.split("\n"):
+            columns = 0
+            for index, char in enumerate(row):
+                if columns >= len(bar.group()):
+                    # Four blank columns come before the sidebar. Emoji can measure wider
+                    # than the terminal drew them, so cut at blanks, never inside a word.
+                    gap = row.find("  ", index)
+                    row = row if gap < 0 else row[:gap]
+                    break
+                columns += max(wcwidth(char), 0)
+            rows.append(row)
+        return "\n".join(rows)
+
     def extract_last_message_from_script(self, script_output: str) -> str:
         """Extract the agent's response from the TUI scrollback.
 
         Algorithm:
-        1. Strip ANSI codes.
+        1. Strip ANSI codes and the sidebar.
         2. Find the last ``USER_MESSAGE_PATTERN`` (last user turn start).
         3. Find the first full ``COMPLETION_MARKER_PATTERN`` at or after that position.
         4. Extract text between end-of-user-block and start-of-completion-marker.
@@ -705,7 +733,7 @@ class OpenCodeCliProvider(BaseProvider):
                 # get_output must never publish a Mini transcript as an answer
                 # when its prompt/response boundary could not be validated.
                 raise OutputExtractionRejected(str(exc)) from exc
-        clean = re.sub(ANSI_CODE_PATTERN, "", script_output)
+        clean = self._without_sidebar(re.sub(ANSI_CODE_PATTERN, "", script_output))
 
         # Find the last FULL completion marker to anchor the turn boundary.
         all_completions = list(re.finditer(COMPLETION_MARKER_PATTERN, clean))
