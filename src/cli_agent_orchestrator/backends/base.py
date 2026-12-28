@@ -580,6 +580,16 @@ class TerminalBackend(ABC):
         """Whether several inbox messages may share one paste here (issue #1904)."""
         return False
 
+    def has_recent_client_input(
+        self, session_name: str, window_name: str, within_seconds: float
+    ) -> bool:
+        """Whether a person used this terminal's window in the last ``within_seconds``.
+
+        The inbox asks before it types, so that no message lands in an unsent draft.
+        Default is False: with a backend that cannot tell, messages are not held.
+        """
+        return False
+
     def event_inbox_confirms_submit(self) -> bool:
         """Whether inbox deliveries on this event-inbox backend run the submit confirmation.
 

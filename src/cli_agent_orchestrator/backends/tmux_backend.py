@@ -291,6 +291,12 @@ class TmuxBackend(TerminalBackend):
     def focus_web_input(self, target: str) -> None:
         self._client.select_pane(target)
 
+    def has_recent_client_input(
+        self, session_name: str, window_name: str, within_seconds: float
+    ) -> bool:
+        """Ask tmux, which notes for each attached client when it last sent input."""
+        return self._client.has_recent_client_input(session_name, window_name, within_seconds)
+
     # --- Pipe-pane ---
 
     def pipe_pane(self, session_name: str, window_name: str, file_path: str) -> None:

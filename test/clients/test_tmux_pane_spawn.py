@@ -7,6 +7,7 @@ These tests pin the resolution, so a message meant for one agent cannot be
 delivered to whichever pane happens to be focused.
 """
 
+import time
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -176,6 +177,18 @@ class TestSendTargetAddressesThePane:
         tmux.server.sessions.get.side_effect = LibTmuxException("server gone")
 
         assert tmux._send_target("ses", "coder-3") == "ses:coder-3"
+
+    @pytest.mark.parametrize("shown, expected", [("%4", True), ("%5", False)])
+    def test_input_in_a_sibling_pane_is_not_input_to_this_terminal(self, tmux, shown, expected):
+        """A client shows the active pane of its window, and a paste goes to the marked one."""
+        tmux.server.sessions.get.return_value = session_with(
+            panes=[marked_pane("coder-2", "%5"), marked_pane("coder-3", "%4")]
+        )
+        tmux.server.cmd.return_value = MagicMock(
+            returncode=0, stdout=[f"{int(time.time())} {shown}"], stderr=[]
+        )
+
+        assert tmux.has_recent_client_input("ses", "coder-3", 60) is expected
 
 
 # ── creation ─────────────────────────────────────────────────────────

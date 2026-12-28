@@ -11605,7 +11605,7 @@ async def create_inbox_message_endpoint(
 
     The answer's ``delivery`` is the outcome of this message's immediate
     attempt (reply-delivery-failure D5): ``delivered`` (the paste reached the
-    terminal), ``queued`` (the receiver was not ready, or older messages were
+    terminal), ``queued`` (the receiver was not ready, a person typed there, or older messages were
     ahead), ``failed`` (nothing was typed) or ``uncertain`` (some or all of it
     may have been typed), or ``in_progress`` when the wait ran out first.
     ``failed`` and ``uncertain`` set ``success`` false and ``error``; such a

@@ -1939,6 +1939,113 @@ class TestEagerInboxDelivery:
         mock_update.assert_called_with(1, MessageStatus.FAILED)
 
 
+class TestPersonTypingHoldsDelivery:
+    """A message waits while a person types in the window of its receiver."""
+
+    DRAFT = "please also check the"
+
+    @pytest.fixture
+    def receiver(self, isolated_memory_db, monkeypatch):
+        """An idle receiver with a draft in its box, where a person pressed a key just now.
+
+        The messages are rows of a real database. The status, the backend, the read of
+        the box, the forward of the last answer and the paste are replaced.
+        """
+        from cli_agent_orchestrator.clients.database import (
+            create_delegation_edge,
+            create_inbox_message,
+            create_terminal,
+        )
+        from cli_agent_orchestrator.models.delegation import EdgeSource
+        from cli_agent_orchestrator.services import delegation_callback_service
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+
+        receiver = MagicMock()
+        receiver.monitor.get_status.return_value = TerminalStatus.IDLE
+        receiver.backend.has_recent_client_input.return_value = True
+        receiver.box.return_value = self.DRAFT
+        create_terminal("term-1", "cao-s", "w1", "claude_code")
+        receiver.message = create_inbox_message("sender-1", "term-1", "report")
+        create_delegation_edge(
+            "sender-1", "term-1", EdgeSource.SEND_MESSAGE, message_id=receiver.message.id
+        )
+        terminals = inbox_module.terminal_service
+        monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", receiver.backend)
+        monkeypatch.setattr(delegation_callback_service, "evaluate_completion", receiver.forward)
+        monkeypatch.setattr(terminals, "_capture_current_composer_region", receiver.box)
+        monkeypatch.setattr(terminals, "dispatch_input", receiver.paste)
+        monkeypatch.setattr(inbox_module, "status_monitor", receiver.monitor)
+        monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", False)
+        monkeypatch.setattr(inbox_module, "INBOX_TYPING_QUIET_SECONDS", 60)
+        return receiver
+
+    @pytest.mark.parametrize("box", [DRAFT, None], ids=["draft", "unreadable"])
+    def test_a_held_message_stays_untouched_until_the_person_stops(self, receiver, box):
+        """The sender is told ``queued``, because no outcome is reported."""
+        from cli_agent_orchestrator.clients.database import get_inbox_messages
+
+        receiver.box.return_value = box
+        service = InboxService()
+        outcomes = MagicMock()
+
+        assert service.deliver_pending("term-1", on_outcome=outcomes) == DELIVERY_DEFERRED
+        assert get_inbox_messages("term-1") == [receiver.message]
+        outcomes.assert_not_called()
+        receiver.forward.assert_not_called()
+        receiver.paste.assert_not_called()
+        receiver.backend.has_recent_client_input.assert_called_with("cao-s", "w1", 60)
+
+        receiver.backend.has_recent_client_input.return_value = False
+        assert service.deliver_pending("term-1", on_outcome=outcomes) == 1
+        receiver.forward.assert_called_once()
+        assert receiver.paste.call_args.args == ("term-1", "report")
+
+    def test_an_empty_box_takes_the_message_at_once(self, receiver):
+        """A key that is recent, such as the Enter of the person's own prompt, does not matter."""
+        receiver.box.return_value = ""
+
+        assert InboxService().deliver_pending("term-1") == 1
+        receiver.backend.has_recent_client_input.assert_called_once()
+
+    def test_zero_turns_the_check_off(self, receiver, monkeypatch):
+        """The backend is not even asked, so tmux gets no extra call."""
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.services.inbox_service.INBOX_TYPING_QUIET_SECONDS", 0
+        )
+
+        assert InboxService().deliver_pending("term-1") == 1
+        receiver.backend.has_recent_client_input.assert_not_called()
+
+    def test_eager_delivery_waits_too(self, receiver, monkeypatch):
+        """A person can type a draft while the agent works."""
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+
+        receiver.monitor.get_status.return_value = TerminalStatus.PROCESSING
+        receiver.providers.get_provider.return_value.accepts_input_while_processing = True
+        monkeypatch.setattr(inbox_module, "provider_manager", receiver.providers)
+        monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+
+        assert InboxService().deliver_pending("term-1") == DELIVERY_DEFERRED
+        receiver.box.return_value = ""
+        assert InboxService().deliver_pending("term-1") == 1
+
+    def test_the_log_names_each_held_message_once_and_no_text(self, receiver, caplog):
+        """Each status event and each sweep is an attempt, and must not add a line."""
+        from cli_agent_orchestrator.clients.database import create_inbox_message, mark_messages_read
+
+        service = InboxService()
+        with caplog.at_level("INFO", logger="cli_agent_orchestrator.services.inbox_service"):
+            assert {service.deliver_pending("term-1") for _ in range(3)} == {DELIVERY_DEFERRED}
+            assert [record.levelname for record in caplog.records] == ["INFO"]
+            assert "term-1" in caplog.text
+            assert "report" not in caplog.text and self.DRAFT not in caplog.text
+
+            mark_messages_read("term-1", [receiver.message.id])
+            create_inbox_message("sender-1", "term-1", "next")
+            assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+            assert len(caplog.records) == 2
+
+
 class TestPollOpenCodePendingMessages:
     """Tests for the OpenCode inbox poller."""
 

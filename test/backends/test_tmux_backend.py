@@ -196,6 +196,16 @@ class TestTmuxBackendDelegation:
         backend.stop_pipe_pane("cao-test", "window-0")
         mock_client.stop_pipe_pane.assert_called_once_with("cao-test", "window-0")
 
+    def test_has_recent_client_input_delegates(self, backend, mock_client):
+        """The answer of the client reaches the inbox."""
+        mock_client.has_recent_client_input.return_value = True
+        assert backend.has_recent_client_input("cao-test", "window-0", 60) is True
+        mock_client.has_recent_client_input.assert_called_once_with("cao-test", "window-0", 60)
+
+    def test_a_backend_that_cannot_tell_reports_no_client_input(self, backend):
+        """The default of the base class, which both herdr backends keep."""
+        assert TerminalBackend.has_recent_client_input(backend, "cao-test", "window-0", 60) is False
+
 
 class TestTmuxBackendDefaultClient:
     """Verify TmuxBackend uses module singleton when no client is provided."""

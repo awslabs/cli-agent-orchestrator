@@ -1,7 +1,7 @@
 """Tests for TmuxClient methods (mocked libtmux — no real tmux required).
 
-The one exception is ``TestRealTmuxExitEmpty`` at the bottom of this file,
-which is deliberately NOT mocked — see its module docstring for why.
+The exceptions are the ``integration`` classes at the bottom of this file, which
+are deliberately NOT mocked — see the comment above ``TestRealTmuxExitEmpty``.
 """
 
 import os
@@ -1489,6 +1489,71 @@ class TestPaneIsBracketedPasteIncompatible:
             assert tmux._pane_is_bracketed_paste_incompatible("ses", "win") is False
 
 
+class TestHasRecentClientInput:
+    """Whether a person used the pane that a paste to this terminal reaches."""
+
+    NOW = 1_800_000_000.5
+
+    def _ask(self, tmux, clients):
+        """Ask about the last 60 s. ``clients`` are attached: (seconds ago, pane shown)."""
+        tmux.server.cmd.return_value.stdout = [
+            f"{int(self.NOW) - age} {pane_id}" for age, pane_id in clients
+        ]
+        with patch("cli_agent_orchestrator.clients.tmux.time.time", return_value=self.NOW):
+            return tmux.has_recent_client_input("ses", "win", 60)
+
+    @pytest.mark.parametrize(
+        "clients, expected",
+        [
+            ([(0, "%1")], True),
+            ([(59, "%1")], True),
+            ([(500, "%1"), (3, "%1")], True),
+            ([(3, "%2")], False),
+            ([(500, "%1"), (3, "%2")], False),
+            ([(3, "")], False),
+        ],
+        ids=["now", "limit", "newest-counts", "other-window", "newest-elsewhere", "no-pane"],
+    )
+    def test_recent_input_counts_only_in_the_pane_of_the_terminal(self, tmux, clients, expected):
+        """The clients of every session are listed: a browser view has a session of its own."""
+        session = tmux.server.sessions.get.return_value
+        session.windows.get.return_value.active_pane.pane_id = "%1"
+
+        assert self._ask(tmux, clients) is expected
+        tmux.server.cmd.assert_called_once_with(
+            "list-clients", "-F", "#{client_activity} #{pane_id}"
+        )
+
+    @pytest.mark.parametrize(
+        "clients",
+        [[], [(60, "%1")], [(-1, "%1")]],
+        ids=["no-client", "old-input", "future-input"],
+    )
+    def test_without_recent_input_no_pane_is_looked_up(self, tmux, clients):
+        """Input in the future comes from a clock step, and must not hold a message for long."""
+        assert self._ask(tmux, clients) is False
+        tmux.server.sessions.get.assert_not_called()
+
+    def test_a_terminal_whose_window_is_gone_has_no_input(self, tmux):
+        """``display-message -t`` would answer with another pane of the session."""
+        session = tmux.server.sessions.get.return_value
+        session.windows.get.return_value, session.panes = None, []
+
+        assert self._ask(tmux, [(3, "%1")]) is False
+
+    @pytest.mark.parametrize(
+        "answer",
+        [RuntimeError("tmux is gone"), MagicMock(returncode=1, stdout=[], stderr=["no server"])],
+        ids=["raises", "exit-1"],
+    )
+    def test_a_tmux_error_is_a_warning_and_no_input(self, tmux, caplog, answer):
+        """libtmux raises for some failures, and only returns the exit code for others."""
+        tmux.server.cmd.side_effect = [answer]
+
+        assert tmux.has_recent_client_input("ses", "win", 60) is False
+        assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
 # ── real-tmux regression guard for the exit-empty gap (PR #599) ────────
 #
 # Every test above mocks libtmux.Server entirely, which is exactly why
@@ -1977,3 +2042,57 @@ class TestKillRefusesForeignSessions:
         tmux.server.sessions.get.return_value = None
         assert tmux.kill_session("cao-dev") is False  # absent, not refused
         tmux.server.sessions.get.assert_called_once()
+
+
+@pytest.mark.integration
+class TestRealTmuxClientInput:
+    """What tmux counts as the input of an attached client."""
+
+    @pytest.mark.parametrize("browser_view", [False, True], ids=["attached", "browser-view"])
+    def test_a_key_counts_and_what_cao_types_does_not(self, _isolated_tmux, browser_view):
+        """On the default socket, because ``send_keys`` uses it. The suite makes it private."""
+        if _isolated_tmux is None or not shutil.which("tmux"):
+            pytest.skip("needs tmux, and the suite's tmux isolation")
+        import pty
+
+        from cli_agent_orchestrator.clients.tmux import TmuxClient, web_view_attach_argv
+
+        client = TmuxClient()
+        tmux = client.server.cmd
+        session = f"cao-input-{uuid.uuid4().hex[:8]}"
+
+        def wait_until(ready):
+            """The client attaches and sends its key in its own time."""
+            deadline = time.monotonic() + 10
+            while not ready():
+                assert time.monotonic() < deadline, "not ready after 10 s"
+                time.sleep(0.05)
+
+        def typed_in(window):
+            """Input since the attach, which tmux counts as input too."""
+            return client.has_recent_client_input(session, window, time.time() - attached_at)
+
+        tmux("new-session", "-d", "-s", session, "-n", "shown", "cat")
+        tmux("new-window", "-d", "-t", f"{session}:", "-n", "hidden", "cat")
+        attach = ["tmux", "attach-session", "-t", session]
+        if browser_view:
+            attach = web_view_attach_argv(session, f"{session}:shown")
+        env = {**os.environ, "TERM": "xterm-256color"}
+        keyboard, tty = pty.openpty()
+        person = subprocess.Popen(attach, stdin=tty, stdout=tty, stderr=tty, env=env)
+        try:
+            wait_until(lambda: tmux("list-clients").stdout)
+            attached_at = int(tmux("list-clients", "-F", "#{client_activity}").stdout[0])
+            wait_until(lambda: time.time() >= attached_at + 1)  # tmux counts whole seconds
+            client.send_keys(session, "shown", "from CAO")
+            assert not typed_in("shown")
+
+            os.write(keyboard, b"a")
+            wait_until(lambda: typed_in("shown"))
+            assert not typed_in("hidden")
+        finally:
+            person.kill()
+            person.wait()
+            os.close(keyboard)
+            os.close(tty)
+            tmux("kill-session", "-t", session)

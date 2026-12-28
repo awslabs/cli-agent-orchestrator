@@ -1287,7 +1287,7 @@ async def send_message(
     The call waits for the outcome of the immediate delivery attempt, up to
     45 seconds, and returns it as ``delivery``:
     - ``delivered``: the message reached the receiver's terminal.
-    - ``queued``: the receiver was busy, or older messages were ahead; it is
+    - ``queued``: the receiver was busy, a person typed there, or older messages were ahead; it is
       delivered later. If that later delivery fails, you get a
       ``[CAO delivery failed]`` message.
     - ``in_progress``: the attempt was still running when the wait ended. A
