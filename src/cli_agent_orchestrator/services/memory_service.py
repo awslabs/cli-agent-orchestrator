@@ -6346,12 +6346,15 @@ class MemoryService:
             -1,
         )
         body_lines = lines[header_index + 1 :] if header_index >= 0 else lines
+        kind = read_kind(file_content)
+        if (
+            kind is not None
+            and body_lines
+            and body_lines[0].strip() == f"<!-- cao-kind: {kind} -->"
+        ):
+            body_lines.pop(0)
         while body_lines and not body_lines[0].strip():
             body_lines.pop(0)
-        if body_lines and body_lines[0] == f"<!-- cao-kind: {read_kind(file_content)} -->":
-            body_lines.pop(0)
-            while body_lines and not body_lines[0].strip():
-                body_lines.pop(0)
         if body_lines and body_lines[0].startswith("# "):
             body_lines.pop(0)
             while body_lines and not body_lines[0].strip():
@@ -6586,7 +6589,7 @@ class MemoryService:
             scope_id=entry.get("scope_id"),
             file_path=str(wiki_file),
             tags=tags,
-            kind=read_kind(file_content),
+            kind=kind,
             source_provider=None,
             source_terminal_id=None,
             created_at=created_at,

@@ -385,9 +385,12 @@ memory_store(
   memory_type="feedback",   # optional, default: "project"
   key="testing-framework",  # optional, auto-generated from content if omitted
   tags="testing,pytest",    # optional
-  kind="fact"               # optional: fact, ruling, state; defaults to unset
+  kind="fact"               # optional
 )
 ```
+
+Use `fact` for lasting knowledge (including lessons), `ruling` only for a user decision, and `state` for current progress. For state, use `project` or `session` scope and save to the same key again. State can be recalled and stays out of startup context.
+Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and existing notes keep theirs.
 
 A successful result may include `superseded`: the versions this store replaced,
 each as `{key, scope, reason, undo}`. See
@@ -1093,7 +1096,7 @@ diagnostic. This switch does not gate opt-in `sort_by="relevance"`.
 ```bash
 # Store a note; approval is controlled by memory.injection.note_rulings
 cao memory store 'Ship after review' --scope global --key release-check --kind ruling
-cao memory store 'Deployment pending' --scope global --key deploy-state --kind state
+cao memory store 'Deployment pending' --scope project --key deploy-state --kind state
 # Update an already listed key explicitly
 cao memory store 'Ship after review and checks' --scope global --key release-check --kind ruling --approved-rule
 
@@ -1504,8 +1507,7 @@ Listing a key immediately pins the note's **current text**: a global ruling writ
 before listing (including one written by an agent) is pinned as is. Approval is
 key-based rather than bound to inspected text.
 
-If global scope is vault-mapped, [temporarily unmap it](#removing-state-notes-before-vault-migration)
-before using `cao memory store` to write a native ruling. Approve the ruling in this order.
+Pinned rulings require an unmapped global scope. Approve the ruling in this order.
 
 1. Set the injection mode to v2; only v2 pins listed rulings:
    `cao config set memory.injection.mode v2`.
@@ -1519,10 +1521,10 @@ before using `cao memory store` to write a native ruling. Approve the ruling in 
 The store command accepts `--scope`, `--memory-type`, `--key`, `--tags`, `--kind` and
 `--approved-rule`; only the explicit flag permits writing listed keys.
 The list accepts up to 256 unique native note keys (`a-z`, `0-9`, `-`; 1–60 characters);
-invalid entries invalidate the whole list. For injection, older boolean values
-fall back to `[]` (with a warning for `true`). For writes, an unreadable settings
-file or any invalid `note_rulings` value, including either boolean, blocks all
-memory writes until the operator corrects the settings.
+any invalid entry or non-list value, including either boolean, invalidates the whole
+setting. Injection uses `[]` and logs a warning for invalid values other than `false`.
+An unreadable settings file or an invalid `note_rulings` value blocks all stores,
+restores and forgets until the operator corrects the settings.
 
 #### Write guards for listed keys
 
