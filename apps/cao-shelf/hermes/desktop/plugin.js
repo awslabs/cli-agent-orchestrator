@@ -828,9 +828,19 @@ function ambientConnection(host2) {
   }
 }
 function restTarget(host2) {
-  const owner = focusedOwner(host2);
-  if (owner?.connectionId && owner.profile) return { connectionId: owner.connectionId, profile: owner.profile };
-  return { connectionId: ambientConnection(host2), profile: null };
+  const none = { connectionId: null, profile: null };
+  const door = host2?.state?.focusedSessionOwner;
+  let owner = null;
+  if (typeof door?.get === "function") {
+    try {
+      owner = door.get();
+    } catch {
+      return none;
+    }
+  }
+  if (owner === null) return { connectionId: ambientConnection(host2), profile: null };
+  const { connectionId, profile } = owner ?? {};
+  return connectionId && profile ? { connectionId, profile } : none;
 }
 function restStillAt(host2, target) {
   const now = restTarget(host2);
