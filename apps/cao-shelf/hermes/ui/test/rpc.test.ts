@@ -875,3 +875,67 @@ describe('round 12: no gateway call while a REST call of that route runs (Copilo
   })
 })
 
+
+describe('round 22: a late RPC refusal sends nothing over REST (Copilot 5070708167)', () => {
+  const missing = Object.assign(new Error('unknown method'), { code: METHOD_NOT_FOUND })
+  // the gateway serves its clock on a read, then refuses each write with -32601 when `refuse` is
+  // called: Hermes starts a call's deadline only once its socket is open, so a refusal can come
+  // after the page's deadline of that write
+  function gateway() {
+    const page = { now: 0 }
+    let refuse: () => void = () => {}
+    const rpcCall = vi.fn(async (method: string) => {
+      if (method.endsWith('.shelf')) return { served_profile: 'default', served_at: 0 }
+      await new Promise<void>(resolve => { refuse = resolve })
+      throw missing
+    })
+    const restCall = vi.fn(async () => ({ from: 'rest' }))
+    const rest = { shelf: restCall, answer: restCall, start: restCall, stopPlan: restCall, stopExecute: restCall } as unknown as ShelfApi
+    const api = withRestFallback(makeRpcApi(rpcCall, 'default', () => page.now), rest, () => true)
+    return { page, rpcCall, restCall, api, refuse: () => refuse() }
+  }
+
+  for (const [name, ms, send, text] of [
+    ['answer', RPC_TIMEOUT_MS.answer, (api: ShelfApi) => api.answer('abcd1234', { send: 'y' } as never), MACHINE_TEXT.answerUnknown],
+    ['start', RPC_TIMEOUT_MS.start, (api: ShelfApi) => api.start({ idempotency_key: 'k' } as never), MACHINE_TEXT.startUnknown],
+    ['stop', rpcTimeoutMs('stop.execute', { body: { sessions: [{}] } }) as number,
+      (api: ShelfApi) => api.stopExecute({ sessions: [{}] } as never), MACHINE_TEXT.stopUnknown],
+  ] as const) {
+    it(`${name}: a refusal after its deadline, on the RPC adapter's clock, is not known, and REST gets nothing`, async () => {
+      const g = gateway()
+      await g.api.shelf(null)
+      const sent = send(g.api).then(() => null, (e: unknown) => e)
+      await vi.waitFor(() => expect(g.rpcCall).toHaveBeenCalledTimes(2))
+      g.page.now = ms // the page's deadline of that write has come
+      g.refuse()
+      const e = await sent
+      expect(resultUnknown(e)).toBe(true)
+      expect((e as Error).message).toBe(text)
+      expect(g.restCall).not.toHaveBeenCalled()
+    })
+
+    it(`${name}: a refusal before its deadline still goes to REST`, async () => {
+      const g = gateway()
+      await g.api.shelf(null)
+      const sent = send(g.api)
+      await vi.waitFor(() => expect(g.rpcCall).toHaveBeenCalledTimes(2))
+      g.page.now = ms - 1
+      g.refuse()
+      expect(await sent).toEqual({ from: 'rest' })
+      expect(g.restCall).toHaveBeenCalledTimes(1)
+    })
+  }
+
+  it('a stop plan refused after its deadline gets the refusal: it changes nothing, and REST gets nothing', async () => {
+    const g = gateway()
+    await g.api.shelf(null)
+    const sent = g.api.stopPlan({ scope: 'named', sessions: ['pay'] } as never).then(() => null, (e: unknown) => e)
+    await vi.waitFor(() => expect(g.rpcCall).toHaveBeenCalledTimes(2))
+    g.page.now = rpcTimeoutMs('stop.plan', { body: { scope: 'named', sessions: ['pay'] } }) as number
+    g.refuse()
+    const e = await sent
+    expect(resultUnknown(e)).toBe(false)
+    expect((e as Error).message).toBe(MACHINE_TEXT.noBackend)
+    expect(g.restCall).not.toHaveBeenCalled()
+  })
+})
