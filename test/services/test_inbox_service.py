@@ -2042,6 +2042,7 @@ class TestPersonTypingHoldsDelivery:
         monkeypatch.setattr(
             "cli_agent_orchestrator.backends.registry._backend", TmuxBackend(client)
         )
+        monkeypatch.setattr(TmuxClient, "_paste_buffer_sanitizes", False)  # as below tmux 3.7
         reader = ClaudeCodeProvider("term-1", "cao-s", "w1").extract_current_composer
         receiver.box.side_effect = reader
         return split
