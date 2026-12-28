@@ -1521,6 +1521,7 @@ def _roll_back_cancelled_create(
     window_name: str,
     *,
     created_session: bool,
+    storage_key: Optional[str] = None,
 ) -> None:
     """Undo a create whose awaiter was cancelled AFTER the worker succeeded.
 
@@ -1549,6 +1550,12 @@ def _roll_back_cancelled_create(
     only retry handle and is kept, as ``dismantle_terminal_runtime`` keeps it.
     For both, only an explicit ``False`` counts: a raised error does not keep
     the row (the provider's error is logged; the reader's is ignored).
+
+    A retained row is a retry handle for DELETE, not a replayable create, so the
+    retained path drops this create's idempotency-key mapping exactly like
+    ``_roll_back_failed_create``'s (review on PR #1592): with the mapping left
+    standing and the waiter gone, a same-key replay would find the row and hand
+    the dead terminal back as a success.
 
     Best-effort like its sibling: the cancellation is already propagating and
     is what the caller must see.
@@ -1582,6 +1589,11 @@ def _roll_back_cancelled_create(
                 "retaining terminal metadata for retry",
                 terminal_id,
             )
+            if storage_key is not None:
+                try:
+                    delete_idempotency_key(storage_key, terminal_id)
+                except Exception:
+                    pass  # Ignore cleanup errors
             return
         if not reader_complete:
             logger.warning(
@@ -1589,6 +1601,11 @@ def _roll_back_cancelled_create(
                 "retaining terminal metadata for retry",
                 terminal_id,
             )
+            if storage_key is not None:
+                try:
+                    delete_idempotency_key(storage_key, terminal_id)
+                except Exception:
+                    pass  # Ignore cleanup errors
             return
         try:
             db_delete_terminal(terminal_id, end_reason="launch_failed")
@@ -1641,13 +1658,16 @@ async def _finish_and_roll_back_cancelled_create(
     create_worker: "asyncio.Task[Tuple[str, bool, bool]]",
     session_name: str,
     terminal_id: str,
+    storage_key: Optional[str] = None,
 ) -> None:
     """Await the un-cancellable create worker, then compensate its outcome.
 
     If the worker RAISED, its locked closure already rolled the backend
     resource back and never wrote the row — nothing to do. If it RETURNED, it
     built a session/window and committed a row that no caller will ever hear
-    about; roll both back under the lifecycle lock.
+    about; roll both back under the lifecycle lock. ``storage_key`` rides along
+    so the compensation's retained-row path can drop the create's
+    idempotency-key mapping (review on PR #1592), like ``_roll_back_failed_create``.
     """
     try:
         window_name, session_created, _ = await create_worker
@@ -1659,6 +1679,7 @@ async def _finish_and_roll_back_cancelled_create(
         terminal_id,
         window_name,
         created_session=session_created,
+        storage_key=storage_key,
     )
 
 
@@ -4005,7 +4026,9 @@ async def _create_terminal_unguarded(
         except asyncio.CancelledError:
             if not create_worker.cancelled():
                 compensator = asyncio.ensure_future(
-                    _finish_and_roll_back_cancelled_create(create_worker, session_name, terminal_id)
+                    _finish_and_roll_back_cancelled_create(
+                        create_worker, session_name, terminal_id, storage_key=storage_key
+                    )
                 )
                 try:
                     await asyncio.shield(compensator)

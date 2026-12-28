@@ -1375,6 +1375,82 @@ def test_cancelled_create_rollback_keeps_the_row_when_provider_cleanup_is_deferr
     assert session_lock._session_locks == {}
 
 
+def test_cancelled_create_rollback_drops_the_key_mapping_so_a_retry_creates_new(
+    real_db, runtime, monkeypatch
+):
+    """Round-3 review (PR #1592, F1): the cancelled-create compensation keeps the
+    row on a stuck reader exactly like ``_roll_back_failed_create``, so the same
+    replay rule applies — its idempotency-key mapping must be dropped. Driven
+    end-to-end: a real create parked in the row write, cancelled, its worker
+    released; the compensation retains the row, and a later same-key create gets
+    a NEW terminal instead of replaying the dead one as a success."""
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    name = "cao-cancel-key-retry"
+    monkeypatch.setattr(terminal_service.fifo_manager, "stop_reader", lambda terminal_id: False)
+
+    worker_blocked = threading.Event()
+    release_worker = threading.Event()
+    compensated = threading.Event()
+    real_compensate = terminal_service._roll_back_cancelled_create
+
+    def signalling_compensate(*args, **kwargs):
+        real_compensate(*args, **kwargs)
+        compensated.set()
+
+    monkeypatch.setattr(terminal_service, "_roll_back_cancelled_create", signalling_compensate)
+    real_create = terminal_service.db_create_terminal
+    captured = {}
+
+    def gated_create(*args, **kwargs):
+        captured["terminal_id"] = args[0]
+        worker_blocked.set()
+        assert release_worker.wait(DEADLOCK_TIMEOUT), "row write never released"
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(terminal_service, "db_create_terminal", gated_create)
+
+    import asyncio
+
+    async def scenario():
+        task = asyncio.create_task(
+            terminal_service.create_terminal(
+                provider="claude_code",
+                agent_profile="developer",
+                session_name=name,
+                new_session=True,
+                idempotency_key="retry-me",
+            )
+        )
+        assert await asyncio.to_thread(
+            worker_blocked.wait, DEADLOCK_TIMEOUT
+        ), "create worker never reached the row write"
+        task.cancel()
+        release_worker.set()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), DEADLOCK_TIMEOUT)
+        except BaseException as exc:  # noqa: BLE001 — the type IS the assertion
+            raised = exc
+        else:
+            raised = None
+        assert compensated.is_set(), "CancelledError outran the compensating rollback"
+        return raised
+
+    raised = asyncio.run(scenario())
+    assert isinstance(raised, asyncio.CancelledError), f"expected CancelledError, got {raised!r}"
+
+    dead_id = captured["terminal_id"]
+    # The stuck reader retains the row as the delete-retry handle...
+    assert database.get_terminal_metadata(dead_id) is not None
+    assert backend.session_exists(name) is False
+    # ...but the mapping is gone: the same-key retry creates a NEW terminal, and
+    # the recreate purges the retained row, so the session lists only the new one.
+    terminal = _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
+    assert terminal.id != dead_id
+    assert [row["id"] for row in database.list_terminals_by_session(name)] == [terminal.id]
+    assert session_lock._session_locks == {}
+
+
 def test_single_terminal_delete_cannot_slip_between_create_row_and_registration(
     real_db, runtime, monkeypatch
 ):
@@ -2670,6 +2746,52 @@ def test_failed_create_retry_with_the_same_key_creates_a_new_terminal(
     assert replay.id == terminal.id
 
 
+def test_failed_create_retry_creates_a_new_terminal_when_provider_cleanup_is_deferred(
+    real_db, runtime, monkeypatch, caplog
+):
+    """Round-3 review (PR #1592, F6/F4): the mapping drop must not depend on
+    provider cleanup completing. A deferred cleanup keeps the row too, so the
+    same replay rule applies — a later same-key create gets a new terminal id.
+    Without this, a version that drops the mapping only when cleanup completes
+    passes every other test."""
+    backend = FakeTmuxBackend()
+    set_backend(backend)
+    name = "cao-deferred-retry-new-terminal"
+    _fail_in_provider_init(monkeypatch)
+    captured = {}
+
+    def _deferred_cleanup(terminal_id):
+        captured["terminal_id"] = terminal_id
+        return False
+
+    monkeypatch.setattr(terminal_service.provider_manager, "cleanup_provider", _deferred_cleanup)
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(RuntimeError, match="provider init boom"):
+            _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
+
+    dead_id = captured["terminal_id"]
+    # The deferral retained the row and logged it, naming the terminal.
+    assert database.get_terminal_metadata(dead_id) is not None
+    assert "deferred Grok cleanup" in caplog.text and dead_id in caplog.text
+
+    # The provider initializes now; the retry must NOT replay the dead row.
+    stub = MagicMock()
+    stub.shell_baseline = None
+
+    async def _init():
+        return None
+
+    stub.initialize = _init
+    monkeypatch.setattr(
+        terminal_service.provider_manager, "create_provider", lambda *args, **kwargs: stub
+    )
+
+    terminal = _create_in_thread_kw(session_name=name, new_session=True, idempotency_key="retry-me")
+    assert terminal.id != dead_id
+    assert [row["id"] for row in database.list_terminals_by_session(name)] == [terminal.id]
+
+
 def test_post_commit_failure_rollback_leaves_a_newer_incarnation_alone(
     real_db, runtime, monkeypatch
 ):
@@ -3003,7 +3125,9 @@ def test_cancelled_create_compensation_leaves_a_replacement_alone(real_db, runti
 
     real_compensate = terminal_service._roll_back_cancelled_create
 
-    def replaced_then_compensate(session_name, terminal_id, window_name, *, created_session):
+    def replaced_then_compensate(
+        session_name, terminal_id, window_name, *, created_session, storage_key=None
+    ):
         # On the compensator's worker thread, BEFORE it acquires the lock:
         # models a delete_session plus a successful new create reusing the name.
         database.delete_terminals_by_session(session_name, end_reason="session_teardown")
@@ -3018,7 +3142,13 @@ def test_cancelled_create_compensation_leaves_a_replacement_alone(real_db, runti
         )
         session_env.set_session_env(session_name, {"KEEP": "me"})
         try:
-            real_compensate(session_name, terminal_id, window_name, created_session=created_session)
+            real_compensate(
+                session_name,
+                terminal_id,
+                window_name,
+                created_session=created_session,
+                storage_key=storage_key,
+            )
         finally:
             compensated.set()
 
