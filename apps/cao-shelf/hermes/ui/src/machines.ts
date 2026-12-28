@@ -66,13 +66,29 @@ export function getHost(): HermesHost | undefined {
   return sdkHost as HermesHost | undefined
 }
 
-/** The focused agent's connection and profile, or null. Read only, never set. */
-export function focusedOwner(host: HermesHost | undefined): HermesOwner | null {
+/** A focus the page cannot read (`readFocus`). */
+export const FOCUS_UNKNOWN = 'unknown'
+
+/** What the focus says: the focused agent's owner; null, no focused agent; or `FOCUS_UNKNOWN`. */
+export type Focus = HermesOwner | null | typeof FOCUS_UNKNOWN
+
+/** The focus, in three states, read only and never set. An explicit null is no focused agent. A
+ *  Desktop without `focusedSessionOwner` is older than Hermes REST following the focused agent
+ *  (`apps/desktop/src/api/plugins.ts` `pluginRequestScope`): its REST rides the window's ambient
+ *  scope, so it counts as no focused agent too, as before. A focus that throws, is undefined or
+ *  names half an owner is unknown: no route is chosen by it. Ask at each use: it can move at any time. */
+export function readFocus(host: HermesHost | undefined): Focus {
+  const door = host?.state?.focusedSessionOwner
+  if (typeof door?.get !== 'function') return null
+  let owner: unknown
   try {
-    return host?.state?.focusedSessionOwner?.get() ?? null
+    owner = door.get()
   } catch {
-    return null
+    return FOCUS_UNKNOWN
   }
+  if (owner === null) return null
+  const { connectionId, profile } = (owner ?? {}) as Partial<HermesOwner>
+  return connectionId && profile ? (owner as HermesOwner) : FOCUS_UNKNOWN
 }
 
 /** The machine Start chooses first: the one `pluginCtx.rest()` goes to now (`restTarget`), the
@@ -89,7 +105,8 @@ export function preferredMachines(host: HermesHost | undefined): string[] {
  *  `pluginRequestScope`). Without a focused agent it goes to the window's ambient profile, which the
  *  SDK does not tell, so that is false. Ask at each call: the focus can move at any time. */
 export function restTargets(host: HermesHost | undefined, route: HermesRoute | null): boolean {
-  return ownsRoute(focusedOwner(host), route)
+  const focus = readFocus(host)
+  return focus !== FOCUS_UNKNOWN && ownsRoute(focus, route)
 }
 
 /** Where `pluginCtx.rest()` goes: the focused agent's connection and profile; or, with no focused
@@ -113,24 +130,13 @@ function ambientConnection(host: HermesHost | undefined): string | null {
 }
 
 /** Where `pluginCtx.rest()` goes now (`RestTarget`). Ask at each call: the focus can move at any time.
- *  Only an explicit null (no focused agent) is the window's own connection: a focus that throws,
- *  is undefined or names half an owner is no target, as Hermes REST picks its owner on its own
- *  (`apps/desktop/src/api/plugins.ts` `pluginRequestScope`). A Desktop without `focusedSessionOwner`
- *  is older than that pick: its REST rides the window's ambient scope. */
+ *  No focused agent (`readFocus` null: also a Desktop without `focusedSessionOwner`) is the window's
+ *  own connection. An unknown focus is no target, as Hermes REST picks its owner on its own. */
 export function restTarget(host: HermesHost | undefined): RestTarget {
-  const none = { connectionId: null, profile: null }
-  const door = host?.state?.focusedSessionOwner
-  let owner: unknown = null
-  if (typeof door?.get === 'function') {
-    try {
-      owner = door.get()
-    } catch {
-      return none
-    }
-  }
-  if (owner === null) return { connectionId: ambientConnection(host), profile: null }
-  const { connectionId, profile } = (owner ?? {}) as Partial<HermesOwner>
-  return connectionId && profile ? { connectionId, profile } : none
+  const focus = readFocus(host)
+  if (focus === FOCUS_UNKNOWN) return { connectionId: null, profile: null }
+  if (focus === null) return { connectionId: ambientConnection(host), profile: null }
+  return { connectionId: focus.connectionId, profile: focus.profile }
 }
 
 /** True when `pluginCtx.rest()` still goes where it went when `target` was taken: the same focused
@@ -161,8 +167,10 @@ function ownsRoute(owner: HermesOwner | null, route: HermesRoute | null): boolea
  *  (the profile the one-machine page reads), else `default`, else the first by profile name. When
  *  the focused agent is on that connection but its routes (stale, or not read) do not list its
  *  profile, none (Copilot 5064422095): another profile's route in its place would show and steer
- *  that profile under the machine's name, and `expect_profile` would name that one too. */
-export function pickRoute(routes: HermesRoute[], connectionId: string, owner: HermesOwner | null): HermesRoute | null {
+ *  that profile under the machine's name, and `expect_profile` would name that one too. An unknown
+ *  focus (`readFocus`) chooses none on any machine: the focused agent may be on any of them. */
+export function pickRoute(routes: HermesRoute[], connectionId: string, owner: Focus): HermesRoute | null {
+  if (owner === FOCUS_UNKNOWN) return null
   const mine = routes
     .filter(r => r.connectionId === connectionId)
     .sort((a, b) => a.profile.localeCompare(b.profile))
@@ -173,11 +181,12 @@ export function pickRoute(routes: HermesRoute[], connectionId: string, owner: He
 /** True when `machine.route` is still the route its connection's calls take now: `pickRoute` on
  *  the routes the last read found, with the focus as it is now. After the focus moved to another
  *  profile on that machine, the route of the last read (and its adapter) is the old profile's until
- *  the machines are read again (Copilot 5070708131). A machine without a route has no adapter.
+ *  the machines are read again (Copilot 5070708131). With an unknown focus no route is current
+ *  (`pickRoute`), until the focus can be read. A machine without a route has no adapter.
  *  Ask at each use: the focus can move at any time. */
 export function routeCurrent(host: HermesHost | undefined, machine: HostMachine): boolean {
   if (!machine.route) return true
-  const now = pickRoute(machine.routes ?? [], machine.id, focusedOwner(host))
+  const now = pickRoute(machine.routes ?? [], machine.id, readFocus(host))
   return routeKey({ id: machine.id, route: now }) === routeKey(machine)
 }
 
@@ -286,7 +295,12 @@ export async function readMachines(
     .map(s => ({ id: s.connectionId, done: readRoutes(host, s, cache, read) }))
   const pending = new Set(reads.map(r => r.id))
   for (const r of reads) void r.done.then(() => pending.delete(r.id))
-  const machines = () => toMachines(sources, sources.flatMap(s => cache.routes.get(s.connectionId) ?? []), focusedOwner(host))
+  // An unknown focus chooses no route (`pickRoute`), but each machine is still read on the route
+  // it has with no focused agent: a read changes nothing, and the actions on what it shows go to
+  // that route only. What the focused profile decides stays off until the focus can be read: Start
+  // (`routeCurrent`) and the REST fallback (`restTargets`).
+  const owner = () => { const focus = readFocus(host); return focus === FOCUS_UNKNOWN ? null : focus }
+  const machines = () => toMachines(sources, sources.flatMap(s => cache.routes.get(s.connectionId) ?? []), owner())
     // still being read, with no route yet: the section says it is reading (no call is made)
     .map(m => (m.reach === 'unreachable' && !m.error && pending.has(m.id) ? { ...m, reach: 'ready' as const } : m))
   let timer: ReturnType<typeof setTimeout> | undefined

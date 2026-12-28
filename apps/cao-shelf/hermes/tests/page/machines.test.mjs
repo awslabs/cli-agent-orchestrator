@@ -630,6 +630,55 @@ test('5071389505: the focus moves to another profile while Start is open, then S
   assert.equal(rest.filter(r => r.method !== 'GET').length, 0, 'a write went over REST')
 })
 
+const FOCUS_UNKNOWN_LINE = 'does not tell which agent is focused'
+const UNREADABLE_FOCUS = [() => { throw new Error('gone') }, () => undefined, () => ({ connectionId: 'vm-1', profile: '' })]
+
+test('5073236111: the focus cannot be read (a throw, undefined, a half owner) and the user selects a machine in Start: no Start is sent', async () => {
+  for (const get of UNREADABLE_FOCUS) {
+    const machines = twoMachines(
+      { start: () => assert.fail('a Start went to a route the focus did not choose') },
+      { start: () => assert.fail('a Start went to a route the focus did not choose') }
+    )
+    await mount({ machines, active: 'local' })
+    host.state = { focusedSessionOwner: { get } }
+    await tick(30000) // the machines are read with that focus
+    // the reads go on, on the route each machine has with no focused agent
+    assert.ok(section('local').textContent.includes('docs'), section('local').textContent)
+    assert.ok(section('vm-1').textContent.includes('pay'), section('vm-1').textContent)
+    await click(button('Start session'))
+    await choose(machineSelect(), 'vm-1')
+    await type(dirInput(), '/w')
+    await click(button('Start'))
+    assert.deepEqual(actionsOn('vm-1').filter(c => c.method === `${RPC}start`), [], 'a Start was sent')
+    assert.deepEqual(actionsOn('local').filter(c => c.method === `${RPC}start`), [], 'a Start was sent')
+    assert.equal(button('Start').disabled, true)
+    assert.ok(dialog().textContent.includes(FOCUS_UNKNOWN_LINE), dialog().textContent)
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('5073236111: the focus stops being readable while Start is open on a machine, then Start is pressed: nothing is sent', async () => {
+  for (const get of UNREADABLE_FOCUS) {
+    const machines = twoMachines({}, { start: () => assert.fail('a Start went to a route the focus did not choose') })
+    await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+    await click(button('Start session'))
+    await choose(machineSelect(), 'vm-1')
+    assert.deepEqual(profileOptions(), ['dev-b', 'ops-b'])
+    await type(dirInput(), '/w')
+    assert.equal(button('Start').disabled, false)
+    host.state = { focusedSessionOwner: { get } }
+    await click(button('Start'))
+    assert.deepEqual(actionsOn('vm-1').filter(c => c.method === `${RPC}start`), [], 'a Start was sent')
+    assert.ok(dialog().textContent.includes(FOCUS_UNKNOWN_LINE), dialog().textContent)
+    assert.ok(!dialog().textContent.includes(START_PROFILE_MOVED), dialog().textContent)
+    assert.equal(button('Start').disabled, true)
+    assert.equal(rest.filter(r => r.method !== 'GET').length, 0, 'a write went over REST')
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
 test('start: the chosen machine\'s route changes while the dialog is open: the form starts again for the new route', async () => {
   const opsProfiles = deferred()
   const machines = twoMachines({}, { start: () => assert.fail('the start went to the old route') })

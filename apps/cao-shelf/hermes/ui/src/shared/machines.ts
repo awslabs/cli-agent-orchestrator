@@ -40,6 +40,10 @@ export const MACHINE_TEXT = {
   // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
   startProfileMoved:
     "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
+  // the focus cannot be read: the page cannot tell which profile of a machine Start is for
+  startFocusUnknown:
+    'The desktop app does not tell which agent is focused, so the page cannot tell which profile ' +
+    'of a machine to start on, and nothing is sent. Focus an agent, then open Start again.',
   notOnMachine: 'This is not available for a machine in the list yet.',
   // The expiry of a write bounds the Shelf's own request, not what CAO does with a request it got
   // in time: CAO types an accepted answer, and delivers a stored inbox message, after it answers

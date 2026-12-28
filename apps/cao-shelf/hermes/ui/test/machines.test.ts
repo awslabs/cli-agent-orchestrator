@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
-  CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
+  CONNECT_ON_DEMAND, FOCUS_UNKNOWN, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, getHost, pickRoute, readFocus,
   newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
   retainRoute, runsAsOtherProfile, routeCurrent, routeKey, routeRequest, toMachines,
 } from '../src/machines'
@@ -26,12 +26,12 @@ describe('getHost', () => {
   })
 })
 
-describe('focusedOwner and preferredMachines', () => {
+describe('readFocus and preferredMachines', () => {
   it('reads the focused owner, and never fails', () => {
     const owner = { connectionId: 'vm-1', profile: 'ops' }
-    expect(focusedOwner({ state: { focusedSessionOwner: { get: () => owner } } })).toBe(owner)
-    expect(focusedOwner({ state: { focusedSessionOwner: { get: () => { throw new Error('x') } } } })).toBeNull()
-    expect(focusedOwner(undefined)).toBeNull()
+    expect(readFocus({ state: { focusedSessionOwner: { get: () => owner } } })).toBe(owner)
+    expect(readFocus({ state: { focusedSessionOwner: { get: () => { throw new Error('x') } } } })).toBe(FOCUS_UNKNOWN)
+    expect(readFocus(undefined)).toBeNull()
   })
 
   it('is the machine pluginCtx.rest() goes to: the focused chat\'s, else the window\'s own (null is local)', () => {
@@ -569,5 +569,51 @@ describe('round 27: focus information that cannot be read is an unknown target (
     expect(restStillAt(h, at)).toBe(false)
     get = () => null
     expect(restStillAt(h, at)).toBe(true)
+  })
+})
+
+describe('round 28: a focus that cannot be read chooses no route (5073236111)', () => {
+  const focusIs = (get: unknown) => ({ state: { focusedSessionOwner: { get } } }) as unknown as HermesHost
+  const unreadable = [() => { throw new Error('gone') }, () => undefined, () => ({ connectionId: '', profile: 'ops' }), () => ({ connectionId: 'local', profile: '' })]
+  // a Desktop older than focusedSessionOwner: no door, no state, or a door without get
+  const older = [{}, { state: {} }, { state: { focusedSessionOwner: {} } }] as HermesHost[]
+  const routes = [r('local'), r('local', 'ops'), r('vm-1')]
+
+  it('readFocus keeps three states apart: an owner, no focused agent (null; also an older Desktop), unknown', () => {
+    expect(readFocus(focusIs(() => ({ connectionId: 'local', profile: 'ops' })))).toEqual({ connectionId: 'local', profile: 'ops' })
+    expect(readFocus(focusIs(() => null))).toBeNull()
+    for (const h of older) expect(readFocus(h)).toBeNull()
+    for (const get of unreadable) expect(readFocus(focusIs(get))).toBe(FOCUS_UNKNOWN)
+  })
+
+  it('pickRoute: unknown picks no route on any machine; no focused agent picks default, as before', () => {
+    expect(pickRoute(routes, 'local', FOCUS_UNKNOWN)).toBeNull()
+    expect(pickRoute(routes, 'vm-1', FOCUS_UNKNOWN)).toBeNull()
+    expect(pickRoute(routes, 'local', null)).toEqual(r('local'))
+    for (const h of older) expect(pickRoute(routes, 'local', readFocus(h))).toEqual(r('local'))
+  })
+
+  it('routeCurrent: the default route read with no focused agent is not current once the focus cannot be read', () => {
+    const [read] = toMachines([src('local')], routes, null)
+    expect(read.route).toEqual(r('local'))
+    expect(routeCurrent(focusIs(() => null), read)).toBe(true)
+    for (const h of older) expect(routeCurrent(h, read)).toBe(true)
+    for (const get of unreadable) expect(routeCurrent(focusIs(get), read)).toBe(false)
+    // nor the focused profile's route of an earlier read
+    const [ops] = toMachines([src('local')], routes, { connectionId: 'local', profile: 'ops' })
+    for (const get of unreadable) expect(routeCurrent(focusIs(get), ops)).toBe(false)
+  })
+
+  it('readMachines: each machine is still read on the route it has with no focused agent, and that route is not current', async () => {
+    let get: () => unknown = () => { throw new Error('gone') }
+    const host = fakeHost({ state: { focusedSessionOwner: { get: () => get() as null } } })
+    const machines = (await readMachines(host))!
+    expect(machines.map(m => [m.id, m.reach, m.route])).toEqual([['local', 'ready', r('local')], ['vm-1', 'ready', r('vm-1')]])
+    for (const m of machines) expect(routeCurrent(host, m)).toBe(false)
+    expect(preferredMachines(host)).toEqual([])
+    for (const m of machines) expect(restTargets(host, m.route)).toBe(false)
+    // once the focus can be read again, the same routes are current
+    get = () => null
+    for (const m of machines) expect(routeCurrent(host, m)).toBe(true)
   })
 })

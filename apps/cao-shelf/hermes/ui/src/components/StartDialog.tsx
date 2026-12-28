@@ -48,12 +48,14 @@ interface SentStart {
  *  failure the form stays, with its key and what was typed, and the page notice says it too (if the
  *  route changed meanwhile, the form starts again for the new route, so only the notice keeps it);
  *  an edit after a known outcome gets a new key. */
-export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRouteMoved }: {
+export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRouteMoved, focusUnknown }: {
   onClose: () => void
   onNotice: (msg: string) => void
   machines?: StartMachine[]
   defaultMachine?: string
   onRouteMoved?: () => void
+  /** True while the focus cannot be read: no machine's route is current then, and the dialog says why. */
+  focusUnknown?: () => boolean
 }) {
   useHoldPage()
   const ctx = useContext(ShelfContext)
@@ -63,8 +65,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
   const chosen = machines ? (machines.find(m => m.id === machineId) ?? null) : null
   const machine = chosen?.ready ? chosen : null
   // Start was pressed after the chosen machine's route moved (Copilot 5071389505): this dialog
-  // sends and reads nothing more; the user opens Start again
-  const [moved, setMoved] = useState(false)
+  // sends and reads nothing more; the user opens Start again. Its line says why.
+  const [moved, setMoved] = useState<string | null>(null)
   // only a ready choice is called: a route that cannot start now (not read yet, refused, another
   // profile than its own, or gone) gets no profile request either
   const api = moved ? undefined : machines ? machine?.api : ctx?.api
@@ -162,7 +164,7 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
     // machine with no read of the machines since this dialog's adapter was given (no render of
     // the page). Nothing is sent on either route; the machines are read again.
     if (machine?.current && !machine.current()) {
-      setMoved(true)
+      setMoved(focusUnknown?.() ? MACHINE_TEXT.startFocusUnknown : MACHINE_TEXT.startProfileMoved)
       onRouteMoved?.()
       return
     }
@@ -294,7 +296,8 @@ export function StartDialog({ onClose, onNotice, machines, defaultMachine, onRou
           <div id={`${id}-model-err`} className="text-destructive" role="alert">{modelBad}</div>
         ) : null}
         {error ? <div className="text-destructive">{error}</div> : null}
-        {moved ? <div className="text-destructive" role="alert">{MACHINE_TEXT.startProfileMoved}</div> : null}
+        {moved ? <div className="text-destructive" role="alert">{moved}</div> : null}
+        {!moved && focusUnknown?.() ? <div className="text-destructive" role="alert">{MACHINE_TEXT.startFocusUnknown}</div> : null}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button disabled={busy || !canStart} onClick={start}>

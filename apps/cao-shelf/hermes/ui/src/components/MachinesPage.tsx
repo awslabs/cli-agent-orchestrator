@@ -5,7 +5,7 @@ import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from '../shared/machines'
 import { makeApi } from '../api'
 import { getCtx } from '../ctx'
-import { type HostMachine, getHost, preferredMachines, restTargets, routeCurrent, routeKey, routeRequest } from '../machines'
+import { FOCUS_UNKNOWN, type HostMachine, getHost, preferredMachines, readFocus, restTargets, routeCurrent, routeKey, routeRequest } from '../machines'
 import { useOwner } from '../owner'
 import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
 import { onMachine, startHeld, useStarts } from '../starts'
@@ -103,6 +103,7 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
   // form, and no call goes to its old route. Its route is read again when the dialog opens; the
   // new route's adapter then reads its own profiles before Start is on (`StartDialog`, `listed`).
   // The press of Start asks again (Copilot 5071389505): the focus can move with no render here.
+  // While the focus cannot be read, no machine's route is current, so Start is off on each.
   const formChoices = choices.map(c => {
     const m = machines.find(x => x.id === c.id)
     const current = () => !m || routeCurrent(getHost(), m)
@@ -169,6 +170,7 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
           onClose={() => setStart(null)}
           onNotice={announce}
           onRouteMoved={readAgain}
+          focusUnknown={() => readFocus(getHost()) === FOCUS_UNKNOWN}
         />
       ) : null}
     </div>
