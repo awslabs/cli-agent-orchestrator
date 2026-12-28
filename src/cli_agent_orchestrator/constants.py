@@ -390,9 +390,9 @@ INBOX_BATCH_MAX_CHARS = 30_000
 # it is stored, and a message that opened a wait is typed alone.
 INBOX_BATCH_MIN_AGE_SECONDS = 5
 
-# A message waits this many seconds after the last key that a person pressed in the
-# receiver's window, unless its input box is empty: the paste would join their
-# draft, and the Enter would submit both. 0 turns the check off.
+# A message waits this many seconds after a person last used the receiver's window (a
+# key, the mouse), unless its input box is empty: the paste would join their draft, and
+# the Enter would submit both. 0 or less turns the check off.
 INBOX_TYPING_QUIET_SECONDS = _env_int("CAO_INBOX_TYPING_QUIET_SECONDS", 60)
 
 # Inbox submit confirmation (issue #78). send_input delivers a message as

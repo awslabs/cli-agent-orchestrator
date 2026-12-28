@@ -3,7 +3,7 @@
 Supervisors delegate work with `handoff` and `assign`, and agents
 exchange messages through `send_message` and `read_inbox`. All queued messages
 converge on `InboxService.deliver_pending()`, which pastes into the target terminal
-only when its status allows and, on tmux, not into the text that a person types there.
+only when its status allows. On tmux, a message also waits while a person types there.
 
 Code citations in this entry were checked against commit
 `8ab4cae9d0e71882e62451cdb754aafd9c94675b`.
@@ -151,11 +151,15 @@ were not run in this check.
   **Fix:** Pass `mark_read=[...]` with the IDs the agent handled.
 - **Symptom:** A message stays `PENDING` although the receiver is idle.
   **Cause:** On tmux, a person used the receiver's window in the last 60 s
-  (`CAO_INBOX_TYPING_QUIET_SECONDS`), and its input box holds text or can't be read.
+  (`CAO_INBOX_TYPING_QUIET_SECONDS`), and its input box is not known to be empty.
   Scrolling and attaching count too. The server log says `Message <id> waits`
   ([inbox-delivery.md](../inbox-delivery.md#while-a-person-types)).
-  **Fix:** Wait up to about 90 s after the last key, or empty the input box: the next
-  trigger then types the message. `0` turns the check off.
+  **Fix:** Wait. If the receiver is ready and has no older message in front, CAO types the
+  message at most about 90 seconds after the last activity, or 60 seconds after the message
+  was sent if that is later. New work, older messages or a late sweep can make it longer.
+  If CAO can read the input box of this CLI, you can also empty it: the next trigger then
+  types the message. For another CLI, the keys that clear the box start the 60 s again.
+  `0` turns the check off.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

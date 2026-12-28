@@ -96,20 +96,21 @@ Before CAO types, it asks tmux whether a client that shows the receiver's pane s
 - **The box is empty.** CAO types the message at once.
 - **The box holds text, CAO can't read it, or it is not in the pane that CAO types into.** CAO types nothing. The message stays PENDING and uses no delivery attempt. The sender gets `queued`, as for a busy receiver, and the server log names the message once.
 
-The next status event, OpenCode poll or sweep tries again. The message is typed at most about 90 seconds after the last key, or 60 seconds after it was sent if that is later. [Eager delivery](#eager-delivery) waits in the same way.
+The next status event, OpenCode poll or sweep tries again. If the receiver is ready and has no older message in front, CAO types the message at most about 90 seconds after the last activity, or 60 seconds after the message was sent if that is later. New work, older messages or a late sweep can make it longer. [Eager delivery](#eager-delivery) waits in the same way.
 
 If CAO can't read tmux or the terminal's record, it logs a warning and goes on as if nobody typed. A later step can still refuse the send.
 
-To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` before you start `cao-server`. `0` turns the check off.
+To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` to a whole number before you start `cao-server`. `0` or a negative value turns the check off.
 
 **Limits.**
 
 - **A draft that is left alone for longer** is not protected. The message is typed into it.
 - **A draft in a window that the person has left** is not protected either, because tmux only tells what each client shows now.
-- **Keys between the paste and the Enter** still join the message.
+- **Keys that a person presses between the check and the Enter** still join the message.
 - **In a window that the person has split**, CAO types into the active pane, as before, so the message goes there after the wait.
 - **More than keys counts.** Scrolling, mouse input, a focus change, a window switch and attaching count too, so a message can wait although nobody types.
-- **A box that CAO can't read counts as a draft.** For a CLI without a composer reader (see [Submit Confirmation](#submit-confirmation)), each message waits for the 60 seconds, also after the person has sent a prompt. A prompt that the CLI suggests in its box can count as text.
+- **A box that CAO can't read counts as a draft.** For a CLI without a composer reader (see [Submit Confirmation](#submit-confirmation)), a message waits until nobody has used the window for 60 seconds. The keys that send a prompt or clear the box start the 60 seconds again.
+- **CAO can misread a box.** A prompt that the CLI suggests there can count as text. A draft that is the same as the CLI's placeholder counts as empty.
 - **A client in tmux control mode** (iTerm2 with `tmux -CC`) is not seen, because tmux does not record its input.
 - **Only inbox messages wait.** `POST /terminals/{id}/input`, the first task of a new worker (`assign`, `handoff`), flows and workflow steps are typed as before.
 - **A kept worker whose status CAO can't read** still closes while a message waits. With [`terminal.keep_finished`](terminal-lifecycle.md#the-reaper-how-kept-agents-go-away) on, a waiting message normally keeps a finished worker open. If each status read fails, CAO closes the worker one minute after its window ends. The message becomes FAILED, and its sender is not told.
