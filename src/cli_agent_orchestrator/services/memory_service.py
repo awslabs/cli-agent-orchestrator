@@ -2053,7 +2053,7 @@ class MemoryService:
             raise PermissionError(
                 f"caller scope {caller_scope!r} may not write target scope {scope!r}"
             )
-        canonical = self._sanitize_key(key)
+        canonical = self._vault_keys(key)[0]
         self._require_writable_key(canonical)
         scope_id = self.resolve_scope_id(scope, terminal_context)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
@@ -6632,9 +6632,8 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        # Never the sanitised form of a valid vault key: that names another note.
-        vault_key = self._vault_keys(key)[0]
-        key = self._sanitize_key(key)
+        # Never the sanitised form of a valid key: that names another note.
+        key = self._vault_keys(key)[0]
         self._require_writable_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
@@ -6660,14 +6659,14 @@ class MemoryService:
                 result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
-                    vault_key,
+                    key,
                     binding,
                     vault,
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
                         self._blank_usage_receipts,
-                        (vault_key, binding.scope, binding.scope_id, "vault"),
+                        (key, binding.scope, binding.scope_id, "vault"),
                     )
                 return result
 

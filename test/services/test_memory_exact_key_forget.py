@@ -1,0 +1,233 @@
+"""Exact-key deletion, cleanup, link purge, and restore regressions (#2017)."""
+
+import asyncio
+
+import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from cli_agent_orchestrator.api import main
+from cli_agent_orchestrator.cli.commands.memory import delete as cli_delete
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.clients.database import Base, MemoryRelationshipModel
+from cli_agent_orchestrator.plugins import PluginRegistry
+from cli_agent_orchestrator.services import (
+    cleanup_service,
+    memory_relationship_service,
+    memory_service,
+    settings_service,
+)
+from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
+from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _write_note(path, key: str, body: str, timestamp: str = "2026-12-20T00:00:00Z") -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"# {key}\n"
+        f"<!-- id: 11111111-1111-1111-1111-111111111111 -->\n"
+        f"<!-- scope: global -->\n"
+        f"<!-- type: reference -->\n\n"
+        f"## {timestamp}\n"
+        f"{body}\n",
+        encoding="utf-8",
+    )
+
+
+def _write_index(index_path, entries: list[tuple[str, str, str, str]]) -> None:
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    by_scope: dict[str, list[str]] = {}
+    for key, scope, relpath, ts in entries:
+        by_scope.setdefault(scope, []).append(
+            f"- [{key}]({relpath}) — type:reference tags: ~10tok updated:{ts}"
+        )
+    lines = ["# Memory Index", ""]
+    for scope, scope_lines in by_scope.items():
+        lines.append(f"## {scope}")
+        lines.extend(scope_lines)
+        lines.append("")
+    index_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'state.db'}")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", session_factory)
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", session_factory)
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: VaultConfig(enabled=False))
+
+    base_dir = tmp_path / "memory"
+    svc = MemoryService(base_dir=base_dir, db_engine=engine)
+    return svc, base_dir, engine, session_factory
+
+
+def test_cli_delete_removes_only_exact_double_hyphen_note(env, monkeypatch):
+    svc, base_dir, _, _ = env
+    wiki = base_dir / "global" / "wiki"
+    global_dir = wiki / "global"
+    _write_note(global_dir / "my-key.md", "my-key", "The colour is blue.")
+    _write_note(global_dir / "my--key.md", "my--key", "The colour is red.")
+    _write_index(
+        wiki / "index.md",
+        [
+            ("my-key", "global", "global/my-key.md", "2026-12-20T00:00:00Z"),
+            ("my--key", "global", "global/my--key.md", "2026-12-20T00:00:00Z"),
+        ],
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: svc
+    )
+
+    runner = CliRunner()
+    result = runner.invoke(cli_delete, ["my--key", "--scope", "global", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert not (global_dir / "my--key.md").exists()
+    assert (global_dir / "my-key.md").exists()
+
+    # Repeating delete when my--key is gone must report not found and keep my-key.md.
+    second = runner.invoke(cli_delete, ["my--key", "--scope", "global", "--yes"])
+    assert second.exit_code != 0
+    assert (global_dir / "my-key.md").exists()
+
+
+def test_cleanup_expired_memories_removes_only_expired_double_hyphen_note(env, monkeypatch):
+    svc, base_dir, _, _ = env
+    wiki = base_dir / "global" / "wiki"
+    session_dir = wiki / "session" / "demo"
+    _write_note(session_dir / "my-key.md", "my-key", "Fresh blue.", "2026-12-27T00:00:00Z")
+    _write_note(session_dir / "my--key.md", "my--key", "Old red.", "2026-01-01T00:00:00Z")
+    _write_index(
+        wiki / "index.md",
+        [
+            ("my-key", "session", "session/demo/my-key.md", "2026-12-27T00:00:00Z"),
+            ("my--key", "session", "session/demo/my--key.md", "2026-01-01T00:00:00Z"),
+        ],
+    )
+    monkeypatch.setattr(cleanup_service, "MEMORY_BASE_DIR", base_dir)
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.memory_service.MemoryService", lambda *a, **kw: svc
+    )
+
+    _run(cleanup_service.cleanup_expired_memories())
+
+    assert not (session_dir / "my--key.md").exists()
+    assert (session_dir / "my-key.md").exists()
+
+
+def test_http_delete_removes_only_exact_double_hyphen_note(env, monkeypatch):
+    svc, base_dir, _, _ = env
+    wiki = base_dir / "global" / "wiki"
+    global_dir = wiki / "global"
+    _write_note(global_dir / "my-key.md", "my-key", "Blue.")
+    _write_note(global_dir / "my--key.md", "my--key", "Red.")
+    _write_index(
+        wiki / "index.md",
+        [
+            ("my-key", "global", "global/my-key.md", "2026-12-20T00:00:00Z"),
+            ("my--key", "global", "global/my--key.md", "2026-12-20T00:00:00Z"),
+        ],
+    )
+    main.app.state.plugin_registry = PluginRegistry()
+    monkeypatch.setattr(main, "_get_memory_service", lambda: svc)
+
+    client = TestClient(main.app, base_url="http://localhost")
+    first = client.delete("/memory/my--key?scope=global")
+    assert first.status_code == 200
+    assert first.json()["action"] == "deleted"
+    assert not (global_dir / "my--key.md").exists()
+    assert (global_dir / "my-key.md").exists()
+
+    second = client.delete("/memory/my--key?scope=global")
+    assert second.status_code == 404
+    assert (global_dir / "my-key.md").exists()
+
+
+def test_forget_purges_only_double_hyphen_links_and_keeps_single_hyphen_links(env):
+    svc, base_dir, _, session_factory = env
+    global_dir = base_dir / "global" / "wiki" / "global"
+    _write_note(global_dir / "my-key.md", "my-key", "Single.")
+    _write_note(global_dir / "my--key.md", "my--key", "Double.")
+    _write_note(global_dir / "other.md", "other", "Other.")
+
+    rel_svc = MemoryRelationshipService()
+    with session_factory() as db:
+        db.add_all(
+            [
+                MemoryRelationshipModel(
+                    scope="global",
+                    scope_id="",
+                    source_key="my-key",
+                    target_key="other",
+                    type="related",
+                    origin="human",
+                    status="active",
+                ),
+                MemoryRelationshipModel(
+                    scope="global",
+                    scope_id="",
+                    source_key="my--key",
+                    target_key="other",
+                    type="related",
+                    origin="human",
+                    status="active",
+                ),
+            ]
+        )
+        db.commit()
+
+    assert rel_svc.has_rows_for_key("global", None, "my--key") is True
+
+    result = _run(svc.forget("my--key", scope="global"))
+    assert result.action == "deleted"
+
+    with session_factory() as db:
+        rows = {(r.source_key, r.target_key) for r in db.query(MemoryRelationshipModel).all()}
+    assert rows == {("my-key", "other")}
+    assert rel_svc.has_rows_for_key("global", None, "my--key") is False
+    assert rel_svc.has_rows_for_key("global", None, "my-key") is True
+
+
+def test_restore_does_not_fall_back_from_double_hyphen_to_single_hyphen(env, monkeypatch):
+    svc, base_dir, _, _ = env
+    wiki = base_dir / "global" / "wiki"
+    _write_note(wiki / "my-key.md", "my-key", "Single.")
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.is_memory_auto_supersede_enabled",
+        lambda: True,
+    )
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.settings_service.get_compile_mode",
+        lambda: "append",
+    )
+
+    result = _run(svc.restore("my--key", scope="global", version="v1#0:abc"))
+
+    assert result["success"] is False
+    assert result["error_kind"] == "not_found"
+
+
+def test_forget_deletes_60_char_key_ending_in_hyphen(env):
+    svc, base_dir, _, _ = env
+    trailing_hyphen_key = ("a" * 59) + "-"
+    shorter_key = "a" * 59
+    global_dir = base_dir / "global" / "wiki" / "global"
+    _write_note(global_dir / f"{trailing_hyphen_key}.md", trailing_hyphen_key, "Trailing hyphen.")
+    _write_note(global_dir / f"{shorter_key}.md", shorter_key, "Shorter.")
+
+    result = _run(svc.forget(trailing_hyphen_key, scope="global"))
+
+    assert result.action == "deleted"
+    assert not (global_dir / f"{trailing_hyphen_key}.md").exists()
+    assert (global_dir / f"{shorter_key}.md").exists()

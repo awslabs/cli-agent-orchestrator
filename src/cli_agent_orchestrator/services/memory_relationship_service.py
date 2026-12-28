@@ -1020,7 +1020,7 @@ class MemoryRelationshipService:
         """The rows ``purge_for_key`` removes: ``key`` at either end, origin selected."""
         from sqlalchemy import or_
 
-        k = self._endpoint_key(key, vault=source_kind == "vault")
+        k = self._stored_key(key)
         filters = [
             MemoryRelationshipModel.scope == scope,
             MemoryRelationshipModel.scope_id == self._to_sentinel(scope_id),
@@ -1092,7 +1092,7 @@ class MemoryRelationshipService:
         purge. Both directions are covered: an edge INTO the forgotten key is
         just as dangling as one out of it.
         """
-        k = self._endpoint_key(key, vault=source_kind == "vault")
+        k = self._stored_key(key)
         sentinel = self._to_sentinel(scope_id)
         owns_session = db is None
         session = self._session_factory() if owns_session else db
