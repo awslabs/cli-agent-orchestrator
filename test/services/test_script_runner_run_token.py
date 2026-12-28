@@ -1,9 +1,9 @@
 """The script runner issues and withdraws the run token (issue #829).
 
 With API authentication on, ``_drive_process`` mints a run token for the script
-it spawns, hands it over in the spawn environment and revokes it when the drive
-of that process ends. These tests drive the real runner with a fake child
-process and read the real token store.
+it spawns, hands it over in the spawn environment and revokes it when the
+script exits or reaches its time limit. These tests drive the real runner with
+a fake child process and read the real token store.
 
 ``run_script_workflow`` (the blocking run), ``run_script_workflow_prepared``
 (the background run) and ``resume_script_run`` all reach the child through
@@ -472,20 +472,90 @@ async def test_the_token_is_dead_before_the_drive_drains_and_sweeps(
 
 
 @pytest.mark.asyncio
-async def test_the_token_is_dead_before_a_timed_out_run_is_swept(
+async def test_the_token_is_dead_before_a_timed_out_script_is_signalled(
     monkeypatch: pytest.MonkeyPatch, operator_token: str
 ) -> None:
+    """On timeout the drive sends SIGTERM and waits out the grace. A script that
+    traps SIGTERM is alive for all of it, so the token is revoked before the
+    reap starts, not after it: read here at the moment ``_terminate`` is called."""
     monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.05)
     monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TERM_GRACE", 0.05)
-    _proc, captured = _spawn_watching(monkeypatch, exit_rc=0, hang=True)
+    proc, captured = _spawn_watching(monkeypatch, exit_rc=0, hang=True)
     seen: Dict[str, Any] = {}
+    real_terminate = script_runner._terminate
 
-    async def _watching_sweep(run_id: str) -> None:
-        seen["grant_at_sweep"] = run_tokens.resolve(captured["env"][RUN_TOKEN_ENV_VAR])
+    async def _watching_terminate(process: Any, grace: float) -> None:
+        seen["grant_at_terminate"] = run_tokens.resolve(captured["env"][RUN_TOKEN_ENV_VAR])
+        seen["signals_before_terminate"] = list(process.signals)
+        await real_terminate(process, grace)
 
-    monkeypatch.setattr(script_runner, "_reconcile_orphans", _watching_sweep)
+    monkeypatch.setattr(script_runner, "_terminate", _watching_terminate)
 
-    result = await run_script_workflow(_FakeScriptSpec(), {}, "run-timeout-sweep")
+    result = await run_script_workflow(_FakeScriptSpec(), {}, "run-timeout-reap")
 
     assert result.kind == "timeout"
-    assert seen == {"grant_at_sweep": None}
+    assert seen == {"grant_at_terminate": None, "signals_before_terminate": []}
+    assert proc.signals, "the script was signalled after the revoke"
+
+
+# ---------------------------------------------------------------------------
+# A token the script printed is not stored or handed back
+# ---------------------------------------------------------------------------
+def _spawn_printing(
+    monkeypatch: pytest.MonkeyPatch, template: str, **kwargs: Any
+) -> Dict[str, Any]:
+    """Spawn a fake child whose stderr is ``template`` with its own token filled in."""
+    captured: Dict[str, Any] = {}
+
+    async def _fake_exec(*args: Any, **exec_kwargs: Any) -> Any:
+        captured["env"] = exec_kwargs.get("env")
+        stderr = template.format(token=captured["env"][RUN_TOKEN_ENV_VAR])
+        return _FakeProcess(stderr=stderr.encode(), **kwargs)
+
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.services.script_runner.asyncio.create_subprocess_exec",
+        _fake_exec,
+    )
+    return captured
+
+
+_OTHER_CREDENTIAL = "ghp_" + "k" * 36
+_PRINTED = {
+    "bare": "Traceback (most recent call last):\n{token}\nboom " + _OTHER_CREDENTIAL,
+    "os-environ": (
+        "environ({{'CAO_WORKFLOW_RUN_ID': 'r', 'CAO_WORKFLOW_RUN_TOKEN': '{token}'}})\n"
+        "boom " + _OTHER_CREDENTIAL
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("printed", sorted(_PRINTED))
+@pytest.mark.parametrize("ending", ["crash", "timeout"])
+async def test_a_printed_token_is_redacted_in_the_stored_error_and_the_result(
+    monkeypatch: pytest.MonkeyPatch, operator_token: str, printed: str, ending: str
+) -> None:
+    """A failed run keeps its stderr tail: in the journal row, and in the
+    ``warnings`` of the result the run route returns. A script that printed
+    ``os.environ`` or the token itself put the token there. Both copies go
+    through the redactor, which knows the token's shape, and so does any other
+    credential in the tail."""
+    if ending == "timeout":
+        monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.05)
+        monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TERM_GRACE", 0.05)
+        captured = _spawn_printing(monkeypatch, _PRINTED[printed], exit_rc=0, hang=True)
+    else:
+        captured = _spawn_printing(monkeypatch, _PRINTED[printed], exit_rc=3)
+    run_id = f"run-printed-{printed}-{ending}"
+
+    result = await run_script_workflow(_FakeScriptSpec(), {}, run_id)
+
+    token = captured["env"][RUN_TOKEN_ENV_VAR]
+    assert result.state == RunState.FAILED
+    stored = workflow_journal.get_run(run_id).error
+    returned = "\n".join(result.warnings)
+    for where, text in (("journal", stored), ("result warnings", returned)):
+        assert "boom" in text, where
+        assert token not in text, where
+        assert "[REDACTED:cao_run_token]" in text, where
+        assert _OTHER_CREDENTIAL not in text, where

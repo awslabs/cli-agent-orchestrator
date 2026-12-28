@@ -1339,9 +1339,13 @@ async def _finalize(
     # run-level error (stderr tail on crash/timeout) is surfaced in ``warnings`` —
     # the FAILED state + ``kind`` already carry the failure semantics; the tail is
     # the diagnostic detail (US-B5 observability).
+    # The tail goes through the same redaction as the journaled error: a script
+    # that printed a credential (its run token, a key from its environment) must
+    # not get it back in the response of the route that ran it. It is not bounded
+    # here; the stderr ring already is.
     all_warnings = list(warnings or [])
     if error:
-        all_warnings.append(error)
+        all_warnings.append(redact_secrets(error)[0])
     return WorkflowRunResult(
         run_id=record.run_id,
         workflow_name=record.workflow_name,
@@ -1575,10 +1579,13 @@ async def _spawn_and_reap(
         # Timeout arm: refuse later cancels -> reap -> sweep -> bump+persist
         # generation (INV-6, the straggler fence a timeout-reaped run needs) ->
         # FAILED,kind=timeout.
-        _begin_settling(record)
-        await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
+        # Revoke the run token before the reap, as cancel_script_run does: a
+        # script that traps SIGTERM stays alive for the whole grace, and must
+        # not be able to launch a step after its bound (issue #829).
         if on_exit is not None:
             on_exit()
+        _begin_settling(record)
+        await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
         for task in drain:
             task.cancel()
         await asyncio.gather(*drain, return_exceptions=True)

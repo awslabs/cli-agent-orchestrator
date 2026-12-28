@@ -14,9 +14,11 @@ A run token is what the script holds instead:
 * only the run-step route accepts it, with write scope, and only for a request
   that names the same pair (``security/auth.py::get_run_step_caller`` and the
   route handler enforce this);
-* it is revoked when the drive of that script process ends or the run is
-  cancelled, and replaced when the run is resumed, so a run has one live token
-  at most.
+* it is revoked as soon as the script exits, or reaches its time limit (before
+  the script is signalled, so one that traps the signal has no usable token
+  while it is reaped), or the run is cancelled; the ``finally`` of the drive
+  is only the backstop. It is replaced when the run is resumed, so a run has
+  one live token at most.
 
 The store is in memory and is never persisted, like the live
 ``ScriptRunRecord``. After a server restart no run token is valid; the run is an

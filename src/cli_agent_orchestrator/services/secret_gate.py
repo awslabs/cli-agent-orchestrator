@@ -69,6 +69,13 @@ _SECRET_PATTERNS: List[Tuple[str, Pattern[str]]] = [
     ("github_pat", re.compile(r"gh[posur]_[A-Za-z0-9]{36,}")),
     # GitLab personal access tokens.
     ("gitlab_pat", re.compile(r"glpat-[A-Za-z0-9_-]{20,}")),
+    # CAO workflow run tokens (``security/run_tokens.py``, issue #829): the
+    # ``cao-run-`` prefix and 32 random bytes as base64url, which is 43
+    # characters. A script that prints its environment or the token puts it on
+    # stderr, and the stderr tail is stored with a failed run. The prefix and
+    # the length are repeated here, not imported, because this module imports
+    # nothing from the rest of CAO; a test compares them with ``run_tokens``.
+    ("cao_run_token", re.compile(r"cao-run-[A-Za-z0-9_-]{43}")),
     # Slack bot / user / refresh / session tokens (``xox?-``) and app-level
     # tokens (``xapp-``, which represent the app across installations). Every
     # issued form has a numeric segment right after the prefix (a bot token

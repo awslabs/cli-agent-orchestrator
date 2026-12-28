@@ -115,6 +115,14 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `_failed_produces` compares the files with that snapshot after the agent answers.
   **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
   file, or restore it if the attempt only edited it, and rerun.
+- **Symptom:** with API authentication on, a script's step call gets `401` with
+  `run token is not valid`. **Cause:** the run token in `CAO_WORKFLOW_RUN_TOKEN` is
+  revoked when the script exits or reaches its time limit, and when the run is
+  cancelled or resumed (`security/run_tokens.py`, `services/script_runner.py`), so a
+  process the script left behind is refused. A script that calls run-step without the
+  `cao_workflow` package gets `401 missing bearer token` until it sends the token itself.
+  **Fix:** `cao workflow resume` the run, and see
+  [Servers with API authentication](../workflow-scripts-authoring-guide.md#servers-with-api-authentication).
 - **Symptom:** a cancel just after a script exits returns `409` while the run still
   reads as running. **Cause:** the script has exited, but its output and journal row
   may still be on their way ([api.md](../api.md#workflows)).

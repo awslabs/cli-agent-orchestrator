@@ -413,19 +413,22 @@ What the run token allows:
   to approve a plan.
 - It works for its own run and generation only. A request that names another
   run, or no run, is refused with `403`.
-- It stops working when the script exits, when the run is cancelled and when
-  the run is resumed (the resumed script gets a new one). It also stops working
+- It stops working when the script exits or reaches its time limit, when the
+  run is cancelled and when the run is resumed (the resumed script gets a new
+  one). On a timeout it stops before the script is signalled. It also stops working
   if the server restarts. A call with a token that is no longer valid gets
   `401`; `cao workflow resume` starts the run again with a new token. A call
   the server had already accepted when the token stopped working still runs.
 - It cannot change who the step runs as. `caller_id` may only repeat the
-  terminal that started the run, and the fields a handoff uses
-  (`orchestration_type`, `delegation_message`, `claim_id`, `job_id`) are refused
-  with `403`.
+  terminal that started the run, `caller_ceiling` is refused when a terminal
+  started the run, and the fields a handoff uses (`orchestration_type`,
+  `delegation_message`, `claim_id`, `job_id`) are refused, all with `403`.
 
 The token is a credential. Do not print it, write it to a file or pass it to an
 agent in a prompt. Processes your script starts inherit its environment, so they
-can read the token for as long as the script runs.
+can read the token for as long as the script runs. CAO redacts a run token from
+the error output it stores and returns for a failed run, but do not rely on
+that: it does not cover your own files or an agent's transcript.
 
 What the run token does not do: it is not a sandbox. It limits what the server
 gives a script, not what a script can take. A script runs as the same OS user as
