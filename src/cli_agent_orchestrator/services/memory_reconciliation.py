@@ -28,6 +28,12 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_kind import read_kind
+from cli_agent_orchestrator.services.memory_state import (
+    current_wiki,
+    read_state_topic,
+    read_topic,
+    section_text,
+)
 
 _KEY_RE = re.compile(r"^[a-z0-9-]{1,60}$")
 logger = logging.getLogger(__name__)
@@ -583,7 +589,7 @@ class MemoryReconciliationService:
                 identity,
             )
         try:
-            text = path.read_text(encoding="utf-8")
+            text = read_topic(path)
         except FileNotFoundError:
             return self._candidate_record(
                 path,
@@ -647,7 +653,10 @@ class MemoryReconciliationService:
                 "topic metadata type is invalid",
                 identity,
             )
-        timestamp_texts = _TIMESTAMP_RE.findall(text)
+        state = read_state_topic(text)
+        timestamp_texts = (
+            [state.first, section_text(state.live[-1])[0]] if state else _TIMESTAMP_RE.findall(text)
+        )
         used_fallback_dates = not timestamp_texts
         if timestamp_texts:
             try:
@@ -716,6 +725,7 @@ class MemoryReconciliationService:
                 else min(row_created) if row_created else file_time
             )
             updated_at = max(row_updated) if row_updated else file_time
+        text = current_wiki(text) if state else text
         return _Topic(
             identity=identity,
             file_path=resolved,
@@ -1248,7 +1258,7 @@ class MemoryReconciliationService:
                     is_provider_import,
                 )
 
-                preamble = topic.file_path.read_text(encoding="utf-8").split("\n## ", 1)[0]
+                preamble = read_topic(topic.file_path).split("\n## ", 1)[0]
                 source_provider = (
                     "claude_code" if is_provider_import(topic.tags, preamble) else None
                 )
@@ -1302,9 +1312,7 @@ class MemoryReconciliationService:
             return
         if targets is None:
             targets = extract_content_link_targets(
-                MemoryService._strip_generated_see_also(
-                    topic.file_path.read_text(encoding="utf-8")
-                ),
+                MemoryService._strip_generated_see_also(current_wiki(read_topic(topic.file_path))),
                 MemoryService._sanitize_key,
                 topic.identity.scope,
                 scope_id=topic.identity.scope_id,
@@ -1424,10 +1432,10 @@ class MemoryReconciliationService:
                 "its key from memory.injection.note_rulings before retrying heading repair."
             )
         path = topic.file_path
-        original = path.read_text(encoding="utf-8")
+        original = read_topic(path)
         backup = path.with_suffix(f"{path.suffix}.bak")
         if backup.exists():
-            if backup.read_text(encoding="utf-8") != original:
+            if read_topic(backup) != original:
                 raise RuntimeError("existing heading backup does not match the topic")
         else:
             backup_tmp = backup.parent / f".{backup.name}.tmp"
@@ -1833,7 +1841,7 @@ class MemoryReconciliationService:
                                 entity_fingerprints[identity] = self._file_fingerprint(
                                     topic.file_path
                                 )
-                                text = topic.file_path.read_text(encoding="utf-8")
+                                text = read_topic(topic.file_path)
                         except FileNotFoundError:
                             # Topic deleted after Phase 1 lock release; omit it
                             # so remaining topics still rebuild cleanly.
@@ -1868,7 +1876,7 @@ class MemoryReconciliationService:
                         try:
                             with self._topic_lock(topic.file_path):
                                 try:
-                                    text = topic.file_path.read_text(encoding="utf-8")
+                                    text = read_topic(topic.file_path)
                                 except FileNotFoundError:
                                     forget_topic(
                                         entity_engine,
@@ -1930,11 +1938,11 @@ class MemoryReconciliationService:
                 try:
                     with self._topic_lock(topic.file_path):
                         try:
-                            text = topic.file_path.read_text(encoding="utf-8")
+                            text = read_topic(topic.file_path)
                         except FileNotFoundError:
                             continue
                         targets = extract_content_link_targets(
-                            MemoryService._strip_generated_see_also(text),
+                            MemoryService._strip_generated_see_also(current_wiki(text)),
                             MemoryService._sanitize_key,
                             topic.identity.scope,
                             scope_id=topic.identity.scope_id,

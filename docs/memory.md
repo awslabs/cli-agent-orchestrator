@@ -413,9 +413,16 @@ With remote memory, the setting of the memory owner counts.
 text of a native `state` note. Saved replacements include a one-line `replacement`
 message with the undo call. History remains in the same file, which grows with each
 save. Recall, startup context and the main export omit archived text. Use explicit
-history to read it. Turning the setting off resumes appending and preserves the
-archive. Upgrade all writers before enabling it. Older writers can lose the archive.
-Enable the setting on a remote worker too, then restart MCP to expose `memory_restore`.
+history to read it. With replacement enabled, saving identical text adds no
+history entry or undo hint. Turning the setting off resumes appending and
+preserves the archive.
+
+Upgrade all writers before enabling replacement. An older CAO can damage the
+archive or append directly to the current entry. After such an append, the new
+CAO can show both bodies as current until the next save. Keep replacement enabled
+to use its undo hints. With replacement off, undo requires `memory.supersede.auto`
+and append mode. Enable replacement on remote workers as well, then restart MCP
+to expose `memory_restore`.
 
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
@@ -807,7 +814,7 @@ Result fields:
 
 | Field | Meaning |
 | --- | --- |
-| `restored` | `previous_version` when the entry was appended again; `already_restored` when the same request is repeated, with no second write. |
+| `restored` | `previous_version` when the prior entry was saved as current. Repeating the request returns `already_restored` without a second write. |
 | `restored_from` | The requested `version`. |
 | `metadata_restored` | `true` when the previous type, tags and kind came from version metadata; `false` when the current values were kept. Not returned with `already_restored`. |
 | `reverse_undo` | The hint that reverses this restore. Not returned when the topic header does not parse, or with `already_restored` when no earlier different entry is left to pin. |
@@ -816,14 +823,14 @@ Failures return `success: false` and one of these `error_kind` values:
 
 | `error_kind` | When it is returned |
 | --- | --- |
-| `disabled` | `memory.supersede.auto` is off. |
-| `llm_mode` | `memory.compile_mode` is not `append`. |
+| `disabled` | Automatic supersede is off and state replacement does not enable undo for this note. |
+| `llm_mode` | Automatic supersede requires append mode. State replacement enables undo for its notes in either mode. |
 | `vault_mapped` | Vault is enabled and the scope is bound to a vault, so its notes are not native notes. |
 | `not_found` | No topic file exists for the key in this scope, or a session, project or agent scope cannot resolve its ID. |
 | `version_required` | The key exists, but no `version` was passed. |
 | `version_not_found` | The version names no entry of this topic: a bad or out-of-range ordinal, a different digest, or a hint from another note. Also returned when the topic file has no ID line. |
 | `metadata_unavailable` | The topic header does not parse and there is no version metadata for this version, so type and tags are unknown. |
-| `stale_version` | The version is not the entry right before the latest one (unchanged repeats of the latest entry count once), or the topic kept changing during three attempts. |
+| `stale_version` | A newer entry superseded the undo target, or the topic kept changing during three attempts. Automatic supersede counts unchanged repeats of the latest entry once. |
 | `nothing_to_restore` | The topic is compiled, or the requested entry is the same as the entry after it (See Also links aside). |
 | `memory_metadata_partial_write` | The content was saved, but the index or metadata write failed. See `partial_write` for the repair command. |
 

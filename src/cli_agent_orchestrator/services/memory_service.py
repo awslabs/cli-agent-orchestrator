@@ -1604,6 +1604,7 @@ class MemoryService:
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
             )
             new_content = appended.content
+            timestamp = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
             compile_mode = "llm"
             compile_mode_available = False
@@ -1616,7 +1617,7 @@ class MemoryService:
             replaced_at = None
             if state_topic is not None:
                 replace_state = replace_state or _restore_expected_content is not None
-                header = existing_content.split("\n## ", 1)[0]
+                header = existing_content.split("\n## ", 1)[0].rstrip()
                 if is_update and not state_topic.header:
                     markers = [
                         match.group(0).strip() for _, match in _version_header_metadata(header)
@@ -1627,15 +1628,24 @@ class MemoryService:
                     state_topic.first = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
                 if imported_update:
                     header = header.replace("\n" + PROVIDER_IMPORT_MARKER, "", 1)
+                previous_stamp, previous_body = (
+                    section_text(state_topic.live[-1]) if state_topic.live else ("", "")
+                )
+                unchanged = (
+                    replace_state
+                    and _restore_expected_content is None
+                    and bool(state_topic.live)
+                    and previous_body == appended.entry_body
+                )
                 track_append = (
                     not replace_state
                     and compile_mode == "append"
                     and is_memory_auto_supersede_enabled()
                     and state_topic.live
-                    and self._strip_existing_see_also(section_text(state_topic.live[-1])[1]).strip()
+                    and self._strip_existing_see_also(previous_body).strip()
                     != self._strip_existing_see_also(appended.entry_body).strip()
                 )
-                if state_topic.live and (replace_state or track_append):
+                if state_topic.live and not unchanged and (replace_state or track_append):
                     versions = state_topic.sections()
                     version = self._section_version(versions, len(versions) - 1, memory_id)
                     old_type = old_header.group("type").strip() if old_header else memory_type
@@ -1655,9 +1665,11 @@ class MemoryService:
                         replaced_at = version
                 if imported_update:
                     header += "\n" + PROVIDER_IMPORT_MARKER
-                newest = f"\n## {appended.section_at.strftime('%Y-%m-%dT%H:%M:%SZ')}\n{appended.entry_body}\n"
+                newest = None if unchanged else f"\n## {timestamp}\n{appended.entry_body}\n"
                 new_content = state_topic.write(header, newest, replace_state)
                 created_at = datetime.fromisoformat(state_topic.first)
+                if unchanged:
+                    timestamp = previous_stamp
             elif is_update and not is_memory_auto_supersede_enabled():
                 new_content = _strip_version_preamble(new_content)
             if (
@@ -1721,7 +1733,6 @@ class MemoryService:
                             + clean_entries
                         )
             entry_body = appended.entry_body
-            timestamp = appended.section_at.strftime("%Y-%m-%dT%H:%M:%SZ")
             timestamp_clamped = appended.timestamp_clamped
             if not is_update:
                 created_at = appended.first_section_at
@@ -2976,7 +2987,7 @@ class MemoryService:
                 return "refused:approved_rule"
             # Drop the result if a concurrent store() changed the file.
             try:
-                current = wiki_path.read_text(encoding="utf-8")
+                current = read_topic(wiki_path)
             except OSError:
                 return "error"
             if current != expected_content:
@@ -3084,7 +3095,7 @@ class MemoryService:
         for topic_key, topic_scope_id, fallback_updated_at in candidates:
             wiki_path = self.get_wiki_path(scope, topic_scope_id, topic_key)
             try:
-                article = wiki_path.read_text(encoding="utf-8")
+                article = read_topic(wiki_path)
             except OSError:
                 results[topic_key] = "missing-file"
                 continue
@@ -3382,7 +3393,7 @@ class MemoryService:
         if not is_memory_content_links_enabled():
             return
         targets = extract_content_link_targets(
-            self._strip_generated_see_also(file_content),
+            self._strip_generated_see_also(current_wiki(file_content)),
             self._sanitize_key,
             scope,
             scope_id=scope_id,
@@ -5486,7 +5497,7 @@ class MemoryService:
                             reinforced.append(memory)
                             continue
                         try:
-                            content = Path(memory.file_path).read_text(encoding="utf-8")
+                            content = read_topic(Path(memory.file_path))
                         except (OSError, UnicodeError, TypeError):
                             continue
                         if not is_provider_import(memory.tags, content):
@@ -5717,7 +5728,10 @@ class MemoryService:
                 if not resolved_wiki.exists():
                     continue
 
-                file_content = read_topic(resolved_wiki)
+                try:
+                    file_content = read_topic(resolved_wiki)
+                except (OSError, UnicodeError):
+                    continue
 
                 # Query matching: check if query terms appear in content (case-insensitive)
                 if query and not _matches_all_terms(
@@ -6114,7 +6128,7 @@ class MemoryService:
             except Exception as e:
                 logger.debug(f"alias scope enumeration failed: {e}")
 
-        candidates: list[tuple[Optional[Path], dict]] = []
+        native_candidates: list[tuple[Path, dict]] = []
         seen: set[Path] = set()
         for project_dir in search_dirs:
             wiki_root = project_dir / "wiki"
@@ -6166,7 +6180,10 @@ class MemoryService:
 
                 # Peek at memory_type from header comment for filtering
                 if memory_type:
-                    head = wiki_file.read_text(encoding="utf-8")[:512]
+                    try:
+                        head = read_topic(wiki_file)[:512]
+                    except (OSError, UnicodeError):
+                        continue
                     type_match = re.search(r"type: (\S+)", head)
                     file_type = type_match.group(1).rstrip(" |") if type_match else ""
                     if file_type != memory_type:
@@ -6180,13 +6197,18 @@ class MemoryService:
                     "tags": "",
                     "relative_path": "/".join(rel_parts),
                 }
-                candidates.append((wiki_file, entry))
+                native_candidates.append((wiki_file, entry))
 
         corpus_tokens: list[list[str]] = []
         contents: list[str] = []
-        for wiki_file, _entry in candidates:
-            text = read_topic(wiki_file)
+        candidates: list[tuple[Optional[Path], dict]] = []
+        for wiki_file, entry in native_candidates:
+            try:
+                text = read_topic(wiki_file)
+            except (OSError, UnicodeError):
+                continue
             searchable = _strip_version_preamble(current_wiki(text))
+            candidates.append((wiki_file, entry))
             contents.append(text if read_state_topic(text) else searchable)
             corpus_tokens.append(self._bm25_tokenize(searchable))
         vault_memories: dict[int, Memory] = {}
@@ -6449,7 +6471,7 @@ class MemoryService:
         state = read_state_topic(file_content)
         if state is not None:
             stamp, body = section_text(state.live[-1])
-            state_body_offset = len(file_content) - len(body) - 1
+            state_body_offset = len(file_content) - len(body) - int(file_content.endswith("\n"))
             # Feed only the actual entry boundary to the ordinary date and header parser.
             file_content = f"{state.current_header()}\n## {stamp}\n"
         # Extract id from comment
@@ -7379,7 +7401,10 @@ class MemoryService:
                     continue
                 if not resolved_wiki.exists():
                     continue
-                file_content = read_topic(resolved_wiki)
+                try:
+                    file_content = read_topic(resolved_wiki)
+                except (OSError, UnicodeError):
+                    continue
                 if (
                     candidate_query is not None
                     and (entry["key"], entry.get("scope_id") or VAULT_NOTE_SCOPE_ID_SENTINEL)
@@ -7657,7 +7682,7 @@ class MemoryService:
                     ):
                         logger.warning("Approved ruling missing or unsafe: %s", key)
                         continue
-                    file_content = topic.read_text(encoding="utf-8")
+                    file_content = read_topic(topic)
                 except (OSError, ValueError):
                     logger.warning("Approved ruling unreadable or unsafe: %s", key)
                     continue

@@ -80,6 +80,100 @@ def test_turning_replace_off_appends_and_keeps_the_archive(service):
     ]
 
 
+def test_hand_edited_state_does_not_break_other_notes(service, monkeypatch, tmp_path):
+    store(service, "Archived.", kind="state")
+    store(service, "Older live entry.")
+    settings_service.set_memory_setting("state.replace", False)
+    latest = store(service, "Current findme.")
+    asyncio.run(service.store("Other findme.", key="other", scope="global", kind="fact"))
+    path = Path(latest.file_path)
+    path.write_bytes(path.read_bytes().replace(b"Older live entry.", b"Corrected older entry."))
+
+    for mode in ("metadata", "bm25", "hybrid"):
+        rows = asyncio.run(service.recall("findme", scope="global", search_mode=mode))
+        assert {row.key for row in rows} == {"status", "other"}
+        rows = asyncio.run(service.recall("Corrected", scope="global", search_mode=mode))
+        assert rows == []
+    assert [row["content"] for row in history(service)["history"]] == [
+        "Current findme.",
+        "Corrected older entry.",
+        "Archived.",
+    ]
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    runner = CliRunner()
+    result = runner.invoke(memory_command.memory, ["list", "--scope", "global"])
+    assert result.exit_code == 0 and "other" in result.output
+    out = tmp_path / "export"
+    result = runner.invoke(
+        memory_command.memory,
+        ["export", "--scope", "global", "--include-history", "--output", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    assert list(out.rglob("other.md"))
+    context = {"terminal_id": "reader", "session_name": "run", "provider": "codex"}
+    assert "Other findme." in service.get_memory_context(context)
+    assert "Other findme." in service.get_memory_context_v2(context, "findme")
+
+
+def test_retyped_ruling_with_crlf_pins_current_text(service):
+    store(service, "Before.", kind="state")
+    store(service, "Second\r\nline.")
+    store(service, "Ship after review.", kind="ruling")
+    settings_service.set_memory_setting("injection.note_rulings", ["status"])
+    context = {"terminal_id": "reader", "session_name": "run", "provider": "codex"}
+    assert "Ship after review." in service.get_memory_context_v2(context, "review")
+    assert history(service)["history"][1]["content"] == "Second\r\nline."
+
+
+def test_repair_uses_current_state_date_and_size(service):
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    store(service, "Archived " + "text " * 1000, kind="state")
+    store(service, "Old live\r\n## 2099-01-01T00:00:00Z\nBody heading")
+    settings_service.set_memory_setting("state.replace", False)
+    current = store(service, "Current.")
+    path = Path(current.file_path)
+    before = path.read_bytes()
+    repair = MemoryReconciliationService(service.base_dir, service._db_engine)
+    assert not repair.apply().has_unresolved
+    index = service.get_index_path("global", None).read_text()
+    assert "2099-01-01" not in index
+    assert int(re.search(r"~(\d+)tok", index)[1]) < 100
+    assert path.read_bytes() == before
+
+
+def test_damaged_state_archive_does_not_break_history_export(service, monkeypatch, tmp_path):
+    store(service, "Archived.", kind="state")
+    saved = store(service, "Current findme.")
+    asyncio.run(service.store("Other findme.", key="other", scope="global"))
+    path = Path(saved.file_path)
+    damaged = re.sub(rb"(cao-state-history: [^\n]+ )[^ ]+ -->", rb"\1! -->", path.read_bytes())
+    path.write_bytes(damaged)
+    with pytest.raises(ValueError):
+        history(service)
+    current = asyncio.run(service.recall("findme", scope="global"))
+    assert {record.key for record in current} == {"other", "status"}
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    out = tmp_path / "export"
+    result = CliRunner().invoke(
+        memory_command.memory,
+        ["export", "--scope", "global", "--include-history", "--output", str(out)],
+    )
+    assert result.exit_code == 0, result.output
+    assert list(out.rglob("other.md"))
+    assert path.read_bytes() == damaged
+
+
+def test_state_append_does_not_search_old_live_text(service):
+    store(service, "oldarchived", kind="state")
+    store(service, "oldvisible\n## 2001-01-01T00:00:00Z\nbody heading")
+    settings_service.set_memory_setting("state.replace", False)
+    store(service, "Current.")
+    for mode in ("metadata", "bm25", "hybrid"):
+        assert asyncio.run(service.recall("oldvisible", scope="global", search_mode=mode)) == []
+    assert history(service)["history"][1]["content"].startswith("oldvisible\n## 2001")
+
+
 def test_turning_replace_off_keeps_append_undo(service, monkeypatch):
     store(service, OLD, kind="state")
     store(service, "Now running.")
@@ -170,6 +264,50 @@ def test_state_store_reply_has_one_line_with_undo(service, monkeypatch):
     assert reply["action"] == "updated"
     assert reply["replacement"] == f"Replaced previous text. Undo: {reply['superseded'][0]['undo']}"
     assert len(reply["replacement"].splitlines()) == 1
+    repeated = asyncio.run(
+        tool(content="Running.", scope="global", key="status", tags="fresh", memory_type="project")
+    )
+    assert repeated["action"] == "updated"
+    assert "replacement" not in repeated and "superseded" not in repeated
+    assert [entry["content"] for entry in history(service)["history"]] == ["Running.", "Waiting."]
+    assert history(service)["tags"] == "fresh"
+    version = re.search(r"version='([^']+)'", reply["replacement"])[1]
+    assert asyncio.run(service.restore("status", scope="global", version=version))["success"]
+    assert history(service)["content"] == "Waiting."
+
+
+def test_undo_restores_previous_tags_type_and_kind(service):
+    store(service, "Known.", kind="fact", tags="previous", memory_type="reference")
+    update = store(service, "Checking.", kind="state", tags="current", memory_type="project")
+    undone = asyncio.run(service.restore("status", scope="global", version=version_from(update)))
+    assert undone["metadata_restored"]
+    [current] = asyncio.run(service.recall(scope="global"))
+    assert (current.tags, current.memory_type, current.kind) == (
+        "previous",
+        "reference",
+        "fact",
+    )
+
+
+def test_state_archive_blocks_both_compile_paths_when_setting_is_off(service, monkeypatch):
+    from unittest.mock import Mock
+
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    schedule = Mock()
+    compile_article = Mock(side_effect=AssertionError("compiler received a state archive"))
+    monkeypatch.setattr(service, "_schedule_background_compile", schedule)
+    monkeypatch.setattr(wiki_compiler, "compile", compile_article)
+    store(service, "Archived.", kind="state")
+    store(service, "Current.")
+    settings_service.set_memory_setting("state.replace", False)
+    fact = store(service, "Now a fact.", kind="fact")
+    schedule.assert_not_called()
+    path = Path(fact.file_path)
+    before = path.read_bytes()
+    assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
+    compile_article.assert_not_called()
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("form", ["append", "headingless", "compiled"])

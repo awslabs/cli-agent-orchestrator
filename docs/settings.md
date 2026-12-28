@@ -36,6 +36,10 @@ same-key replacements in append mode with version-pinned undo hints. Env overrid
 `CAO_MEMORY_SUPERSEDE_AUTO`. See
 [Automatic supersede and undo](memory.md#automatic-supersede-and-undo).
 
+`memory.state.replace` defaults to `false`. Set it to `true` to replace current
+text on native state saves and keep the old text in history for undo. Restart
+MCP to expose `memory_restore`. See [memory_store](memory.md#memory_store).
+
 `memory.entities.enabled` defaults to `false`; set it with
 `cao config set memory.entities.enabled true` (or `CAO_MEMORY_ENTITIES_ENABLED`).
 Edit the structured `memory.entities.aliases` mapping in `settings.json` and run

@@ -27,15 +27,20 @@ def tool(name):
     return getattr(candidate, "fn", candidate)
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_restore_registration_uses_startup_setting(enabled):
+@pytest.mark.parametrize("auto, state", [(False, False), (True, False), (False, True)])
+def test_restore_registration_uses_startup_setting(auto, state, tmp_path):
     environment = os.environ.copy()
-    environment["CAO_MEMORY_SUPERSEDE_AUTO"] = "1" if enabled else "0"
+    environment["CAO_HOME_DIR"] = str(tmp_path)
+    environment["CAO_MEMORY_SUPERSEDE_AUTO"] = "1" if auto else "0"
     result = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import asyncio; from cli_agent_orchestrator.mcp_server import server; print('memory_restore' in {tool.name for tool in asyncio.run(server.mcp._list_tools())})",
+            "import asyncio\n"
+            "from cli_agent_orchestrator.services import settings_service\n"
+            f"settings_service.set_memory_setting('state.replace', {state!r})\n"
+            "from cli_agent_orchestrator.mcp_server import server\n"
+            "print('memory_restore' in {tool.name for tool in asyncio.run(server.mcp._list_tools())})",
         ],
         env=environment,
         capture_output=True,
@@ -43,7 +48,7 @@ def test_restore_registration_uses_startup_setting(enabled):
         check=True,
         timeout=60,
     )
-    assert result.stdout.strip() == str(enabled)
+    assert result.stdout.strip() == str(auto or state)
 
 
 @pytest.fixture

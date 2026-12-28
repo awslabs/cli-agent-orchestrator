@@ -691,7 +691,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 continue
             try:
                 file_content = read_topic(wiki_file)
-            except OSError as e:
+            except (OSError, UnicodeError) as e:
                 logger.warning("okf_export_read_failed key=%s: %s", entry["key"], e)
                 continue
 
@@ -707,7 +707,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
             if include_history and (state := read_state_topic(file_content)):
-                history_text = "".join(state.archived() + state.live[:-1])
+                try:
+                    archived = state.archived()
+                except (ValueError, RecursionError):
+                    logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
+                    archived = []
+                history_text = "".join(archived + state.live[:-1])
             gated = self._apply_secret_gate(entry["key"], latest_text, history_text, redact, report)
             if gated is None:
                 continue
