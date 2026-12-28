@@ -32,8 +32,8 @@ With several machines, these limits apply. Each one is explained once, in
   `default` route with no sessions and no actions, unless the focused agent is on it.
 - A secondary profile with the default `plugins.isolation: in_process` has actions only while the
   focused agent is in it.
-- A standalone `hermes dashboard` or `hermes serve` runs the CAO Shelf in one of its two processes
-  only.
+- With a standalone `hermes dashboard` or `hermes serve` beside the gateway, only the first of
+  the two processes to serve a call runs the CAO Shelf; the other refuses each call.
 - After you update the plugin, restart every Hermes process that loads it.
 - A write that waits in Hermes past the page's deadline sends nothing to CAO.
 - An Answer with no reply holds its terminal: no other answer goes there for a while.
