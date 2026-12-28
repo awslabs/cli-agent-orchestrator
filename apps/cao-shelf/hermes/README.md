@@ -23,51 +23,22 @@ profile cannot be read; it shows only its status line.
 Each machine needs its own `cao-server` and this plugin. Each machine's backend talks only to the
 CAO on its own loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
 
-With several machines, these limits apply (details in
-[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits)):
+With several machines, these limits apply. Each one is explained once, in
+[Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits) in the guide:
 
-- A secondary Hermes profile with the default `plugins.isolation: in_process` is read only when
-  the focused agent is in that profile, over REST, as the one-machine page reads it. Its section
-  for any other focus has no actions, and **Start session** does not offer it. Hermes runs that
-  profile's REST routes in its plugin host but its plugin RPC in the gateway, and each profile's
-  CAO Shelf data has one owner, so the RPC methods refuse there with `runtime_elsewhere`. Set
-  `plugins.isolation: host` for the profile to use it from every section (Hermes issue:
-  https://github.com/NousResearch/hermes-agent/issues/176343).
-- On a URL connection that is not the window's own, Hermes Desktop sends a gateway call to the
-  gateway's own profile (https://github.com/NousResearch/hermes-agent/issues/170968). So the page
-  calls the `default` profile there through the gateway, and the focused agent's own named
-  profile over REST only. Any other named profile there has no actions. Each call names the
-  profile it is for, and each answer names the profile it ran in: a gateway launched as a named
-  profile (`hermes -p work gateway`) refuses the `default` route's writes, and its section shows
-  nothing and has no actions, unless the focused agent is on that route (then it is read over
-  REST).
-- A machine reached through a standalone `hermes dashboard` or `hermes serve` has two processes on
-  one data directory. The first one that serves a call owns it (an OS lock on
-  `plugin-data/cao-shelf/owner.lock`, held until that process exits); the other refuses every call
-  with `runtime_elsewhere` and says which process runs it, and the page shows that line until the
-  owner exits. Use the gateway for that machine. The lock may not hold on a network file system.
-- A write that waits in the machine's Hermes behind a long call of the same connection sends
-  nothing to CAO once the page has stopped waiting for it: it carries that time in the machine's
-  clock (`expires_at`, from the clock the machine's answers carry) and the backend checks it
-  before each CAO call and again before each part of the request it sends (past it after the
-  headers went out: the rest is not sent, and the write is "not known"). A jump of the
-  machine's clock between a read and the write moves that time by the same amount. CAO can still finish a request it got
-  in time (type an answer, deliver an Ask) after the page said "not known".
-- An Answer the machine has not answered may still be typed, so that terminal takes no other
-  answer, on any card, until its reply comes. One sent through the gateway carries its time
-  (`expires_at`): with no reply, the hold ends when that time runs out (at most 51 s after it was
-  sent). One sent over REST carries none: it holds until its call ends, and Hermes Desktop ends a
-  REST call after 30 s, after which the plugin may still type it.
-- After a Start the page called "not known", Start is off on that whole machine (every profile),
-  and no read turns it back on: CAO cannot tell a caller that a Start is over, and the page
-  cannot tell which CAO a profile's backend sent it to. Once the start's time ran out and that
-  machine's backend read CAO after the first answer the page got after that time (both on the
-  machine's own clock: the answer's `served_at` and the shelf's `last_good_at`), the page
-  offers **Start anyway**, over RPC or REST. Check the shelf first: that Start may still have
-  made a session, and CAO answers a session listing that failed inside as an empty list
-  (https://github.com/awslabs/cli-agent-orchestrator/issues/2075). A backend that sends no
-  `served_at` (`main`'s) gets no Start anyway: the machine says to check the shelf and use
-  **Reload desktop plugins** (or restart Hermes Desktop) to turn Start on again.
+- A named profile on a URL connection that is not the window's own has actions only while the
+  focused agent is in it.
+- On such a connection, a gateway launched as a named profile (`hermes -p work gateway`) shows its
+  `default` route with no sessions and no actions, unless the focused agent is on it.
+- A secondary profile with the default `plugins.isolation: in_process` has actions only while the
+  focused agent is in it.
+- A standalone `hermes dashboard` or `hermes serve` runs the CAO Shelf in one of its two processes
+  only.
+- After you update the plugin, restart every Hermes process that loads it.
+- A write that waits in Hermes past the page's deadline sends nothing to CAO.
+- An Answer with no reply holds its terminal: no other answer goes there for a while.
+- After a Start the page calls "not known", Start stays off on that machine until you choose
+  **Start anyway**.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in

@@ -77,7 +77,10 @@ loaded its plugins since the install), that machine's section reads over `plugin
 the page does with one machine. This holds only while `pluginCtx.rest` goes to that section's
 own route: the focused agent's machine and profile. After the focus moves, that section makes no
 call until the page reads the machines again. The page asks a gateway that refused again within
-about a minute, and it never uses both ways for one route at the same time.
+about a minute, and it never uses both ways for one route at the same time. A write whose
+refusal comes after the page's deadline for it (Hermes counts a gateway call's time only from
+when its connection is open) is not sent over `pluginCtx.rest`: the page has stopped holding it,
+so it says "not known" instead.
 
 On a URL connection that is not the window's own, the focused agent's named profile is read
 over REST only (`restOnly` in `ui/src/rpc.ts`): a gateway call there would run as the gateway's
@@ -318,6 +321,10 @@ sent: a newer draft typed while the call ran stays.
 | Start | … not known whether the session started. … Check the shelf before you start it again. | The dialog closes and the shelf is read again. Start stays off on that whole machine until you choose **Start anyway**: see "Limit: Start after a not-known Start" in [Limits](#limits) for the steps. |
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
+A Start over REST (`pluginCtx.rest`) that fails without the plugin's own error is "not known"
+too: Hermes Desktop ends a REST call after 30 seconds, and the plugin may still make the session.
+A Start the plugin refused with its own error is a known failure.
+
 With several machines, the text starts "No answer from this machine in time" when the machine
 itself did not answer. A refused connection to CAO, or a connection that timed out before it was
 made, proves nothing was sent: the page shows the usual error (CAO is not reachable, or did not
@@ -499,7 +506,9 @@ With two or more machines, the **Start session** dialog has a **Machine** field.
 3. Select a profile. The list comes from the chosen machine's CAO. When you change the
    machine, the page reads its profiles and clears the working directory. The same happens
    when the machine's Hermes profile changes while the dialog is open. **Start** stays off
-   until the new profiles are read.
+   until the new profiles are read. When the focus moved to another Hermes profile on the
+   machine since the page last read the machines, the dialog reads them again first, and asks
+   nothing of the old profile.
 4. Type the working directory: a path on the chosen machine.
 5. Fill in the other fields and click **Start**, as in [Start a session](#start-a-session).
    The session starts on the chosen machine's CAO.
@@ -627,9 +636,10 @@ or after the machine did not answer it (the text starts "No answer from this mac
 that Answer may still wait in its Hermes and be typed. So the page offers no other answer to that
 terminal: its buttons are off and it says "Answering is off for this terminal: …". Leaving the page
 or coming back, and a switch between one machine and several, keep it. A reply ends it at once.
-With no reply, an Answer sent through the machine's gateway ends at most 51 seconds after you
-pressed it (it carries that time, and the plugin does nothing of it after it), and the buttons come
-back at the next read of the question. An Answer sent over REST (the one-machine page, or a machine
+With no reply, the hold of an Answer sent through the machine's gateway ends 51 seconds after you
+pressed it, the page's deadline for that call. The Answer carries a time a little before that
+(`expires_at`), after which the plugin does nothing of it. The buttons come back at the next read
+of the question. An Answer sent over REST (the one-machine page, or a machine
 read over REST) carries no time, so it holds until its call ends. Hermes Desktop ends a REST call
 with no reply after 30 seconds (desktop `electron/hardening.ts` `DEFAULT_FETCH_TIMEOUT_MS`; the
 web app's `src/lib/browser-transport.ts` `DEFAULT_TIMEOUT_MS`): the hold ends then, and the plugin
