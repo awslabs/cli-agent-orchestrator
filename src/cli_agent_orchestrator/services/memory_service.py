@@ -4472,7 +4472,12 @@ class MemoryService:
         """
         sources: dict[Optional[str], tuple[list[Path], list[VaultBinding], int, Any]] = {}
         indexes: dict[Path, dict[str, list[dict]]] = {}
-        opened: dict[tuple[str, str], Optional[str]] = {}
+        opened: dict[tuple[str, str], Optional[tuple[str, str]]] = {}
+
+        def note(memory: Memory) -> tuple[str, str]:
+            # With the ID: since the search, the file may have been replaced by another note.
+            return os.path.realpath(memory.file_path), memory.id
+
         for name in dict.fromkeys((memory.key, memory.scope) for memory in memories):
             try:
                 found = await self.read_exact_key(
@@ -4484,11 +4489,8 @@ class MemoryService:
                 )
             except ValueError:  # cleaning leaves nothing of the key
                 found = None
-            opened[name] = os.path.realpath(found.file_path) if found else None
-        return [
-            opened[memory.key, memory.scope] != os.path.realpath(memory.file_path)
-            for memory in memories
-        ]
+            opened[name] = note(found) if found else None
+        return [opened[memory.key, memory.scope] != note(memory) for memory in memories]
 
     def _memory_history(self, memory: Memory) -> list[dict[str, str]]:
         """Return native entries last-written first; vault rows retain recall's body."""

@@ -571,6 +571,22 @@ def test_a_native_note_whose_key_is_cleaned_away_does_not_lead_to_itself(project
     assert note.key == key and project_notes.misled([note]) == [True]
 
 
+def test_a_note_replaced_after_the_search_does_not_lead_to_the_new_one(project_notes):
+    """Same key, same file, another note. An update keeps the ID, so it is still the same note."""
+    project_notes.store("shared", "Brass valve.")
+    found = project_notes.recall(query=None)
+    project_notes.store("shared", "More about the brass valve.")
+    assert project_notes.misled(found) == [False]
+
+    asyncio.run(
+        project_notes.service.forget("shared", "project", terminal_context={"project": "main"})
+    )
+    project_notes.store("shared", "Iron pulley.")
+
+    assert [note.file_path for note in project_notes.recall(query=None)] == [found[0].file_path]
+    assert project_notes.misled(found) == [True]
+
+
 def test_the_check_reads_each_index_once_and_only_the_notes_with_that_key(
     project_notes, monkeypatch
 ):
