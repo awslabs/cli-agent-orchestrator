@@ -105,6 +105,8 @@ const MACHINE_TEXT = {
   lastRead: "Showing the last read. CAO is not answering, so actions are off.",
   noStart: "No machine can start a session now.",
   cannotStart: "This machine cannot start a session now.",
+  // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
+  startProfileMoved: "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
   notOnMachine: "This is not available for a machine in the list yet.",
   // The expiry of a write bounds the Shelf's own request, not what CAO does with a request it got
   // in time: CAO types an accepted answer, and delivers a stored inbox message, after it answers
@@ -1820,13 +1822,14 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
     ] }) }) }) }) : null
   ] });
 }
-function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2 }) {
+function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachine2, onRouteMoved }) {
   useHoldPage();
   const ctx = useContext(ShelfContext);
   const [machineId, setMachineId] = useState(defaultMachine2 || machines?.find((m) => m.ready)?.id || "");
   const chosen = machines ? machines.find((m) => m.id === machineId) ?? null : null;
   const machine = chosen?.ready ? chosen : null;
-  const api = machines ? machine?.api : ctx?.api;
+  const [moved, setMoved] = useState(false);
+  const api = moved ? void 0 : machines ? machine?.api : ctx?.api;
   const routeKey2 = chosen?.key ?? "";
   const [formFor, setFormFor] = useState(routeKey2);
   const [profiles, setProfiles] = useState([]);
@@ -1901,6 +1904,11 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       }
     } : null;
     if (!request || sent || !listed) return;
+    if (machine?.current && !machine.current()) {
+      setMoved(true);
+      onRouteMoved?.();
+      return;
+    }
     setBusy(true);
     setError("");
     setSent(request);
@@ -1930,7 +1938,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
       setSpent(true);
     }).finally(() => setBusy(false));
   };
-  const canStart = !sent && listed && Boolean(api && profile && directory.trim() && !modelBad);
+  const canStart = !moved && !sent && listed && Boolean(api && profile && directory.trim() && !modelBad);
   if (notApplied) {
     return /* @__PURE__ */ jsx(
       Dialog,
@@ -2032,6 +2040,7 @@ function StartDialog({ onClose, onNotice, machines, defaultMachine: defaultMachi
         ),
         modelBad ? /* @__PURE__ */ jsx("div", { id: `${id}-model-err`, className: "text-destructive", role: "alert", children: modelBad }) : null,
         error ? /* @__PURE__ */ jsx("div", { className: "text-destructive", children: error }) : null,
+        moved ? /* @__PURE__ */ jsx("div", { className: "text-destructive", role: "alert", children: MACHINE_TEXT.startProfileMoved }) : null,
         /* @__PURE__ */ jsxs(DialogFooter, { children: [
           /* @__PURE__ */ jsx(Button, { variant: "outline", disabled: busy, onClick: onClose, children: "Cancel" }),
           /* @__PURE__ */ jsx(Button, { disabled: busy || !canStart, onClick: start, children: "Start" })
@@ -2100,7 +2109,8 @@ ${m.door ?? "gateway"}`;
   const noStart = startable.length === 0;
   const formChoices = choices.map((c) => {
     const m = machines.find((x) => x.id === c.id);
-    return c.ready && m && !routeCurrent(getHost(), m) ? { ...c, ready: false } : c;
+    const current2 = () => !m || routeCurrent(getHost(), m);
+    return { ...c, ready: c.ready && current2(), current: current2 };
   });
   const openStart = () => {
     if (machines.some((m) => !routeCurrent(getHost(), m))) readAgain();
@@ -2151,7 +2161,8 @@ ${m.door ?? "gateway"}`;
         machines: formChoices,
         defaultMachine: start.default,
         onClose: () => setStart(null),
-        onNotice: announce
+        onNotice: announce,
+        onRouteMoved: readAgain
       }
     ) : null
   ] });
