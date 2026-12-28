@@ -929,9 +929,10 @@ Hermes README has the user's view of it.
   backend clock, no later than when the page gives up (less half the round trip and 1 s). A write
   before the page read that clock is not sent.
 - `served.expiry_of` refuses a past one before any CAO call (`request_expired`). `Actions` makes
-  each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so nothing a
-  queued write sends reaches CAO after the page gave up. Only a jump of the backend's wall clock
-  can move it.
+  each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so a queued
+  write sends nothing to CAO after the page gave up, with two limits: a jump of the backend's wall
+  clock moves that time, and a suspend or pause between the last check and the send lets that
+  send go out late (CAO takes no deadline, so the check and the send stay two steps).
 - The deadline and its checks run on one clock that counts a system suspend (`served.monotonic`:
   `CLOCK_BOOTTIME` on Linux, `CLOCK_MONOTONIC` on macOS, else `time.monotonic`; Python's
   `time.monotonic` stops while the machine sleeps). The Hermes host gives it to `Actions` and to

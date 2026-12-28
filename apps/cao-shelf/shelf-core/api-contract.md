@@ -138,11 +138,11 @@ the 24 s check budgets below, counts the suspend. Kiro Crew's server keeps `time
   address is first checked, and each call connects to the loopback number it resolved to (the
   request still sends `Host: localhost:<port>`; the `loopback_numbers` option, below).
 
-So nothing a write sends to CAO is sent after `expires_at`.
+So a write sends nothing to CAO after `expires_at`, within the limits below.
 
 **The limits.**
 
-* Only a jump of the backend's wall clock between its answers can move this time.
+* A jump of the backend's wall clock between its answers moves this time.
 * The last check of the time and the send are two steps. A suspend or a pause of the backend
   between them lets the send go out after `expires_at`. CAO's API takes no deadline, so no check
   in the backend can make the two one step.

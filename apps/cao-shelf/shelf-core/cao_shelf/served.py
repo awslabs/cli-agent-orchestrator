@@ -16,8 +16,10 @@ time the page stops waiting for it, in that clock (``EXPIRES_AT``: the page esti
 backend's clock from ``served_at``). A write that comes later is refused before anything
 (``request_expired``: nothing was sent); else its time left becomes a deadline on this host's
 deadline clock (``expiry_of``, ``monotonic``), and ``Actions`` makes a CAO call of it only when that
-call can end by then. So nothing of a write is sent after its ``expires_at``. Only a jump of this
-backend's wall clock between the page's last answer and the write's start can move it.
+call can end by then. So a write sends nothing after its ``expires_at``, with two limits: a jump
+of this backend's wall clock between the page's last answer and the write's start moves that time,
+and a suspend or pause between the last check and the send lets that send go out late (CAO takes
+no deadline, so the check and the send stay two steps).
 
 The deadline clock counts a system suspend, as the wall clock does (Copilot 5071889853):
 ``time.monotonic`` stops while the machine sleeps (Linux ``CLOCK_MONOTONIC``; macOS
