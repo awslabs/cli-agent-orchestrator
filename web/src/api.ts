@@ -306,6 +306,7 @@ export interface TerminalMeta {
   description: string | null
   id: string
   pending_inbox_count?: number
+  oldest_pending_inbox_at?: string | null
   tmux_session: string
   tmux_window: string
   provider: string

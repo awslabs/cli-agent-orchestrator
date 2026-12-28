@@ -1169,7 +1169,7 @@ def _status_writes(update: MagicMock) -> List[Any]:
 
 
 def _inbox_message() -> InboxMessage:
-    from datetime import datetime
+    from datetime import datetime, timezone
 
     return InboxMessage(
         id=1,
@@ -1177,7 +1177,7 @@ def _inbox_message() -> InboxMessage:
         receiver_id="term-1",
         message=MESSAGE,
         status=MessageStatus.PENDING,
-        created_at=datetime.now(),
+        created_at=datetime.now(timezone.utc),
     )
 
 

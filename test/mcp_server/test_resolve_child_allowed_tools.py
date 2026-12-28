@@ -341,17 +341,17 @@ class TestUnreadableStoreReal:
             store.chmod(0o755)
 
         # Python 3.14's Path.exists() would report this as absent (FileNotFoundError),
-        # silently skipping the server fallback; _path_exists keeps the raise.
+        # silently skipping the server fallback; path_exists keeps the raise.
         assert isinstance(excinfo.value.__context__, PermissionError)
 
     def test_path_exists_absent_vs_denied(self, tmp_path):
-        from cli_agent_orchestrator.utils.agent_profiles import _path_exists
+        from cli_agent_orchestrator.utils.paths import path_exists
 
-        assert _path_exists(tmp_path) is True
-        assert _path_exists(tmp_path / "missing.md") is False
+        assert path_exists(tmp_path) is True
+        assert path_exists(tmp_path / "missing.md") is False
         with patch.object(Path, "stat", side_effect=PermissionError(13, "denied")):
             with pytest.raises(PermissionError):
-                _path_exists(tmp_path / "x.md")
+                path_exists(tmp_path / "x.md")
 
 
 class TestFallbackPreservesContext:

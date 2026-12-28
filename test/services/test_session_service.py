@@ -6,6 +6,7 @@ import logging
 import os
 import shlex
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import ANY, MagicMock, patch
 
@@ -1106,12 +1107,14 @@ class TestSessionOwnershipIntegration:
 
 
 @pytest.fixture
-def pending_inbox_counts():
-    with patch.object(session_service_mod, "get_pending_inbox_counts", return_value={}) as counts:
+def pending_inbox_summaries():
+    with patch.object(
+        session_service_mod, "get_pending_inbox_summaries", return_value={}
+    ) as counts:
         yield counts
 
 
-@pytest.mark.usefixtures("pending_inbox_counts")
+@pytest.mark.usefixtures("pending_inbox_summaries")
 class TestGetSessionMasksPendingDelivery:
     """#566: the masking WIRING here, not just ``reported_status`` in isolation.
 
@@ -1162,7 +1165,7 @@ class TestGetSessionMasksPendingDelivery:
         ), "masking leaked to a terminal with no pending delivery; it is per-terminal"
 
 
-@pytest.mark.usefixtures("pending_inbox_counts")
+@pytest.mark.usefixtures("pending_inbox_summaries")
 class TestGetSession:
     """Tests for get_session function."""
 
@@ -1302,7 +1305,7 @@ class TestGetSession:
         mock_list_terminals,
         mock_get_status,
         mock_failure,
-        pending_inbox_counts,
+        pending_inbox_summaries,
     ):
         """A failed worker from the current live incarnation remains visible.
 
@@ -1348,10 +1351,18 @@ class TestGetSession:
         mock_get_status.return_value.value = "idle"
 
         metadata_before = [dict(t) for t in mock_list_terminals.return_value[:2]]
-        pending_inbox_counts.return_value = {"conductor": 123, "old-failed": 9}
+        oldest = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        pending_inbox_summaries.return_value = {
+            "conductor": (123, oldest),
+            "old-failed": (9, oldest),
+        }
         result = get_session("cao-current")
-        pending_inbox_counts.assert_called_once_with(["conductor", "failed-worker"])
+        pending_inbox_summaries.assert_called_once_with(["conductor", "failed-worker"])
         assert [t["pending_inbox_count"] for t in result["terminals"]] == [123, 0]
+        assert [t["oldest_pending_inbox_at"] for t in result["terminals"]] == [
+            oldest.isoformat(),
+            None,
+        ]
         for actual, original in zip(result["terminals"], metadata_before):
             assert {key: actual[key] for key in original} == original
 
@@ -1496,20 +1507,20 @@ class TestGetSession:
 
     @patch("cli_agent_orchestrator.services.session_service.list_terminals_by_session")
     @patch("cli_agent_orchestrator.services.session_service.get_backend")
-    def test_empty_session_counts(self, backend, terminals, pending_inbox_counts):
+    def test_empty_session_counts(self, backend, terminals, pending_inbox_summaries):
         backend.return_value.session_exists.return_value = True
         backend.return_value.list_sessions.return_value = [{"id": "cao-empty"}]
         terminals.return_value = []
         assert get_session("cao-empty")["terminals"] == []
-        pending_inbox_counts.assert_called_once_with([])
+        pending_inbox_summaries.assert_called_once_with([])
 
     @patch("cli_agent_orchestrator.services.session_service.list_terminals_by_session")
     @patch("cli_agent_orchestrator.services.session_service.get_backend")
-    def test_pending_count_failure_propagates(self, backend, terminals, pending_inbox_counts):
+    def test_pending_count_failure_propagates(self, backend, terminals, pending_inbox_summaries):
         backend.return_value.session_exists.return_value = True
         backend.return_value.list_sessions.return_value = [{"id": "cao-test"}]
         terminals.return_value = [{"id": "receiver", "agent_profile": "worker"}]
-        pending_inbox_counts.side_effect = RuntimeError("count query failed")
+        pending_inbox_summaries.side_effect = RuntimeError("count query failed")
         with pytest.raises(RuntimeError, match="count query failed"):
             get_session("cao-test")
 

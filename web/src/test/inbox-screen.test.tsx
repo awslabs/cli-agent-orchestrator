@@ -38,6 +38,24 @@ afterEach(() => {
 })
 
 describe('InboxScreen', () => {
+  it.each([59_999, 60_000])('shows the oldest age at the minute boundary (%s ms)', async age => {
+    const now = Date.parse('2026-12-28T12:00:00Z')
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    const row = { ...terminal('alpha', 'rev1', 'reviewer', 1),
+      oldest_pending_inbox_at: new Date(now - age).toISOString() }
+    useStore.setState({ sessions: [{ id: 'alpha', name: 'alpha', status: 'active' }] })
+    vi.spyOn(api, 'getSession').mockResolvedValue(detail('alpha', [row]))
+    render(<InboxScreen onOpenAgent={() => {}} />)
+    await settle()
+    if (age === 60_000) {
+      expect(screen.getByText('Oldest 1m ago')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'reviewer in alpha: 1 pending message, oldest 1m ago' })).toBeVisible()
+    } else {
+      expect(screen.queryByText(/Oldest/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'reviewer in alpha: 1 pending message' })).toBeVisible()
+    }
+  })
+
   it('lists every agent, busiest inbox first, with its pending count', async () => {
     vi.spyOn(api, 'getSession').mockImplementation(async name => name === 'alpha'
       ? detail('alpha', [terminal('alpha', 'dev1', 'developer', 0), terminal('alpha', 'rev1', 'reviewer', 3)])

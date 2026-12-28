@@ -62,6 +62,8 @@ Found a note wrong or out of date while using it? Fix it then, before you move o
   updates the note; it doesn't add a second one.
 - **No longer true at all:** `memory_forget(key=..., scope=...)`. The `memory_forget` reply
   `action` says what happened (for a vault note, only CAO's index entry is removed).
+- If a `memory_store` reply lists `similar` and one of them holds the same fact, update that
+  `key=` in the same `scope=`. Forget the new note only after that update succeeded.
 - If a `memory_store` reply lists `superseded`, run the entry's `undo` call only if
   replacing the older version was a mistake.
 

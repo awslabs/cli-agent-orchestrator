@@ -117,6 +117,7 @@ class MemoryConfig(BaseModel):
     enabled: bool = True
     receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     store_scope_feedback: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
+    store_similar: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     usage_receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
@@ -595,6 +596,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_receipt_enabled()
         if key == "store_scope_feedback.enabled":
             return settings_service.is_memory_store_scope_feedback_enabled()
+        if key == "store_similar.enabled":
+            return settings_service.is_memory_store_similar_enabled()
         if key == "usage_receipt.enabled":
             return settings_service.is_memory_usage_receipt_enabled()
         if key == "lifecycle.enabled":
@@ -741,9 +744,10 @@ def _set_value(path: str, value: Any) -> Any:
     if path == "agents.roles" or path.startswith("agents.roles."):
         # Write both nested and flat for backward compat
         roles: Any = {}
+        dropped: Dict[str, Any] = {}
 
         def update_roles(data: Dict[str, Any]) -> None:
-            nonlocal roles
+            nonlocal roles, dropped
             if path == "agents.roles":
                 roles = value
             else:
@@ -752,6 +756,13 @@ def _set_value(path: str, value: Any) -> Any:
                 current = _roles_in_effect(data)
                 roles = dict(current) if isinstance(current, dict) else {}
                 roles[role_name] = value
+                flat = data.get("roles")
+                if isinstance(flat, dict):
+                    dropped = {
+                        name: tools
+                        for name, tools in flat.items()
+                        if name != role_name and roles.get(name) != tools
+                    }
             # Nested format
             agents_section = data.get("agents", {})
             if not isinstance(agents_section, dict):
@@ -762,6 +773,13 @@ def _set_value(path: str, value: Any) -> Any:
             data["roles"] = roles
 
         _mutate_raw(update_roles)
+        if dropped:
+            logger.warning(
+                "The top-level 'roles' in settings.json had definitions that were not in effect, "
+                "because 'agents.roles' is used instead. They are now removed: %s. To use one, "
+                "set it again: cao config set agents.roles.<name> '<tools>'",
+                json.dumps(dropped),
+            )
         return roles
     if path.startswith("memory."):
         key = path.split(".", 1)[1]
@@ -849,6 +867,7 @@ _ALL_PATHS = sorted(
         "memory.role_family.enabled",
         "memory.receipt.enabled",
         "memory.store_scope_feedback.enabled",
+        "memory.store_similar.enabled",
         "memory.usage_receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
@@ -966,6 +985,7 @@ class ConfigService:
                 store_scope_feedback={
                     "enabled": settings_service.is_memory_store_scope_feedback_enabled()
                 },
+                store_similar={"enabled": settings_service.is_memory_store_similar_enabled()},
                 usage_receipt={"enabled": settings_service.is_memory_usage_receipt_enabled()},
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),

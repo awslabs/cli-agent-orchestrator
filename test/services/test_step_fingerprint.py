@@ -32,6 +32,8 @@ import re
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
+import pytest
+
 from cli_agent_orchestrator.constants import WORKFLOW_ENV_ALLOWLIST
 from cli_agent_orchestrator.services import script_runner, step_fingerprint
 from cli_agent_orchestrator.services.step_fingerprint import (
@@ -144,8 +146,8 @@ def test_field_list_includes_waiting_policy_and_excludes_non_execution_fields():
     terminal id — and INV-5: ``provider``/``agent``/``prompt`` (the legacy three-field scheme)
     remain a strict subset of the execution fields, so no caller loses coverage.
 
-    The waiting policy extends the preimage only when opted in. Default-policy
-    calls still match previously recorded fingerprints.
+    The waiting policy and the declared files extend the preimage only when opted in.
+    Default-policy calls still match previously recorded fingerprints.
     This test deliberately fails when a field is added. New components must
     preserve the default-policy preimage or introduce a new scheme prefix.
     """
@@ -162,6 +164,7 @@ def test_field_list_includes_waiting_policy_and_excludes_non_execution_fields():
         "timeout",
         "timeout_excludes_waiting",
         "max_waiting",
+        "produces",
     )
     present = {f.name for f in dataclass_fields(StepCallFields)}
     for excluded in (
@@ -183,6 +186,53 @@ def test_waiting_policy_changes_the_fingerprint():
     longer_cap = StepCallFields(**{**vars(opt_in), "max_waiting": 60})
 
     assert len({compute(call) for call in (_CREATE, opt_in, capped, longer_cap)}) == 4
+
+
+@pytest.mark.parametrize(
+    ("options", "stored"),
+    [
+        ({}, "v2:328ac14c66f23575e0d53c21dfec94e07f87cd9e04f0a997a6b988eefe34262d"),
+        (
+            {"reused_terminal": True},
+            "v2:3513aa5536bd19f570b7aca7da16fb20dac927c9be81eaec57c2136a0ef34784",
+        ),
+        (
+            {"timeout_excludes_waiting": True, "max_waiting": 30},
+            "v2:8404e0f916c56a63469a7d062f63bd700a02fc9c71da1e744b540478fae2c2a5",
+        ),
+    ],
+    ids=["create", "reuse", "waiting"],
+)
+def test_calls_without_declared_files_keep_their_stored_fingerprint(options, stored):
+    """The literals were computed by the module as it was before ``produces`` (#639). They
+    stand for rows on disk: a change here makes every one of them diverge."""
+    call = StepCallFields(**{**vars(_CREATE), **options})
+    assert compute(call) == stored
+    assert compute(StepCallFields(**{**vars(call), "produces": ()})) == stored
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (),
+        ("a.md",),
+        ("a.md", "c.md"),
+        ("a.md", "b.md", "c.md"),
+        ("a.md\x1fb.md",),
+        ("\ud800.md",),
+    ],
+)
+def test_another_list_of_declared_files_changes_the_fingerprint(files):
+    declared = StepCallFields(**{**vars(_CREATE), "produces": ("a.md", "b.md")})
+    reordered = StepCallFields(**{**vars(_CREATE), "produces": ("b.md", "a.md")})
+    assert compute(declared) == compute(reordered)
+    assert compute(declared) != compute(StepCallFields(**{**vars(_CREATE), "produces": files}))
+
+
+def test_a_separator_inside_a_declared_path_cannot_move_the_boundary():
+    left = StepCallFields(**{**vars(_CREATE), "produces": ("a\x1fb", "c")})
+    right = StepCallFields(**{**vars(_CREATE), "produces": ("a", "b\x1fc")})
+    assert compute(left) != compute(right)
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +397,26 @@ class TestGoldenVectors:
         )
         assert joined.count("\x00") == 9, "substitution is per-field; the count stays ten"
         assert compute(_REUSE) == self._digest(joined)
+
+    def test_opt_in_vector(self):
+        """Each opt-in appends its value and its name: the waiting policy first, then the
+        declared files, escaped to ASCII and then sorted."""
+        joined = (
+            "p\x00a\x00go\x00"
+            "\x02not-supplied\x00\x02not-supplied\x00\x02not-supplied\x00\x02not-supplied\x00"
+            "false\x00false\x00600.000000\x00"
+            "30.000000\x00timeout_excludes_waiting\x00"
+            "2\x1f'\\xfc.md'\x1f'a.md'\x00produces"
+        )
+        call = StepCallFields(
+            provider="p",
+            agent="a",
+            prompt="go",
+            timeout_excludes_waiting=True,
+            max_waiting=30,
+            produces=("a.md", "\u00fc.md"),
+        )
+        assert compute(call) == self._digest(joined)
 
 
 def test_creation_only_sentinel_value_is_pinned():
