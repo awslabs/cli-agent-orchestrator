@@ -306,6 +306,7 @@ class TestSubmitConfirmation:
             ("claude_code", "claude_code_composer_single_line.txt", TEXT),
             ("kiro_cli", "kiro_cli_tui_composer_single_line.txt", TEXT),
             ("kimi_cli", "kimi_code_composer_transcript_and_draft.txt", TEXT),
+            ("omp", "omp_composer_band_draft.txt", TEXT),
             (
                 "antigravity_cli",
                 "agy_composer_transcript_and_draft.txt",

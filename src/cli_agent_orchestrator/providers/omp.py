@@ -16,6 +16,8 @@ import shutil
 from pathlib import Path
 from typing import List, Optional
 
+from wcwidth import wcswidth
+
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR, SECURITY_PROMPT
@@ -35,10 +37,11 @@ from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 logger = logging.getLogger(__name__)
 
 # Working row, from the 17.2.10 and 18.20 fixtures: 17.x appends the interrupt
-# key (``Working… ⟨esc⟩``, ``Running … ⟨esc⟩``); 18.x leads with the Escape
+# key (``Working… ⟨esc⟩`` or ``Working… ⟦esc⟧``), 18.x leads with the Escape
 # keycap and the verb or tool intent (``⎋ Working…``, ``⎋ Run requested delay``).
+_INTERRUPT_HINT = r"(?:⟨esc⟩|⟦esc⟧)"
 _WORKING_PATTERN = re.compile(
-    r"(?:\bWorking…\s+⟨esc⟩|\bRunning [^\n]*\s+⟨esc⟩|^[ \t]*⎋[ \t]+\S[^\n]*$)",
+    rf"\b(?:Working…|Running [^\n]*)\s+{_INTERRUPT_HINT}|^[ \t]*⎋[ \t]+\S[^\n]*$",
     re.MULTILINE,
 )
 # OMP 18.x draws the spinner and elapsed time in the status row above the
@@ -92,7 +95,7 @@ _USER_BLOCK_START_PATTERN = re.compile(
 
 # Drawn only while a turn runs: the 18.x spinner with elapsed time, or the
 # 17.x interrupt hint.
-_TURN_ACTIVITY_PATTERN = re.compile(rf"[{_SPINNER}][ \t]+\d|⟨esc⟩")
+_TURN_ACTIVITY_PATTERN = re.compile(rf"[{_SPINNER}][ \t]+\d|{_INTERRUPT_HINT}")
 # OSC 7501 Program Status (``ESC ] 7501 ; state=working:app=omp ST``), written
 # by OMP 18.8.7+ on each state change while stdout is a TTY: idle, working,
 # blocked, done, error or clear. Escape stripping removes it, so it is read from
@@ -104,7 +107,7 @@ _OSC_CARRY_MAX = 4096
 
 _TOOL_BORDER_PATTERN = re.compile(r"^[╭╰├│].*[╮╯┤│]$|^─{20,}$")
 _OMP_CHROME_PATTERN = re.compile(
-    r"^(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+(?:Working…|Running .*⟨esc⟩)|⎋\s+.*|"
+    rf"^(?:[{_SPINNER}]\s+(?:Working…|Running .*{_INTERRUPT_HINT})|⎋\s+.*|"
     r"(?:π|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\d+s)\s+>\s.*|"
     r"Allow tool:.*|Command:.*|up/down navigate.*|❯\s*Approve|Deny|"
     r"Advisor \d+ note|(?:▎\s*)?⟨nit⟩.*|Task already complete\.|"
@@ -136,6 +139,8 @@ class OmpProvider(BaseProvider):
 
     supports_screen_detection = True
     supports_direct_status_probe = False
+    # _ready_status_for reports PROCESSING even for the paste before Enter.
+    requires_whole_draft_for_inbox = True
 
     def __init__(
         self,
@@ -334,8 +339,10 @@ class OmpProvider(BaseProvider):
             if match.start() >= marker_start
         ]
         anchor = spinner_rows[0] if spinner_rows else (marker_start if turn_ran else None)
-        if anchor is not None:
-            ready_frames += [
+        # In a live 17.x box, π and ╰─ belong to the same frame. Counting
+        # both would retire the working row as soon as its chunk arrives.
+        if anchor is not None and not ready_frames:
+            ready_frames = [
                 match
                 for match in _READY_STATUS_ROW_PATTERN.finditer(clean)
                 if match.start() > anchor
@@ -451,6 +458,64 @@ class OmpProvider(BaseProvider):
 
     def get_idle_pattern_for_log(self) -> str:
         return _STATUS_LINE_PATTERN.pattern
+
+    def has_execution_evidence(self, current_turn_output: str) -> bool:
+        """Use activity recorded since dispatch, even if the spinner has scrolled away."""
+        return self._turn_activity_seen
+
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read only a complete, ready OMP band or box at the foot of the viewport."""
+        rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
+        # Band continuation lines are indented three cells and can themselves
+        # contain text like "π > 3". Only a status row starts at the left edge.
+        for top in reversed(range(len(rows))):
+            header = rows[top]
+            if header.startswith((" π ", "╭── π ")) and _READY_STATUS_ROW_PATTERN.fullmatch(header):
+                break
+        else:
+            return None
+        if "▶" not in header or top == len(rows) - 1:
+            return None
+
+        # OMP 17 keeps π during a turn. OMP 18 can draw the interrupt row
+        # before replacing π with its spinner. Neither is an idle prompt.
+        above = next((row.strip() for row in reversed(rows[:top]) if row), "")
+        if _WORKING_PATTERN.search(above):
+            return None
+
+        body = rows[top + 1 :]
+        band = header.startswith(" ")
+        if band and header.endswith("─"):
+            # Band: ╰─ starts the first row. tmux trims a blank row to "".
+            if body[0] != "╰─" and not body[0].startswith("╰─ "):
+                return None
+            if any(row and not row.startswith("   ") for row in body[1:]):
+                return None
+            lines = [row[3:] for row in body]
+        elif not band and header.endswith("──╮"):
+            # Box: ╰─ starts the LAST row. Match the borders in terminal
+            # cells so a wide character in the draft cannot move the edge.
+            width = wcswidth(header)
+            if width < 0 or any(wcswidth(row) != width for row in body):
+                return None
+            if not body[-1].startswith("╰─ ") or not body[-1].endswith(" ─╯"):
+                return None
+            if any(not row.startswith("│  ") or not row.endswith(" │") for row in body[:-1]):
+                return None
+            lines = [row[3:-1].rstrip() for row in body[:-1]]
+            lines.append(body[-1][3:-3].rstrip())
+        else:
+            return None
+
+        # The fresh, empty editor can show a right-aligned shortcut.
+        if (
+            len(lines) == 1
+            and lines[0].startswith(" ")
+            and lines[0].lstrip() == "⇧⇥ to change thinking effort"
+            and wcswidth(lines[0]) == wcswidth(header) - (3 if band else 6)
+        ):
+            return ""
+        return "\n".join(lines)
 
     def extract_last_message_from_script(self, script_output: str) -> str:
         """Extract the final rendered assistant block without deleting prose by words."""
