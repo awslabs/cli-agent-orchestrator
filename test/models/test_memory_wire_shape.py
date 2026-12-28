@@ -71,6 +71,7 @@ NEVER_SERIALIZED = (
     "lifecycle_status",
     "match",
     "redacted_patterns",
+    "similar",
     "snippet",
     "status",
     "superseded",

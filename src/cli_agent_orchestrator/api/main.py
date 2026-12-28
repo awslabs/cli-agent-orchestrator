@@ -12778,10 +12778,15 @@ async def internal_memory_store(
 ) -> Any:
     """Store memory on this node for a remote CAO worker."""
     from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+    from cli_agent_orchestrator.services.memory_similar import find_similar
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
     try:
-        memory = await _get_memory_service().store(
+        memory = await service.store(
             content=body.content,
             scope=body.scope.value,
             memory_type=body.memory_type.value,
@@ -12789,11 +12794,7 @@ async def internal_memory_store(
             tags=body.tags,
             kind=body.kind,
             receipt_source_verified=False,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            terminal_context=terminal_context,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
@@ -12805,6 +12806,9 @@ async def internal_memory_store(
     }
     if memory.superseded:
         result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+    similar = await find_similar(service, memory, terminal_context)
+    if similar:
+        result["similar"] = [item.model_dump(mode="json") for item in similar]
     return result
 
 

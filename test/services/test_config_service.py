@@ -44,6 +44,19 @@ def test_memory_store_scope_feedback_round_trips_through_config_service(_isolate
     assert ConfigService.get("memory.store_scope_feedback.enabled") is True
 
 
+def test_memory_store_similar_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_similar.enabled") is False
+    assert ConfigService.get_config().memory.store_similar == {"enabled": False}
+
+    ConfigService.set("memory.store_similar.enabled", True)
+    assert ConfigService.get("memory.store_similar.enabled") is True
+    assert ConfigService.list_all()["memory.store_similar.enabled"] is True
+    assert ConfigService.get_config().memory.store_similar == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_similar.enabled", "maybe")
+
+
 def test_memory_usage_receipt_round_trips_through_config_service(_isolated_settings):
     assert ConfigService.get("memory.usage_receipt.enabled") is False
     assert ConfigService.get_config().memory.usage_receipt == {"enabled": False}

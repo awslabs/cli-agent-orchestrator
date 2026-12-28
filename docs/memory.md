@@ -397,6 +397,18 @@ each as `{key, scope, reason, undo}`. See
 [Automatic supersede and undo](#automatic-supersede-and-undo) below. The field is
 absent when nothing was superseded.
 
+With `memory.store_similar.enabled` on (default `false`), the reply to a **new** note
+may include `similar`: up to three notes in the same scope that say nearly the same,
+closest first, each as `{key, hook}`. The hook is a single-line excerpt of up to 160
+characters. If one holds the same fact, update that key in the same scope, and forget the
+new note only after that update succeeded. Only notes that
+`memory_recall` would show the caller are listed. Superseded notes and approved
+rulings are left out, and state notes are listed only for a new state note. The search
+reads every note in the scope, as a recall does. It starts after the note is saved: if it
+fails, takes longer than two seconds, or another search is still running, the reply just
+has no `similar`.
+With remote memory, the setting of the memory owner counts.
+
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
 > it via `cao memory store`. `import` bulk-writes bundle topics through the same
 > store pipeline. A ruling becomes an approved standing rule only when its key

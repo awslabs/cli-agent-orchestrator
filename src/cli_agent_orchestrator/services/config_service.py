@@ -117,6 +117,7 @@ class MemoryConfig(BaseModel):
     enabled: bool = True
     receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     store_scope_feedback: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
+    store_similar: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     usage_receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
@@ -595,6 +596,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_receipt_enabled()
         if key == "store_scope_feedback.enabled":
             return settings_service.is_memory_store_scope_feedback_enabled()
+        if key == "store_similar.enabled":
+            return settings_service.is_memory_store_similar_enabled()
         if key == "usage_receipt.enabled":
             return settings_service.is_memory_usage_receipt_enabled()
         if key == "lifecycle.enabled":
@@ -864,6 +867,7 @@ _ALL_PATHS = sorted(
         "memory.role_family.enabled",
         "memory.receipt.enabled",
         "memory.store_scope_feedback.enabled",
+        "memory.store_similar.enabled",
         "memory.usage_receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
@@ -981,6 +985,7 @@ class ConfigService:
                 store_scope_feedback={
                     "enabled": settings_service.is_memory_store_scope_feedback_enabled()
                 },
+                store_similar={"enabled": settings_service.is_memory_store_similar_enabled()},
                 usage_receipt={"enabled": settings_service.is_memory_usage_receipt_enabled()},
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
