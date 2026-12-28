@@ -671,6 +671,7 @@ def _forget_sync(
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            logger.warning(f"Skipped expiring memory key={key}: the note is busy")
             return False
 
         # The index is atomically replaced. Require the same path, type and
@@ -682,8 +683,10 @@ def _forget_sync(
 
         # Only the scanned native copy is eligible, even if its binding changed.
         # As in forget(), blank receipts on partial failure too, outside the lock.
-        after_unlock.callback(memory_service._blank_usage_receipts, key, scope, scope_id, "native")
-        result = memory_service._forget_native_memory(key, scope, scope_id)
+        after_unlock.callback(
+            memory_service._blank_usage_receipts, (key, scope, scope_id, "native")
+        )
+        result = memory_service._forget_native_memory(key, scope, scope_id, _lock_held=True)
         return result.action == "deleted"
 
 

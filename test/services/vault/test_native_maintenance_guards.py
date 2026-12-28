@@ -173,7 +173,7 @@ def test_cleanup_expires_native_copy_and_preserves_vault_note(
 
     asyncio.run(cleanup_service.cleanup_expired_memories())
 
-    forget.assert_called_once_with("old-note", "project", "project-id")
+    forget.assert_called_once_with("old-note", "project", "project-id", _lock_held=True)
     assert (
         "vault-bound memory retention preserves vault note scope=project scope_id=project-id"
         in caplog.messages
@@ -204,7 +204,7 @@ def test_cleanup_expires_only_native_copy_when_vault_config_is_unavailable(
 
     asyncio.run(cleanup_service.cleanup_expired_memories())
 
-    forget.assert_called_once_with("old-note", "project", "project-id")
+    forget.assert_called_once_with("old-note", "project", "project-id", _lock_held=True)
     assert (
         "vault configuration unavailable; expiring native copies only: "
         "vault configuration unavailable: "

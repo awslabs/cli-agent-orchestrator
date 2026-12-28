@@ -492,7 +492,8 @@ class TestCleanupConcurrency:
         path = store(expired=True)
         blanked = []
 
-        def check_lock(self, key, scope, scope_id, source_kind):
+        def check_lock(self, note):
+            key, _scope, _scope_id, source_kind = note
             with path.with_name(".handover.lock").open("r") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 blanked.append((key, source_kind))
@@ -501,6 +502,17 @@ class TestCleanupConcurrency:
         _run(cs.cleanup_expired_memories())
 
         assert blanked == [("handover", "native")]
+
+    def test_cleanup_deletes_while_holding_the_topic_lock(self, store, caplog):
+        """The delete must not wait for the lock that the cleanup itself holds."""
+        import cli_agent_orchestrator.services.cleanup_service as cs
+
+        path = store(expired=True)
+        with caplog.at_level("WARNING"):
+            _run(cs.cleanup_expired_memories())
+
+        assert "is busy" not in caplog.text
+        assert not path.exists()
 
     def test_cleanup_defers_busy_topic(self, store):
         """Skip a writer's locked topic and expire it on the next pass if still old."""
