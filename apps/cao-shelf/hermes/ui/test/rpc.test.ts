@@ -499,8 +499,9 @@ describe('round 4: only a write that may have run is "result unknown" (506079668
       transport('not_connected', 'gateway not connected'),
       transport('unreachable', 'whatever the text'),
       new Error('Could not connect to Hermes gateway'),
-      new Error("Error invoking remote method 'hermes:request': Error: Timed out connecting to Hermes backend"),
       new Error('Error: socket is not open'),
+      // the kind proves it, whatever the text
+      transport('unreachable', 'Timed out connecting to Hermes backend after 30000ms'),
     ]
     for (const err of cases) {
       const e = await failure(rpcOf(async () => { throw err }).ask('pay', {} as never))
@@ -520,6 +521,10 @@ describe('round 4: only a write that may have run is "result unknown" (506079668
       transport('disconnected', 'Hermes gateway connection closed'),
       transport('connection_changed', 'Hermes gateway connection changed; reopen the session'),
       new Error('Request timed out'),
+      // Desktop's request deadline, which may come after the send (api-transport.ts 251-257,
+      // main.ts 6826): without the kind, not proof that the call never left (pr-review F1)
+      new Error("Error invoking remote method 'hermes:request': Error: Timed out connecting to Hermes backend"),
+      new Error('Timed out connecting to Hermes backend after 30000ms'),
       'a bare string',
       null,
     ]

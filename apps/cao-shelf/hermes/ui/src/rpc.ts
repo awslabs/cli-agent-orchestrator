@@ -128,12 +128,17 @@ export const REFUSED_BEFORE_RUN: ReadonlySet<string> = new Set([
  *  connection to send on") and `unreachable` ("the connection never opened") of
  *  `GatewayTransportError` (apps/shared/src/gateway-failure.ts). An error that crossed Electron IPC
  *  keeps only its text, so the text rows of those two kinds are matched too (`TEXT_KINDS` there),
- *  but for the browser socket's own "connection failed" row: the bundle guard refuses that API's
- *  name in the bundle, so that text stays "result unknown" (the safe side).
- *  A reply deadline, a dropped socket or a changed connection may come after the send: not here. */
+ *  but for two: the browser socket's own "connection failed" row (the bundle guard refuses that
+ *  API's name in the bundle), and "Timed out connecting to Hermes backend" (pr-review F1). Desktop
+ *  throws that text as a request's deadline, which may come after the request was sent
+ *  (electron/api-transport.ts 251-257 `withRequestDeadline`, electron/main.ts 6826, the download
+ *  transports), though gateway-failure.ts 50 maps it to `unreachable`. So a write that fails with
+ *  only one of those two texts is "result unknown" (the safe side); with `kind` `unreachable` it is
+ *  not sent. A reply deadline, a dropped socket or a changed connection may come after the send:
+ *  not here. */
 const NOT_SENT_KINDS: ReadonlySet<string> = new Set(['not_connected', 'unreachable'])
 const NOT_SENT_TEXT = [
-  /\bTimed out connecting to Hermes backend\b/, /\bCould not connect to Hermes gateway\b/,
+  /\bCould not connect to Hermes gateway\b/,
   /\bconnection closed before protocol readiness\b/, /\bprotocol readiness timed out\b/,
   /^gateway websocket (?:unavailable|connection failed|startup failed)\b/,
   /^gateway websocket closed \(\d+\) during connect\b/,

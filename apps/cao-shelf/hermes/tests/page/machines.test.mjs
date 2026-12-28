@@ -1744,7 +1744,9 @@ test('5060796688: a call that never left keeps the text; one that may have run i
   const cases = [
     [transport('unreachable', 'Could not connect to Hermes gateway'), true],
     [transport('not_connected', 'gateway not connected'), true],
-    [new Error("Error invoking remote method 'x': Error: Timed out connecting to Hermes backend"), true], // kind lost over IPC
+    [transport('unreachable', 'Timed out connecting to Hermes backend after 30000ms'), true], // the kind proves it
+    // the same text with its kind lost over IPC: Desktop's request deadline, which may follow the send
+    [new Error("Error invoking remote method 'x': Error: Timed out connecting to Hermes backend"), false],
     [transport('no_reply', 'request timed out after 63s: plugin.cao-shelf.ask'), false],
     [transport('disconnected', 'Hermes gateway connection closed'), false],
     [refusal('plugin_rpc_failed'), false], // the handler ran and raised
