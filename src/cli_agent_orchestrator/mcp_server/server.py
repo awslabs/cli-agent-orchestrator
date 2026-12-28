@@ -1292,6 +1292,8 @@ async def send_message(
       ``[CAO delivery failed]`` message.
     - ``in_progress``: the attempt was still running when the wait ended. A
       later failure reaches you as a ``[CAO delivery failed]`` message.
+      For ``queued`` or ``in_progress`` messages, if the receiver is removed
+      before delivery, the message can fail without a notice.
     - ``failed`` (``success`` false, ``error`` set): nothing was typed and the
       server will not retry. Send the message again later.
     - ``uncertain`` (``success`` false, ``error`` set): the failure came while

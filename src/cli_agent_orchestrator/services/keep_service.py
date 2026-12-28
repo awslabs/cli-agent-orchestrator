@@ -308,7 +308,8 @@ def keep_finished(
 # The rest of a kept child's report; callers put "kept until <time>" in front of it.
 KEPT_NOTE = (
     f"Keeping finished agents is on for this machine ({KEEP_FINISHED_SETTING}): CAO tears "
-    "it down once it has been idle that long, and an operator delete still removes it at once."
+    "it down once it has been idle that long (a waiting message can make it longer), and an "
+    "operator delete still removes it at once."
 )
 
 

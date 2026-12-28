@@ -113,8 +113,8 @@ To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` to a whole number
 - **CAO can misread a box.** A prompt that the CLI suggests there can count as text. A draft that is the same as the CLI's placeholder counts as empty.
 - **A client in tmux control mode** (iTerm2 with `tmux -CC`) is not seen, because tmux does not record its input.
 - **Only inbox messages wait.** `POST /terminals/{id}/input`, the first task of a new worker (`assign`, `handoff`), flows and workflow steps are typed as before.
-- **A kept worker whose status CAO can't read** still closes while a message waits. With [`terminal.keep_finished`](terminal-lifecycle.md#the-reaper-how-kept-agents-go-away) on, a waiting message normally keeps a finished worker open. If each status read fails, CAO closes the worker one minute after its window ends. The message becomes FAILED, and its sender is not told.
-- **The herdr backends are unchanged.** On the Herdr app backend, herdr-core itself waits for a person's last key and unfinished draft (see "Sends wait" in [Herdr app](herdr-app.md)).
+- **A kept worker whose status CAO can't read** can close while a message waits. With [`terminal.keep_finished`](terminal-lifecycle.md#the-reaper-how-kept-agents-go-away) on, a waiting message normally postpones the closing of a finished worker. But if a status read fails one minute or more after the worker's window ended, CAO closes the worker. The message then becomes FAILED, and its sender is not told. A worker whose status CAO reads as `unknown` stays while a message waits.
+- **The typing check does not run on the herdr backends.** On the Herdr app backend, herdr-core itself waits for a person's last key and unfinished draft (see "Sends wait" in [Herdr app](herdr-app.md)).
 
 ## Messages Typed Together
 
