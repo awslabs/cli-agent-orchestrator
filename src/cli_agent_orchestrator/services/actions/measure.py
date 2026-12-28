@@ -9,6 +9,7 @@ from typing import Literal
 
 from cli_agent_orchestrator.services.actions.git_facts import LocalRepository
 from cli_agent_orchestrator.services.actions.models import (
+    BROAD_PATTERNS,
     GITHUB_HOST,
     MEASURED_KINDS,
     ActionIntent,
@@ -54,7 +55,7 @@ def measure_action(
     ``local_base`` names a local revision to compare with when GitHub's base can't be used.
     """
     if unsupported := _unsupported(intent):
-        return Measurement((unsupported,))
+        return Measurement((unsupported,), intent=intent)
     reasons: dict[str, Reason] = {}
 
     def note(code: str, effect: Effect, detail: str) -> None:
@@ -69,6 +70,9 @@ def measure_action(
     else:
         remote = remote_reader(intent)
         reasons.update({reason.code: reason for reason in remote.reasons})
+        known_refs = remote.base.is_known and remote.destination.is_known
+        if not remote.reasons and not (known_refs and remote.pull_request != "unknown"):
+            note("github_reply_invalid", "incomplete", "GitHub's answer leaves something open")
 
     head = base = fast_forward = diff = history = None
     base_source: Literal["github", "local"] | None = None
@@ -80,9 +84,9 @@ def measure_action(
 
         if remote.base.state == "absent":
             note("base_absent", "incomplete", "the base branch is not on GitHub")
-        elif remote.base.oid and repo_reader.has_commit(remote.base.oid):
-            base, base_source = remote.base.oid, "github"
-        elif remote.base.oid:
+        elif remote.base.tip and repo_reader.has_commit(remote.base.tip):
+            base, base_source = remote.base.tip, "github"
+        elif remote.base.tip:
             note("base_not_local", "incomplete", "fetch first: GitHub's base commit is not here")
         if base is None and local_base:
             base, base_source = repo_reader.resolve_head(local_base), "local"
@@ -92,7 +96,7 @@ def measure_action(
             note("base_unknown", "incomplete", "no base to compare with; use --local-base")
 
         known = [base] if base else []
-        tip = remote.destination.oid
+        tip = remote.destination.tip
         if tip and repo_reader.has_commit(tip):
             known.append(tip)
             if intent.kind == "push_branch":
@@ -117,8 +121,11 @@ def measure_action(
     except Unmeasured as error:
         reasons.setdefault(error.reason.code, error.reason)
 
-    if findings:
+    if any(finding.pattern not in BROAD_PATTERNS for finding in findings):
         note("secret_found", "blocker", "remove it, also from the commits that hold it")
+    if any(finding.pattern in BROAD_PATTERNS for finding in findings):
+        detail = "this looks like a secret, but can be ordinary code; look at each place listed"
+        note("possible_secret", "notice", detail)
     if intent.kind == "push_branch":
         if remote.destination.state == "absent":
             note("destination_absent", "blocker", "the branch is not on GitHub yet")
@@ -145,4 +152,5 @@ def measure_action(
         tuple(findings),
         tuple(sorted(protected)),
         scan_complete,
+        intent,
     )

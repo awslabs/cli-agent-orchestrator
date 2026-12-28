@@ -289,6 +289,8 @@ fn route(id: CommandId) -> Option<Route> {
 
         // ── `cao act check` — HIDE, no route: it reads the current folder (issue #2056) ───
         CommandId::ActCheck => None,
+        // `cao act rules` — HIDE, no route: only a person in a terminal confirms the rules.
+        CommandId::ActRules => None,
 
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a
