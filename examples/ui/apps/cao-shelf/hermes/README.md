@@ -418,6 +418,8 @@ profiles: the page reads and calls a machine through one route, the focused agen
 the focused agent is on that machine, else `default`. Another profile on the same machine is
 another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
 
+### What each machine's section shows
+
 - The tier buttons count that machine's sessions. The choice is one for the page: a tier you
   turn on or off in one section is on or off in every section, and on the page with one machine
   (it is stored as before).
@@ -430,20 +432,40 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   Each machine keeps its own
   settings, and the plugin reads and saves them over REST only, which reaches only the focused
   agent's machine. The machines page says so at the bottom.
-- Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
-  machine's name, for example `Build VM: Message delivered to the conductor of pay.`
 - A session of the same name on two machines shows in each machine's section.
+
+### Focus and the list of machines
+
 - The page reads the list of machines again every 30 seconds. Until the first read answers,
   it shows **Reading CAO…** and reads nothing. After 4 seconds without an answer, it shows the
   one-machine page until the list of machines answers.
 - When the focus moves to a chat in another Hermes profile on a machine, that machine's
   section starts again for the new profile. It shows nothing of the old profile.
+- When the focus moves between machines and the list of machines stays the same, the page follows
+  it at its next read of the machines (within 30 seconds): for example back to the page with one
+  machine, with **Settings**.
 - While a **Start session** or **Stop** dialog or **Settings** is open, the page does not switch
   between one machine and several. It switches at the next check after you close it.
 - An open **History** drawer or **All history** stays open when a read moves its session to another
   tier or the list of machines changes. When the page switches between one machine and several, it
   stays open for the focused agent's machine and profile, the one the page with one machine reads.
   Other drawers close; open them again in their machine's section.
+- On a Hermes Desktop with several machines, the page learns the machine and profile its REST
+  calls go to before it shows anything, so its drawers stay open when a second machine connects.
+- A **Start session**, **Settings** or **Stop** opened on the page sends only to the machine and
+  profile its REST calls went to when it opened. After the focus moves to another machine or
+  profile, it sends nothing and says so. Close it and open it again.
+- With no focused agent, that is the Hermes window's own connection and profile. Once an agent is
+  focused, or the window's connection changes, it sends nothing.
+- When Hermes does not tell the window's own connection, the page cannot name the machine, so
+  these send nothing and say to focus an agent of the machine. The same holds when the list of
+  machines could not be read in time.
+- Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
+
+### Actions and calls that get no answer
+
+- Ask, Answer and Stop on a card go to the card's machine only. The notice starts with the
+  machine's name, for example `Build VM: Message delivered to the conductor of pay.`
 - One **Stop** runs at a time on the page: from the moment you press **Stop…** until its dialog
   closes, the other **Stop…** buttons are off and say why (`Another Stop is being planned. Wait
   for it, or cancel it.` while its plan is read). While the plan is read, a dialog says `Reading
@@ -463,16 +485,14 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   ran (for example `permission_denied` or `runtime_retired`), or the call never left (no
   connection to that machine), the page says so and that nothing was sent: the Ask text stays,
   and a **Stop** dialog stays open.
-- With one machine, the page is the same as before. On a Hermes Desktop with several machines it
-  learns the machine and profile its REST calls go to before it shows anything, so its drawers stay open when a
-  second machine connects. A **Start session**, **Settings** or **Stop** opened on it sends only
-  to the machine and profile its REST calls went to when it opened: after the focus moves to
-  another machine or profile, it sends nothing and says so. Close it and open it again. With no
-  focused agent, that is the Hermes window's own connection and profile: once an agent is
-  focused, or the window's connection changes, it sends nothing. When Hermes does not tell the
-  window's own connection, the page cannot name the machine, so these send nothing and say to focus
-  an agent of the machine. The same holds when the list of machines could not be read in time.
-  Before the page's first read of CAO, its **Stop** is off (`Reading CAO…`).
+- When a **Start session** fails with a known reason (CAO refused it, say), the dialog keeps the
+  form, with what you typed, and the page notice says it too, with the machine's name. If the
+  machine's Hermes profile changed while it ran, the form starts again for the new profile, and
+  the notice still says why the Start failed.
+
+### The page with one machine
+
+- With one machine, the page is the same as before.
 - On the page with one machine, every call of a card (**Ask**, **Answer** and the question it
   reads, **History**, **Stop**) and **All history** go to the machine and profile the cards were
   read from. After the focus moves, a session of the same name elsewhere is another session, so the
@@ -483,13 +503,8 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   every machine in the list is not connected, the page reads nothing and offers nothing: it shows
   each machine's name and status line, and reads the machine once Hermes has connected it. When
   the list of machines cannot be read, the page reads over REST as before.
-- When a **Start session** fails with a known reason (CAO refused it, say), the dialog keeps the
-  form, with what you typed, and the page notice says it too, with the machine's name. If the
-  machine's Hermes profile changed while it ran, the form starts again for the new profile, and
-  the notice still says why the Start failed.
-- When the focus moves between machines and the list of machines stays the same, the page follows
-  it at its next read of the machines (within 30 seconds): for example back to the page with one
-  machine, with **Settings**.
+
+### Status lines
 
 The status line under each machine's name:
 
