@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { FIXED_NOW, mockApi, type ApiLog } from './fixtures'
+import { FIXED_NOW, mockApi, mockBacklog, type ApiLog } from './fixtures'
 
 // Read and reply on a phone (the mobile Web UI issue): open an agent from
 // Home, read its latest output as plain text, reply to it or answer its prompt,
@@ -327,4 +327,47 @@ test('a failed send loses no text on a reload when the browser storage is nearly
   await page.reload()
   await expect(field).toHaveValue(`${first}\n${second}`)
   await expect(page.getByText('This may have arrived already')).toBeVisible()
+})
+
+test('Tasks: More leads to the page, which fits, only reads, and opens the agent', async ({ page }) => {
+  const calls = await mockBacklog(page)
+  await page.goto('/#/more')
+  const first = page.getByRole('list', { name: 'More pages' }).getByRole('button').first()
+  await expect(first).toHaveText(/^Tasks/)
+  await first.click()
+  await expect(page).toHaveURL(/#\/tasks$/)
+  await expect(page.getByTestId('screen-title')).toHaveText('Tasks')
+  const you = page.getByRole('region', { name: 'Waits for you' })
+  await expect(you.getByRole('listitem')).toHaveCount(3)
+  await expect(you).toContainText('Which text do you like more, A or B?')
+  await sideways(page)
+  for (const button of await you.getByRole('button').all()) {
+    const box = (await button.boundingBox())!
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  }
+  // The last part can be scrolled clear of the bottom bar.
+  const last = page.getByRole('region', { name: 'Done lately' }).getByRole('listitem').last()
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+  const bar = (await page.getByRole('navigation', { name: 'Primary' }).boundingBox())!
+  const row = (await last.boundingBox())!
+  expect(row.y + row.height).toBeLessThanOrEqual(bar.y)
+  await page.getByRole('link', { name: 'developer' }).click()
+  await expect(page.getByRole('region', { name: 'Agent developer' })).toBeVisible()
+  await page.getByRole('button', { name: 'Back' }).click()
+  await expect(you).toBeVisible()
+  expect(calls.filter(call => !call.startsWith('GET '))).toEqual([])
+  expect(api.writes).toEqual([])
+})
+
+test('Tasks: a refused read says so in words', async ({ page }) => {
+  await mockBacklog(page, { refused: true })
+  await page.goto('/#/tasks')
+  await expect(page.getByRole('heading', { name: 'Your tasks can’t be shown here' })).toBeVisible()
+  await sideways(page)
+})
+
+test('Tasks: not in More while the backlog is off', async ({ page }) => {
+  await page.goto('/#/more')
+  await expect(page.getByRole('list', { name: 'More pages' }).getByRole('button').first()).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Tasks/ })).toHaveCount(0)
 })

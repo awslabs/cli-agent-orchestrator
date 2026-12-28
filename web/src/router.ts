@@ -6,7 +6,7 @@
 // server route: cao-server serves the same index.html whatever follows the `#`.
 
 /** The tabs, in tab-strip order (Alt+N numbers the visible ones). */
-export const TAB_KEYS = ['home', 'profiles', 'agents', 'flows', 'settings', 'memory', 'workflows', 'plugins', 'workspace'] as const
+export const TAB_KEYS = ['home', 'profiles', 'agents', 'flows', 'settings', 'memory', 'workflows', 'plugins', 'workspace', 'tasks'] as const
 export type TabKey = (typeof TAB_KEYS)[number]
 export const PHONE_SCREENS = ['inbox', 'more', 'new'] as const
 export type ShellKey = TabKey | (typeof PHONE_SCREENS)[number]

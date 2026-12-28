@@ -92,6 +92,42 @@ What to know about `cao launch --workplace`:
 To turn the backlog off, run `cao config set backlog.enabled false` and restart the
 server. Your list stays saved.
 
+## The Tasks page
+
+The [Web UI](web-ui.md) shows a workplace on its **Tasks** page: the last tab on a desktop,
+and the first row under **More** on a phone. It has five parts:
+
+| Part | What it shows |
+|---|---|
+| Waits for you | What [needs you](#what-needs-you): the question or request, since when, and the command to run, with a Copy button and what it does |
+| Being worked on | Since when, and a link to the agent while CAO can verify it |
+| Can start now | Ready items. [Late](#late-items) ones come first, with the reason |
+| Waits for something else | The other item, person, pull request or check that each one waits for |
+| Done lately | The last 10 done items |
+
+The page only reads. Copy the command and run it in your own terminal; the row says what it does.
+A question is a hold on you, and `cao backlog release` only ends that wait: neither the command nor
+the list has a place for your answer. So tell the answer to your agent first, usually the
+conductor, in its terminal or with a message.
+
+A new item with no check can't be approved, so its row names what is missing and has no command.
+
+Each part shows 5 items until you choose to see all of them. The page reads the list again every
+30 seconds while its browser tab is visible, and shows what the server's last refresh found. All
+parts come from one answer, so they always agree. If the connection is lost or an error passes, the
+last list stays, with a notice that says from when it is. With more than one workplace, choose one
+at the top; the browser remembers it.
+
+- The menu leaves the page out when the server says, as the Web UI loads, that the backlog is off.
+- With [wakes](#wakes) off, no item is marked late, and the page doesn't report trouble with the
+  conductor. Everything else is the same.
+- It takes the [access rule](#authorization-and-roots) of the other backlog reads. When the server
+  refuses, the page says so instead of showing a list.
+- A row has a command only if the server would accept it from you. With an identity provider, that is
+  only `release`, for a hold that your login filed itself, and only with write or admin scope.
+- What waits for you has no cap. The other parts hold up to 500 open items together. With more, the
+  page says so, and its first sentence counts only the items it shows.
+
 ## Enable and run it by hand
 
 Set both flags in the server's settings.json and restart.

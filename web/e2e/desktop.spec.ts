@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { mockApi } from './fixtures'
+import { mockApi, mockBacklog } from './fixtures'
 
 // At 1024 px and wider the desktop layout is unchanged: the full header and the
 // tab strip, with no sideways scrolling strip. The agent detail still works.
@@ -39,4 +39,26 @@ test('the agent detail opens from Home on desktop too', async ({ page }) => {
   await expect(page.getByRole('log', { name: 'Latest output' })).toContainText('Done. Three issues found')
   await page.getByRole('button', { name: 'Back' }).click()
   await expect(page.getByRole('tab', { name: /Home/ })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('Tasks is the last tab and shows its five parts without sideways scroll', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await mockBacklog(page)
+  await page.goto('/')
+  const tab = page.getByRole('tab').last()
+  await expect(tab).toHaveText('Tasks')
+  await tab.click()
+  for (const name of ['Waits for you', 'Being worked on', 'Can start now', 'Waits for something else', 'Done lately']) {
+    await expect(page.getByRole('region', { name })).toBeVisible()
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.getByRole('button', { name: 'Copy the command for Check the new start page on a phone' }).click()
+  await expect(page.getByText('Copied')).toBeVisible()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('cao backlog accept --workplace demo site:start-page')
+})
+
+test('Tasks has no tab while the backlog is off', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('tab', { name: /Workspace/ })).toBeVisible()
+  await expect(page.getByRole('tab', { name: /Tasks/ })).toHaveCount(0)
 })

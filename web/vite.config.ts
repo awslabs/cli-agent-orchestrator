@@ -46,6 +46,12 @@ export default defineConfig({
       '/flows': { target: 'http://localhost:9889', changeOrigin: true },
       '/memory': { target: 'http://localhost:9889', changeOrigin: true },
       '/graph': { target: 'http://localhost:9889', changeOrigin: true },
+      // The page only reads: any other method is answered with 404 here.
+      '/backlog': {
+        target: 'http://localhost:9889',
+        changeOrigin: true,
+        bypass: (req: { method?: string }) => (req.method === 'GET' ? undefined : false),
+      },
       // Workflow run journal (#504 / U8). The events route is content-negotiated
       // SSE, so we signal "do not buffer or cache this response" to any
       // intermediary via X-Accel-Buffering: no + Cache-Control: no-cache on
