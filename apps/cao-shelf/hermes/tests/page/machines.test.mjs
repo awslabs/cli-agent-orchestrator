@@ -2365,7 +2365,9 @@ test('5063708331: the one machine that can be read is not where REST goes (the f
   assert.equal(status('vm-1'), 'This machine is not reachable: timed out.')
   assert.ok(text().includes("the one this page's own calls go to"), text())
   await click(button('Start session'))
-  assert.equal(machineSelect().value, 'local')
+  // the focused agent's machine cannot start: no other machine is chosen in its place
+  assert.equal(machineSelect().value, '')
+  await choose(machineSelect(), 'local')
   await type(dirInput(), '/w')
   await click(button('Start'))
   assert.deepEqual(rpc.filter(c => c.method === `${RPC}start`).map(c => c.machine), ['local'])
