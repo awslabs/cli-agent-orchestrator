@@ -389,16 +389,23 @@ page shows the result and the reason, for example `skipped, it changed since the
 ## Several machines
 
 Hermes Desktop can connect to more than one machine: this computer, an SSH host, a remote
-gateway. When the page can read two or more of them, it shows one section for each
-machine. A machine that is not connected (an SSH host not opened yet), not reachable, or run as
-another profile does not count: with only one machine to read, the page is the page with one
-machine, with **Settings**, as long as that machine is the one the page's own REST calls go to
-(the focused agent's machine; with no focused agent, the Hermes window's own). When they go to
-another machine, for example the focused one is not reachable, the machine that can be read
-keeps its section. The page with one machine still lists the other machines under **Other
-machines**, each with its name and status line (for example `Lab box · Not connected. …`), with
-no sessions and no actions, so a machine that is down stays in sight. A section has the machine's name, a status line, that machine's tier buttons and
-terminal counts, its sessions and its **All history** button.
+gateway. Which page shows depends on the machines the page can read. A machine that is not
+connected (an SSH host not opened yet), not reachable, or run as another profile cannot be read.
+
+- Two or more machines the page can read: the machines page, with a section for each machine,
+  and a **Machine** field in the **Start session** dialog.
+- One machine the page can read, and it is the machine the page's own calls go to (the focused
+  agent's machine, else the window's own): the one-machine page, with **Settings**.
+- One machine the page can read, and the page's own calls go to another machine (for example the
+  focused one is not reachable): the machines page, with a section for that machine.
+- No machine the page can read: the one-machine page.
+
+The one-machine page lists the other machines under **Other machines**. Each shows its name and
+status line (for example `Lab box · Not connected. …`), with no sessions and no actions, so a
+machine that is down stays in sight.
+
+On the machines page, a section has the machine's name, a status line, that machine's tier
+buttons and terminal counts, its sessions and its **All history** button.
 
 In this section and the ones below, a machine's **route** is that machine and one of its Hermes
 profiles: the page reads and calls a machine through one route, the focused agent's profile when
