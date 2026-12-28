@@ -29,15 +29,16 @@ export default defineConfig({
       // jsdom (Node's test runner, no coverage).
       include: ['src/api.ts', 'src/ctx.ts', 'src/rpc.ts', 'src/machines.ts', 'src/starts.ts', 'src/shared/machines.ts'],
       reporter: ['text-summary', 'json-summary'],
-      // About two points under the measured figures, for all files and for each file, so new files
-      // cannot hide a drop in api.ts or ctx.ts (whose floors stay above the 71/90/60/69 they had).
+      // About two points under the measured figures (none above 98), for all files and for each
+      // file, so new files cannot hide a drop in api.ts or ctx.ts (whose floors stay above the
+      // 71/90/60/69 they had).
       thresholds: {
-        statements: 94, branches: 97, functions: 90, lines: 94,
-        'src/api.ts': { statements: 80, branches: 93, functions: 69, lines: 78 },
+        statements: 96, branches: 97, functions: 93, lines: 96,
+        'src/api.ts': { statements: 88, branches: 96, functions: 76, lines: 87 },
         'src/ctx.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
         'src/rpc.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
         'src/machines.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
-        'src/starts.ts': { statements: 94, branches: 98, functions: 89, lines: 95 },
+        'src/starts.ts': { statements: 96, branches: 98, functions: 92, lines: 96 },
         'src/shared/machines.ts': { statements: 98, branches: 98, functions: 98, lines: 98 },
       },
     },
