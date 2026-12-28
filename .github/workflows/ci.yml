@@ -224,11 +224,11 @@ jobs:
         # the same as in a serial run: both session gates merge the workers'
         # reports on the controller.
 
-      - name: Name the part's coverage file
+      - name: Pack the part's coverage
         if: matrix.python-version == '3.12'
         env:
           JOB_INDEX: ${{ strategy.job-index }}
-        run: mv .coverage "unit-part/coverage-$JOB_INDEX"
+        run: uv run python scripts/unit_test_parts.py pack "unit-part/report-$JOB_INDEX.json"
 
       - name: Upload the part's coverage and report
         if: matrix.python-version == '3.12'
@@ -671,8 +671,9 @@ jobs:
           path: unit-parts
           merge-multiple: true
 
-      # First that every part is there and each collected test ran exactly once,
-      # then the limits on the combined figures (#1726). A failed part skips this
+      # First that every part is there with its own coverage and each collected test
+      # ran exactly once: `coverage combine` only warns about a file it can't use.
+      # Then the limits on the combined figures (#1726). A failed part skips this
       # job, and ci-gate counts both as failed.
       - name: Check and combine the parts
         env:
