@@ -342,7 +342,7 @@ function MachineLines({ machines }: { machines: HostMachine[] }) {
  *  the first read of the machines answers, a placeholder that reads nothing. The page owner
  *  (`owner.tsx`) is around it, so what is in flight outlives a change of kind. */
 function Page() {
-  const machines = useMachines()
+  const [machines, readAgain] = useMachines()
   const kind = usePageKind(machines)
   const owner = usePageOwner()
   const holding = owner?.holding ?? false
@@ -350,7 +350,7 @@ function Page() {
   const setRoster = owner?.setRoster
   useLayoutEffect(() => setRoster?.(machines))
   if (kind === undefined) return <ReadingMachines />
-  if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} />
+  if (kind === 'several') return <MachinesPage machines={machines || []} timer={hostTimer} readAgain={readAgain} />
   // where REST goes is not connected (Hermes connects it only when the user opens it): the page
   // reads and sends nothing, and shows each machine's status line (#2035). While a form is open
   // (the page kind is held) the page stays, with the form and its notice, and calls nothing there.

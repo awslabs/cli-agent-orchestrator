@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { pageKindOf } from './shared/machines'
 import { ctxSetInterval } from './ctx'
 import { type HermesHost, type HostMachine, getHost, newRouteCache, readMachines, restGoesTo, restTarget } from './machines'
@@ -37,13 +37,16 @@ export function usePageKind(machines: Machines): PageKind {
   return next
 }
 
-/** The page's machines, read now and every `MACHINES_MS`. A failed read keeps the last list (the
- *  one-machine page if no read has answered). A read that answers after a newer one is dropped.
- *  The list keeps its identity while nothing in it changes and `pluginCtx.rest()` still goes where it
- *  went at the last read: a focus that moved with the same roster is a new list, so the page renders
- *  again and its kind (`usePageKind`) and Settings follow it. */
-export function useMachines(host: HermesHost | undefined = getHost()): Machines {
+/** The page's machines, read now and every `MACHINES_MS`, and a read of them now (`readAgain`: the
+ *  machines page asks it when a machine's route is not the current one, `routeCurrent`). A failed
+ *  read keeps the last list (the one-machine page if no read has answered). A read that answers
+ *  after a newer one is dropped. The list keeps its identity while nothing in it changes and
+ *  `pluginCtx.rest()` still goes where it went at the last read: a focus that moved with the same
+ *  roster is a new list, so the page renders again and its kind (`usePageKind`) and Settings follow
+ *  it. */
+export function useMachines(host: HermesHost | undefined = getHost()): [Machines, () => void] {
   const [machines, setMachines] = useState<Machines>(host?.agents ? undefined : null)
+  const again = useRef<() => void>(() => {})
   useEffect(() => {
     if (!host?.agents) return
     let dead = false
@@ -72,6 +75,7 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
       )
     }
     read()
+    again.current = read
     const stop = ctxSetInterval(read, MACHINES_MS)
     let waited = false
     const stopWait = ctxSetInterval(() => {
@@ -82,9 +86,11 @@ export function useMachines(host: HermesHost | undefined = getHost()): Machines 
     }, FIRST_READ_MS)
     return () => {
       dead = true
+      again.current = () => {}
       stop()
       stopWait()
     }
   }, [host])
-  return machines
+  const readAgain = useCallback(() => again.current(), [])
+  return [machines, readAgain]
 }

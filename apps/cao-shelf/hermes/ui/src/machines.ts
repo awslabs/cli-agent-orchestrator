@@ -160,6 +160,17 @@ export function pickRoute(routes: HermesRoute[], connectionId: string, owner: He
   return mine.find(r => r.targetProfile === 'default' || r.profile === 'default') ?? mine[0] ?? null
 }
 
+/** True when `machine.route` is still the route its connection's calls take now: `pickRoute` on
+ *  the routes the last read found, with the focus as it is now. After the focus moved to another
+ *  profile on that machine, the route of the last read (and its adapter) is the old profile's until
+ *  the machines are read again (Copilot 5070708131). A machine without a route has no adapter.
+ *  Ask at each use: the focus can move at any time. */
+export function routeCurrent(host: HermesHost | undefined, machine: HostMachine): boolean {
+  if (!machine.route) return true
+  const now = pickRoute(machine.routes ?? [], machine.id, focusedOwner(host))
+  return routeKey({ id: machine.id, route: now }) === routeKey(machine)
+}
+
 /** True when Hermes would run a sessionless call on this route as another profile than the
  *  route's: on a URL or cloud connection that is not the window's primary, Desktop dials a socket
  *  bound to the gateway's own profile and does not add the route's `profile` to a call without a

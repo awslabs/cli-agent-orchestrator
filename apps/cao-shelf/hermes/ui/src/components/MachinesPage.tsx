@@ -5,7 +5,7 @@ import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { MACHINE_TEXT, defaultMachine } from '../shared/machines'
 import { makeApi } from '../api'
 import { getCtx } from '../ctx'
-import { type HostMachine, getHost, preferredMachines, restTargets, routeKey, routeRequest } from '../machines'
+import { type HostMachine, getHost, preferredMachines, restTargets, routeCurrent, routeKey, routeRequest } from '../machines'
 import { useOwner } from '../owner'
 import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
 import { onMachine, startHeld, useStarts } from '../starts'
@@ -25,8 +25,9 @@ export function ReadingMachines() {
 }
 
 /** The page when Hermes Desktop has two or more machines connected: one section per machine, each
- *  read from that machine's own backend, and a Start dialog with a Machine field. */
-export function MachinesPage({ machines, timer }: { machines: HostMachine[]; timer: PollTimer }) {
+ *  read from that machine's own backend, and a Start dialog with a Machine field. `readAgain` reads
+ *  the machines now. */
+export function MachinesPage({ machines, timer, readAgain }: { machines: HostMachine[]; timer: PollTimer; readAgain: () => void }) {
   const [start, setStart] = useState<{ default: string } | null>(null)
   // the page owner holds the notice and why each route's actions are off (null: on; a route that
   // has not reported yet is not startable): both outlive this page and its sections
@@ -96,8 +97,18 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
   })
   const startable = choices.filter(m => m.ready).map(m => m.id)
   const noStart = startable.length === 0
+  // The Start form takes a machine's adapter only while that adapter's route is the machine's route
+  // now (Copilot 5070708131): after the focus moved to another profile on it, the last read's
+  // adapter is the old profile's. Such a machine stays the default, but its Start is off in the
+  // form, and no call goes to its old route. Its route is read again when the dialog opens; the
+  // new route's adapter then reads its own profiles before Start is on (`StartDialog`, `listed`).
+  const formChoices = choices.map(c => {
+    const m = machines.find(x => x.id === c.id)
+    return c.ready && m && !routeCurrent(getHost(), m) ? { ...c, ready: false } : c
+  })
 
   const openStart = () => {
+    if (machines.some(m => !routeCurrent(getHost(), m))) readAgain()
     // the focused agent's machine, read when the dialog opens; the page never changes the focus
     setStart({ default: defaultMachine(startable, preferredMachines(getHost())) })
   }
@@ -150,7 +161,7 @@ export function MachinesPage({ machines, timer }: { machines: HostMachine[]; tim
       <div className="text-(--ui-text-tertiary)" data-testid="settings-note">{MACHINE_TEXT.settingsOneMachine}</div>
       {start ? (
         <StartDialog
-          machines={choices}
+          machines={formChoices}
           defaultMachine={start.default}
           onClose={() => setStart(null)}
           onNotice={announce}

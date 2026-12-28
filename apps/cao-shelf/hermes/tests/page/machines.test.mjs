@@ -533,6 +533,43 @@ test('the focus moves to another profile on the same machine: the section starts
   assert.deepEqual(calls.filter(c => c.machine === 'local' && c.method !== `${RPC}shelf`), [])
 })
 
+test('5070708131: the focus moves to another profile on the same machine, then Start opens before the machines are read again: no call on the old route', async () => {
+  const opsProfiles = deferred()
+  const machines = twoMachines({
+    profiles: () => assert.fail('the old route was asked for its profiles'),
+    start: () => assert.fail('the start went to the old route')
+  })
+  machines.local.routes = [route('local'), opsRoute('local')]
+  machines.local.byProfile = {
+    ops: {
+      shelf: () => shelf(up('2.o'), [session('ops-only')]),
+      profiles: () => opsProfiles.promise,
+      start: () => ({ session: 'cao-otter', conductor_id: 'c1' })
+    }
+  }
+  await mount({ machines, focused: { connectionId: 'local', profile: 'default' } })
+  const reads = routeReads.filter(id => id === 'local').length
+  // no read of the machines between the focus change and the click: the cached route is default's
+  setFocus({ connectionId: 'local', profile: 'ops' })
+  await click(button('Start session'))
+  assert.ok(routeReads.filter(id => id === 'local').length > reads, 'the machine\'s routes were not read again')
+  assert.equal(machineSelect().value, 'local', 'the focused machine is still the default')
+  // the new route's profiles are not read yet: Start is off
+  assert.deepEqual(profileOptions(), [])
+  await type(dirInput(), '/w')
+  assert.equal(button('Start').disabled, true)
+  await act(async () => opsProfiles.resolve({ profiles: [{ name: 'ops-x' }] }))
+  await flush()
+  assert.deepEqual(profileOptions(), ['ops-x'])
+  await type(dirInput(), '/w')
+  await click(button('Start'))
+  assert.deepEqual(
+    calls.filter(c => c.machine === 'local' && c.method !== `${RPC}shelf`).map(c => [c.profile, c.method]),
+    [['ops', `${RPC}profiles`], ['ops', `${RPC}start`]]
+  )
+  assert.ok(text().includes('MacBook: Started cao-otter'), text())
+})
+
 test('start: the chosen machine\'s route changes while the dialog is open: the form starts again for the new route', async () => {
   const opsProfiles = deferred()
   const machines = twoMachines({}, { start: () => assert.fail('the start went to the old route') })

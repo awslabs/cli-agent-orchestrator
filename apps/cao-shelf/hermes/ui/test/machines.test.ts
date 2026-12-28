@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, focusedOwner, getHost, pickRoute,
   newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
-  retainRoute, runsAsOtherProfile, routeKey, routeRequest, toMachines,
+  retainRoute, runsAsOtherProfile, routeCurrent, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 import { MACHINE_TEXT } from '../src/shared/machines'
 
@@ -88,6 +88,30 @@ describe('toMachines', () => {
     expect(machines[0].route).toEqual(r('local'))
     expect(machines[5].label).toBe('x')
     expect('error' in machines[3]).toBe(false)
+  })
+})
+
+describe('routeCurrent (Copilot 5070708131)', () => {
+  const routes = [r('local'), r('local', 'ops')]
+  const focusOn = (profile: string | null) => ({ state: { focusedSessionOwner: { get: () => (profile ? { connectionId: 'local', profile } : null) } } })
+
+  it('is false once the focus moved to another profile on that machine, until the machines are read again', () => {
+    const [read] = toMachines([src('local')], routes, { connectionId: 'local', profile: 'default' })
+    expect(routeCurrent(focusOn('default'), read)).toBe(true)
+    expect(routeCurrent(focusOn('ops'), read)).toBe(false)
+    // no focused agent: the default route again
+    expect(routeCurrent(focusOn(null), read)).toBe(true)
+    const [again] = toMachines([src('local')], routes, { connectionId: 'local', profile: 'ops' })
+    expect(routeCurrent(focusOn('ops'), again)).toBe(true)
+    expect(routeCurrent(focusOn(null), again)).toBe(false)
+  })
+
+  it('a focus on another machine changes nothing; a machine without a route has no adapter to check', () => {
+    const [read] = toMachines([src('local')], routes, null)
+    expect(routeCurrent({ state: { focusedSessionOwner: { get: () => ({ connectionId: 'vm-1', profile: 'ops' }) } } }, read)).toBe(true)
+    expect(routeCurrent(focusOn('ops'), { id: 'local', label: 'L', reach: 'unreachable', route: null })).toBe(true)
+    // a route but no routes kept for it: no route is picked now
+    expect(routeCurrent(focusOn('ops'), { id: 'local', label: 'L', reach: 'ready', route: r('local') })).toBe(false)
   })
 })
 
