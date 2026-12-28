@@ -105,8 +105,9 @@ const MACHINE_TEXT = {
   lastRead: "Showing the last read. CAO is not answering, so actions are off.",
   noStart: "No machine can start a session now.",
   cannotStart: "This machine cannot start a session now.",
-  // the Machine field with no machine chosen: the focused agent's machine cannot start
-  chooseMachine: "The focused agent's machine cannot start a session now. Choose a machine.",
+  // the Machine field with no machine chosen: the default machine (the focused agent's, else
+  // the window's) cannot start
+  chooseMachine: "The default machine cannot start a session now. Choose a machine.",
   // Start pressed after the focus moved to another profile on its machine (Copilot 5071389505)
   startProfileMoved: "This machine's Hermes profile changed since Start opened, so nothing was sent. Open Start again.",
   notOnMachine: "This is not available for a machine in the list yet.",
