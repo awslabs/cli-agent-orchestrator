@@ -5154,6 +5154,7 @@ def _persist_initial_delivery(
     *,
     kind: str | None = None,
     message: str | None = None,
+    typed: bool = False,
     only_if_pending: bool = True,
 ) -> bool:
     """Settle the durable ``initial_delivery`` outcome of a deferred-init terminal.
@@ -5161,14 +5162,25 @@ def _persist_initial_delivery(
     ``delivered`` is written once ``_confirm_worker_started_or_resubmit`` has
     seen post-dispatch evidence; ``failed`` carries the same ``kind`` vocabulary
     as ``deferred_init_failure`` plus ``waiting_user_answer`` (worker parked on
-    a prompt, alive, message not delivered) and ``interrupted`` (settled by the
+    a prompt, alive, delivery not confirmed: nothing typed if the first send was
+    refused, typed at least once if a re-send was) and ``interrupted`` (settled by the
     restart sweep). Conditional on the row still reading ``pending`` so a late
     failure never overwrites a confirmed delivery and a terminal created with
     no initial message is left alone. Blocking DB I/O: callers to_thread it.
+
+    ``typed=True`` stores ``"typed": true``: the task was, or may have been,
+    typed into the pane at least once before the failure -- the first
+    ``dispatch_input()`` returned, or raised in or after its write
+    (``_dispatch_may_have_written``). Restart recovery reads it to tell the
+    caller not to send the task again without checking (#882). Absent means
+    nothing is known to have been typed, which is how rows written before the
+    marker existed read too.
     """
     payload: dict[str, Any] = {"state": state}
     if kind:
         payload["kind"] = str(kind)
+    if typed:
+        payload["typed"] = True
     if message:
         payload["message"] = _sanitize_deferred_failure_message(message)
     try:
@@ -5697,8 +5709,12 @@ async def _surface_deferred_init_failure(
     delete_on_failure: bool | None = None,
     provider_hint: str | None = None,
     rule: str | None = None,
+    typed: bool = False,
 ) -> bool:
     """Persist/notify one init failure and apply lifecycle ownership.
+
+    ``typed`` is passed to ``_persist_initial_delivery``: True when the task was,
+    or may have been, typed into the pane at least once before this failure.
 
     Returns True when CAO owns teardown, False when an external observer owns
     the retained terminal. Failure metadata is written before either branch so
@@ -5795,7 +5811,12 @@ async def _surface_deferred_init_failure(
     # initial_delivery stops with the reason (#566).
     if not terminal_missing:
         await asyncio.to_thread(
-            _persist_initial_delivery, terminal_id, "failed", kind=kind, message=message
+            _persist_initial_delivery,
+            terminal_id,
+            "failed",
+            kind=kind,
+            message=message,
+            typed=typed,
         )
     if not terminal_missing:
         # Issue #1082: the launch ended here, whoever owns the row's teardown.
@@ -6651,6 +6672,21 @@ async def _confirm_worker_started_or_resubmit(
     return False
 
 
+def _dispatch_may_have_written(exc: BaseException) -> bool:
+    """Whether a failed ``dispatch_input`` call may have typed into the pane.
+
+    Read from the exception's type, as ``dispatch_input`` documents it: an
+    ``InputNotSentError`` (a missing row is one) or a ``TerminalNotFoundError``
+    means nothing was written, and a ``TerminalInputBlockedError`` is a guard
+    refusal raised before the send. Any other exception came in or after the
+    backend's send call, when some or all of the text may have reached the
+    terminal.
+    """
+    return not isinstance(
+        exc, (InputNotSentError, TerminalNotFoundError, TerminalInputBlockedError)
+    )
+
+
 def _schedule_deferred_init(
     provider_instance,
     terminal_id: str,
@@ -6696,9 +6732,15 @@ def _schedule_deferred_init(
         # Whether the first dispatch_input() returned, i.e. the task was pasted
         # at least once. A provider-exited refusal before that point means
         # nothing was typed; one after it (a refused resubmit) means the task
-        # went into the pane once already and its effect is unknown (#1018
-        # review round 2, P3).
+        # went into the pane at least once (twice if an earlier re-send went
+        # through) and its delivery and effect are not confirmed (#1018 review
+        # round 2, P3).
         task_dispatched = False
+        # Whether the first dispatch_input() was entered. With
+        # ``_dispatch_may_have_written`` this tells a failure inside it that may
+        # have typed the task (in or after the backend's write, before it
+        # returned) from one that provably typed nothing (#882).
+        first_dispatch_started = False
         try:
             await provider_instance.initialize()
             if is_kiro:
@@ -6753,6 +6795,7 @@ def _schedule_deferred_init(
                         status_monitor.get_status, terminal_id
                     )
                 boundary_samples = DispatchBoundarySamples()
+                first_dispatch_started = True
                 dispatch_boundary = await asyncio.to_thread(
                     dispatch_input,
                     terminal_id,
@@ -6880,6 +6923,7 @@ def _schedule_deferred_init(
                                 "the provider/model configuration and re-assign the task."
                             ),
                             registry=registry,
+                            typed=task_dispatched,
                             delete_on_failure=delete_on_failure,
                         )
                         return
@@ -6918,6 +6962,7 @@ def _schedule_deferred_init(
                             "or delivery state." + box_note
                         ),
                         registry=registry,
+                        typed=task_dispatched,
                         delete_on_failure=delete_on_failure,
                     )
                     return
@@ -6938,6 +6983,7 @@ def _schedule_deferred_init(
                 kind="provider_error_after_delivery",
                 message=f"The provider refused the first task for worker {terminal_id}. {e}",
                 registry=registry,
+                typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
             )
         except ProviderExitedInputBlockedError as e:
@@ -6954,17 +7000,18 @@ def _schedule_deferred_init(
             # Two refusals land here and they must not be described the same
             # way (#1018 review round 2, P3). Before the first dispatch_input()
             # returned, nothing was typed. After it -- the confirm loop's
-            # resubmit was refused -- the task was pasted once already, into the
-            # provider or, if it stopped inside the check-then-send window, into
-            # the shell, and the message must not invite the supervisor to
+            # resubmit was refused -- the task was pasted at least once (twice
+            # if an earlier re-send went through), into the provider or, if it
+            # stopped inside the check-then-send window, into the shell, and the message must not invite the supervisor to
             # assign it again as if it never ran. The guard's own text says
             # "may have exited" for the ERROR case; neither message claims more.
             if task_dispatched:
                 kind = "provider_exited_after_dispatch"
                 detail = (
                     f"Worker {terminal_id} provider process stopped after the task had been "
-                    f"typed once; a re-delivery was refused. The task's effect is unknown: "
-                    f"inspect the worker's output before assigning it again. {e}"
+                    "typed into the worker's pane at least once; a re-delivery was refused. "
+                    "Its delivery and effect are not confirmed: inspect the worker's output "
+                    f"before assigning it again. {e}"
                 )
             else:
                 kind = "provider_exited"
@@ -6979,6 +7026,7 @@ def _schedule_deferred_init(
                 message=detail,
                 exception_type=type(e).__name__,
                 registry=registry,
+                typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
             )
         except TerminalInputBlockedError as e:
@@ -6994,16 +7042,16 @@ def _schedule_deferred_init(
             #
             # Two refusals land here, as with ProviderExitedInputBlockedError
             # above. Before the first dispatch_input() returned, nothing was
-            # typed. After it -- the confirm loop's resubmit was refused -- the
-            # task went into the pane once already, so none of the texts below
-            # may say it was not delivered, or the supervisor sends it again
-            # (#882). The kind stays waiting_user_answer either way: the worker
+            # typed. After it -- a resubmit of the confirm loop was refused --
+            # the task went into the pane at least once (twice if an earlier
+            # re-send went through), so none of the texts below may say it was
+            # not delivered, or the supervisor sends it again (#882). The kind stays waiting_user_answer either way: the worker
             # is alive and the remedy (answer the prompt) is the same, and the
             # CLI already reports this kind as "not confirmed", never as "not
             # delivered" (utils/terminal.py).
             unreported = e.dialog_unreported_by_status
             if task_dispatched:
-                log_state = "task typed once already, re-send refused"
+                log_state = "task typed into the pane at least once, re-send refused"
             else:
                 log_state = "task not yet delivered"
             logger.warning(
@@ -7022,13 +7070,13 @@ def _schedule_deferred_init(
             if task_dispatched:
                 delivery_state = (
                     f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was typed once already and a re-send was refused. Its effect is "
-                    "unknown. "
+                    "message was typed into the worker's pane at least once and a re-send was "
+                    "refused. Its delivery and effect are not confirmed. "
                 )
                 notice_state = (
                     f"Worker {terminal_id} is waiting on an interactive prompt; the assigned "
-                    "task was typed once already and a re-send was refused, so its effect is "
-                    "unknown. "
+                    "task was typed into the worker's pane at least once and a re-send was "
+                    "refused, so its delivery and effect are not confirmed. "
                 )
                 delivery_remedy = (
                     "Answer the prompt in the terminal itself (attach), then check the "
@@ -7070,6 +7118,7 @@ def _schedule_deferred_init(
                 "failed",
                 kind="waiting_user_answer",
                 message=delivery_state + delivery_remedy,
+                typed=task_dispatched,
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
@@ -7106,12 +7155,18 @@ def _schedule_deferred_init(
             # failed marker write) is untrusted whatever ended its init. Only
             # this path passes the provider hint, for a row that cannot be read:
             # the other failures above happen after the check was recorded.
+            # The task may be in the pane when the first dispatch_input() raised
+            # in or after its write: it says so through the exception's type.
+            may_be_typed = task_dispatched or (
+                first_dispatch_started and _dispatch_may_have_written(e)
+            )
             await _surface_deferred_init_failure(
                 terminal_id,
                 kind="provider_init_error",
                 message=f"Worker {terminal_id} failed to initialize: {e}",
                 exception_type=type(e).__name__,
                 registry=registry,
+                typed=may_be_typed,
                 delete_on_failure=delete_on_failure,
                 provider_hint=provider_hint,
                 rule=_kiro_refusal_rule(e),

@@ -6044,8 +6044,8 @@ async def create_terminal_in_session(
             # server knows it is waiting on this worker. An idempotent replay returns
             # the worker the first attempt created, whose edge already exists. Any
             # edge counts, closed ones too: a replay after the first edge closed
-            # would otherwise write an edge that is never armed (the task was
-            # delivered once already) and would stay OPEN for good.
+            # would otherwise write an edge that is never armed (the first attempt
+            # already delivered the task) and would stay OPEN for good.
             if expect_callback:
                 existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
                 # The wait of a follow-up says nothing about the first task (#2015).

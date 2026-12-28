@@ -664,11 +664,11 @@ _FAILED = json.dumps({"state": "failed"})
 class TestTheFirstTask:
     @pytest.fixture
     def task(self, busy):  # noqa: F811
-        def in_state(state):
+        def in_state(state, **extra):
             svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
             with database.SessionLocal() as db:
                 row = db.query(database.TerminalModel).filter_by(id=W).one()
-                row.initial_delivery_json = json.dumps({"state": state})
+                row.initial_delivery_json = json.dumps({"state": state, **extra})
                 db.commit()
 
         return in_state
@@ -688,6 +688,162 @@ class TestTheFirstTask:
         (notice,) = _failure_notices(S)
         assert "before the task for worker" in notice.message
         assert _all_waits_closed()
+
+    def test_failed_after_the_task_was_typed(self, busy, task):  # noqa: F811
+        """The server stopped after storing a post-dispatch failure and before telling S.
+
+        The task went into the worker once (a refused re-send, for example), so
+        the notice must not suggest it may never have arrived: S would send it
+        a second time (#882).
+        """
+        task("failed", kind="waiting_user_answer", typed=True)
+        for _ in range(2):
+            _restart(busy)
+        (notice,) = _failure_notices(S)
+        assert f"the task for worker {W}" in notice.message
+        assert "into the worker's pane at least once" in notice.message
+        assert "its delivery and effect are not confirmed" in notice.message
+        assert "typed into the worker once" not in notice.message
+        assert "Check the worker's terminal before you send the task again" in notice.message
+        assert "may never have received" not in notice.message
+        assert "before the task for worker" not in notice.message
+        assert _all_waits_closed()
+
+    def test_failed_before_the_task_was_typed(self, busy, task):  # noqa: F811
+        """A first send that was refused keeps today's notice."""
+        task("failed", kind="waiting_user_answer")
+        _restart(busy)
+        (notice,) = _failure_notices(S)
+        assert notice.message == (
+            f"[CAO delivery failed] cao-server restarted before the task for worker {W} "
+            "(profile forge) was delivered. Check the worker's terminal; "
+            "it may never have received the task."
+        )
+        assert "typed into the worker" not in notice.message
+        assert _all_waits_closed()
+
+    @staticmethod
+    def _first_task_fails(failure):
+        """Run the real deferred init and ``dispatch_input`` for W's first task.
+
+        Only the pane, the status monitor, the provider and the memory service
+        are replaced. ``failure`` makes one step fail; the server then stops
+        before S is told (the notice is the last thing the failure path writes).
+        """
+        from unittest.mock import AsyncMock, patch
+
+        from cli_agent_orchestrator.backends.base import InputNotSentError
+
+        provider = MagicMock()
+        provider.initialize = AsyncMock(return_value=True)
+        provider.shell_baseline = "bash"
+        provider.runtime_variant = None
+        provider.paste_enter_count = 1
+        provider.paste_submit_delay = 0.0
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.requires_execution_evidence = False
+        provider.assume_processing_on_dispatch = False
+        monitor = MagicMock()
+        monitor.get_status.return_value = TerminalStatus.IDLE
+        monitor.output_generation.return_value = 0
+        backend = MagicMock()
+        backend.supports_event_inbox.return_value = False
+        backend.get_pane_current_command.return_value = "claude"
+        backend.get_history.return_value = ""
+        late_step = MagicMock()
+        if failure == "after the pane write":
+            late_step.side_effect = RuntimeError("late bookkeeping failed")
+        else:
+            backend.send_keys.side_effect = InputNotSentError("nothing was written")
+
+        def stop(*_args, **_kwargs):
+            raise ServerStopped
+
+        with (
+            patch.object(terminal_service, "status_monitor", monitor),
+            patch.object(terminal_service, "provider_manager") as manager,
+            patch("cli_agent_orchestrator.backends.registry._backend", backend),
+            patch.object(terminal_service, "MemoryService") as memory,
+            patch("cli_agent_orchestrator.services.memory_briefing.discard_briefing_block"),
+            patch.object(terminal_service, "update_last_active", late_step),
+            patch.object(terminal_service, "_notify_caller_of_deferred_failure", stop),
+        ):
+            manager.get_provider.return_value = provider
+            memory.return_value.get_curated_memory_context.return_value = ""
+
+            async def run():
+                task = terminal_service._schedule_deferred_init(
+                    provider, W, "the task", None, None, delete_on_failure=False
+                )
+                await task
+
+            with pytest.raises(ServerStopped):
+                asyncio.run(run())
+        return backend
+
+    def _stored_first_task(self):
+        with database.SessionLocal() as db:
+            row = db.query(database.TerminalModel).filter_by(id=W).one()
+            return json.loads(row.initial_delivery_json)
+
+    def test_failed_after_the_pane_write_of_the_first_send(self, busy, task):  # noqa: F811
+        """The write went through and a later step of ``dispatch_input`` raised.
+
+        The text may be in the worker's pane, so the row must say so and the
+        restart notice must say to check before sending again (#882).
+        """
+        task("pending")
+        backend = self._first_task_fails("after the pane write")
+        assert backend.send_keys.call_count == 1
+        stored = self._stored_first_task()
+        assert stored["state"] == "failed"
+        assert stored["typed"] is True
+
+        _restart(busy)
+
+        (notice,) = _failure_notices(S)
+        assert "may have been typed" in notice.message
+        assert "into the worker's pane at least once" in notice.message
+        assert "its delivery and effect are not confirmed" in notice.message
+        assert "Check the worker's terminal before you send the task again" in notice.message
+        assert "may never have received" not in notice.message
+        assert _all_waits_closed()
+
+    def test_failed_before_anything_was_written(self, busy, task):  # noqa: F811
+        """The backend proved nothing was written: today's notice stands."""
+        task("pending")
+        self._first_task_fails("before the pane write")
+        stored = self._stored_first_task()
+        assert stored["state"] == "failed"
+        assert "typed" not in stored
+
+        _restart(busy)
+
+        (notice,) = _failure_notices(S)
+        assert "it may never have received the task" in notice.message
+        assert "typed" not in notice.message
+        assert _all_waits_closed()
+
+    @pytest.mark.parametrize(
+        "value", ['"failed"', "[1, 2]", "42"], ids=["a string", "a list", "a number"]
+    )
+    def test_a_first_task_record_that_is_not_an_object(self, busy, value, caplog):  # noqa: F811
+        """A damaged record reads as no first-task state, as in handle_task_never_delivered.
+
+        It used to raise in ``_first_task_state``, so the recovery skipped the
+        wait with an AttributeError instead of deciding about it.
+        """
+        svc.create_delegation_edge(S, W, EdgeSource.ASSIGN)
+        with database.SessionLocal() as db:
+            row = db.query(database.TerminalModel).filter_by(id=W).one()
+            row.initial_delivery_json = value
+            db.commit()
+        assert svc._first_task_state(svc.list_open_edges()[0]) is None
+        with caplog.at_level("WARNING"):
+            _restart(busy)
+        assert "restart recovery skipped" not in caplog.text
+        assert _failure_notices(S) == []
+        assert len(list_open_edges_out_of(S)) == 1
 
     def test_failed_and_already_reported(self, busy, task):  # noqa: F811
         task("failed")

@@ -252,7 +252,26 @@ def build_reply_lost_message(
     )
 
 
-def build_task_not_delivered_message(worker_id: str, profile: Optional[str]) -> str:
+def build_task_not_delivered_message(
+    worker_id: str, profile: Optional[str], *, typed: bool = False
+) -> str:
+    """The restart notice for a first task whose wait can no longer start.
+
+    ``typed`` is the ``initial_delivery.typed`` marker: the task was, or may
+    have been, typed into the worker's pane at least once before it failed, so
+    the notice must not suggest it never arrived, or the caller sends it again
+    (#882). The marker is no count and does not say where the bytes landed (a
+    provider that exited may have left its shell in the pane), so neither does
+    the notice.
+    """
+    if typed:
+        return (
+            f"[CAO delivery failed] cao-server restarted before the outcome of the task for "
+            f"worker {worker_id} (profile {profile or 'unknown'}) was reported. The task was "
+            "typed, or may have been typed, into the worker's pane at least once; its "
+            "delivery and effect are not confirmed. Check the worker's terminal before you "
+            "send the task again."
+        )
     return (
         f"[CAO delivery failed] cao-server restarted before the task for worker {worker_id} "
         f"(profile {profile or 'unknown'}) was delivered. Check the worker's terminal; "
@@ -960,7 +979,8 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
     """Close the unarmed assign edges of a worker whose task can no longer be delivered.
 
     For the restart recovery: the task was accepted but cao-server restarted
-    before it was delivered, so its edges would never be armed. Each caller is
+    before it was delivered, or before a failure after it was typed was
+    reported (``initial_delivery.typed``), so its edges would never be armed. Each caller is
     sent a ``[CAO delivery failed]`` notice, queued in the commit that closes
     its edge. At startup ``registry`` is omitted because the plugin registry and
     status consumers do not exist yet, so the inbox reconciliation sweep delivers
@@ -972,8 +992,12 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
     edges = list_unarmed_assign_edges(worker_id)
     if not edges:
         return 0
-    profile = (get_terminal_metadata(worker_id) or {}).get("agent_profile")
-    text = build_task_not_delivered_message(worker_id, profile)
+    worker = get_terminal_metadata(worker_id) or {}
+    delivery = worker.get("initial_delivery")
+    # Only an explicit marker counts: a row written before it existed, or by a
+    # failure that typed nothing, keeps the "may never have received" notice.
+    typed = isinstance(delivery, dict) and delivery.get("typed") is True
+    text = build_task_not_delivered_message(worker_id, worker.get("agent_profile"), typed=typed)
     told = [e for e in edges if _close_and_notify(e, EdgeState.WORKER_ENDED, worker_id, text)]
     refresh_waiting_labels(edge.caller_id for edge in told)
     if registry is not None:
@@ -1026,7 +1050,10 @@ def _first_task_state(edge: DelegationEdge) -> Optional[str]:
     if edge.message_id or edge.delivered_at:
         return None
     worker = get_terminal_metadata(edge.worker_id) or {}
-    return (worker.get("initial_delivery") or {}).get("state")
+    delivery = worker.get("initial_delivery")
+    # A damaged record is no state, as in handle_task_never_delivered: raising
+    # here made the recovery skip the wait instead of deciding about it.
+    return delivery.get("state") if isinstance(delivery, dict) else None
 
 
 def _resume_waits(_registry: PluginRegistry | None) -> None:
