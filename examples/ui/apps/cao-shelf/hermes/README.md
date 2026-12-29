@@ -71,8 +71,9 @@ for 30 seconds, the plugin stops its requests to CAO.
 
 This version does not have remote control (no chat forwarding to a conductor).
 
-**Several machines.** When Hermes Desktop has two or more machines connected that it can read, the page does
-not use `pluginCtx.rest` for every machine: that call goes to the focused agent's machine, or to
+**Several machines.** On the machines page (shown with two or more machines the page can read, or
+with one that the page's own calls do not go to; see [Several machines](#several-machines)), the
+page does not use `pluginCtx.rest` for every machine: that call goes to the focused agent's machine, or to
 the window's own connection when no agent is focused. It calls each machine's own Hermes gateway with `host.requestProfile(route,
 "plugin.cao-shelf.<name>", params)`. The Python half (`__init__.py`) registers these methods
 with `ctx.register_rpc`. `dashboard/plugin_rpc.py` makes the same `cao_shelf` calls as the REST
