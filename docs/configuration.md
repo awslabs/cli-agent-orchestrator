@@ -261,8 +261,8 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `state_buffer_max` | `32768` | Bytes of raw terminal output `StatusMonitor` keeps per terminal for raw-path status detection and `GET /terminals/{id}/output` (`mode=full`). Not unbounded scrollback — a long, chatty session is truncated to this trailing window; raise it if a still-pending prompt is getting evicted before it's read back. |
 
 The following file settings apply to new launches of the named provider.
-A profile can override each one. Use `cao config set server.<setting> null`
-to inherit the provider's setting again.
+A profile can override each one. To clear a CAO default, find the settings
+file with `cao config path` and remove the key from the `server` object.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -273,7 +273,8 @@ to inherit the provider's setting again.
 CAO checks the Claude Code version in the launch pane when either Claude
 setting applies. It names conflicting environment switches in that pane if
 they disable caching, force a shorter cache, or disable auto-compaction.
-Provider settings can also disable the underlying feature. See
+For these options, the corresponding variables in a Claude Code settings
+file’s `env` block take precedence over the values CAO passes. See
 [Cache lifetime and compaction](agent-profile.md#cache-lifetime-and-compaction)
 for profile fields and when to choose a longer cache.
 

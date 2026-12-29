@@ -3052,7 +3052,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
-        validate_profile_context(provider, profile)
+        validate_profile_context(provider, profile, warn_ignored=True)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)

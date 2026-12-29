@@ -134,8 +134,8 @@ Set `claudeConfig.auto_compact_tokens` to an integer of at least 100,000 to
 choose Claude Code's auto-compaction window. Set
 `codexConfig.model_auto_compact_token_limit` to a positive integer to
 choose Codex's compaction threshold. Codex has no documented cache lifetime
-setting. CAO checks that the selected provider supports these profile fields
-when it launches the agent.
+setting. CAO validates context settings for the selected provider and logs a
+warning for context settings from another provider's section.
 
 Omit a field or use `null` to inherit its [CAO server default](configuration.md#server-server).
 If that is also unset, the provider handles the setting. Changes apply on the

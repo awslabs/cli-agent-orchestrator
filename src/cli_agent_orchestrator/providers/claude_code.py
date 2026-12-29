@@ -1308,18 +1308,34 @@ class ClaudeCodeProvider(BaseProvider):
             overrides["t"] = ("FORCE_PROMPT_CACHING_5M", CLAUDE_CACHE_TTL)
         if window:
             overrides["a"] = ("DISABLE_AUTO_COMPACT", CLAUDE_COMPACT_TOKENS)
+            overrides["d"] = ("DISABLE_COMPACT", CLAUDE_COMPACT_TOKENS)
+
+        model_switches = {}
+        if ttl:
+            model_switches = {
+                "f": "DISABLE_PROMPT_CACHING_FABLE",
+                "h": "DISABLE_PROMPT_CACHING_HAIKU",
+                "o": "DISABLE_PROMPT_CACHING_OPUS",
+                "s": "DISABLE_PROMPT_CACHING_SONNET",
+            }
+        switches = {flag: name for flag, (name, _) in overrides.items()} | model_switches
+        flags = "; ".join(f'enabled "${{{name}:-}}" {flag}' for flag, name in switches.items())
 
         nonce = uuid4().hex[:8]
         marker = f"CAO_CONTEXT_{nonce}"
-        # The echoed probe contains the marker in two pieces. Only its result
-        # contains the joined marker. Short flags keep the result on one row.
-        flags = "".join(
-            f' "$([ "${{{name}:-}}" = 1 ] && printf " {flag}")"'
-            for flag, (name, _) in overrides.items()
+        # Keep one POSIX script argument quoted the same way in fish and sh.
+        # The echoed command splits the marker, and the result keeps flags short.
+        script = (
+            'enabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) '
+            'printf "%s" "$2";; esac; }; '
+            "version=$(claude --version 2>/dev/null) || version=; "
+            "version=${version%%[[:space:]]*}; "
+            f'printf "\\n%s%s %s %s\\n" CAO_CONTEXT_ {nonce} "$version" "$({flags})"'
         )
-        probe = (
-            f"printf '\\n%s%s %s{'%s' * len(overrides)}\\n' CAO_CONTEXT_ {nonce}"
-            ' "$(claude --version 2>/dev/null | head -n 1 | cut -d " " -f 1)"' + flags
+        probe = shlex.join(["sh", "-c", script])
+        unreadable = (
+            f"Could not read the Claude Code version in the launch pane for {', '.join(required)}. "
+            "Check that claude --version works there."
         )
         backend = get_backend()
         await asyncio.to_thread(backend.send_keys, self.session_name, self.window_name, probe)
@@ -1338,18 +1354,26 @@ class ClaudeCodeProvider(BaseProvider):
                 prefix, _, result = line.partition(" ")
                 if prefix != marker:
                     continue
-                result = result.strip()
+                version_text, _, active = result.partition(" ")
+                version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", version_text)
+                if not version:
+                    raise ProviderError(unreadable)
                 for flag, (name, setting) in overrides.items():
-                    if flag in result.split():
+                    if flag in active:
                         raise ProviderError(f"{setting} is overridden by {name} in the launch pane")
-                version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", result)
                 for setting, minimum in required.items():
-                    if not version or tuple(map(int, version.groups())) < minimum:
+                    if tuple(map(int, version.groups())) < minimum:
                         floor = ".".join(map(str, minimum))
                         raise ProviderError(f"{setting} requires Claude Code {floor} or later")
+                for flag, name in model_switches.items():
+                    if flag in active:
+                        logger.warning(
+                            "%s in the launch pane disables prompt caching for its model family",
+                            name,
+                        )
                 return
             await asyncio.sleep(0.1)
-        raise ProviderError(f"Could not verify Claude Code support for {', '.join(required)}")
+        raise ProviderError(unreadable)
 
     @staticmethod
     def _command_args(command: Optional[str]) -> List[str]:

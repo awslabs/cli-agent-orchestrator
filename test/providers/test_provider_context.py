@@ -93,16 +93,10 @@ def test_unset_leaves_commands_unchanged(server_defaults):
             {"codexConfig": {"model_auto_compact_token_limit": True}},
             "model_auto_compact_token_limit",
         ),
-        ("codex", {"claudeConfig": {"prompt_cache_ttl": "1h"}}, "prompt_cache_ttl"),
-        ("mock_cli", {"claudeConfig": {"auto_compact_tokens": 100000}}, "auto_compact_tokens"),
-        (
-            "claude_code",
-            {"codexConfig": {"model_auto_compact_token_limit": 100000}},
-            "model_auto_compact_token_limit",
-        ),
+        ("codex", {"codexConfig": {"prompt_cache_ttl": "1h"}}, "prompt_cache_ttl"),
     ],
 )
-async def test_create_rejects_invalid_or_unsupported_profile_before_allocating(
+async def test_create_rejects_bad_settings_for_selected_provider_before_allocating(
     provider, fields, key, monkeypatch
 ):
     profile = _profile(**fields)
@@ -119,10 +113,56 @@ async def test_create_rejects_invalid_or_unsupported_profile_before_allocating(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("provider", "fields", "ignored"),
+    [
+        (
+            "claude_code",
+            {"codexConfig": {"model_auto_compact_token_limit": 180000}},
+            "codexConfig.model_auto_compact_token_limit",
+        ),
+        (
+            "claude_code",
+            {
+                "claudeConfig": {"prompt_cache_ttl": "1h"},
+                "codexConfig": {"model_auto_compact_token_limit": 180000},
+            },
+            "codexConfig.model_auto_compact_token_limit",
+        ),
+        (
+            "codex",
+            {
+                "claudeConfig": {"auto_compact_tokens": "invalid for Claude"},
+                "codexConfig": {"model_auto_compact_token_limit": 180000},
+            },
+            "claudeConfig.auto_compact_tokens",
+        ),
+        ("mock_cli", {"claudeConfig": {"prompt_cache_ttl": "1h"}}, "claudeConfig.prompt_cache_ttl"),
+    ],
+)
+async def test_create_launches_with_foreign_context_settings(
+    provider, fields, ignored, monkeypatch, caplog
+):
+    profile = _profile(**fields)
+    source = terminal_service.agent_profiles.ProfileSource.INSTALLED
+    monkeypatch.setattr(
+        terminal_service.agent_profiles, "load_launch_profile", lambda _: (profile, source)
+    )
+    backend = Mock(side_effect=RuntimeError("Reached backend in test"))
+    monkeypatch.setattr(terminal_service, "get_backend", backend)
+    with pytest.raises(RuntimeError, match="Reached backend in test"):
+        await terminal_service.create_terminal(provider, "worker", session_name="session")
+    backend.assert_called()
+    assert any(ignored in message and provider in message for message in caplog.messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("config", "output", "error"),
     [
         ({"prompt_cache_ttl": "1h"}, "2.1.241", "prompt_cache_ttl.*2.1.242"),
         ({"auto_compact_tokens": 100000}, "2.1.220", "auto_compact_tokens.*2.1.221"),
+        ({"prompt_cache_ttl": "1h"}, "", "Could not read the Claude Code version"),
+        ({"prompt_cache_ttl": "1h"}, "unexpected-banner", "Could not read the Claude Code version"),
         (
             {"prompt_cache_ttl": "1h"},
             "2.1.242 t",
@@ -172,28 +212,67 @@ async def test_claude_launch_checks_requested_controls_in_the_pane(
 
 
 @pytest.mark.asyncio
-async def test_claude_probe_uses_the_launch_shell_and_honors_forced_short_ttl(monkeypatch):
-    """Execute only the generated shell probe against a stand-in version command."""
+async def test_claude_probe_quotes_the_posix_script_for_fish(monkeypatch):
+    provider = claude_code.ClaudeCodeProvider("tid", "session", "pane", None)
+    profile = _profile(claudeConfig={"prompt_cache_ttl": "1h"})
+    monkeypatch.setattr(claude_code, "uuid4", lambda: Mock(hex="123456789012"))
+    backend = Mock()
+    backend.get_history.return_value = "CAO_CONTEXT_12345678 2.1.242"
+    monkeypatch.setattr(claude_code, "get_backend", lambda: backend)
+
+    await provider._check_context_launch(provider._build_claude_command(profile), timeout=1)
+
+    probe = backend.send_keys.call_args.args[2]
+    shell, option, script = shlex.split(probe)
+    assert (shell, option) == ("sh", "-c")
+    assert "'" not in script
+    assert probe == f"sh -c '{script}'"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "value", "warn_only"),
+    [
+        ("FORCE_PROMPT_CACHING_5M", "1", False),
+        ("DISABLE_PROMPT_CACHING", "true", False),
+        ("DISABLE_AUTO_COMPACT", "yes", False),
+        ("DISABLE_COMPACT", "ON", False),
+        ("DISABLE_PROMPT_CACHING_FABLE", "on", True),
+        ("DISABLE_PROMPT_CACHING_HAIKU", "yes", True),
+        ("DISABLE_PROMPT_CACHING_OPUS", "1", True),
+        ("DISABLE_PROMPT_CACHING_SONNET", "true", True),
+    ],
+)
+async def test_claude_probe_checks_switches(name, value, warn_only, tmp_path, monkeypatch, caplog):
+    """Run the shell probe against a stand-in version command, with no provider."""
     import os
     import subprocess
 
+    binary = tmp_path / "claude"
+    binary.write_text("#!/bin/sh\nprintf '2.1.242 (Claude Code)\\n'\n")
+    binary.chmod(0o755)
     provider = claude_code.ClaudeCodeProvider("tid", "session", "pane", None)
     profile = _profile(claudeConfig={"prompt_cache_ttl": "1h", "auto_compact_tokens": 100000})
     backend = Mock()
 
     def send_probe(_session, _pane, probe):
         result = subprocess.run(
-            ["sh", "-c", "claude() { printf '2.1.242 (Claude Code)\\n'; }; " + probe],
-            env={"PATH": os.defpath, "FORCE_PROMPT_CACHING_5M": "1"},
+            ["sh", "-c", probe],
+            env={"PATH": str(tmp_path) + os.pathsep + os.defpath, name: value},
             check=True,
             capture_output=True,
             text=True,
+            timeout=5,
         )
         backend.get_history.return_value = result.stdout
 
     backend.send_keys.side_effect = send_probe
     monkeypatch.setattr(claude_code, "get_backend", lambda: backend)
-    with pytest.raises(
-        claude_code.ProviderError, match="prompt_cache_ttl.*FORCE_PROMPT_CACHING_5M"
-    ):
-        await provider._check_context_launch(provider._build_claude_command(profile), timeout=1)
+    command = provider._build_claude_command(profile)
+
+    if warn_only:
+        await provider._check_context_launch(command, timeout=1)
+        assert name in caplog.text
+    else:
+        with pytest.raises(claude_code.ProviderError, match=name):
+            await provider._check_context_launch(command, timeout=1)

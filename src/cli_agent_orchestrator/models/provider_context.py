@@ -1,9 +1,12 @@
 """Validation shared by profile launch and server defaults for provider context."""
 
+import logging
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
+
+logger = logging.getLogger(__name__)
 
 CLAUDE_CACHE_TTL = "prompt_cache_ttl"
 CLAUDE_COMPACT_TOKENS = "auto_compact_tokens"
@@ -19,7 +22,10 @@ _CLAUDE_OPTIONS = {
     CLAUDE_CACHE_TTL: "claude_prompt_cache_ttl",
     CLAUDE_COMPACT_TOKENS: "claude_auto_compact_tokens",
 }
-_CODEX_OPTIONS = {CODEX_COMPACT_TOKENS: "codex_auto_compact_tokens"}
+_CODEX_OPTIONS = {
+    CODEX_COMPACT_TOKENS: "codex_auto_compact_tokens",
+    CLAUDE_CACHE_TTL: None,
+}
 
 
 def validate_context_value(key: str, value: object, path: str) -> None:
@@ -35,8 +41,10 @@ def validate_context_value(key: str, value: object, path: str) -> None:
         raise ValueError(f"{path} must be an integer of at least {minimum}, or null")
 
 
-def validate_profile_context(provider: str, profile: "AgentProfile | None") -> None:
-    """Check explicit profile settings against the provider CAO will launch."""
+def validate_profile_context(
+    provider: str, profile: "AgentProfile | None", *, warn_ignored: bool = False
+) -> None:
+    """Validate context settings for the provider CAO will launch."""
     if profile is None:
         return
     for supported, section, options in (
@@ -52,10 +60,9 @@ def validate_profile_context(provider: str, profile: "AgentProfile | None") -> N
                 continue
             path = f"{section}.{profile_key}"
             if provider != supported:
-                raise ValueError(f"{path} is only supported by {supported} (launching {provider})")
+                if warn_ignored:
+                    logger.warning("Ignoring %s while launching %s", path, provider)
+                continue
+            if server_key is None:
+                raise ValueError(f"{path} is unsupported; Codex has no cache TTL setting")
             validate_context_value(server_key, value, path)
-    codex_config = getattr(profile, "codexConfig", None)
-    if isinstance(codex_config, dict) and codex_config.get(CLAUDE_CACHE_TTL) is not None:
-        raise ValueError(
-            "codexConfig.prompt_cache_ttl is unsupported; Codex has no cache TTL setting"
-        )
