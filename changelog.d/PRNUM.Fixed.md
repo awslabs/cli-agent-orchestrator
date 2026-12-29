@@ -1,0 +1,1 @@
+- On the herdr backends, an open dialog that has held a terminal's inbox messages for 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`) now writes one warning to the server log that says which terminal it is and what to do, and a refused `assign` or handoff no longer hides the log lines of the next held message (#2126).

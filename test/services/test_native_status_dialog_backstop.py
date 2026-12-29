@@ -1438,7 +1438,7 @@ class TestHoldEpisodeLogging:
         ):
             assert [_refused().repeat_of_logged_hold for _ in range(3)] == [False] * 3
         assert _levels(caplog, FAILED_TO_SEND) == ["ERROR"] * 3
-        assert ts._pane_check_holding == set()
+        assert set(ts._pane_check_holding) == set()
 
     def test_other_failures_stay_at_error_inside_an_episode(self, caplog):
         """Only a flagged refusal is demoted, not whatever fails while a hold is on."""
@@ -1515,7 +1515,7 @@ class TestHoldEpisodeLogging:
             assert _levels(caplog, UNREADABLE) == ["WARNING"]
             assert _levels(caplog, RELEASED) == []
             assert _levels(caplog, HELD) == []
-            assert ts._pane_check_holding == {"term-1"}
+            assert set(ts._pane_check_holding) == {"term-1"}
 
             # The dialog is readable again: the same episode, so a repeat.
             caplog.clear()
@@ -1530,7 +1530,7 @@ class TestHoldEpisodeLogging:
         _make_screen_unreadable(backend, RuntimeError("socket closed"))
         with _terminal(_claude(), backend), caplog.at_level("DEBUG"):
             ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
-            assert ts._pane_check_holding == set()
+            assert set(ts._pane_check_holding) == set()
             backend.get_history.side_effect = None
             backend.get_history.return_value = DIALOG_PANES[ASK_USER_QUESTION]
             assert _refused().repeat_of_logged_hold is False
@@ -1542,7 +1542,7 @@ class TestHoldEpisodeLogging:
         with _terminal(_claude(), backend), caplog.at_level("DEBUG"):
             _refused()
             ts.dispatch_input("term-1", "1")
-            assert ts._pane_check_holding == {"term-1"}
+            assert set(ts._pane_check_holding) == {"term-1"}
             assert _levels(caplog, RELEASED) == []
             assert _refused().repeat_of_logged_hold is True
 
@@ -1564,7 +1564,7 @@ class TestHoldEpisodeLogging:
             ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
             assert _levels(caplog, RELEASED + "term-1") == ["INFO"]
             assert _levels(caplog, RELEASED + "term-2") == []
-            assert ts._pane_check_holding == {"term-2"}
+            assert set(ts._pane_check_holding) == {"term-2"}
             backend.get_history.return_value = DIALOG_PANES[ASK_USER_QUESTION]
             assert _refused("term-2").repeat_of_logged_hold is True
             assert _refused("term-1").repeat_of_logged_hold is False
@@ -1581,7 +1581,7 @@ class TestHoldEpisodeLogging:
             start.wait(timeout=10)
             results.append(
                 ts._check_pane_for_unreported_dialog(
-                    "term-1", provider, OrchestrationType.SEND_MESSAGE
+                    "term-1", provider, OrchestrationType.SEND_MESSAGE, retried=True
                 )
             )
 
@@ -1635,4 +1635,4 @@ class TestHoldEpisodeLogging:
             ts.dismantle_terminal_runtime(
                 "term-1", {"tmux_session": "cao-session", "tmux_window": "developer-abcd"}
             )
-        assert ts._pane_check_holding == {"term-2"}
+        assert set(ts._pane_check_holding) == {"term-2"}

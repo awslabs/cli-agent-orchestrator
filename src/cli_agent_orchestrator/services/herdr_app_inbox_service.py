@@ -21,6 +21,7 @@ from cli_agent_orchestrator.backends.herdr_app_backend import (
 )
 from cli_agent_orchestrator.clients.hc_rpc import HcSubscription
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.services.pane_hold_checks import PaneHoldChecks
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +130,8 @@ class HerdrAppInboxService:
         self._deliver_again: Set[str] = set()
         # One pending post-flush-wait delivery per terminal (SETTLE_RETRY_S).
         self._settling: Dict[str, "asyncio.Task[None]"] = {}
+        # Off the event stream too: a pane read can hang until its timeout.
+        self._hold_checks = PaneHoldChecks()
 
     def _managed_id(self, record: Any) -> Optional[str]:
         """CAO terminal id of one of this server's terminals, else None."""
@@ -150,10 +153,11 @@ class HerdrAppInboxService:
 
         The mapping is gone when this returns, so the ``finished`` event of a
         kill that follows it is ignored (``dismantle_terminal_runtime``
-        unregisters before ``kill_window``). A pending retry is cancelled on
-        the loop.
+        unregisters before ``kill_window``). A pending retry and a running
+        clear-pane check are cancelled on the loop.
         """
         self._forget(terminal_id)
+        self._hold_checks.forget(terminal_id)
         self._on_loop(self._cancel_settle, terminal_id)
 
     def _forget(self, terminal_id: str) -> None:
@@ -203,6 +207,7 @@ class HerdrAppInboxService:
             # Cancelled anywhere: mid-stream, mid-subscribe, or in the backoff sleep.
             for task in [*self._delivering.values(), *self._settling.values()]:
                 task.cancel()
+            self._hold_checks.cancel_all()
             raise
 
     async def _follow(self) -> None:
@@ -302,6 +307,9 @@ class HerdrAppInboxService:
                 self._last_state[tid] = mapped
             if changed:
                 await asyncio.to_thread(_record_status, tid, mapped)
+        if state == "working":
+            # A turn shorter than one sweep is seen only here.
+            self._hold_checks.schedule(tid)
         if state in ("idle", "done"):
             self._schedule_delivery(tid)
             self._cancel_settle(tid)
@@ -338,7 +346,8 @@ class HerdrAppInboxService:
             self._delivering.pop(tid, None)
 
     async def drain(self) -> None:
-        """Wait for every delivery in flight (tests; reruns included)."""
+        """Wait for every delivery and clear-pane check in flight (tests; reruns included)."""
+        await self._hold_checks.drain()
         while self._delivering:
             await asyncio.gather(*list(self._delivering.values()), return_exceptions=True)
 

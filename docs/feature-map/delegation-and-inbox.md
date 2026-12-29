@@ -152,6 +152,12 @@ were not run in this check.
   terminal's pending message is not dropped before it can suppress a stale idle notice
   (`api/main.py:11675-11689`, [inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
   **Fix:** Only call `mark_read` while the agent is actively in a turn (`PROCESSING`).
+- **Symptom:** On herdr, messages to a Claude Code terminal stay `pending` while its status
+  reads `idle` or `completed`.
+  **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
+  show this hold; the server log has `Native-status pane check held input to <terminal>`, and
+  one WARNING once it has lasted 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`).
+  **Fix:** Look at the pane and type into it to clear the dialog. CAO never delivers on a timeout.
 - **Symptom:** Calling `read_inbox` without `mark_read` still causes the same message to
   be typed into the pane later.
   **Cause:** Reading is non-destructive and leaves messages `PENDING`; only a second
