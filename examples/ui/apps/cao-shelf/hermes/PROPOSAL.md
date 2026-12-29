@@ -815,6 +815,12 @@ Hermes README has the user's view of it.
 - `__init__.py` registers `plugin.cao-shelf.<name>` RPC methods (`dashboard/plugin_rpc.py`) that
   make the same `cao_shelf` calls as the REST routes. The Hermes gateway runs a plugin method only
   for a connection with the `session:control` capability. Config has no RPC method.
+- Who can call them: Hermes gives `session:control` only to operator connections (an
+  `interactive` ticket from the machine's own control socket, the dashboard's relay included,
+  and every socket the dashboard's `/api/ws` gate admits), the same clients the dashboard's auth
+  lets reach the REST routes. A launched worker's `worker-adoption` ticket carries only
+  `worker:adopt`. The page names no chat, so no session's owner check runs, and Hermes gives the
+  handler no caller identity; the reach is the REST routes' reach.
 - The runtime table moves to `dashboard/runtimes.py`, which `plugin_api.py` loads once per process
   under one fixed module name, so the plugin package and the dashboard API file share one poller
   per data directory. It is not in shelf-core: only the Hermes host uses it.

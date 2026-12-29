@@ -153,8 +153,12 @@ the lock cannot be taken at all. See [Limits](#limits).
 **Several machines.** Each machine's backend talks only to the CAO on its own loopback. The
 page never sends a CAO address to another machine. The RPC methods have the same checks as
 the REST routes (session name, terminal id, a JSON object body of at most 64 KiB). The Hermes
-gateway lets a client call them only when it has the `session:control` capability. The page
-never changes the focused agent.
+gateway lets a client call them only when it has the `session:control` capability. Hermes gives
+that capability only to the connections it treats as the machine's operator: the Desktop app on
+that machine, and a client signed in to that machine's Hermes dashboard or Webapp (also through
+the dashboard's relay). These are the clients that can call the REST routes too, and a worker that
+Hermes launched has neither. The page's calls name no chat, so each such client can call every
+method, as it can call every REST route. The page never changes the focused agent.
 
 ## Install
 

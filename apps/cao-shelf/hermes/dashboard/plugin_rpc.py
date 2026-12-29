@@ -6,6 +6,13 @@ the page calls each machine's own gateway with ``host.requestProfile(route, meth
 that gateway runs the handler here, on that machine. So each machine's backend still talks only to
 the CAO on its own loopback; this adds no network path to CAO.
 
+Who can call: a call names no chat, so the gateway checks only ``session:control``
+(``gateway/session_plugin_rpc.py`` ``call_plugin_rpc``) and gives the handler no caller. Hermes
+grants it only to operator connections (``gateway/session_controls.py`` ``AuthorityConnection``:
+an ``interactive`` ticket, or a socket the dashboard's ``/api/ws`` gate admitted); a launched
+worker's ticket carries only ``worker:adopt``. Those are the clients the dashboard's auth lets
+reach the REST routes, so this door reaches no one the routes do not.
+
 Each method makes the same shelf-core call as its REST route, with the same checks
 (``shelf-core/api-contract.md``, "Hermes plugin RPC methods", lists them): ``history``,
 ``history.rows`` and ``history.all`` are the history routes of phase 2b. The name and the terminal
