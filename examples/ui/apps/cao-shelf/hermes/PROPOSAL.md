@@ -846,8 +846,8 @@ Hermes README has the user's view of it.
   are read.
 - One page owner (`ui/src/owner.tsx`) that never unmounts holds the notice, each route's view, the
   dialog holds (Start, Stop and Settings), the open Stop, the tier choice and the open History and
-  All history drawers by route. It also holds the cards' Ask and Answer drafts by route, CAO
-  address, session and terminal (an Answer draft with the prompt it was written for), and each Ask
+  All history drawers by machine and profile. It also holds the cards' Ask and Answer drafts by
+  machine and profile, CAO address, session and terminal (an Answer draft with the prompt it was written for), and each Ask
   on its way by machine, session and conductor, so a card mounted again by a switch between one
   machine and several keeps the text and offers no second Ask until the first settles. A read of a
   route that no longer shows a draft's session (or waiting terminal) ends that draft. With no
@@ -855,10 +855,13 @@ Hermes README has the user's view of it.
   so its drafts stay with its cards and do not follow a switch; a pending Ask is still held, by the
   window's own machine. A reply of an Ask or Answer clears the draft only if it is still the text
   that was sent (an Answer: for the same prompt), so a reply that comes after a switch keeps what
-  was typed since. Until the roster names the one-machine page's route (its routes are slow to
-  read), the owner holds its drafts, drawers and Stop operation under that read's connection and
-  profile, and moves them to the route's key once it is known, from the same connection and profile
-  only.
+  was typed since. The key is the machine and profile (`placeKey`): Hermes lists one route per
+  connection and profile, a machine section knows them from its route, and the one-machine page
+  from the connection and profile its read went to, before the roster names that route. So nothing
+  is moved when the route becomes known or the page switches kind, and a reply or a Stop plan that
+  comes later finds its draft and its Stop where they were. The one-machine page's Stop uses that
+  key; a section's Stop keeps its route key, as its adapter is that route's. Each view tells its
+  reason under both keys it knows, so either Stop stays on across a switch on the same route.
 - After the rebase on phase 2b, each section has that machine's tier buttons (one choice for the
   page), terminal status line, stale dimming, History and All history through its own adapter.
   The page has one NEEDS YOU count and one live region for every machine. Settings stays on the

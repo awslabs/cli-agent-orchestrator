@@ -464,9 +464,12 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   cleared and the box says so. A draft ends when what was sent is answered, or when a read no
   longer shows its session (for an Answer, its waiting terminal). A reply clears the box only if it
   still holds the text that was sent, for the same question, so text typed since (also in the box
-  of the other page kind, after a switch) stays. When the page learns its route only after the
-  cards show (the machine's routes are slow to read), what is typed, the open drawers and an open
-  Stop dialog stay.
+  of the other page kind, after a switch) stays. What is typed, the open drawers and a Stop of the
+  page with one machine are kept by the machine and profile its cards were read from, which both
+  page kinds know from the start. So they stay when the page learns its route only after the cards
+  show (the machine's routes are slow to read), also in the same check in which a second machine
+  connects. A reply or a Stop plan that comes after that still clears the sent text, or opens the
+  Stop dialog with Stop on.
 - Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
   the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
   machine section shows the same sessions. Copy the text first, or focus an agent of that machine.
