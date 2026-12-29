@@ -2,9 +2,9 @@
 
 This runs the steps' own ``run`` text, read from the workflow files, job by job. Each job gets
 an empty workspace and its own ``RUNNER_TEMP``. The checkout and artifact actions are played
-by ``git clone`` and a file copy, GitHub by a local bare repository behind the fake ``ssh`` of
-test_with_deploy_key.py. Steps that need the network or the whole project are replaced, by
-name, and every other step runs as written.
+by ``git clone``, as deep as the step's ``fetch-depth``, and a file copy, GitHub by a local
+bare repository behind the fake ``ssh`` of test_with_deploy_key.py. Steps that need the
+network or the whole project are replaced, by name, and every other step runs as written.
 """
 
 from __future__ import annotations
@@ -182,7 +182,12 @@ class GitHub:
     def _action(self, action: str, inputs: Dict[str, str], resolve: Any, workspace: Path) -> None:
         if action == "actions/checkout":
             assert inputs["persist-credentials"] == "false"
-            self.git("clone", "-q", str(self.origin), str(workspace), cwd=self.tmp)
+            depth = int(inputs.get("fetch-depth", "1"))  # the action's default; 0 is everything
+            # git ignores --depth for a plain path, so that takes a URL. A full clone keeps the
+            # path: it copies every object, so a commit that main has dropped is there too, as
+            # when the action fetches it by its SHA.
+            source = ("--depth", str(depth), self.origin.as_uri()) if depth else (str(self.origin),)
+            self.git("clone", "-q", *source, str(workspace), cwd=self.tmp)
             ref = resolve(inputs.get("ref", self.sha))
             self.git("checkout", "-q", "--detach", ref, cwd=workspace)
         elif action == "actions/upload-artifact":
@@ -508,7 +513,10 @@ def test_a_repin_that_carries_a_release_file_is_not_pushed(github):
 
 
 def test_the_proof_checks_its_bundle_uses_the_key_and_pushes_nothing(github):
+    github.start_from_a_later_commit()  # so that the depth-1 checkout leaves a commit out
     outputs = github.run_job("release-key-proof.yml", "build-bundle")
+    build = github.tmp / "runners" / "build-bundle" / "workspace"
+    assert github.git("rev-list", "--count", github.sha, cwd=build) == "1", "a shallow checkout"
     github.run_job("release-key-proof.yml", "proof", {"build-bundle": outputs})
     assert github.refs() == {"refs/heads/main": github.sha}
     assert "git-receive-pack" in github.log.read_text(encoding="utf-8")
