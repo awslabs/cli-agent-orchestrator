@@ -502,7 +502,7 @@ To run the parts yourself (keep the other arguments of the CI command):
 CAO_TEST_PART=1/3 CAO_TEST_PART_REPORT=unit-parts/report-1.json uv run pytest ...
 uv run python scripts/unit_test_parts.py pack unit-parts/report-1.json   # keeps its .coverage
 # the same for 2/3 and 3/3, then:
-uv run python scripts/unit_test_parts.py check unit-parts
+uv run python scripts/unit_test_parts.py check unit-parts --parts 3
 ```
 
 Old times are harmless: every test still runs, but the parts take unequal time. When the seconds
