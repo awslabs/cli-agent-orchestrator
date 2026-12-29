@@ -81,7 +81,7 @@ def test_off_mode_assign_and_task_names_match_base_golden_hash(tmp_path):
         separators=(",", ":"),
     )
     assert hashlib.sha256(data.encode()).hexdigest() == (
-        "e5f2cfa5dee0a0b028f6a2c661d25ff25b68d65937262b57cf9b7e773363c287"
+        "6967a32a35646deca1613de714a28ecc54ba39d69492fef28432878a4ecaad1b"
     )
 
 

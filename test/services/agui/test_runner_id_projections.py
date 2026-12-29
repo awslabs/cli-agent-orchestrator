@@ -59,6 +59,7 @@ FLEET_TERMINAL_KEYS = frozenset(
         "session_name",
         "provider",
         "agent_profile",
+        "display_name",
         "window",
         "status",
         "last_active",
@@ -312,6 +313,7 @@ def test_mcp_apps_types_declare_runner_id() -> None:
         start = types_ts.index(f"export interface {interface} {{")
         body = types_ts[start : types_ts.index("\n}", start)]
         assert "runner_id: string | null;" in body, interface
+        assert "display_name: string | null;" in body, interface
 
 
 # --- wire tests: all three _fleet_snapshot call sites -----------------------------------

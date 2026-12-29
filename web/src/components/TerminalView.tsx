@@ -7,10 +7,11 @@ interface TerminalViewProps {
   terminalId: string
   provider?: string
   agentProfile?: string | null
+  displayName?: string | null
   onClose: () => void
 }
 
-export function TerminalView({ terminalId, provider, agentProfile, onClose }: TerminalViewProps) {
+export function TerminalView({ terminalId, provider, agentProfile, displayName, onClose }: TerminalViewProps) {
   useModalPresence()
   const containerRef = useRef<HTMLDivElement>(null)
 
@@ -39,6 +40,7 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
       <div className="flex items-center justify-between px-4 py-2 bg-gray-900 border-b border-gray-700/50 shrink-0">
         <div className="flex items-center gap-3">
           <TermIcon size={16} className="text-emerald-400" />
+          {displayName && <span className="text-sm font-semibold text-white">{displayName}</span>}
           <span className="text-sm font-mono text-gray-300">{terminalId}</span>
           {provider && <span className="text-xs text-gray-500 bg-gray-800 px-2 py-0.5 rounded-sm">{provider}</span>}
           {agentProfile && <span className="text-xs text-emerald-400 bg-emerald-900/30 px-2 py-0.5 rounded-sm">{agentProfile}</span>}

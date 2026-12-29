@@ -739,6 +739,22 @@ class TestCreateTerminalUseWorktree:
         _, kwargs = mock_impl.call_args
         assert kwargs["use_worktree"] is True
 
+    @patch("cli_agent_orchestrator.mcp_server.server._assign_impl")
+    def test_assign_tool_forwards_display_name_to_impl(self, mock_impl):
+        """The public assign MCP tool accepts and threads display_name."""
+        from cli_agent_orchestrator.mcp_server import server as server_module
+
+        mock_impl.return_value = {"success": True, "terminal_id": "w1", "message": "ok"}
+
+        import asyncio
+
+        asyncio.run(
+            server_module.assign(agent_profile="reviewer", message="do it", display_name="Toast")
+        )
+
+        _, kwargs = mock_impl.call_args
+        assert kwargs["display_name"] == "Toast"
+
 
 class TestAssignSenderIdInjection:
     """Tests for sender ID injection in _assign_impl.

@@ -46,6 +46,17 @@ describe('API wrapper', () => {
     await expect(api.updateTerminalDescription('abcd1234', 'x'.repeat(65))).rejects.toMatchObject({ status: 422, detail: 'Description must be at most 64 characters' })
   })
 
+  it('updates and clears a terminal display name with JSON', async () => {
+    for (const displayName of ['Toast', null]) {
+      mockResponse({ id: 'abcd1234', display_name: displayName })
+      const terminal = await api.updateTerminalDisplayName('abcd1234', displayName)
+      expect(terminal.display_name).toBe(displayName)
+      expect(mockFetch).toHaveBeenLastCalledWith('/terminals/abcd1234/display-name', expect.objectContaining({
+        method: 'PATCH', body: JSON.stringify({ display_name: displayName }),
+      }))
+    }
+  })
+
   it('revalidates a session response that started before a successful description PATCH', async () => {
     let finish!: (response: unknown) => void
     mockFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

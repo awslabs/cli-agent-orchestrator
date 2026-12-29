@@ -31,6 +31,12 @@
       "type": "string",
       "description": "Agent role. Built-in values: supervisor, developer, reviewer, workflow_scout. Custom roles are also supported via settings.json."
     },
+    "displayName": {
+      "type": "string",
+      "maxLength": 64,
+      "not": {"type": "string", "pattern": "[\\r\\n]"},
+      "description": "Default operator-facing display name for terminals launched from this profile. Display-only; not unique and never used for routing. An explicit launch display_name overrides it."
+    },
     "provider": {
       "type": "string",
       "description": "Provider override (e.g. claude_code, kiro_cli, codex)."

@@ -960,19 +960,27 @@ def test_a_replay_that_starts_after_a_launch_names_the_terminal(
         monkeypatch,
         "aaaa1111",
         "bbbb2222",
+        "cccc3333",
         labels={
-            "aaaa1111": {"agent_profile": "supervisor", "provider": "kiro_cli"},
+            "aaaa1111": {
+                "display_name": "Toast",
+                "agent_profile": "supervisor",
+                "provider": "kiro_cli",
+            },
             "bbbb2222": {"agent_profile": None, "provider": "claude_code"},
+            "cccc3333": {"agent_profile": "reviewer", "provider": "kiro_cli"},
         },
     )
     ui_from_b = dict(R.GENERATIVE_UI, id="n3-1", terminal_id="bbbb2222")
-    install(monkeypatch, history=[R.SESSION_LAUNCH, R.HANDOFF, ui_from_b])
+    ui_from_c = dict(R.GENERATIVE_UI, id="n3-2", terminal_id="cccc3333")
+    install(monkeypatch, history=[R.SESSION_LAUNCH, R.HANDOFF, ui_from_b, ui_from_c])
     _, body = _get({"since": SINCE})
     events = _conformant("review-note3-replay-names", body)
     started = {e["subagentRunId"]: e for e in events if e["type"] == "SUBAGENT_STARTED"}
-    assert started["terminal:aaaa1111"]["name"] == "supervisor"
+    assert started["terminal:aaaa1111"]["name"] == "Toast"
     assert started["terminal:aaaa1111"]["metadata"]["cao"]["provider"] == "kiro_cli"
     assert started["terminal:bbbb2222"]["name"] == "claude_code"  # no profile: the provider
+    assert started["terminal:cccc3333"]["name"] == "reviewer"  # no display name: the profile
 
 
 def test_a_label_lookup_failure_keeps_the_generic_name(monkeypatch: pytest.MonkeyPatch) -> None:

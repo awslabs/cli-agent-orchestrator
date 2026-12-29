@@ -216,6 +216,13 @@ class Terminal(BaseModel):
         ),
     )
     description: Optional[str] = None
+    display_name: Optional[str] = Field(
+        None,
+        description=(
+            "Optional operator-facing label for this terminal instance. Display-only: "
+            "not unique and never used for message routing."
+        ),
+    )
     kept: bool = Field(
         default=False,
         description=(

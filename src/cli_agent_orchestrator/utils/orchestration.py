@@ -61,6 +61,7 @@ from cli_agent_orchestrator.utils.delegation import (
     tools_exceeding,
 )
 from cli_agent_orchestrator.utils.description import normalize_description
+from cli_agent_orchestrator.utils.display_name import normalize_display_name
 from cli_agent_orchestrator.utils.init_allowance import synchronous_create_timeout
 from cli_agent_orchestrator.utils.terminal import (
     generate_session_name,
@@ -1071,6 +1072,7 @@ def _create_terminal(
     lookup_only: bool = False,
     claim: Optional[EphemeralClaim] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     task_id: Optional[str] = None,
     *,
     delegation_message: Optional[str] = None,
@@ -1238,6 +1240,9 @@ def _create_terminal(
             params["idempotency_key"] = idempotency_key
         if lookup_only:
             params["lookup_only"] = "true"
+        normalized_display_name = normalize_display_name(display_name, truncate=True)
+        if normalized_display_name is not None:
+            params["display_name"] = normalized_display_name
         # The message payload goes in the JSON body, not the query string, so
         # prompt content isn't exposed in HTTP access logs and isn't subject to
         # URL-length limits. Only routing flags stay in params.
@@ -1343,6 +1348,9 @@ def _create_terminal(
             params["idempotency_key"] = idempotency_key
         if lookup_only:
             params["lookup_only"] = "true"
+        normalized_display_name = normalize_display_name(display_name, truncate=True)
+        if normalized_display_name is not None:
+            params["display_name"] = normalized_display_name
 
         json_body = {"description": normalize_description(description, truncate=True)}
         if memory_pack is not None:
@@ -2167,6 +2175,7 @@ def _create_handoff_terminal(
     use_worktree: bool,
     idempotency_key: str,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     claim: Optional[EphemeralClaim] = None,
     delegation_message: Optional[str] = None,
     delegation_kind: Optional[str] = None,
@@ -2203,6 +2212,7 @@ def _create_handoff_terminal(
                 create_timeout=synchronous_create_timeout(agent_profile),
                 idempotency_key=idempotency_key,
                 description=description,
+                display_name=display_name,
                 delegation_message=delegation_message,
                 delegation_kind=delegation_kind,
                 response_sink=response_sink,
@@ -2252,6 +2262,7 @@ def _lookup_committed_handoff_terminal(
     idempotency_key: str,
     memory_pack: Optional[Dict[str, Any]] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     claim: Optional[EphemeralClaim] = None,
 ) -> Optional[str]:
     """Return the terminal_id cao-server committed for this key, if any.
@@ -2283,6 +2294,7 @@ def _lookup_committed_handoff_terminal(
             lookup_only=True,
             memory_pack=memory_pack,
             description=description,
+            display_name=display_name,
             **claim_kwargs,
         )
     except Exception as exc:  # noqa: BLE001 -- best-effort recovery of an id
@@ -2316,6 +2328,7 @@ def _handoff_impl_sync(
     idempotency_key: Optional[str] = None,
     target_host: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     memory: Optional[Dict[str, Any]] = None,
 ) -> HandoffResult:
     """Implementation of handoff logic.
@@ -2543,6 +2556,7 @@ def _handoff_impl_sync(
                 "use_worktree": use_worktree,
                 "job_id": job_id,
                 "description": normalize_description(description, truncate=True),
+                "display_name": normalize_display_name(display_name, truncate=True),
             }
             if memory is not None:
                 payload["memory_pack"] = memory
@@ -2613,6 +2627,7 @@ def _handoff_impl_sync(
                 use_worktree=use_worktree,
                 idempotency_key=create_key,
                 description=description,
+                display_name=display_name,
                 delegation_message=message,
                 delegation_kind="handoff",
                 response_sink=_decision_response_sink(notes),
@@ -2633,6 +2648,7 @@ def _handoff_impl_sync(
                 idempotency_key=create_key,
                 memory_pack=memory,
                 description=description,
+                display_name=display_name,
                 **claim_kwargs,
             )
             if terminal_id is None:
@@ -2819,6 +2835,7 @@ async def _handoff_impl(
     idempotency_key: Optional[str] = None,
     target_host: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     memory: Optional[Dict[str, Any]] = None,
 ) -> HandoffResult:
     """``_handoff_impl_sync`` off the event loop (issue #1898).
@@ -2850,6 +2867,7 @@ async def _handoff_impl(
         idempotency_key=idempotency_key,
         target_host=target_host,
         description=description,
+        display_name=display_name,
         memory=memory,
     )
 
@@ -2869,6 +2887,7 @@ def _assign_remote(
     callback_url: Optional[str] = None,
     remote_session_name: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     delegation_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Create an assign worker on a REMOTE CAO node (one-agent-per-pod topology).
@@ -2965,6 +2984,9 @@ def _assign_remote(
         params["engine"] = engine
     if model is not None:
         params["model"] = model
+    normalized_display_name = normalize_display_name(display_name, truncate=True)
+    if normalized_display_name is not None:
+        params["display_name"] = normalized_display_name
 
     notes: list[str] = []
     payload: Dict[str, Any] = {
@@ -3088,6 +3110,7 @@ def _assign_impl(
     callback_url: Optional[str] = None,
     remote_session_name: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     *,
     delegation_message: Optional[str] = None,
     expect_callback: bool = True,
@@ -3175,6 +3198,7 @@ def _assign_impl(
                 callback_url=callback_url,
                 remote_session_name=remote_session_name,
                 description=description,
+                display_name=display_name,
                 delegation_message=canonical_message,
             )
 
@@ -3209,6 +3233,7 @@ def _assign_impl(
             engine=engine,
             defer_init=True,
             description=description,
+            display_name=display_name,
             initial_message=worker_message,
             memory_pack=memory,
             initial_message_orchestration_type=OrchestrationType.ASSIGN,

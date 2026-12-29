@@ -38,6 +38,10 @@ portable and make profile listings useful.
 - `provider` (string): provider preference for this profile.
 - `role` (string): named tool-access role, such as `supervisor`, `developer`,
   `reviewer`, or `workflow_scout`.
+- `displayName` (string): default operator-facing label for terminal instances
+  launched from this profile. At most 64 characters and one line. An explicit
+  launch `display_name` (for example `cao launch --display-name`) overrides it.
+  The label is display-only: it is not unique and is never used for routing.
 - `allowedTools` (array of strings): explicit CAO tool allowlist; when present,
   it overrides the role defaults.
 - `delegateTools` (array of strings): delegation ceiling, the most this agent may

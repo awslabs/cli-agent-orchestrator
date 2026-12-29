@@ -384,6 +384,11 @@ _target_host_field_desc = (
     "for the default local placement (behavior unchanged)."
 )
 
+_display_name_field_desc = (
+    "Optional operator-facing display name for this worker instance (64 Unicode code "
+    "points; truncated on creation). Display-only: not unique and never used for routing."
+)
+
 _model_field_desc = (
     "Optional model override for the worker agent (e.g. a concrete model name/id "
     "accepted by the resolved provider's own --model flag). Takes precedence over "
@@ -445,6 +450,10 @@ if ENABLE_WORKING_DIRECTORY:
             Field(
                 description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
             ),
+        ] = None,
+        display_name: Annotated[
+            Optional[str],
+            Field(description=_display_name_field_desc),
         ] = None,
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
@@ -529,6 +538,7 @@ if ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            display_name=display_name,
             memory=_memory_pack_arg(memory),
             _tool="handoff",
         )
@@ -574,6 +584,10 @@ else:
             Field(
                 description="Optional operator-facing description of the child responsibility (64 Unicode code points; truncated on creation)"
             ),
+        ] = None,
+        display_name: Annotated[
+            Optional[str],
+            Field(description=_display_name_field_desc),
         ] = None,
     ) -> HandoffResult:
         """Hand off a task to another agent via CAO terminal and wait for completion.
@@ -646,6 +660,7 @@ else:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            display_name=display_name,
             memory=_memory_pack_arg(memory),
             _tool="handoff",
         )
@@ -793,6 +808,10 @@ if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
             Optional[str],
             Field(description=_assign_operator_description_field_desc),
         ] = None,
+        display_name: Annotated[
+            Optional[str],
+            Field(description=_display_name_field_desc),
+        ] = None,
         expect_callback: bool = Field(
             default=True,
             description=_expect_callback_field_desc,
@@ -811,6 +830,7 @@ if not TASKS_ENABLED and ENABLE_WORKING_DIRECTORY:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            display_name=display_name,
             memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
@@ -837,6 +857,10 @@ elif not TASKS_ENABLED:
             Optional[str],
             Field(description=_assign_operator_description_field_desc),
         ] = None,
+        display_name: Annotated[
+            Optional[str],
+            Field(description=_display_name_field_desc),
+        ] = None,
         expect_callback: bool = Field(
             default=True,
             description=_expect_callback_field_desc,
@@ -855,6 +879,7 @@ elif not TASKS_ENABLED:
             use_worktree=use_worktree,
             target_host=target_host,
             description=description,
+            display_name=display_name,
             memory=_memory_pack_arg(memory),
             # A direct call passes the FieldInfo default; only an explicit False opts out.
             expect_callback=expect_callback is not False,
@@ -1015,6 +1040,10 @@ if TASKS_ENABLED:
                 Optional[str],
                 Field(description=_assign_operator_description_field_desc),
             ] = None,
+            display_name: Annotated[
+                Optional[str],
+                Field(description=_display_name_field_desc),
+            ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
             denied = await asyncio.to_thread(_tool_denied_reason, "assign")
@@ -1030,6 +1059,7 @@ if TASKS_ENABLED:
                 use_worktree=use_worktree,
                 target_host=target_host,
                 description=description,
+                display_name=display_name,
                 expect_callback=expect_callback is not False,
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,
@@ -1059,6 +1089,10 @@ if TASKS_ENABLED:
                 Optional[str],
                 Field(description=_assign_operator_description_field_desc),
             ] = None,
+            display_name: Annotated[
+                Optional[str],
+                Field(description=_display_name_field_desc),
+            ] = None,
             expect_callback: bool = Field(default=True, description=_expect_callback_field_desc),
         ) -> Dict[str, Any]:
             denied = await asyncio.to_thread(_tool_denied_reason, "assign")
@@ -1074,6 +1108,7 @@ if TASKS_ENABLED:
                 use_worktree=use_worktree,
                 target_host=target_host,
                 description=description,
+                display_name=display_name,
                 expect_callback=expect_callback is not False,
                 memory=_memory_pack_arg(memory),
                 task_id=task_id,

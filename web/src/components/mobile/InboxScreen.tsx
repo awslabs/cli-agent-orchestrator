@@ -86,20 +86,21 @@ export function InboxScreen({ onOpenAgent }: { onOpenAgent: (id: string) => void
         <ul aria-label="Agent inboxes" className="divide-y divide-gray-800 overflow-hidden rounded-xl border border-gray-800 bg-gray-900/60">
           {rows.map(({ terminal: t, session, pending }) => {
             const profile = t.agent_profile || 'default'
+            const name = t.display_name || profile
             const { age, label } = pendingInboxSummary(t)
             return (
               <li key={t.id}>
                 <button
                   type="button"
-                  aria-label={`${profile} in ${session}: ${label}`}
+                  aria-label={`${name} in ${session}: ${label}`}
                   onClick={() => onOpenAgent(t.id)}
                   className="flex w-full min-h-14 items-center gap-3 px-4 py-3 text-left active:bg-gray-800"
                 >
                   <Mail size={18} className={pending > 0 ? 'shrink-0 text-emerald-400' : 'shrink-0 text-gray-600'} aria-hidden="true" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-base font-medium text-gray-200">{profile}</span>
+                    <span className="block truncate text-base font-medium text-gray-200">{name}</span>
                     <span className="block truncate text-sm text-gray-500">
-                      {session} · <span className="font-mono">{t.id}</span>
+                      {session} · {t.display_name ? `${profile} · ` : ''}<span className="font-mono">{t.id}</span>
                     </span>
                     {age && <span className="block text-xs text-gray-400">Oldest {age}</span>}
                   </span>

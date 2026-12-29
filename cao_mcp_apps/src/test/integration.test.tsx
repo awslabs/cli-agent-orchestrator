@@ -67,6 +67,7 @@ function snapshot(n: number): DashboardSnapshot {
       session_name: "cao-x",
       provider: "kiro_cli",
       agent_profile: `agent-${i}`,
+      display_name: null,
       window: "w",
       status: "idle",
       last_active: null,

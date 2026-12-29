@@ -160,7 +160,13 @@ def test_the_snapshot_announces_live_sessions_and_terminals_once() -> None:
         "sessions": [{"name": S}, {"name": "cao-live"}, {"id": "cao-by-id"}, {}],
         "terminals": [
             {"id": "aaaa1111", "session_name": S},
-            {"id": "cccc3333", "session_name": "cao-live", "agent_profile": "rev"},
+            {"id": "dddd4444", "session_name": "cao-live", "agent_profile": "rev"},
+            {
+                "id": "cccc3333",
+                "session_name": "cao-live",
+                "agent_profile": "rev",
+                "display_name": "Mapple",
+            },
             {"id": "", "session_name": "cao-live"},
         ],
     }
@@ -170,10 +176,23 @@ def test_the_snapshot_announces_live_sessions_and_terminals_once() -> None:
     assert [e["subagentRunId"] for e in started] == [
         subagent_run_id_for_session("inc-cao-live"),
         subagent_run_id_for_session("inc-cao-by-id"),
+        subagent_run_id_for_terminal("dddd4444"),
         subagent_run_id_for_terminal("cccc3333"),
     ]
-    assert started[-1]["name"] == "rev"
-    assert started[-1]["parentSubagentRunId"] == subagent_run_id_for_session("inc-cao-live")
+    by_id = {e["subagentRunId"]: e for e in started}
+    assert by_id[subagent_run_id_for_terminal("dddd4444")]["name"] == "rev"
+    assert by_id[subagent_run_id_for_terminal("cccc3333")]["name"] == "Mapple"
+    assert by_id[subagent_run_id_for_terminal("cccc3333")]["parentSubagentRunId"] == (
+        subagent_run_id_for_session("inc-cao-live")
+    )
+
+
+def test_a_live_terminal_launch_prefers_display_name() -> None:
+    """A launch event's profile fallback stays intact, but a stored display label leads."""
+    run = _run(terminal_label=lambda terminal_id: {"display_name": "Toast"})
+    events = _feed(run, R.TERMINAL_B_LAUNCH)
+    started = {e["subagentRunId"]: e for e in events if e["type"] == "SUBAGENT_STARTED"}
+    assert started[subagent_run_id_for_terminal("bbbb2222")]["name"] == "Toast"
 
 
 def test_a_call_with_no_receiver_opens_once_and_closes_with_the_run() -> None:

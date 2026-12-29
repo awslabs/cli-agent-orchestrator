@@ -34,8 +34,7 @@ export function AgentView({
 
     app.onToolResult((result) => {
       const snap = (result?.structuredContent ?? result) as
-        | AgentDetailSnapshot
-        | undefined;
+        AgentDetailSnapshot | undefined;
       if (snap && snap.terminal_id) {
         tidRef.current = snap.terminal_id;
         setSnapshot(snap);
@@ -95,10 +94,21 @@ export function AgentView({
 
   return (
     <div className="cao-root">
-      <HeaderBar title={snapshot.agent_profile ?? snapshot.terminal_id} />
+      <HeaderBar
+        title={
+          snapshot.display_name ??
+          snapshot.agent_profile ??
+          snapshot.terminal_id
+        }
+      />
       <div className="cao-card" data-testid="agent-detail">
         <div className="cao-card-head">
-          <span className="cao-card-title">{snapshot.terminal_id}</span>
+          <span className="cao-card-title">
+            {snapshot.terminal_id}
+            {snapshot.display_name && snapshot.agent_profile && (
+              <span className="cao-role-badge">{snapshot.agent_profile}</span>
+            )}
+          </span>
           <span
             className={`cao-status cao-status-${(snapshot.status ?? "unknown").toLowerCase()}`}
             data-testid="agent-status"

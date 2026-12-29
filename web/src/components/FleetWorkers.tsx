@@ -136,7 +136,7 @@ export function FleetWorkers({ suspended = false }: { suspended?: boolean }) {
                 <p>
                   <span className="text-gray-500">Terminal:</span>{' '}
                   <span className="font-mono">{detail.terminal.id}</span>{' '}
-                  {detail.terminal.agent_profile || ''} · {detail.terminal.status || 'unknown'}
+                  {detail.terminal.display_name ? `${detail.terminal.display_name} (${detail.terminal.agent_profile || 'default'})` : detail.terminal.agent_profile || ''} · {detail.terminal.status || 'unknown'}
                 </p>
               )}
               {detail.terminal_error && <p className="text-amber-300">{detail.terminal_error}</p>}

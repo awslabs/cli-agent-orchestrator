@@ -104,6 +104,7 @@ from cli_agent_orchestrator.clients.database import (
     update_terminal_deferred_init_failure,
     update_terminal_deferred_init_runtime_reclaimed,
     update_terminal_description,
+    update_terminal_display_name,
     update_terminal_group,
     update_terminal_initial_delivery,
     update_terminal_metadata,
@@ -219,6 +220,7 @@ from cli_agent_orchestrator.utils.delegation import (
     DelegationCeilingError,
     InstalledPolicyExceedsAllowlistError,
 )
+from cli_agent_orchestrator.utils.display_name import normalize_display_name
 from cli_agent_orchestrator.utils.enforcement import NATIVE as NATIVE_ENFORCEMENT
 from cli_agent_orchestrator.utils.enforcement import (
     PROVIDER_ENFORCEMENT,
@@ -1866,6 +1868,7 @@ def _request_fingerprint(
     initial_message_orchestration_type: Optional[OrchestrationType],
     claim_id: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     caller_ceiling: Optional[List[str]] = None,
     delegating_terminal_id: Optional[str] = None,
     inject_memory_at_start: bool = False,
@@ -2070,6 +2073,11 @@ def _request_fingerprint(
     ]
     if description is not None:
         parts.extend(["description", description])
+    if display_name is not None:
+        # Mutable after creation, but part of the requested launch identity,
+        # like description: a keyed retry must not silently return a terminal
+        # launched under another label.
+        parts.extend(["display_name", display_name])
     if claim_id is not None:
         parts.append(claim_id)
     if caller_ceiling is not None:
@@ -2441,6 +2449,7 @@ async def create_terminal(
     lookup_only: bool = False,
     claim_id: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     create_working_directory: bool = False,
     launch_plan: "LaunchPlan | None" = None,
     delegating_terminal_id: Optional[str] = None,
@@ -2575,13 +2584,13 @@ async def create_terminal(
             hashed or excluded-with-a-reason. Adding a parameter to either
             endpoint means classifying it here.
 
-            HASHED (14) -- these determine what the terminal IS, or what
+            HASHED (15) -- these determine what the terminal IS, or what
             privileges and context it launches with:
             ``provider``, ``agent_profile``, ``session_name``,
             ``working_directory``, ``caller_id``, ``model``, ``use_worktree``,
             ``engine``, ``allowed_tools``, ``env_vars``,
             ``resume_session_id``, ``initial_message``,
-            ``initial_message_orchestration_type``,
+            ``initial_message_orchestration_type``, ``display_name``,
             ``inject_memory_at_start``.
 
             EXCLUDED, each for a checked reason:
@@ -2745,6 +2754,7 @@ async def create_terminal(
             group=group,
             metadata=metadata,
             description=description,
+            display_name=display_name,
             idempotency_key=idempotency_key,
             lookup_only=lookup_only,
             claim_id=claim_id,
@@ -2797,6 +2807,7 @@ async def _create_terminal_unguarded(
     lookup_only: bool = False,
     claim_id: Optional[str] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     create_working_directory: bool = False,
     launch_plan: "LaunchPlan | None" = None,
     delegating_terminal_id: Optional[str] = None,
@@ -2823,6 +2834,7 @@ async def _create_terminal_unguarded(
     from cli_agent_orchestrator.utils.description import normalize_description
 
     description = normalize_description(description, truncate=True)
+    display_name = normalize_display_name(display_name, truncate=True)
     request_fingerprint: Optional[str] = None
     storage_key: Optional[str] = None
     if idempotency_key:
@@ -2842,6 +2854,7 @@ async def _create_terminal_unguarded(
             initial_message_orchestration_type,
             claim_id,
             description,
+            display_name,
             caller_ceiling=caller_ceiling,
             delegating_terminal_id=delegating_terminal_id,
             inject_memory_at_start=inject_memory_at_start,
@@ -3027,6 +3040,10 @@ async def _create_terminal_unguarded(
         # accepting arbitrary attributes as configuration.
         if profile is not None and not isinstance(profile, AgentProfile):
             profile = None
+        if display_name is None and profile is not None:
+            # The profile's displayName is only a default: an explicit launch
+            # label always wins, and blank/incidental whitespace normalizes away.
+            display_name = normalize_display_name(profile.displayName, truncate=True)
         if (
             launch_plan is not None
             and launch_plan.provider is not None
@@ -3893,6 +3910,7 @@ async def _create_terminal_unguarded(
                         group=group,
                         metadata=metadata,
                         description=description,
+                        display_name=display_name,
                         working_directory=resolved_working_directory,
                         deferred_init_external_owner=bool(
                             defer_init and deferred_delete_on_failure is False
@@ -4135,6 +4153,7 @@ async def _create_terminal_unguarded(
             group=group,
             metadata=metadata,
             description=description,
+            display_name=display_name,
             deferred_init_failure=None,
             session_incarnation_id=session_incarnation_id,
             # What the row holds when this returns (#1131): a synchronous Kiro
@@ -7633,6 +7652,7 @@ def get_terminal(terminal_id: str) -> Dict:
             "group": metadata.get("group"),
             "metadata": public_metadata,
             "description": metadata.get("description"),
+            "display_name": metadata.get("display_name"),
             "deferred_init_failure": deferred_failure,
             "initial_delivery": metadata.get("initial_delivery"),
             "session_incarnation_id": metadata.get("session_incarnation_id"),
@@ -9213,3 +9233,8 @@ def update_description(terminal_id: str, description: Optional[str]) -> bool:
     from cli_agent_orchestrator.utils.description import normalize_description
 
     return update_terminal_description(terminal_id, normalize_description(description))
+
+
+def update_display_name(terminal_id: str, display_name: Optional[str]) -> bool:
+    """Normalize and validate an operator display-name edit without touching lifecycle facts."""
+    return update_terminal_display_name(terminal_id, normalize_display_name(display_name))

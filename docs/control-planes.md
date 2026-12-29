@@ -61,6 +61,14 @@ reuse do not overwrite it. Operators can edit it in Home or Agents. See the
 [canonical description contract](api.md#terminal-descriptions) for normalization,
 omission versus `null`, editing, and idempotency.
 
+A terminal can also carry a `display_name` — a friendly per-instance label such
+as “Toast” that distinguishes two workers using the same profile. `cao launch`
+accepts `--display-name`, profiles may provide a default `displayName`, and the
+in-session `assign`/`handoff` tools accept an optional `display_name`. Every
+terminal API response exposes the label; it is display-only, non-unique, and is
+never accepted as a routing target. See the
+[canonical display-name contract](api.md#terminal-display-names).
+
 `cao agent assign`, `cao agent handoff` and `cao agent send-message` take the
 task text as a positional argument or, for anything longer than a shell argument
 comfortably holds, from `--message-file PATH` (`-` reads stdin). The file is read

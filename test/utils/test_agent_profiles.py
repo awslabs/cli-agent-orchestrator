@@ -645,6 +645,29 @@ class TestLoadAgentProfileEnvResolution:
         assert profile.mcpServers["service"]["env"]["API_TOKEN"] == "builtin-secret"
 
 
+class TestDisplayNameParsing:
+    """displayName frontmatter parses into the typed AgentProfile field."""
+
+    def test_display_name_parses(self):
+        text = (
+            "---\n"
+            "name: named-agent\n"
+            "description: Agent with a default display name\n"
+            "displayName: Toast\n"
+            "---\n"
+            "System prompt content"
+        )
+
+        profile = parse_agent_profile_text(text, "named-agent")
+
+        assert profile.displayName == "Toast"
+
+    def test_display_name_defaults_to_none_when_absent(self):
+        profile = AgentProfile(name="plain", description="Plain agent")
+
+        assert profile.displayName is None
+
+
 class TestCodexConfigParsing:
     """codexConfig frontmatter parses into the AgentProfile field."""
 

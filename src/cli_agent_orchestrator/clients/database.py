@@ -209,6 +209,9 @@ class TerminalModel(Base):
 
     id = Column(String, primary_key=True)  # "abc123ef"
     description = Column(Text, nullable=True)
+    # Optional operator-facing instance label. Display-only: deliberately not
+    # unique, not indexed for routing, and independent of role/profile identity.
+    display_name = Column(Text, nullable=True)
     tmux_session = Column(String, nullable=False)  # "cao-session-name"
     tmux_window = Column(String, nullable=False)  # a window name, or a pane mark
     provider = Column(String, nullable=False)  # "kiro_cli", "claude_code"
@@ -3548,6 +3551,10 @@ def _migrate_terminals_schema() -> None:
                 conn.execute("ALTER TABLE terminals ADD COLUMN description TEXT")
                 conn.commit()
                 logger.info("Migration: added description column to terminals table")
+            if "display_name" not in columns:
+                conn.execute("ALTER TABLE terminals ADD COLUMN display_name TEXT")
+                conn.commit()
+                logger.info("Migration: added display_name column to terminals table")
             if "allowed_tools" not in columns:
                 conn.execute("ALTER TABLE terminals ADD COLUMN allowed_tools TEXT")
                 conn.commit()
@@ -3706,6 +3713,7 @@ def create_terminal(
     model_honored: Optional[bool] = None,
     initial_delivery: Optional[Dict[str, Any]] = None,
     description: Optional[str] = None,
+    display_name: Optional[str] = None,
     delegate_tools: Optional[List[str]] = None,
     identity_verified: Optional[bool] = None,
 ) -> Dict[str, Any]:
@@ -3758,6 +3766,7 @@ def create_terminal(
             provider=provider,
             agent_profile=agent_profile,
             description=description,
+            display_name=display_name,
             model=model,
             model_honored=model_honored,
             working_directory=working_directory,
@@ -3802,6 +3811,7 @@ def create_terminal(
             "provider": terminal.provider,
             "agent_profile": terminal.agent_profile,
             "description": terminal.description,
+            "display_name": terminal.display_name,
             "model": terminal.model,
             "model_honored": terminal.model_honored,
             "ephemeral": _is_ephemeral_terminal(db, str(terminal.id)),
@@ -3910,7 +3920,7 @@ def terminal_exists(terminal_id: str) -> bool:
 
 
 def get_terminal_label(terminal_id: str) -> Optional[Dict[str, Optional[str]]]:
-    """The ``agent_profile`` and ``provider`` of a terminal CAO has a row for, or ``None``.
+    """The display/profile/provider label fields of a terminal CAO has a row for, or ``None``.
 
     Quiet, like ``terminal_exists``. The AG-UI ambient stream names a terminal it
     first meets mid-replay from this, instead of the generic name "terminal".
@@ -3919,11 +3929,17 @@ def get_terminal_label(terminal_id: str) -> Optional[Dict[str, Optional[str]]]:
         return None
     with SessionLocal() as db:
         row = (
-            db.query(TerminalModel.agent_profile, TerminalModel.provider)
+            db.query(
+                TerminalModel.display_name, TerminalModel.agent_profile, TerminalModel.provider
+            )
             .filter(TerminalModel.id == terminal_id)
             .first()
         )
-        return None if row is None else {"agent_profile": row[0], "provider": row[1]}
+        return (
+            None
+            if row is None
+            else {"display_name": row[0], "agent_profile": row[1], "provider": row[2]}
+        )
 
 
 # What ``_decode_initial_delivery`` returns for a record that is stored but is not
@@ -4008,6 +4024,7 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
             "provider": terminal.provider,
             "agent_profile": terminal.agent_profile,
             "description": terminal.description,
+            "display_name": terminal.display_name,
             "model": terminal.model,
             "model_honored": terminal.model_honored,
             "ephemeral": _is_ephemeral_terminal(db, str(terminal.id)),
@@ -4044,6 +4061,18 @@ def update_terminal_description(terminal_id: str, description: Optional[str]) ->
             db.query(TerminalModel)
             .filter(TerminalModel.id == terminal_id)
             .update({TerminalModel.description: description})
+        )
+        db.commit()
+        return bool(count)
+
+
+def update_terminal_display_name(terminal_id: str, display_name: Optional[str]) -> bool:
+    """Update only the display name; clearing it still returns True for an existing row."""
+    with SessionLocal() as db:
+        count = (
+            db.query(TerminalModel)
+            .filter(TerminalModel.id == terminal_id)
+            .update({TerminalModel.display_name: display_name})
         )
         db.commit()
         return bool(count)
@@ -4512,6 +4541,7 @@ def list_terminals_by_session(tmux_session: str) -> List[Dict[str, Any]]:
                 "provider": t.provider,
                 "agent_profile": t.agent_profile,
                 "description": t.description,
+                "display_name": t.display_name,
                 "model": t.model,
                 "model_honored": t.model_honored,
                 "ephemeral": str(t.id) in ephemeral_ids,
@@ -4623,6 +4653,7 @@ def list_terminals_in_sessions(tmux_sessions: List[str]) -> List[Dict[str, Any]]
                 "provider": t.provider,
                 "agent_profile": t.agent_profile,
                 "description": t.description,
+                "display_name": t.display_name,
                 "model": t.model,
                 "model_honored": t.model_honored,
                 "ephemeral": str(t.id) in ephemeral_ids,
@@ -4662,6 +4693,7 @@ def list_all_terminals() -> List[Dict[str, Any]]:
                 "provider": t.provider,
                 "agent_profile": t.agent_profile,
                 "description": t.description,
+                "display_name": t.display_name,
                 "model": t.model,
                 "model_honored": t.model_honored,
                 "ephemeral": str(t.id) in ephemeral_ids,

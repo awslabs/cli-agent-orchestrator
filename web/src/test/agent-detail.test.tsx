@@ -94,6 +94,13 @@ describe('AgentDetail', () => {
     expect(screen.getByText('Awaiting Input')).toBeInTheDocument()
   })
 
+  it('prefers a display name over the profile in the header', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal({ display_name: 'Mapple' }))
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    expect(screen.getByRole('heading', { name: 'Mapple' })).toBeInTheDocument()
+  })
+
   it('shows the latest output and an answer bar while the agent waits', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)

@@ -54,6 +54,7 @@ def test_build_dashboard_snapshot_maps_real_fields() -> None:
             "tmux_window": "developer",
             "provider": "kiro_cli",
             "agent_profile": "developer",
+            "display_name": "Toast",
             "last_active": datetime(2024, 1, 1, tzinfo=timezone.utc),
         }
     ]
@@ -65,6 +66,7 @@ def test_build_dashboard_snapshot_maps_real_fields() -> None:
     term = snap["terminals"][0]
     assert term["session_name"] == "cao-foo"
     assert term["provider"] == "kiro_cli"
+    assert term["display_name"] == "Toast"
     assert term["window"] == "developer"
     assert term["last_active"] == "2024-01-01T00:00:00+00:00"
     assert snap["scopes"] == ["cao:read"]
@@ -88,11 +90,13 @@ def test_build_agent_detail_snapshot() -> None:
         "session_name": "cao-foo",
         "provider": "claude_code",
         "agent_profile": "reviewer",
+        "display_name": "Mapple",
         "status": "idle",
     }
     snap = build_agent_detail_snapshot(terminal, scopes=["cao:read"], output_tail="hello")
     assert snap["terminal_id"] == "abcd1234"
     assert snap["session_name"] == "cao-foo"
+    assert snap["display_name"] == "Mapple"
     assert snap["status"] == "idle"
     assert snap["output_tail"] == "hello"
 

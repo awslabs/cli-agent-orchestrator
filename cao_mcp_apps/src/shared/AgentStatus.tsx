@@ -41,7 +41,10 @@ export function AgentStatus({
     >
       <div className="cao-card-head">
         <span className="cao-card-title">
-          {terminal.agent_profile ?? terminal.id}
+          {terminal.display_name ?? terminal.agent_profile ?? terminal.id}
+          {terminal.display_name && terminal.agent_profile && (
+            <span className="cao-role-badge">{terminal.agent_profile}</span>
+          )}
           {isSupervisor && (
             <span className="cao-role-badge" data-testid="role-badge">
               supervisor

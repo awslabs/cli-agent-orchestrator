@@ -9,8 +9,9 @@ Code citations in this entry were checked against commit
 
 ## What exists
 
-- **`cao launch`** (`cli/commands/launch.py:239`): starts a new session and its first
-  terminal, then attaches interactively unless `--headless` is passed.
+- **`cao launch`** (`cli/commands/launch.py:256`): starts a new session and its first
+  terminal, then attaches interactively unless `--headless` is passed. `--display-name`
+  sets the terminal's optional display-only instance label.
 - **`cao session`** (`cli/commands/session.py:76`): `list`, `status`, and `send`
   subcommands for inspecting sessions and sending follow-up messages.
 - **`cao terminal`** (`cli/commands/terminal.py:15`): `restore <terminal_id>` recreates
@@ -21,8 +22,10 @@ Code citations in this entry were checked against commit
   `POST /sessions`, `GET /sessions`, `GET /sessions/{session_name}`,
   `DELETE /sessions/{session_name}`, `GET /sessions/{session_name}/terminals`,
   `GET /terminals/{terminal_id}`, `GET /terminals/{terminal_id}/output`,
-  `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`, and
-  `DELETE /terminals/{terminal_id}`.
+  `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`,
+  `PATCH /terminals/{terminal_id}/display-name`, and `DELETE /terminals/{terminal_id}`.
+  Terminal responses carry `display_name` for UI/team-graph consumers; it is not unique
+  and is never a routing key.
 - **Terminal lifecycle and snapshots** ([terminal-lifecycle.md](../terminal-lifecycle.md)):
   clean deletion writes `<terminal_id>.scrollback` and `<terminal_id>.snapshot.json`
   under `$CAO_HOME_DIR/logs/terminal/` before killing the pane.
@@ -57,7 +60,7 @@ cao-server --port 19889
 In another terminal with the same `CAO_HOME_DIR` and `CAO_API_PORT`:
 
 ```bash
-cao launch --agents developer --provider mock_cli --headless "hello map"
+cao launch --agents developer --provider mock_cli --headless --display-name Toast "hello map"
 ```
 ```
 Session created: cao-71da26a0
@@ -73,7 +76,7 @@ cao session list
 ```
 SESSION                   CONDUCTOR    STATUS          TERMINALS 
 -----------------------------------------------------------------
-cao-71da26a0              b6ae9fc2     completed       1         
+cao-71da26a0              Toast        completed       1
 ```
 
 ```bash
@@ -85,6 +88,7 @@ cao session status cao-71da26a0 --json
   "conductor": {
     "id": "b6ae9fc2",
     "agent_profile": "developer",
+    "display_name": "Toast",
     "provider": "mock_cli",
     "model": null,
     "model_honored": false,
@@ -95,8 +99,9 @@ cao session status cao-71da26a0 --json
 }
 ```
 
-Query the terminal and its output over HTTP using that `id`, send a follow-up, and shut
-down:
+Query the terminal and its output over HTTP using that `id`. The terminal row includes
+`"display_name": "Toast"`; `PATCH /terminals/<id>/display-name` renames or clears that
+label without affecting routing. Send a follow-up and shut down:
 
 ```bash
 curl -s "http://127.0.0.1:19889/terminals/b6ae9fc2/output?mode=last" | python3 -m json.tool

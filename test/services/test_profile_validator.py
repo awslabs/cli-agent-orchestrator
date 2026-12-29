@@ -160,6 +160,20 @@ class TestValidateFrontmatter:
 class TestValidateProfileText:
     """Tests for validate_profile_text."""
 
+    def test_display_name_passes_public_validation(self) -> None:
+        text = "---\nname: named-agent\ndisplayName: Toast\n---\nReview the input."
+        assert validate_profile_text(text) == []
+
+    @pytest.mark.parametrize(
+        "value",
+        ['"bad\\nname"', '"' + "x" * 65 + '"'],
+    )
+    def test_invalid_display_name_is_a_schema_error(self, value: str) -> None:
+        text = f"---\nname: named-agent\ndisplayName: {value}\n---\nReview the input."
+        findings = validate_profile_text(text)
+
+        assert any(f.severity == "error" and f.path == "displayName" for f in findings)
+
     @pytest.mark.parametrize(
         "fields",
         [

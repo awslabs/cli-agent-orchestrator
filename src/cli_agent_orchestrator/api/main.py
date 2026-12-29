@@ -742,6 +742,12 @@ class UpdateDescriptionBody(BaseModel):
     description: Optional[str]
 
 
+class UpdateDisplayNameBody(BaseModel):
+    """Require the key; explicit null clears the display name, omission is invalid."""
+
+    display_name: Optional[str]
+
+
 class RunStepRequest(BaseModel):
     """Request body for the combined step-execution endpoint (N0, #312)."""
 
@@ -976,6 +982,15 @@ class RunStepRequest(BaseModel):
             "fails with kind 'produces_failed' unless each one is new or changed since the "
             "step began, not empty and at most 64 MiB. Rejected with 422 together with "
             "use_worktree or reuse_terminal_id."
+        ),
+    )
+    # Appended after every pre-existing RunStepRequest field: ordered/positional
+    # consumers of the request model keep their existing field prefix.
+    display_name: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional operator-facing label for a freshly created terminal. "
+            "Display-only: not unique and never used for routing."
         ),
     )
 
@@ -5258,6 +5273,7 @@ async def create_session(
     use_worktree: bool = False,
     idempotency_key: Optional[str] = None,
     lookup_only: bool = False,
+    display_name: Optional[str] = None,
     resume_session_id: Optional[str] = None,
     create_working_directory: bool = False,
     caller_id: Optional[TerminalId] = None,
@@ -5452,6 +5468,7 @@ async def create_session(
             resume_session_id=resume_session_id,
             group=body.group if body else None,
             metadata=body.metadata if body else None,
+            display_name=display_name,
             create_working_directory=create_working_directory,
             **description_options,
             **_launch_options(launch_plan),
@@ -5776,6 +5793,7 @@ async def create_terminal_in_session(
     use_worktree: bool = False,
     idempotency_key: Optional[str] = None,
     lookup_only: bool = False,
+    display_name: Optional[str] = None,
     expect_callback: bool = False,
     claim_id: Optional[str] = Query(default=None, pattern=r"^[0-9a-f]{32}$"),
     create_working_directory: bool = False,
@@ -5961,6 +5979,7 @@ async def create_terminal_in_session(
             initial_message_orchestration_type=orch_type,
             memory_pack=body.memory_pack if body else None,
             description=body.description if body else None,
+            display_name=display_name,
             engine=engine,
             model=model,
             use_worktree=use_worktree,
@@ -6190,6 +6209,7 @@ async def create_terminal_in_session_as_operator(
     model: Optional[str] = None,
     use_worktree: bool = False,
     idempotency_key: Optional[str] = None,
+    display_name: Optional[str] = None,
     create_working_directory: bool = False,
     body: Optional[OperatorTerminalBody] = None,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
@@ -6272,6 +6292,7 @@ async def create_terminal_in_session_as_operator(
             allowed_tools=allowed_tools_list,
             registry=get_plugin_registry(request),
             description=body.description if body else None,
+            display_name=display_name,
             engine=engine,
             model=model,
             use_worktree=use_worktree,
@@ -6420,6 +6441,28 @@ async def update_terminal_description_endpoint(
     try:
         updated = await asyncio.to_thread(
             terminal_service.update_description, terminal_id, body.description
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Terminal '{terminal_id}' not found")
+    return Terminal(**await asyncio.to_thread(terminal_service.get_terminal, terminal_id))
+
+
+@app.patch("/terminals/{terminal_id}/display-name", response_model=Terminal)
+async def update_terminal_display_name_endpoint(
+    terminal_id: TerminalId,
+    body: UpdateDisplayNameBody,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Terminal:
+    """Rename a terminal instance for display; explicit null clears the label.
+
+    This changes presentation only. It is not a routing alias, is not required
+    to be unique, and has no effect on send_message/assign/handoff addressing.
+    """
+    try:
+        updated = await asyncio.to_thread(
+            terminal_service.update_display_name, terminal_id, body.display_name
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7652,6 +7695,7 @@ async def run_step(
                 prompt=body.prompt,
                 memory_pack=body.memory_pack,
                 description=body.description,
+                display_name=body.display_name,
                 session_name=body.session_name,
                 reuse_terminal_id=body.reuse_terminal_id,
                 teardown=body.teardown,
@@ -14060,7 +14104,15 @@ _FLEET_WORKER_FIELDS = (
     "cleanup_pending",
     "lease_tracked",
 )
-_FLEET_TERMINAL_FIELDS = ("id", "name", "session_name", "agent_profile", "provider", "status")
+_FLEET_TERMINAL_FIELDS = (
+    "id",
+    "name",
+    "session_name",
+    "agent_profile",
+    "display_name",
+    "provider",
+    "status",
+)
 # A worker id is interpolated into the broker's proxy path
 # (/workers/{id}/api/...), so it must be a plain identifier: no '/', no '..'.
 _FLEET_WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")

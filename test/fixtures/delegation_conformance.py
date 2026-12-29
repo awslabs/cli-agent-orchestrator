@@ -182,6 +182,7 @@ class DelegationAdapter(EngineAdapter):
                 "provider": self.provider,
                 "agent_profile": terminal.agent_profile,
                 "description": None,
+                "display_name": None,
                 "model": terminal.model,
                 "model_honored": terminal.model_honored,
                 "ephemeral": False,

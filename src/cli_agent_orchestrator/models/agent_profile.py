@@ -386,6 +386,9 @@ class AgentProfile(BaseModel):
     provider: Optional[str] = None  # Provider override (e.g. "claude_code", "kiro_cli")
     system_prompt: Optional[str] = None  # The markdown content
     role: Optional[str] = None  # "supervisor", "developer", "reviewer", "workflow_scout"
+    # CAO-native default label for terminals launched from this profile. An
+    # explicit launch-time display_name wins. Display-only; never a routing key.
+    displayName: Optional[str] = None
     # CAO-native. The most this agent may grant to children it creates through
     # assign/handoff/workflow steps (its delegation ceiling). None = the role
     # default: ``*`` for ``supervisor``, the agent's own allowedTools otherwise.

@@ -42,6 +42,8 @@ export interface TerminalView {
   session_name: string;
   provider: string;
   agent_profile: string | null;
+  /** Operator-facing display-only instance label; never a routing key. */
+  display_name: string | null;
   window: string | null;
   status: string | null;
   last_active: string | null;
@@ -64,6 +66,8 @@ export interface AgentDetailSnapshot {
   session_name: string;
   provider: string;
   agent_profile: string | null;
+  /** Operator-facing display-only instance label; never a routing key. */
+  display_name: string | null;
   status: string | null;
   last_active: string | null;
   /** The remote runner the terminal runs on; `null` is local. A label only. */

@@ -56,6 +56,13 @@ def _resolve_conductor(session_name):
     return terminals[0], terminals
 
 
+def _format_agent_label(terminal):
+    """Human instance label first, with the role/profile retained as context."""
+    display_name = terminal.get("display_name")
+    profile = terminal.get("agent_profile") or "N/A"
+    return f"{display_name} ({profile})" if display_name else profile
+
+
 def _format_launch_model(terminal):
     """Return operator text for the stored launch-model state."""
     honored = terminal.get("model_honored")
@@ -134,6 +141,11 @@ def list_sessions(as_json):
                     {
                         "id": conductor["id"],
                         "agent_profile": conductor.get("agent_profile"),
+                        **(
+                            {"display_name": conductor.get("display_name")}
+                            if conductor.get("display_name")
+                            else {}
+                        ),
                         "provider": conductor.get("provider"),
                         "status": conductor.get("status"),
                     }
@@ -156,7 +168,9 @@ def list_sessions(as_json):
             if terminal_count is None:
                 click.echo(f"{name:<25} {'N/A':<12} {'UNAVAILABLE':<15} {'N/A':<10}")
                 continue
-            conductor_id = conductor["id"] if conductor else "N/A"
+            conductor_id = (
+                (conductor.get("display_name") or conductor["id"]) if conductor else "N/A"
+            )
             status = conductor.get("status", "N/A") if conductor else "N/A"
             click.echo(f"{name:<25} {conductor_id:<12} {status:<15} {terminal_count:<10}")
 
@@ -206,6 +220,11 @@ def status(session_name, terminal_id, workers, as_json):
             target_key: {
                 "id": target["id"],
                 "agent_profile": target.get("agent_profile"),
+                **(
+                    {"display_name": target.get("display_name")}
+                    if target.get("display_name")
+                    else {}
+                ),
                 "provider": target.get("provider"),
                 "model": target.get("model"),
                 "model_honored": target.get("model_honored"),
@@ -219,6 +238,7 @@ def status(session_name, terminal_id, workers, as_json):
                 {
                     "id": t["id"],
                     "agent_profile": t.get("agent_profile"),
+                    **({"display_name": t.get("display_name")} if t.get("display_name") else {}),
                     "provider": t.get("provider"),
                     "model": t.get("model"),
                     "model_honored": t.get("model_honored"),
@@ -234,7 +254,7 @@ def status(session_name, terminal_id, workers, as_json):
 
     click.echo(f"Session:  {session_name}")
     click.echo(f"Terminal: {target['id']}")
-    click.echo(f"Agent:    {target.get('agent_profile', 'N/A')}")
+    click.echo(f"Agent:    {_format_agent_label(target)}")
     click.echo(f"Provider: {target.get('provider', 'N/A')}")
     target_model, target_honored = _format_launch_model(target)
     click.echo(f"Model:    {target_model}")
@@ -274,7 +294,7 @@ def status(session_name, terminal_id, workers, as_json):
                 )
                 kept_cell = f" {_format_kept_until(t.get('kept_until')):<20}" if any_kept else ""
                 click.echo(
-                    f"{t['id']:<12} {t.get('agent_profile', 'N/A'):<20} "
+                    f"{t['id']:<12} {_format_agent_label(t):<20} "
                     f"{t.get('provider', 'N/A'):<15} "
                     f"{worker_model:<20} "
                     f"{worker_honored:<8} {t.get('status', 'N/A'):<15}{ephemeral_cell}{kept_cell}"

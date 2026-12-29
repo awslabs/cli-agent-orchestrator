@@ -90,7 +90,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
   const sessionDataRef = useRef(sessionData)
   sessionDataRef.current = sessionData
   const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set())
-  const [liveTerminal, setLiveTerminal] = useState<{ id: string; provider?: string; agentProfile?: string | null } | null>(null)
+  const [liveTerminal, setLiveTerminal] = useState<{ id: string; provider?: string; agentProfile?: string | null; displayName?: string | null } | null>(null)
   const [pendingClose, setPendingClose] = useState<TerminalMeta | null>(null)
   const [closingTerminal, setClosingTerminal] = useState<string | null>(null)
   const [inboxTerminalId, setInboxTerminalId] = useState<string | null>(null)
@@ -471,16 +471,16 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                       <button
                                         type="button"
                                         onClick={() => onOpenAgent(t.id)}
-                                        aria-label={`Open ${t.agent_profile || 'default'} ${t.id}`}
+                                        aria-label={`Open ${t.display_name || t.agent_profile || 'default'} ${t.id}`}
                                         className="flex items-center gap-2 min-w-0 text-left max-lg:min-h-11"
                                       >
-                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.display_name || t.agent_profile || 'default'}</span>
                                         {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                                         <span className="text-[10px] font-mono text-gray-600 shrink-0">{t.id.slice(0, 8)}</span>
                                       </button>
                                     ) : (
                                       <>
-                                        <span className="text-xs font-medium text-gray-300 truncate">{t.agent_profile || 'default'}</span>
+                                        <span className="text-xs font-medium text-gray-300 truncate">{t.display_name || t.agent_profile || 'default'}</span>
                                         {t.ephemeral === true && <span className="text-[10px] text-amber-300">ephemeral</span>}
                                         <span className="text-[10px] font-mono text-gray-600">{t.id.slice(0, 8)}</span>
                                       </>
@@ -491,7 +491,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                   <div className="flex items-center gap-1 shrink-0">
                                     <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} compact />
                                     <button onClick={() => setOutputTerminalId(t.id)} className="p-1 text-gray-500 hover:text-white bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors" title="Output"><FileText size={12} /></button>
-                                    <button onClick={() => setLiveTerminal({ id: t.id, provider: t.provider, agentProfile: t.agent_profile })} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-medium rounded-sm transition-colors"><Monitor size={12} />Terminal</button>
+                                    <button onClick={() => setLiveTerminal({ id: t.id, provider: t.provider, agentProfile: t.agent_profile, displayName: t.display_name })} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-medium rounded-sm transition-colors"><Monitor size={12} />Terminal</button>
                                     <button onClick={() => setPendingExit(t)} disabled={exitingTerminal === t.id} className="p-1 text-gray-500 hover:text-amber-400 bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors" title="Graceful Exit"><LogOut size={12} /></button>
                                     <button onClick={() => setPendingClose(t)} disabled={closingTerminal === t.id} className="p-1 text-gray-500 hover:text-red-400 bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors" title="Close"><Trash2 size={12} /></button>
                                   </div>
@@ -544,7 +544,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
       {/* Modals */}
       {inboxTerminalId && <InboxPanel terminalId={inboxTerminalId} onClose={() => setInboxTerminalId(null)} />}
       {liveTerminal && (
-        <TerminalView terminalId={liveTerminal.id} provider={liveTerminal.provider} agentProfile={liveTerminal.agentProfile} onClose={() => setLiveTerminal(null)} />
+        <TerminalView terminalId={liveTerminal.id} provider={liveTerminal.provider} agentProfile={liveTerminal.agentProfile} displayName={liveTerminal.displayName} onClose={() => setLiveTerminal(null)} />
       )}
       {outputTerminalId && <OutputViewer terminalId={outputTerminalId} onClose={() => setOutputTerminalId(null)} />}
       <ConfirmModal

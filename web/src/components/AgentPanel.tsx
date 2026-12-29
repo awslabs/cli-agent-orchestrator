@@ -40,7 +40,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
   // Enter in the form inputs, which bypass the button's disabled state) from
   // firing before the `creating` state re-renders and creating a duplicate session.
   const creatingRef = useRef(false)
-  const [liveTerminal, setLiveTerminal] = useState<{ id: string; provider?: string; agentProfile?: string | null } | null>(null)
+  const [liveTerminal, setLiveTerminal] = useState<{ id: string; provider?: string; agentProfile?: string | null; displayName?: string | null } | null>(null)
   const [profiles, setProfiles] = useState<AgentProfileInfo[]>([])
   const [loadingProfiles, setLoadingProfiles] = useState(true)
   const [providers, setProviders] = useState<ProviderInfo[]>([])
@@ -202,8 +202,8 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
     }
   }
 
-  const openTerminal = (terminalId: string, provider?: string, agentProfile?: string | null) => {
-    setLiveTerminal({ id: terminalId, provider, agentProfile })
+  const openTerminal = (terminalId: string, provider?: string, agentProfile?: string | null, displayName?: string | null) => {
+    setLiveTerminal({ id: terminalId, provider, agentProfile, displayName })
   }
 
   // Fetch working directories for terminals in session detail
@@ -413,6 +413,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                 <div className="flex items-center justify-between mb-0.5 max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-3">
                   <div className="flex items-center gap-3 max-lg:flex-wrap">
                     <TermIcon size={14} className="text-gray-400" />
+                    {t.display_name && <span className="text-sm font-semibold text-white">{t.display_name}</span>}
                     <span className="text-sm font-mono text-gray-300">{t.id}</span>
                     <StatusBadge status={terminalStatuses[t.id] || null} />
                     <span className="text-xs text-gray-500">{t.provider}</span>
@@ -422,7 +423,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                   <div className="flex items-center gap-2 max-lg:flex-wrap max-lg:gap-y-3">
                     <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} />
                     <button
-                      onClick={() => openTerminal(t.id, t.provider, t.agent_profile)}
+                      onClick={() => openTerminal(t.id, t.provider, t.agent_profile, t.display_name)}
                       className="flex items-center gap-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition-colors"
                       title="Open live terminal"
                     >
@@ -522,6 +523,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
           terminalId={liveTerminal.id}
           provider={liveTerminal.provider}
           agentProfile={liveTerminal.agentProfile}
+          displayName={liveTerminal.displayName}
           onClose={() => setLiveTerminal(null)}
         />
       )}

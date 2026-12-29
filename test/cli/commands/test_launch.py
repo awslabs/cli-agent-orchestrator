@@ -165,6 +165,27 @@ def test_launch_passes_explicit_kiro_engine():
     assert mock_post.call_args.kwargs["params"]["engine"] == "kas"
 
 
+def test_launch_passes_display_name():
+    """--display-name is forwarded as the creation-time terminal label."""
+    runner = CliRunner()
+
+    with patch("cli_agent_orchestrator.cli.commands.launch.api_http.post") as mock_post:
+        mock_post.return_value.json.return_value = {
+            "session_name": "test-session",
+            "id": "test-terminal-id",
+            "name": "test-terminal",
+        }
+        mock_post.return_value.raise_for_status.return_value = None
+
+        result = runner.invoke(
+            launch,
+            ["--agents", "test-agent", "--display-name", "Toast", "--headless", "--yolo"],
+        )
+
+    assert result.exit_code == 0
+    assert mock_post.call_args.kwargs["params"]["display_name"] == "Toast"
+
+
 def test_launch_headless_message_sends_to_terminal():
     """Headless+message hands MESSAGE to the server in the create body, then polls.
 

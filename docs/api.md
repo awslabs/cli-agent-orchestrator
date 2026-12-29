@@ -751,6 +751,37 @@ description participates in the request fingerprint: omitting it is not
 equivalent to supplying a nonempty description on a retry. Normalization applies
 to new inputs and edits; existing rows and stored fingerprints are not migrated.
 
+#### Terminal display names
+
+Terminal responses include a persistent `display_name: string | null`, independent
+of `description`, `metadata`, `group`, role, profile and window name. It is a
+label for people and team-graph consumers, not an address: it is deliberately
+**not unique** and is never used by `send_message`, `assign` or `handoff` to
+select a target. Terminal IDs remain the only routing identity.
+
+Creation accepts `display_name` as a query parameter on `POST /sessions`,
+`POST /sessions/{session_name}/terminals`, and
+`POST /sessions/{session_name}/terminals:operator`; `POST /terminals/run-step`
+accepts it as a JSON body field. `cao launch --display-name <name>` forwards the
+same creation-time label, and the MCP `handoff` and `assign` tools expose an
+optional `display_name` argument for the worker they create. An explicit launch
+label wins over the profile frontmatter `displayName`; otherwise that profile
+value is the default. Creation uses the same line/control normalization and
+64-code-point truncation as terminal descriptions; blank input is stored as
+`null`.
+
+`PATCH /terminals/{terminal_id}/display-name` replaces the label and returns the
+updated terminal. With authentication enabled it requires `cao:write` or
+`cao:admin`. Its JSON body must include `display_name`: an omitted key returns
+`422`, while `null`, an empty string, or whitespace alone clears the label.
+Editing applies the same normalization but rejects a normalized value over 64
+code points with `422` instead of truncating it. A valid body for a missing
+terminal returns `404`.
+
+Reusing a terminal does not update its display name. Idempotent creation retries
+preserve a later operator edit, and a non-null normalized creation display name
+participates in the request fingerprint, exactly as `description` does.
+
 #### Worker memory briefing fields
 
 - `memory_pack: object | null` (default `null`) is accepted on all three bodies.

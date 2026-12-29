@@ -1521,3 +1521,20 @@ class TestHandoffCreateTimeoutRecovery:
         assert result.success is False
         assert result.terminal_id is None
         assert mock_create.call_count == 1
+
+
+@patch("cli_agent_orchestrator.mcp_server.server._handoff_impl_sync")
+def test_handoff_tool_forwards_display_name_to_impl(mock_impl):
+    """The public handoff MCP tool accepts and threads display_name."""
+    import asyncio
+
+    from cli_agent_orchestrator.mcp_server import server as server_module
+
+    mock_impl.return_value = MagicMock(success=True)
+
+    asyncio.run(
+        server_module.handoff(agent_profile="reviewer", message="do it", display_name="Toast")
+    )
+
+    _, kwargs = mock_impl.call_args
+    assert kwargs["display_name"] == "Toast"
