@@ -2141,6 +2141,14 @@ async def lifespan(app: FastAPI):
         logger.warning(
             "Initial-delivery restart sweep was incomplete; stranded pending rows may remain"
         )
+    # And for a Kiro terminal whose creator died before its identity check ended
+    # (#1133). After the two sweeps above, which own some of those rows, and before
+    # the flow daemon, any request and the re-attach pass below.
+    if not await terminal_service.recover_stranded_kiro_identity_checks():
+        logger.warning(
+            "Stranded-Kiro restart sweep was incomplete; unverified rows may remain until "
+            "the next start"
+        )
     if not recovery_complete:
         # A transient SQLite/read failure during startup used to strand the
         # missed rows forever. Retry only until one complete scan succeeds.

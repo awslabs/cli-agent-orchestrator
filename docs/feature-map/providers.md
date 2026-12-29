@@ -270,7 +270,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   input is refused whatever `status` says: transiently while it's still starting, and
   permanently if the start failed (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
-  `GET /sessions/{name}/terminals`. Other providers show `null`.
+  `GET /sessions/{name}/terminals`. Other providers show `null`. If the process that
+  was starting the terminal died first, the next `cao-server` start records
+  `interrupted_init` and closes the window
+  (`recover_stranded_kiro_identity_checks`). It leaves the terminal alone while another
+  process, such as `cao schedule run`, holds its lock in `init-locks/`
+  (`utils/init_lock.py`). Until that next start, the terminal stays refused with no reason.
 - **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
   versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
   opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with

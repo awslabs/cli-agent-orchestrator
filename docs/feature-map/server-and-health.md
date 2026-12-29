@@ -13,7 +13,8 @@ first.
   `constants.py:519-520`).
 - **The CAO home**: `~/.aws/cli-agent-orchestrator`, or `CAO_HOME_DIR` if set
   (`constants.py:153-158`). It holds the database (`db/`), the logs (`logs/`, with one
-  file per terminal under `logs/terminal/`), `settings.json` and the server lock.
+  file per terminal under `logs/terminal/`), `settings.json`, the server lock and
+  `init-locks/` (one lock file per Kiro terminal that is starting).
 - **The server lock**: `server.lock` in the CAO home. One `cao-server` per home
   (`utils/server_lock.py:57`).
 - **`cao init`**: creates the database, repairs memory and seeds the built-in skills

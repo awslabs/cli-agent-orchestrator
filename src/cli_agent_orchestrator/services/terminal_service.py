@@ -65,6 +65,7 @@ from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
     SpawnEdgeInput,
+    claim_stranded_kiro_terminal,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -92,6 +93,7 @@ from cli_agent_orchestrator.clients.database import (
     list_pending_initial_delivery_terminal_ids,
     list_siblings_by_group_prefix,
     list_terminals_by_session,
+    list_unverified_kiro_terminal_ids,
     mark_assign_edges_delivered,
     mark_terminal_identity_verified,
     terminal_id_in_use,
@@ -210,7 +212,7 @@ from cli_agent_orchestrator.services.settings_service import (
 )
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
-from cli_agent_orchestrator.utils import agent_profiles, delegation
+from cli_agent_orchestrator.utils import agent_profiles, delegation, init_lock
 from cli_agent_orchestrator.utils.delegation import (
     DelegationCeilingError,
     InstalledPolicyExceedsAllowlistError,
@@ -222,6 +224,7 @@ from cli_agent_orchestrator.utils.enforcement import (
     native_providers,
 )
 from cli_agent_orchestrator.utils.ephemeral_capabilities import capability_for
+from cli_agent_orchestrator.utils.init_allowance import resolve_init_timeout
 from cli_agent_orchestrator.utils.path_validation import resolve_and_validate_path
 from cli_agent_orchestrator.utils.paths import (
     WorkingDirectoryError,
@@ -978,6 +981,9 @@ def _mark_identity_check_in_flight(terminal_id: str) -> None:
 def _clear_identity_check_in_flight(terminal_id: str) -> None:
     with _identity_check_in_flight_lock:
         _identity_check_in_flight_ids.discard(terminal_id)
+    # The same fact for other processes (#1133). The lock file stays, so a row
+    # that this init left unverified is known to have no creator any more.
+    init_lock.release(terminal_id)
 
 
 def _is_identity_check_in_flight(terminal_id: str) -> bool:
@@ -1755,6 +1761,7 @@ def _roll_back_failed_create(
         try:
             if terminal_id is not None:
                 db_delete_terminal(terminal_id, end_reason="launch_failed")
+                init_lock.discard(terminal_id)
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
@@ -3749,6 +3756,12 @@ async def _create_terminal_unguarded(
             nonlocal registered_provider, registration_error
             assert session_name is not None  # narrowed by the caller
             with session_lifecycle_lock(session_name):
+                if provider == ProviderType.KIRO_CLI.value:
+                    # Held until this process's init ends, so a server that
+                    # starts meanwhile leaves the unverified row alone (#1133).
+                    # Before the backend create: if the lock cannot be taken,
+                    # the create fails with nothing to roll back.
+                    init_lock.acquire(terminal_id)
                 if new_session:
                     # Prevent duplicate sessions
                     if get_backend().session_exists(session_name):
@@ -5003,8 +5016,8 @@ async def _record_kiro_identity_verified(terminal_id: str, provider_instance: An
     The evidence is the provider's own ``identity_verified`` flag, which only
     its header check sets; ``initialize()`` returning is not evidence. The
     write is retried as ``_clear_deferred_init_external_owner`` retries; if the
-    row is gone or the retries run out, this raises and the create fails. On
-    success the terminal leaves the in-flight set.
+    row is gone, was given up on (#1133), or the retries run out, this raises and
+    the create fails. On success the terminal leaves the in-flight set.
     """
     if getattr(provider_instance, "identity_verified", False) is not True:
         raise KiroIdentityNotRecordedError(
@@ -5024,11 +5037,13 @@ async def _record_kiro_identity_verified(terminal_id: str, provider_instance: An
             )
         else:
             if not recorded:
-                # The query succeeded and the row is gone: a concurrent DELETE.
+                # The query succeeded and matched nothing: a concurrent DELETE,
+                # or a startup failure was recorded on the row first.
                 raise KiroIdentityNotRecordedError(
-                    f"Terminal {terminal_id} was deleted before its Kiro identity "
-                    "check could be recorded."
+                    f"Terminal {terminal_id} was deleted, or marked as failed, before its "
+                    "Kiro identity check could be recorded."
                 )
+            init_lock.release(terminal_id, remove=True)
             _clear_identity_check_in_flight(terminal_id)
             return
         if attempt < _DEFERRED_INIT_FAILURE_PERSIST_ATTEMPTS:
@@ -5263,6 +5278,138 @@ async def recover_interrupted_initial_deliveries() -> bool:
             logger.warning(
                 "Could not settle interrupted initial delivery for %s: %s", terminal_id, exc
             )
+    return complete
+
+
+# A row without a lock file was written by a CAO version that took none. Only its
+# age can say that the creator is gone, so the threshold is far above any init.
+_NO_INIT_LOCK_MIN_AGE_SECONDS = 60 * 60
+_NO_INIT_LOCK_INIT_TIMEOUTS = 10
+
+
+def _old_enough_without_init_lock(last_active: Any) -> bool:
+    """Whether a row with no init lock is too old for its creator to be alive.
+
+    ``last_active`` is the creation time here: later writes follow typed input,
+    which an unverified row refuses. A missing or future time is not old.
+    """
+    if not isinstance(last_active, datetime):
+        return False
+    threshold = max(
+        _NO_INIT_LOCK_MIN_AGE_SECONDS,
+        _NO_INIT_LOCK_INIT_TIMEOUTS * resolve_init_timeout(),
+    )
+    return (datetime.now(timezone.utc) - last_active).total_seconds() > threshold
+
+
+def _recover_stranded_kiro_identity_check(terminal_id: str) -> None:
+    """Settle one unverified Kiro row if its creator is provably gone (#1133)."""
+    metadata = get_terminal_metadata(terminal_id)
+    if not metadata:
+        return
+    failure = metadata.get("deferred_init_failure")
+    # A failure that condemned the runtime, whose window close did not finish: a
+    # restart in between, or a close that could not be confirmed.
+    resume = isinstance(failure, dict) and failure.get("untrusted_runtime") is True
+    if not resume:
+        delivery = metadata.get("initial_delivery")
+        if (
+            metadata.get("deferred_init_external_owner")
+            or (isinstance(delivery, dict) and delivery.get("state") == "pending")
+            or get_deferred_init_failure(terminal_id, failure) is not None
+        ):
+            return  # The other two sweeps own it, or its failure is already known.
+    if _is_identity_check_in_flight(terminal_id):
+        return
+
+    state, lock = init_lock.try_take(terminal_id)
+    if state in (init_lock.InitLockState.HELD, init_lock.InitLockState.UNKNOWN):
+        logger.info(
+            "Left unverified Kiro terminal %s alone: its init lock is %s, so its creator "
+            "may still be running",
+            terminal_id,
+            state.value,
+        )
+        return
+    reclaimed = False
+    try:
+        if state is init_lock.InitLockState.MISSING and not _old_enough_without_init_lock(
+            metadata.get("last_active")
+        ):
+            logger.info(
+                "Left unverified Kiro terminal %s alone: it has no init lock and is too "
+                "recent to rule out a running creator",
+                terminal_id,
+            )
+            return
+        if not resume and not claim_stranded_kiro_terminal(
+            terminal_id,
+            _deferred_init_failure_payload(
+                kind="interrupted_init",
+                message=(
+                    f"Worker {terminal_id} was still starting when the process that created "
+                    "it stopped, so its Kiro identity check never finished. Delete the "
+                    "terminal and launch it again."
+                ),
+                exception_type="ServerRestart",
+                untrusted_runtime=True,
+            ),
+        ):
+            logger.info("Unverified Kiro terminal %s was settled by another process", terminal_id)
+            return
+        # Only now that the row carries the failure: the close is then by exact
+        # terminal identity, never by its reusable name.
+        reclaimed = _reclaim_deferred_failure_runtime(terminal_id)
+        _finalize_launch_best_effort(terminal_id, end_reason="launch_failed")
+    finally:
+        if lock is not None:
+            # Kept after an unconfirmed close: the next start needs it to retry.
+            lock.release(remove=reclaimed)
+
+
+def _init_lock_is_settled(terminal_id: str) -> bool:
+    """Whether no sweep can need this terminal's init lock file any more."""
+    metadata = get_terminal_metadata(terminal_id)
+    return (
+        not metadata
+        or metadata.get("identity_verified") is not False
+        or bool(metadata.get("deferred_init_runtime_reclaimed"))
+    )
+
+
+async def recover_stranded_kiro_identity_checks() -> bool:
+    """Fail Kiro rows whose creator died before their identity check ended (#1133).
+
+    A synchronous create that is cut off leaves a row that reads
+    ``identity_verified`` False, with no external-owner bit and no pending
+    delivery, so neither sweep above sees it. It gets the outcome they give an
+    unverified Kiro row: an ``interrupted_init`` failure with
+    ``untrusted_runtime``, and its window closed. The row stays, and no caller is
+    notified, as in the initial-delivery sweep.
+
+    The creator can be another process (``cao schedule run``), so a row is
+    claimed only with its init lock in hand, and with a conditional write. When
+    either fails, the row is left as it is.
+
+    Runs once, at startup. Returns False when the listing or any row raised.
+    """
+    try:
+        terminal_ids = await asyncio.to_thread(list_unverified_kiro_terminal_ids)
+    except Exception as exc:  # noqa: BLE001 — startup remains resilient
+        logger.warning("Could not list unverified Kiro terminals: %s", exc)
+        return False
+
+    complete = True
+    for terminal_id in terminal_ids:
+        try:
+            await asyncio.to_thread(_recover_stranded_kiro_identity_check, terminal_id)
+        except Exception as exc:  # noqa: BLE001 — one row must not stop the rest
+            complete = False
+            logger.warning("Could not settle unverified Kiro terminal %s: %s", terminal_id, exc)
+    try:
+        await asyncio.to_thread(init_lock.prune, _init_lock_is_settled)
+    except Exception as exc:  # noqa: BLE001 — leftover files are harmless
+        logger.warning("Could not prune init locks: %s", exc)
     return complete
 
 
@@ -5558,6 +5705,28 @@ def reattach_surviving_terminals() -> int:
     return reattached
 
 
+def _deferred_init_failure_payload(
+    *,
+    kind: str,
+    message: str,
+    untrusted_runtime: bool,
+    exception_type: str | None = None,
+    rule: str | None = None,
+) -> dict[str, Any]:
+    """The durable shape of one deferred-init failure."""
+    failure: dict[str, Any] = {
+        "phase": "deferred_init",
+        "kind": str(kind),
+        "message": _sanitize_deferred_failure_message(message),
+        "untrusted_runtime": bool(untrusted_runtime),
+    }
+    if exception_type:
+        failure["exception_type"] = str(exception_type)
+    if rule:
+        failure["rule"] = str(rule)
+    return failure
+
+
 def _persist_deferred_init_failure(
     terminal_id: str,
     *,
@@ -5574,16 +5743,13 @@ def _persist_deferred_init_failure(
     ``rule`` is a Kiro refusal's machine string when the failure was one.
     """
 
-    failure: dict[str, Any] = {
-        "phase": "deferred_init",
-        "kind": str(kind),
-        "message": _sanitize_deferred_failure_message(message),
-        "untrusted_runtime": bool(untrusted_runtime),
-    }
-    if exception_type:
-        failure["exception_type"] = str(exception_type)
-    if rule:
-        failure["rule"] = str(rule)
+    failure = _deferred_init_failure_payload(
+        kind=kind,
+        message=message,
+        untrusted_runtime=untrusted_runtime,
+        exception_type=exception_type,
+        rule=rule,
+    )
     if not update_terminal_deferred_init_failure(terminal_id, failure):
         return None
     _delete_deferred_failure_fallback(terminal_id)
