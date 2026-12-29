@@ -560,7 +560,7 @@ Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `even
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. An ended launch also keeps its row while a kept row names it as the parent, so the chain above a live agent stays whole. Pruned at startup. |
 
 `spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 

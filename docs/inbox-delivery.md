@@ -14,7 +14,7 @@ Delivery has four main paths:
 3. **OpenCode poller**: every `INBOX_POLLING_INTERVAL` (5s) attempts delivery for OpenCode terminals that have pending messages
 4. **Reconciliation sweep**: every `INBOX_RECONCILE_INTERVAL` (30s) attempts delivery for messages the other paths missed (see [Reconciliation Sweep](#reconciliation-sweep))
 
-A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status. One call types at most one text: the oldest PENDING message, or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
+A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status and, on tmux, holds it [while a person types](#while-a-person-types). One call types at most one text: the oldest PENDING message, or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
 
 ### One Delivery at a Time per Terminal
 
@@ -62,6 +62,7 @@ Storing a message, opening its wait, typing it and closing the wait are separate
 - A follow-up to your own worker that was stored without a wait gets one. It gets none if the worker has written to you since, because any later message from it ends the wait, or if a wait between the two of you has ended since: then the server was still running, and the follow-up was not cut off.
 - A message that failed for good, but was not reported yet, is reported to its sender if a wait still depends on it. A failed message without a wait is not reported. If your own `send_message` call already returned that failure, you can get it a second time as a notice when the server stopped in the few milliseconds before the failure was settled. A follow-up that failed at the same moment as a reply from the worker is not reported if the reply's failure had already closed the wait when the server stopped.
 - A wait on a worker that no longer exists is closed, with a notice.
+- A wait for a first task whose delivery was cut off is closed, with a `[CAO delivery failed]` notice. CAO does not know how far the delivery got, so the notice says that the task was typed, or may have been typed, at least once. Check the worker's terminal before you send the task again. If you had no wait yet, you get this notice when you repeat the create with the same idempotency key. A stored delivery record that cannot be read is handled the same way: the start replaces it with one that says the task may have been typed.
 
 Recovery can link a reply that CAO stored. If a plain-text answer was still only on the worker's screen when CAO stopped, you can still get a "went idle" notice. The notice includes the worker's last response, read from its terminal. Check the terminal if that text is cut short or could not be read.
 
@@ -86,6 +87,35 @@ What a refusal by this pane check means depends on what was being sent. An inbox
 The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal's reported status is still herdr's (`idle` or `completed`), so `GET /terminals/{id}` does not show the hold, and `answer_user_prompt`, which acts only on a terminal whose reported status is `waiting_user_answer`, refuses. The dialog has to be answered in the terminal itself, and the refusal text says so. The hold is visible only in the server log. The first refusal of a held inbox message writes three lines: `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
 
 A hold lasts until the screen changes. If the detection is wrong about a dialog (an agent reply that ends by quoting a dialog's footer can do it), an idle agent's screen does not change by itself, so the message and the ones queued behind it wait until someone types into that terminal, and those log lines are the only trace.
+
+## While a Person Types
+
+On the tmux backend, a message waits while a person types in the receiver's window. CAO delivers a message by typing it into the agent's input box and pressing Enter. If the box held a person's unsent text, the message would join it, and the Enter would submit both as one prompt.
+
+Before CAO types, it asks tmux whether a client that shows the receiver's pane sent input in the last 60 seconds. A browser terminal is such a client too. If one did, CAO reads the input box:
+
+- **The box is empty.** CAO types the message at once.
+- **The box holds text, CAO can't read it, or it is not in the pane that CAO types into.** CAO types nothing. The message stays PENDING and uses no delivery attempt. The sender gets `queued`, as for a busy receiver, and the server log names the message once.
+
+The next status event, OpenCode poll or sweep tries again. If the receiver is ready and has no older message in front, CAO types the message at most about 90 seconds after the last activity, or 60 seconds after the message was sent if that is later. New work, older messages or a late sweep can make it longer. [Eager delivery](#eager-delivery) waits in the same way.
+
+If CAO can't look up the terminal's record, or can't read from tmux when somebody was last active, it logs a warning and goes on as if nobody typed. A later step can still refuse the send. If CAO can't read the box, for whatever reason, the message waits. This hold ends 60 seconds after the last activity. The next retry then types the message if the receiver is ready.
+
+To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` to a whole number before you start `cao-server`. `0` or a negative value turns the check off.
+
+**Limits.**
+
+- **A draft that is left alone for longer** is not protected. The message is typed into it.
+- **A draft in a window that the person has left** is not protected either, because tmux only tells what each client shows now.
+- **Keys that a person presses between the check and the Enter** still join the message.
+- **In a window that the person has split**, CAO types into the active pane, as before, so the message goes there after the wait.
+- **More than keys counts.** Scrolling, mouse input, a focus change, a window switch and attaching count too, so a message can wait although nobody types.
+- **A box that CAO can't read counts as a draft.** For a CLI without a composer reader (see [Submit Confirmation](#submit-confirmation)), a message waits until nobody has used the window for 60 seconds. The keys that send a prompt or clear the box start the 60 seconds again.
+- **CAO can misread a box.** A prompt that the CLI suggests there can count as text. A draft that is the same as the CLI's placeholder counts as empty.
+- **A client in tmux control mode** (iTerm2 with `tmux -CC`) is not seen, because tmux does not record its input.
+- **Only inbox messages wait.** `POST /terminals/{id}/input`, the first task of a new worker (`assign`, `handoff`), flows and workflow steps are typed as before.
+- **A kept worker whose status CAO can't read** can close while a message waits. With [`terminal.keep_finished`](terminal-lifecycle.md#the-reaper-how-kept-agents-go-away) on, a waiting message normally postpones the closing of a finished worker. But if a status read fails one minute or more after the worker's window ended, CAO closes the worker. The message then becomes FAILED, and its sender is not told. A worker whose status CAO reads as `unknown` stays while a message waits.
+- **The typing check does not run on the herdr backends.** On the Herdr app backend, herdr-core itself waits for a person's last key and unfinished draft (see "Sends wait" in [Herdr app](herdr-app.md)).
 
 ## Messages Typed Together
 
@@ -327,7 +357,7 @@ The `_initialized` gate is important -- it prevents delivery during startup when
 
 The immediate and status-event paths can both miss a message when the receiving terminal is *already idle* when the message is queued:
 
-- the single immediate attempt may observe a momentarily stale status and skip delivery, and
+- the single immediate attempt may observe a momentarily stale status, or [a person who types](#while-a-person-types), and skip delivery, and
 - a status event is only published when the terminal produces output, which an already-idle agent never does.
 
 When both miss, the message would otherwise stay `PENDING` forever (issue #131).

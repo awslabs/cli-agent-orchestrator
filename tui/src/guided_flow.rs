@@ -86,7 +86,7 @@
 //! (Reported by review on PR #547.)
 //!
 //! The remaining five — `--headless`, `--async`, `--auto-approve`, `--yolo`, `--memory` — really
-//! do have no endpoint parameter, and they are **not silently dropped**: [`unwirable_flags`]
+//! do have no endpoint parameter, and they are **not silently dropped**: [`UNWIRABLE_LAUNCH_FLAGS`]
 //! names them, and the renderer marks each in the form so an operator can see that setting
 //! `--yolo` here will not produce a `--yolo` session. Silence was the actual harm — someone who
 //! ticks `--auto-approve` and then meets an approval prompt in the new window has been misled by
@@ -1321,9 +1321,8 @@ mod tests {
     /// the table happened to say and would stay green through the exact drift it exists to
     /// catch: the table saying `--memory` takes a value, or `message` acquiring a `--`.
     ///
-    /// Four separate assertions rather than one summed check, for the reason `catalog.rs`'s
-    /// distribution test records: a total is conserved when one parameter changes kind, so
-    /// `7 + 5 == 12` stays green through exactly the reclassification most likely to happen.
+    /// Four separate assertions catch changes in parameter kind that preserve the total.
+    /// A sum such as `7 + 5 == 12` would still pass.
     ///
     /// Proven by mutation: flipping `--memory` to `ParamKind::Text` in `catalog.rs` turns this
     /// red on the kind assertion. (#321)
