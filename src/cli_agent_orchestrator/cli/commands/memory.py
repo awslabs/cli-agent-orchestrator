@@ -1161,7 +1161,10 @@ def vault_rebuild(do_apply):
     "--delete-source",
     is_flag=True,
     default=False,
-    help="Delete native source after a successful migration; requires both confirmation flags.",
+    help=(
+        "Delete each native source after a complete migration; requires both confirmation flags. "
+        "A note that would lose content is not moved."
+    ),
 )
 @click.option(
     "--confirm-delete-source",
@@ -1204,6 +1207,14 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
     except StateNoteMigrationError as error:
         raise click.ClickException(str(error)) from error
     _render_vault_payload(report, "table")
+    if (delete_source or not do_apply) and (report.source_kept or report.failed):
+        result = (
+            f"{len(report.source_kept)} note(s) under source_kept, {report.failed} under errors. "
+            "The original of a note that is not moved stays."
+        )
+        if delete_source:
+            raise click.ClickException(f"Not a complete move: {result}")
+        click.echo(f"With --delete-source, this would not be a complete move: {result}")
 
 
 @memory.command(name="list")

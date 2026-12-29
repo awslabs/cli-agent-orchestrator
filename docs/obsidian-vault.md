@@ -349,6 +349,16 @@ destructive behavior and additionally requires both `--apply` and
 `--confirm-delete-source`; without both flags, the command refuses before
 migration.
 
+`--delete-source` only moves a note if all its content fits. A note stays where it
+is, and gets no vault copy, if some of its text or links do not fit or if it has a
+`kind`. The report names it under `source_kept` with the reason and what you can
+do, and the command exits 1. It also exits 1 if a note is listed under `errors`,
+for example because it could not be read. A dry-run shows the same reasons and
+exits 0. Counters and provider details, such as `access_count`, do not keep a note
+back; they are only reported. While the scope is mapped to the vault, CAO does not
+show a note that was not moved. Without `--delete-source`, such a note moves in
+part, and its original stays.
+
 The receipt binds the exact retained native snapshot to the managed note
 identity. Its published hash is an immutable migration baseline used to prevent
 a rerun from overwriting later canonical edits; normal CAO appends and human

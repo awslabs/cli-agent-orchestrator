@@ -59,6 +59,7 @@ _LOSSY_FIELDS = (
 )
 _HISTORY_LOSS = "append_only_section_history"
 _LINKS_LOSS = "cao.links"
+_KIND_LOSS = "kind"
 
 
 class StateNoteMigrationError(ValueError):
@@ -89,6 +90,8 @@ class MigrationReport:
     errors: dict[str, str] = field(default_factory=dict)
     lossy_fields: dict[str, dict[str, int]] = field(default_factory=dict)
     skipped_vault_authoritative: dict[str, str] = field(default_factory=dict)
+    # Notes that --delete-source doesn't move, because their only copy would lose something.
+    source_kept: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -202,9 +205,14 @@ def migrate_scope(
                 continue
             losses = _losses_for(row, history_loss, len(all_paired_links))
             if read_kind(native.text) is not None:
-                losses["kind"] = 1
+                losses[_KIND_LOSS] = 1
             if losses:
                 report.lossy_fields[row_key] = losses
+            why = _why_source_stays(losses) if delete_source or not apply else None
+            if why:
+                report.source_kept[row_key] = why
+                if delete_source:  # a receipt now would block the move once the note fits
+                    continue
             if not apply:
                 continue
 
@@ -237,6 +245,11 @@ def migrate_scope(
             report.migrated += 1
             if delete_source:
                 try:
+                    if _read_native_snapshot(memory_service, row).sha256 != native.sha256:
+                        raise RuntimeError(
+                            "the original changed during the move, so it stays; "
+                            "copy what is new into the vault note"
+                        )
                     forgotten = asyncio.run(
                         memory_service.forget(
                             row.key,
@@ -547,6 +560,32 @@ def _losses_for(row: MemoryMetadataModel, history_loss: int, link_count: int) ->
     if link_count > MAX_CAO_LINKS:
         losses[_LINKS_LOSS] = link_count - MAX_CAO_LINKS
     return losses
+
+
+def _why_source_stays(losses: dict[str, int]) -> Optional[str]:
+    """Why --delete-source leaves this note alone, or None if all its content can move.
+
+    Counters and provider details don't count: almost every note has some.
+    """
+    reasons = []
+    if count := losses.get(_HISTORY_LOSS):
+        reasons.append(
+            f"the last {count} part(s) of its text do not fit into a vault note "
+            "(raise max_note_bytes or shorten the note, then run again)"
+        )
+    if count := losses.get(_LINKS_LOSS):
+        reasons.append(
+            f"it has {count} link(s) more than a vault note can hold "
+            "(remove some, then run again)"
+        )
+    if losses.get(_KIND_LOSS):
+        reasons.append("a vault note cannot keep its kind")
+    if not reasons:
+        return None
+    return (
+        f"not moved with --delete-source, the original stays: {'; '.join(reasons)}. "
+        "Without --delete-source, CAO moves the rest and keeps the original."
+    )
 
 
 def _tags(value: str) -> str | list[str]:
