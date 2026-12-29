@@ -30,8 +30,8 @@ surprises come from.
 
 - `cao schedule add <file>`, `list`, `run`, `enable`, `disable`, `remove`. `cao flow` is a
   deprecated alias. These commands work on the CAO database directly. On tmux, `run` can
-  ask cao-server for the previous agent's status (`cli/commands/schedule.py:103-130`,
-  `160-181`, `services/flow_service.py:668-677`).
+  ask cao-server for the previous agent's status (`cli/commands/schedule.py:103-132`,
+  `162-183`, `services/flow_service.py:668-677`).
 - `/flows` routes: list, read, validate, create, edit, delete, `enable`, `disable` and `run`
   ([api.md](../api.md#flows)). A flow created with `POST /flows` gets its file in `flows/`
   in the CAO home (`api/main.py:12509-12510`).
@@ -161,10 +161,10 @@ The original symptoms were seen on 2026-12-25 on CAO 2.7.0 with tmux.
   log, the line just before gives the real reason, such as `session cao-flow-<name> is busy,
   skipping`. On tmux, `cao schedule run` prints `skipped (session cao-flow-<name> is busy)`
   when the server reports `processing` or the check before cleanup cannot confirm the same
-  terminal ID (`cli/commands/schedule.py:169-187`). From the code: the web UI says
+  terminal ID (`cli/commands/schedule.py:171-189`). From the code: the web UI says
   "executed" even if the server replies `{"executed":false}` (`web/src/components/FlowsPanel.tsx:131-132`).
 - **`cao schedule run` isn't a rehearsal of the scheduled run.** It runs the flow inside the
-  CLI process (`cli/commands/schedule.py:133-155`). The gate script and the agent start in
+  CLI process (`cli/commands/schedule.py:135-157`). The gate script and the agent start in
   the CLI's current directory (`services/flow_service.py:611-613`,
   `services/terminal_service.py:1231-1234`). On tmux, the server can report an agent started
   by the CLI as `unknown` after the agent has answered. To test what the schedule will do,
@@ -172,10 +172,10 @@ The original symptoms were seen on 2026-12-25 on CAO 2.7.0 with tmux.
 - **The next run can kill work that's still going on.** The busy check uses the status of
   the session's first agent (`services/flow_service.py:519-523`, `650-679`).
   On tmux, if the local check finds no busy agent, the CLI asks cao-server for that agent's
-  status. A `processing` reply keeps the session. A refused connection or `404` allows the
-  run to continue to the terminal ID check.
-  An interrupted request or an unreadable reply stops the run before cleanup
-  (`cli/commands/schedule.py:103-130`, `169-175`). These cases can still lose work:
+  status. A `processing` reply keeps the session. A refused connection or the server's own
+  `Terminal '<id>' not found` allows the run to continue to the terminal ID check.
+  Any other `404`, an interrupted request or an unreadable reply stops the run before cleanup
+  (`cli/commands/schedule.py:103-132`, `171-177`). These cases can still lose work:
   - a first agent that is waiting for an answer, or that has gone idle while a worker in its
     session is still going;
   - on tmux, an agent started by `cao schedule run`: the CLI stops watching it when that

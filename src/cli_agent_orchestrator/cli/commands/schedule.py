@@ -104,13 +104,15 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
     """Ask cao-server if the agent in ``terminal_id`` is working.
 
     This process never watched that terminal, so its own status monitor reads ``unknown``.
-    A refused connection or a 404 permits a local run. Other failed reads stop the run.
+    A refused connection or the server's own not-found reply permits a local run. Other
+    failed reads stop the run, a 404 for an unreadable row or from a proxy included.
     """
     try:
         response = api_http.get(
             f"{API_BASE_URL}/terminals/{terminal_id}", timeout=MCP_REQUEST_TIMEOUT
         )
-        if response.status_code == 404:
+        not_found = {"detail": f"Terminal '{terminal_id}' not found"}
+        if response.status_code == 404 and response.json() == not_found:
             return False
         response.raise_for_status()
         return TerminalStatus(response.json()["status"]) == TerminalStatus.PROCESSING

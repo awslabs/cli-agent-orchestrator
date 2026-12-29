@@ -117,6 +117,8 @@ cao schedule run daily-standup
 cao schedule remove daily-standup
 ```
 
+On tmux, `cao schedule run` asks a running `cao-server` for that status, with `CAO_AUTH_LOCAL_TOKEN` from your shell if the server needs a token, and it exits with code 1 and keeps the session if the answer is not usable. On Herdr, it reads the native status and does not ask the server.
+
 ## Manage flows over the API
 
 `cao-server` has routes to check, create, and edit a flow, so you do not have to write the flow file yourself. [API Overview](api.md#flows) lists every flow route and its scopes. These three are the authoring routes.

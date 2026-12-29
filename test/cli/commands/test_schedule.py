@@ -374,7 +374,7 @@ class TestFlowRunAsksServer:
         [
             {"body": b'{"status": "completed"}'},
             {"body": b'{"status": "unknown"}'},
-            {"status_code": 404},
+            {"status_code": 404, "body": b'{"detail": "Terminal \'ab12cd34\' not found"}'},
             {"error": _connection_refused()},
         ],
         ids=["finished", "not-watched", "not-known", "no-server"],
@@ -392,6 +392,8 @@ class TestFlowRunAsksServer:
     @pytest.mark.parametrize(
         "answer",
         [
+            {"status_code": 404, "body": b'{"detail": "Expecting value: line 1"}'},
+            {"status_code": 404, "body": b"<h1>no route</h1>"},
             {"status_code": 500},
             {"body": b"not json"},
             {"body": b"[]"},
@@ -406,6 +408,8 @@ class TestFlowRunAsksServer:
             {"body": b'{"status": "other"}'},
         ],
         ids=[
+            "unreadable-row",
+            "proxy-404",
             "server-error",
             "not-json",
             "wrong-shape",
