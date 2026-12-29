@@ -10,9 +10,10 @@ from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
 
-from cli_agent_orchestrator.clients.database import IdempotencyRecord, get_idempotency_record
+from cli_agent_orchestrator.clients.database import IdempotencyRecord
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
 from cli_agent_orchestrator.clients.database import delete_terminal as db_delete_terminal
+from cli_agent_orchestrator.clients.database import get_idempotency_record
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -4570,8 +4571,8 @@ class TestDeferredInitFailureNotification:
         resurfaces as a second notice."""
         from cli_agent_orchestrator.clients.database import (
             DelegationEdgeModel,
-            EdgeState,
             EdgeSource,
+            EdgeState,
             InboxModel,
             SessionLocal,
             TerminalModel,
