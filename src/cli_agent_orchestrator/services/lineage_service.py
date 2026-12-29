@@ -17,10 +17,10 @@ The rules are the ones agreed on #1667:
   ``spawn_edges`` existed) is still that launch, with ``has_edge`` false, so one
   launch has one id from every starting point. Its own parent is not known, so
   the walk up stops there.
-- A parent terminal with no recorded launch is an ``unresolved`` node with
-  ``reason`` ``unknown``, and the walk up stops there. The child's edge names the
-  terminal but no launch, because the parent had no open launch when the child
-  was created.
+- A parent terminal that the child's edge names without a launch is an
+  ``unresolved`` node with ``reason`` ``unknown``, and the walk up stops there.
+  The parent had no open launch when the child was created. Its terminal id can
+  have other launches, before or after.
 - A launch whose parent is a workflow run (``parent_source`` ``workflow_run``)
   hangs under a ``run`` node for that run.
 - Every primitive in ``SPAWN_PRIMITIVES`` is walked the same way.

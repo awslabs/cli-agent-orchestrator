@@ -6548,9 +6548,9 @@ async def get_terminal_lineage(
     Reads the ``spawn_edges`` lineage through ``lineage_service.walk_lineage``,
     which in-process callers use directly. Nodes are launches, keyed on the launch
     and never on the reusable terminal id, plus a ``run`` node for a workflow run
-    that started a step and an ``unresolved`` node for a parent terminal with no
-    recorded launch. ``truncated`` is true when ``depth`` or the node cap left a
-    node out.
+    that started a step and an ``unresolved`` node for a parent terminal that the
+    child's edge names without a launch. ``truncated`` is true when ``depth`` or
+    the node cap left a node out.
 
     The root is the terminal id's newest open launch, or its newest launch when
     none is open, so an agent that has ended still shows its team. 404 only when

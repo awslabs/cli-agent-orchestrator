@@ -275,7 +275,7 @@ class TestLaunchIdentity:
 
 
 class TestUnresolvedParents:
-    """Point b: a parent terminal with no recorded launch is a node of its own."""
+    """Point b: a parent terminal named without a launch is a node of its own."""
 
     def test_a_parent_with_no_open_launch_is_unknown(self, team):
         parent, _ = team.launch()

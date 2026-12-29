@@ -691,10 +691,10 @@ apply to its kind is `null`:
     launch that has a parent.
   - `run`: the workflow run that a step hangs under when no terminal started
     it, with `run_id`.
-  - `unresolved`: a parent terminal with no recorded launch, with
-    `terminal_id` and `reason` `unknown`. The child's edge names the terminal
-    but no launch, because the parent had no open launch when the child was
-    created. The walk up stops there.
+  - `unresolved`: a parent terminal that the child's edge names without a
+    launch, with `terminal_id` and `reason` `unknown`. The parent had no open
+    launch when the child was created. Its terminal id can have other launches,
+    so the route on that id may still return a team. The walk up stops there.
 
 A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
 after `data_foundation.spawn_edges.retention_days`, it was recorded before
