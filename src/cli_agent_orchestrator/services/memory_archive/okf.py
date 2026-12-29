@@ -94,7 +94,7 @@ class _Topic:
     updated_iso: str
     body: str  # latest-section content (post-redaction when redact=True)
     history: str = ""  # older ## <ts> sections verbatim ("" when none/not requested)
-    history_gap: str = ""  # which line hides earlier texts that can't be read
+    history_gap: int = 0  # the line that looks like an archive that can't be read
 
     @property
     def rel_path(self) -> str:
@@ -175,12 +175,17 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             else:
                 report.unchanged += 1
             written_rel.add(topic.rel_path)
+            history_rel = f"{_HISTORY_DIR}/{topic.rel_path}"
+            # A file from an earlier export can hold the texts that are missing now.
+            keep_older = bool(topic.history_gap) and (dest_real / history_rel).exists()
             if topic.history_gap:
-                report.incomplete_history[topic.rel_path] = topic.history_gap
+                report.incomplete_history[topic.rel_path] = (
+                    f"line {topic.history_gap} looks like earlier texts that CAO can't read, so "
+                    f"the history may be incomplete{'; the older file was kept' * keep_older}. "
+                    "If the line is only an example, put it inside a sentence and export again."
+                )
             if include_history and topic.history:
-                history_rel = f"{_HISTORY_DIR}/{topic.rel_path}"
-                # A file from an earlier export can hold the texts that are missing now.
-                if not (topic.history_gap and (dest_real / history_rel).exists()):
+                if not keep_older:
                     self._write_if_changed(dest_real / history_rel, topic.history)
                 written_rel.add(history_rel)
 
@@ -192,7 +197,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         logger.info(
             "okf_export_completed scope=%s exported=%d unchanged=%d skipped_secret=%d "
-            "redacted=%d pruned=%d links_dropped=%d incomplete_history=%d",
+            "redacted=%d pruned=%d links_dropped=%d history_may_be_incomplete=%d",
             scope,
             report.exported,
             report.unchanged,
@@ -668,7 +673,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         topics: List[_Topic] = []
         from cli_agent_orchestrator.services.memory_state import (
-            archive_hint,
+            archive_line_number,
             is_unreadable_archive,
             read_state_topic,
             read_topic,
@@ -717,10 +722,10 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_start, history_end = split.history_range
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
-            history_gap = ""
+            history_gap = 0
             if include_history and is_unreadable_archive(file_content):
                 logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
-                history_gap = archive_hint(file_content)
+                history_gap = archive_line_number(file_content)
             if include_history and (state := read_state_topic(file_content)):
                 archived = [] if history_gap else state.archived()
                 history_text = "".join(archived + state.live[:-1])
@@ -980,6 +985,7 @@ def export_bundle_to_tar(
     The ``-o out.tar.gz`` convenience wrapper (D2): the same directory
     writer runs into a temp dir which is then tar'd — no separate archive
     code path. The file target is validated with ``allow_file=True``.
+    An existing file is not replaced if a history may be incomplete.
     """
     target = resolve_and_validate_path(
         str(tar_path), allow_create=True, allow_file=True, description="Export archive target"
@@ -1000,7 +1006,18 @@ def export_bundle_to_tar(
             ti.mtime = 0
             return ti
 
-        with open(target, "wb") as raw:
+        try:
+            raw = open(target, "xb" if report.incomplete_history else "wb")
+        except FileExistsError:
+            notes = "\n".join(
+                f"  '{rel_path}': {hint}"
+                for rel_path, hint in sorted(report.incomplete_history.items())
+            )
+            raise ValueError(
+                f"{tar_path} already exists and was not replaced, because it may hold history "
+                f"that this export can't read. Choose another file name.\n{notes}"
+            ) from None
+        with raw:
             with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as gz:
                 with tarfile.open(fileobj=gz, mode="w") as tar:
                     for member in sorted(tmp_path.rglob("*")):

@@ -26,8 +26,8 @@ class ExportReport:
 
     ``skip_reasons`` maps topic key → matched secret-gate pattern names
     (names only, never matched bytes — D5 logging rule).
-    ``incomplete_history`` maps the bundle path of an exported topic whose
-    archive of earlier texts can't be read → where that archive line is.
+    ``incomplete_history`` maps the bundle path of an exported topic with a
+    line that looks like an archive that can't be read → what to tell the user.
     """
 
     exported: int = 0

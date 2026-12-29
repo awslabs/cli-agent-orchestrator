@@ -1389,14 +1389,27 @@ daily audit log.
 `cao memory export` writes one scope as an OKF bundle. Flags: `--scope` (required),
 `-o/--output` (required — a directory, or a `.tar.gz` path for a tarball),
 `--include-private` (required to export the private `session`/`agent` scopes),
-`--include-history` (emit `history/<key>.md` files; if CAO can't read a state note's
-archive, the report names the note and its line under `history incomplete`, and the
-command still exits 0, as for a note skipped because of a secret; over HTTP only the
-server log names it), `--redact` (redact secret matches
+`--include-history` (emit `history/<key>.md` files; see below for a history that may be
+incomplete), `--redact` (redact secret matches
 instead of skipping the topic), and `--prune` (directory output only — delete destination
 topics no longer in the scope). `--format` selects the archive backend (`okf` today).
 The same bundle is available over HTTP via `GET /memory/export` (see
 [docs/api.md](api.md)), which never exports private scopes.
+
+With `--include-history`, a note can have a line that looks like the archive of a state
+note but that CAO can't read. Its history may then be incomplete. The report names the
+note and the line under `history may be incomplete`:
+
+- **In a folder:** the export goes on and exits 0. If the folder already has a history
+  file for that note, CAO keeps the older file.
+- **In a `.tar.gz` file:** a new file gets the export, and the command exits 0. An
+  existing file is not replaced: the command names the notes and exits 1. Choose another
+  file name.
+- **If the line is only an example,** for instance in a code block, nothing is missing.
+  CAO can't tell the difference, so it does the same. Put the example inside a sentence
+  and export again.
+
+Over HTTP, only the server log names such a note.
 
 > **Read-only mirror:** OKF exports are generated snapshots of CAO memory.
 > Editing exported files does not update the CAO store, and a later export may

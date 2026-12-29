@@ -311,13 +311,20 @@ def test_damaged_state_archive_does_not_break_history_export(service, monkeypatc
     assert path.read_bytes() == damaged
 
 
-def export(service, monkeypatch, out, *flags):
+def export(service, monkeypatch, out, *flags, exit_code=0):
     monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
     result = CliRunner().invoke(
         memory_command.memory, ["export", "--scope", "global", "--output", str(out), *flags]
     )
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == exit_code, result.output
     return result.output
+
+
+UNSURE = (
+    "looks like earlier texts that CAO can't read, so the history may be incomplete{}. "
+    "If the line is only an example, put it inside a sentence and export again.\n"
+)
+KEPT = "; the older file was kept"
 
 
 @pytest.mark.parametrize("damage", ["archive", "space", "count", "indent", "heading"])
@@ -329,7 +336,7 @@ def test_history_export_names_a_note_with_an_unreadable_archive(
     path = Path(store(service, "Current.").file_path)
     asyncio.run(service.store("Other.", key="other", scope="global"))
     out = tmp_path / target
-    assert "history incomplete" not in export(service, monkeypatch, out, "--include-history")
+    assert "may be incomplete" not in export(service, monkeypatch, out, "--include-history")
 
     if damage == "archive":
         text = path.read_text()
@@ -339,15 +346,42 @@ def test_history_export_names_a_note_with_an_unreadable_archive(
     lines = path.read_text().splitlines()
     number = next(i for i, line in enumerate(lines, 1) if "cao-state-history:" in line)
 
-    assert "history incomplete" not in export(service, monkeypatch, out)
-    assert caplog.text.count("okf_export_unreadable_state_history") == 0
-    output = export(service, monkeypatch, out, "--include-history")
-    assert "  history incomplete: 1 " in output
-    assert f"  history incomplete 'status.md': line {number} of the note" in output
-    assert "history incomplete 'other.md'" not in output
+    assert "may be incomplete" not in export(service, monkeypatch, tmp_path / f"plain-{target}")
+    assert "okf_export_unreadable_state_history" not in caplog.text
+    output = export(service, monkeypatch, tmp_path / f"new-{target}", "--include-history")
+    named = f"  'status.md': line {number} "
+    assert "  history may be incomplete: 1\n" + named + UNSURE.format("") in output
+    assert "'other.md'" not in output
     assert "okf_export_unreadable_state_history key=status" in caplog.text
+
     if target == "bundle":
-        assert "Archived." in (out / "history" / "status.md").read_text()  # the earlier export
+        output = export(service, monkeypatch, out, "--include-history")
+        assert named + UNSURE.format(KEPT) in output
+        assert "Archived." in (out / "history" / "status.md").read_text()
+    else:
+        before = out.read_bytes()
+        output = export(service, monkeypatch, out, "--include-history", exit_code=1)
+        assert out.read_bytes() == before
+        assert "already exists and was not replaced" in output
+        assert "Choose another file name." in output
+        assert named + UNSURE.format("") in output and "Exported scope" not in output
+
+
+def test_an_example_line_in_an_ordinary_note_gets_the_same_true_message(
+    service, monkeypatch, tmp_path
+):
+    store(service, "First.", kind="fact")
+    store(service, "Second.")
+    out = tmp_path / "out"
+    export(service, monkeypatch, out, "--include-history")
+    path = Path(store(service, "```\n<!-- cao-state-history: example -->\n```").file_path)
+    output = export(service, monkeypatch, out, "--include-history")
+    assert UNSURE.format(KEPT) in output
+
+    path.write_text(path.read_text().replace("\n<!-- cao", "\nWrite <!-- cao"))
+    output = export(service, monkeypatch, out, "--include-history")
+    assert "may be incomplete" not in output
+    assert "Second." in (out / "history/status.md").read_text()
 
 
 def test_a_partial_history_never_replaces_the_file_of_an_earlier_export(
@@ -375,7 +409,7 @@ def test_a_note_skipped_for_a_secret_is_not_also_named_for_its_history(
     path = Path(store(service, "Key AKIA" + "ABCDEFGHIJKLMNOP").file_path)
     damage_marker(path, "count")
     output = export(service, monkeypatch, tmp_path / "out", "--include-history")
-    assert "skipped 'status'" in output and "history incomplete" not in output
+    assert "skipped 'status'" in output and "may be incomplete" not in output
 
 
 def test_only_the_line_of_the_version_that_can_be_restored_is_kept(service):

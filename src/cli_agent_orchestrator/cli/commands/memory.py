@@ -1884,12 +1884,9 @@ def export_cmd(fmt, scope, output, include_private, include_history, redact, pru
     for key, patterns in sorted(report.skip_reasons.items()):
         click.echo(f"  skipped '{key}': matched {', '.join(patterns)}")
     if report.incomplete_history:
-        click.echo(
-            f"  history incomplete: {len(report.incomplete_history)} (CAO can't read the "
-            "archive of earlier texts; an older history file in the output is kept)"
-        )
+        click.echo(f"  history may be incomplete: {len(report.incomplete_history)}")
         for rel_path, hint in sorted(report.incomplete_history.items()):
-            click.echo(f"  history incomplete '{_safe_report_name(rel_path)}': {hint}")
+            click.echo(f"  '{_safe_report_name(rel_path)}': {hint}")
 
 
 @memory.command(name="import")

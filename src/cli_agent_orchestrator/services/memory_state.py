@@ -117,12 +117,16 @@ def has_state_archive(text: str) -> bool:
     return "cao-state-history:" in text and _ARCHIVE_LINE.search(text) is not None
 
 
+def archive_line_number(text: str) -> int:
+    """Where the note's archive line is, counted from 1, or 0 without one."""
+    found = _ARCHIVE_LINE.search(text)
+    return len(re.findall(r"\r\n?|\n", text[: found.end()])) + 1 if found else 0
+
+
 def archive_hint(text: str) -> str:
     """Name the line that makes a note with an archive off limits, and what to do about it."""
-    found = _ARCHIVE_LINE.search(text)
-    number = len(re.findall(r"\r\n?|\n", text[: found.end()])) + 1 if found else 0
     return (
-        f"line {number} of the note starts with `<!-- cao-state-history:`, which marks earlier "
+        f"line {archive_line_number(text)} of the note starts with `<!-- cao-state-history:`, which marks earlier "
         "texts. If it is only an example, put it inside a sentence or remove it."
     )
 
