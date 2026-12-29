@@ -4337,13 +4337,18 @@ async def _create_terminal_unguarded(
             discard_briefing_block(terminal_id)
         raise
     finally:
-        if terminal_id is not None and not init_lock_handed_over:
-            _settle_init_lock(terminal_id)
         # Every exit, including cancellation, settles the waiter so no replay
         # can wait forever on a create that is no longer running.
         if sync_init_waiter is not None and terminal_id is not None:
             sync_init_waiter.settle(RuntimeError("terminal creation did not complete"))
             _pending_sync_inits.pop(terminal_id, None)
+        # Last, because this can re-raise a cancellation. After any rollback (#1133).
+        if (
+            terminal_id is not None
+            and not init_lock_handed_over
+            and init_lock.is_held_here(terminal_id)
+        ):
+            await _await_uncancellable(_settle_init_lock, terminal_id)
 
 
 def _notify_cross_node_caller(terminal_id: str, session_name: str, message: str) -> bool:
@@ -5091,7 +5096,7 @@ async def _record_kiro_identity_verified(terminal_id: str, provider_instance: An
                     f"Terminal {terminal_id} was deleted, or marked as failed, before its "
                     "Kiro identity check could be recorded."
                 )
-            init_lock.release(terminal_id, remove=True)
+            await asyncio.to_thread(init_lock.release, terminal_id, remove=True)
             _clear_identity_check_in_flight(terminal_id)
             return
         if attempt < _DEFERRED_INIT_FAILURE_PERSIST_ATTEMPTS:
@@ -5450,11 +5455,12 @@ async def recover_stranded_kiro_identity_checks() -> bool:
     try:
         await asyncio.to_thread(init_lock.prepare)
     except Exception as exc:  # noqa: BLE001 — without working locks nothing is proven
-        logger.warning(
-            "Left %d unverified Kiro terminal(s) alone: init locks do not work here: %s",
-            len(terminal_ids),
-            exc,
-        )
+        if terminal_ids:
+            logger.warning(
+                "Left %d unverified Kiro terminal(s) alone: init locks do not work here: %s",
+                len(terminal_ids),
+                exc,
+            )
         return True
 
     complete = True
@@ -7381,7 +7387,9 @@ def _schedule_deferred_init(
         _clear_deferred_init_external_owner_active(terminal_id)
         # A task cancelled before its first step never reaches _run's finally.
         _clear_identity_check_in_flight(terminal_id)
-        _settle_init_lock(terminal_id)
+        if init_lock.is_held_here(terminal_id):
+            # On a thread: it reads the database (#1133).
+            loop.run_in_executor(None, _settle_init_lock, terminal_id)
 
     task.add_done_callback(_on_done)
     return task

@@ -440,6 +440,11 @@ class TestNoProofNoClaim:
         [warning] = [r.getMessage() for r in caplog.records if "init lock" in r.getMessage()]
         assert "Left 2 unverified Kiro terminal(s) alone" in warning
 
+    def test_an_unusable_lock_folder_is_not_reported_without_rows(self, pane, caplog):  # noqa: F811
+        init_lock.INIT_LOCK_DIR.write_text("")
+        assert _sweep() is True
+        assert "init lock" not in caplog.text
+
     @pytest.mark.parametrize("folder", ["file", "symlink", "uncreatable"])
     def test_an_unusable_lock_folder_reclaims_not_even_an_old_row(
         self, pane, folder, tmp_path, monkeypatch, caplog  # noqa: F811
@@ -709,6 +714,86 @@ class TestTheCreateHoldsTheLock:
         assert _meta() is None
         assert not init_lock.is_held_here(_TID)
         assert os.listdir(init_lock.INIT_LOCK_DIR) == []
+
+    @pytest.mark.parametrize("worker", ["succeeds", "fails-at-the-window"])
+    @pytest.mark.asyncio
+    async def test_a_create_cancelled_twice_keeps_it_while_its_worker_builds(
+        self, kiro_create, pane, worker  # noqa: F811
+    ):
+        """The second cancel returns the call to its caller before the thread is done."""
+        building, go_on = threading.Event(), threading.Event()
+
+        def _create_session(*args, **kwargs):
+            building.set()
+            assert go_on.wait(20)
+            if worker == "fails-at-the-window":
+                raise RuntimeError("no tmux")
+
+        pane.backend.create_session.side_effect = _create_session
+        try:
+            create = asyncio.ensure_future(kiro_create.create())
+            await _until(building.is_set)
+            create.cancel()
+            await asyncio.sleep(0.05)
+            create.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await create
+            assert init_lock.is_held_here(_TID)
+            assert init_lock.probe(_TID) is InitLockState.HELD
+        finally:
+            go_on.set()
+        await _until(lambda: not init_lock.is_held_here(_TID))
+        await _until(lambda: os.listdir(init_lock.INIT_LOCK_DIR) == [])
+        assert _meta() is None
+
+    @pytest.mark.parametrize("cao_owned", [False, True], ids=["row-kept", "row-deleted"])
+    @pytest.mark.asyncio
+    async def test_a_deferred_create_that_fails_its_check_frees_it(
+        self, kiro_create, pane, cao_owned  # noqa: F811
+    ):
+        """The pane shows the fallback agent. A row that CAO owns goes with the failure."""
+        with patch.object(
+            terminal_service, "_deferred_failure_delete_from_creation", return_value=cao_owned
+        ):
+            await kiro_create.create(defer_init=True)
+        assert init_lock.is_held_here(_TID)
+
+        await _until(lambda: not init_lock.is_held_here(_TID))
+
+        if cao_owned:
+            await _until(lambda: os.listdir(init_lock.INIT_LOCK_DIR) == [])
+            assert _meta() is None
+        else:
+            assert _failure(_TID)["untrusted_runtime"] is True
+            assert init_lock.probe(_TID) is InitLockState.TAKEN
+
+    @pytest.mark.parametrize("how", ["sync-cancelled", "deferred-failed"])
+    @pytest.mark.asyncio
+    async def test_it_is_given_up_off_the_event_loop(self, kiro_create, pane, how):  # noqa: F811
+        """Giving it up reads the database and can remove a file."""
+        threads = []
+        real = terminal_service._settle_init_lock
+
+        def _settle(terminal_id):
+            threads.append(threading.current_thread())
+            real(terminal_id)
+
+        with patch.object(terminal_service, "_settle_init_lock", _settle):
+            if how == "sync-cancelled":
+                reached, release = _blocking_header_read(pane.backend)
+                try:
+                    create = asyncio.ensure_future(kiro_create.create())
+                    await _until(reached.is_set)
+                    create.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await create
+                finally:
+                    release.set()
+                assert not init_lock.is_held_here(_TID), "given up before the call ends"
+            else:
+                await kiro_create.create(defer_init=True)
+                await _until(lambda: not init_lock.is_held_here(_TID))
+        assert threads and threading.current_thread() not in threads
 
     @pytest.mark.asyncio
     async def test_a_deferred_create_holds_it_until_its_task_ends(

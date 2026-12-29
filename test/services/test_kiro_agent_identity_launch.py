@@ -1263,6 +1263,17 @@ class TestThePayloadIsNotTheGate:
         assert terminal_service.terminal_input_refusal(tid, stale) is not None
         assert _typed(pane.backend) == []
 
+    def test_a_condemned_runtime_is_refused_when_only_the_sidecar_says_so(self, pane):
+        """The database was down when the failure was recorded (#1133)."""
+        tid = _row(identity_verified=True)
+        terminal_service._publish_deferred_failure_fallback(
+            tid, {"phase": "deferred_init", "kind": "task_not_started", "untrusted_runtime": True}
+        )
+        assert terminal_service.get_terminal_metadata(tid)["deferred_init_failure"] is None
+
+        _refused(tid)
+        assert _typed(pane.backend) == []
+
 
 class TestTheRecordAndItsFailures:
     @pytest.mark.asyncio

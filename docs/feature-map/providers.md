@@ -268,7 +268,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **A Kiro terminal can show a status but refuse input.** CAO types into a `kiro_cli`
   terminal only after its identity check passes (`identity_verified: true`). Until then,
   input is refused whatever `status` says: transiently while it's still starting, and
-  permanently if the start failed (`services/terminal_service.py:4083-4128`;
+  permanently if the start failed or its failure says `untrusted_runtime: true`, even
+  beside `identity_verified: true` (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
   `GET /sessions/{name}/terminals`. Other providers show `null`. If the process that
   was starting the terminal died first, the next `cao-server` start records
