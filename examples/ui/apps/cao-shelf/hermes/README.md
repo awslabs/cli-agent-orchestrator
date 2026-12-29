@@ -471,8 +471,8 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   of the other page kind, after a switch) stays.
 - Drafts, open drawers and a **Stop** pressed on the page with one machine also stay when Hermes is
   slow to tell the page its machine, and when a second machine connects at the same time. A reply
-  that comes after the switch still clears the sent text, and a Stop plan that comes after it
-  still opens the **Stop** dialog with Stop on.
+  that comes later still clears the sent text, and a Stop plan that comes later still opens the
+  **Stop** dialog with Stop on.
 - Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
   the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
   machine section shows the same sessions. Copy the text first, or focus an agent of that machine.
