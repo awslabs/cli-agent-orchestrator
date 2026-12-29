@@ -864,7 +864,8 @@ Hermes README has the user's view of it.
   was typed since. The key is the machine and profile (`placeKey`): Hermes lists one route per
   connection and profile, a machine section knows them from its route, and the one-machine page
   from the connection and profile its read went to, before the roster names that route. So nothing
-  is moved when the route becomes known or the page switches kind, and a reply or a Stop plan that
+  is moved when the route becomes known (a machine's routes are slow to read, also in the check in
+  which a second machine connects) or the page switches kind, and a reply or a Stop plan that
   comes later finds its draft and its Stop where they were. The one-machine page's Stop uses that
   key; a section's Stop keeps its route key, as its adapter is that route's. Each view tells its
   reason under both keys it knows, so either Stop stays on across a switch on the same route.

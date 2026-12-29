@@ -468,12 +468,11 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   cleared and the box says so. A draft ends when what was sent is answered, or when a read no
   longer shows its session (for an Answer, its waiting terminal). A reply clears the box only if it
   still holds the text that was sent, for the same question, so text typed since (also in the box
-  of the other page kind, after a switch) stays. What is typed, the open drawers and a Stop of the
-  page with one machine are kept by the machine and profile its cards were read from, which both
-  page kinds know from the start. So they stay when the page learns its route only after the cards
-  show (the machine's routes are slow to read), also in the same check in which a second machine
-  connects. A reply or a Stop plan that comes after that still clears the sent text, or opens the
-  Stop dialog with Stop on.
+  of the other page kind, after a switch) stays.
+- Drafts, open drawers and a **Stop** pressed on the page with one machine also stay when Hermes is
+  slow to tell the page its machine, and when a second machine connects at the same time. A reply
+  that comes after the switch still clears the sent text, and a Stop plan that comes after it
+  still opens the **Stop** dialog with Stop on.
 - Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
   the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
   machine section shows the same sessions. Copy the text first, or focus an agent of that machine.
@@ -490,8 +489,10 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
 - When Hermes does not tell the window's own connection, or the focused agent cannot be read
   (Hermes gives no answer or only part of one), the page cannot name the machine, so these send
   nothing and say to focus an agent of the machine. A Hermes Desktop too old to tell the focused
-  agent sends REST calls to the window's own connection, so there the page uses that one. The same holds when the list of
-  machines could not be read in time.
+  agent sends REST calls to the window's own connection, so there the page uses that one.
+- When the list of machines is not read within 4 seconds, the page shows the page with one
+  machine, and these rules stay as they are: a dialog sends only to the machine and profile its
+  REST calls went to when it opened, and sends nothing when the page cannot name that machine.
 - On the machines page, while the focused agent cannot be read, each machine is still read on
   its `default` profile (else its first), as with no focused agent, but **Start session** sends
   nothing on any machine.

@@ -46,8 +46,9 @@ These apply with one machine too:
 - After you update the plugin, restart every Hermes process that loads it.
 - After a Start the page calls "not known", Start stays off on that machine until you choose
   **Start anyway**.
-- On a Hermes Desktop that lists several machines, an Answer with no reply holds its terminal:
-  no other answer goes there for a while.
+- On a Hermes Desktop with the list of machines (`host.agents`), also with one machine, an Answer
+  with no reply yet holds its terminal: no other answer goes there for a while. A Desktop without
+  that list holds nothing, as before.
 
 For install, configuration, a guided tour, troubleshooting and removal, see the
 [comprehensive documentation](../../../examples/ui/apps/cao-shelf/hermes/README.md) in
