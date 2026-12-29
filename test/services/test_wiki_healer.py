@@ -319,6 +319,7 @@ class TestOrphanFix:
         assert len(report.actions) == 1
         assert report.actions[0].status == "applied"
         assert report.actions[0].issue_type == "orphan_pruned"
+        assert report.actions[0].description == "deleted stale-orphan.md"  # it had no row or entry
         assert not wiki_path.exists()
         assert _row(svc, "stale-orphan") is None
 
@@ -347,12 +348,16 @@ class TestOrphanFix:
         assert _row(svc, "shared-key") is not None
         assert "[orphan_pruned]" not in _read_audit(audit_base)
 
-    def test_orphan_missing_file_still_cleans(self, svc, audit_base):
-        # No file at all — healer should not crash, should emit audit.
+    def test_orphan_missing_file_is_no_repair(self, svc, audit_base):
+        """The file can go between lint and heal. The report and the audit then claim nothing."""
         issues = [_make_issue(issue_type="orphan_page", key="ghost")]
         report = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
-        assert report.actions[0].status == "applied"
-        assert "[orphan_pruned]" in _read_audit(audit_base)
+        assert report.actions[0].status == "skipped"
+        assert "already absent" in report.actions[0].description
+        assert not svc.get_index_path("global", None).exists()
+        log = _read_audit(audit_base)
+        assert "[orphan_pruned]" not in log
+        assert "0 actions applied" in log
 
 
 # ===========================================================================
@@ -1184,6 +1189,8 @@ class TestNoteLock:
         [action] = _apply(svc, issue)
 
         assert action.status == "applied"
+        assert "only its database row" in action.description
+        assert "only its database row" in _read_audit(audit_base)
         assert _row(svc, "___") is None
         assert _row(svc, "newer") is not None
 
@@ -1291,6 +1298,27 @@ class TestHealTakesTheKeyAsStored:
 
         assert kept.exists()
         assert not loser.exists()
+
+    @pytest.mark.parametrize("approved", ["loser", "winner"])
+    def test_an_approved_note_of_the_finding_is_kept(
+        self, svc, audit_base, monkeypatch, key, neighbour, approved
+    ):
+        """The approval is checked for the stored key, which is the note that would go.
+
+        This pins existing behavior.
+        """
+        loser = self._note(svc, key, "the older one", 2020)
+        winner = self._note(svc, neighbour, "the newer one", 2021)
+        rule = key if approved == "loser" else neighbour
+        monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: [rule])
+
+        [action] = _apply(
+            svc, _make_issue(issue_type="contradiction", key=key, related_key=neighbour)
+        )
+
+        assert action.status == "skipped"
+        assert "approved standing rule" in action.description
+        assert loser.exists() and winner.exists()
 
     def test_orphan_deletes_the_file_of_the_finding(self, svc, audit_base, key, neighbour):
         """The neighbour is an orphan too, so nothing else would protect it."""

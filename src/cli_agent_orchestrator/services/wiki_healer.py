@@ -414,40 +414,13 @@ async def _heal_orphan(
         )
 
     if not wiki_path.exists():
-        # Already gone — still drop any stale index/metadata. Track whether the
-        # best-effort index removal succeeded so the description does not claim
-        # cleanup that did not happen.
-        index_removed = True
-        try:
-            svc._update_index(scope, scope_id, key, "", "", "", _now_ts(), "remove")
-        except Exception as e:
-            index_removed = False
-            logger.warning("orphan_pruned index remove failed key=%s: %s", key, type(e).__name__)
-        _delete_row(db, key, scope, scope_id)
-        desc = (
-            "file already absent; index/metadata cleaned"
-            if index_removed
-            else "file already absent; metadata row removed (index removal failed, see logs)"
-        )
+        # Gone since the lint. The check above found no row and no index entry either.
         _note_removed(db, key)
         return HealAction(
             "orphan_pruned",
             key,
-            status="applied",
-            description=desc,
-            # The index rewrite (when it succeeded) is an FS mutation that a DB
-            # rollback cannot undo; flag it so a failed commit still audits.
-            fs_mutated=index_removed,
-            audit=(
-                "orphan_pruned",
-                f"deleted orphan wiki file: {key}",
-                {
-                    "key": key,
-                    "scope": scope,
-                    "scope_id": scope_id or "",
-                    "file_path": str(wiki_path),
-                },
-            ),
+            status="skipped",
+            description="file already absent; nothing to delete",
         )
 
     try:
@@ -465,7 +438,7 @@ async def _heal_orphan(
         "orphan_pruned",
         key,
         status="applied",
-        description=f"deleted {wiki_path.name}, index line, metadata row",
+        description=f"deleted {wiki_path.name}",
         fs_mutated=True,
         audit=(
             "orphan_pruned",
@@ -592,16 +565,19 @@ async def _heal_contradiction(
             description=f"forget failed: {type(e).__name__}",
         )
 
+    done = f"kept {winner_key}, forgot {loser_key}"
+    if loser_path is None:
+        done += " (only its database row and index entry: no note can have this key)"
     return HealAction(
         "contradiction_resolved",
         winner_key,
         related_key=loser_key,
         status="applied",
-        description=f"kept {winner_key}, forgot {loser_key}",
+        description=done,
         fs_mutated=True,
         audit=(
             "contradiction_resolved",
-            f"kept {winner_key}, forgot {loser_key}",
+            done,
             {
                 "winner_key": winner_key,
                 "loser_key": loser_key,
