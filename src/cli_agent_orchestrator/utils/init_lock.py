@@ -52,7 +52,7 @@ import threading
 import time
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Dict, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 
@@ -71,16 +71,22 @@ _SUFFIX = ".lock"
 _SELF_TEST_PREFIX = ".self-test."
 # The child normally needs some 20 ms. The limit is for a hung mount or a busy host.
 _SELF_TEST_TIMEOUT_SECONDS = 15
-_REFUSED, _LOCKED = 10, 11  # exit codes that a failing interpreter does not use
+# Creates that wait for a test that then fails use its result, not each a hung child.
+_SELF_TEST_RETRY_SECONDS = 30
+# What the child must both print and exit with, so that no other program can seem to answer.
+_REFUSED = (10, b"cao-init-lock: refused")
+_LOCKED = (11, b"cao-init-lock: locked")
 # argv: the inherited folder descriptor, the file name, the open flags.
 _SELF_TEST_CHILD = f"""
 import fcntl, os, sys
 fd = os.open(sys.argv[2], int(sys.argv[3]), dir_fd=int(sys.argv[1]))
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    code, word = {_LOCKED}
 except BlockingIOError:
-    sys.exit({_REFUSED})
-sys.exit({_LOCKED})
+    code, word = {_REFUSED}
+print(word.decode(), flush=True)
+sys.exit(code)
 """
 # O_NONBLOCK: a FIFO planted at the path must not hang the open.
 _FILE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
@@ -129,6 +135,8 @@ _held_guard = threading.Lock()
 
 # Folders, as (device, inode), whose locks this process has seen exclude another one.
 _proven: Set[Tuple[int, int]] = set()
+# Folders whose test failed: when to test again (``time.monotonic``), and what to say until then.
+_failed: Dict[Tuple[int, int], Tuple[float, str]] = {}
 _proven_guard = threading.Lock()
 
 
@@ -156,18 +164,25 @@ def _open_dir() -> int:
 def _require_exclusion(dir_fd: int) -> None:
     """Raise unless a lock held here keeps another process out of this folder.
 
-    Only a success is remembered, so a mount that is repaired works without a
-    restart. The file is new each time, so two processes can test at once.
+    A success is remembered for good, a failure only for a short time, so a mount
+    that is repaired works without a restart. The file is new each time, so two
+    processes can test at once.
     """
     info = os.fstat(dir_fd)
     folder = (info.st_dev, info.st_ino)
     with _proven_guard:
         if folder in _proven:
             return
+        retry_at, reason = _failed.get(folder, (0.0, ""))
+        if time.monotonic() < retry_at:
+            raise InitLockUnprovenError(reason)
         name = f"{_SELF_TEST_PREFIX}{os.getpid()}.{secrets.token_hex(4)}"
         fd = _lock_file(name, dir_fd, create=True)
         try:
             _require_child_is_refused(name, dir_fd)
+        except InitLockUnprovenError as exc:
+            _failed[folder] = (time.monotonic() + _SELF_TEST_RETRY_SECONDS, str(exc))
+            raise
         finally:
             _unlink(name, fd)
             os.close(fd)
@@ -175,41 +190,61 @@ def _require_exclusion(dir_fd: int) -> None:
 
 
 def _require_child_is_refused(name: str, dir_fd: int) -> None:
-    """Raise unless a child process is refused the lock that this process holds on ``name``."""
-    # -I and -S: only the standard library, and no code from the environment or the cwd.
-    command = [sys.executable, "-I", "-S", "-c", _SELF_TEST_CHILD]
+    """Raise unless a child process is refused the lock that this process holds on ``name``.
+
+    A child that cannot run proves nothing, and there is no fallback to a second
+    descriptor in this process: that can be refused where another process is not.
+    """
+    if not sys.executable:
+        raise _untested("Python does not know the path of its own interpreter (sys.executable)")
+    # -S, -s and -P: nothing from site-packages or the cwd. Not -I, which also drops
+    # PYTHONHOME: an interpreter that needs it could not start.
+    command = [sys.executable, "-P", "-s", "-S", "-c", _SELF_TEST_CHILD]
     try:
         child = subprocess.run(
             [*command, str(dir_fd), name, str(_FILE_FLAGS)],
             pass_fds=(dir_fd,),
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=_SELF_TEST_TIMEOUT_SECONDS,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise InitLockUnprovenError(
-            f"could not test file locks in {INIT_LOCK_DIR} from a second process: "
-            f"no answer in {_SELF_TEST_TIMEOUT_SECONDS} s"
+        raise _untested(
+            f"{sys.executable} gave no answer in {_SELF_TEST_TIMEOUT_SECONDS} s. The file "
+            "system may hang, or this host may be overloaded"
         ) from exc
     except OSError as exc:
-        raise InitLockUnprovenError(
-            f"could not test file locks in {INIT_LOCK_DIR} from a second process: {exc}"
-        ) from exc
-    if child.returncode == _REFUSED:
+        raise _untested(f"{sys.executable} could not be started: {exc}") from exc
+    answer = (child.returncode, child.stdout.strip())
+    if answer == _REFUSED:
         return
-    if child.returncode == _LOCKED:
+    if answer == _LOCKED:
         raise InitLockUnprovenError(
-            f"file locks do not work in {INIT_LOCK_DIR}: a second process could lock a file "
+            f"File locks do not work in {INIT_LOCK_DIR}: a second process could lock a file "
             "that this process holds locked. Set CAO_HOME_DIR to a folder on a file system "
             "with working flock, such as a local disk."
         )
-    detail = child.stderr.decode(errors="replace").strip().splitlines()[-1:]
-    raise InitLockUnprovenError(
-        f"could not test file locks in {INIT_LOCK_DIR} from a second process: it exited with "
-        f"{child.returncode} {' '.join(detail)}".rstrip()
+    raise _untested(
+        f"{sys.executable} ended with code {child.returncode} and no answer"
+        + _first_and_last_line(child.stderr)
     )
+
+
+def _untested(reason: str) -> InitLockUnprovenError:
+    return InitLockUnprovenError(
+        f"Could not test file locks in {INIT_LOCK_DIR}, because the test needs a second "
+        f"Python process: {reason}. CAO starts no Kiro terminal without this test. Check that "
+        "this user can run that interpreter, and the limits on processes (ulimit -u) or "
+        f"sandboxing. CAO tests again after {_SELF_TEST_RETRY_SECONDS} s."
+    )
+
+
+def _first_and_last_line(stderr: bytes) -> str:
+    """The first line of a failed interpreter start names the cause, the last one of a traceback."""
+    lines: List[str] = stderr.decode(errors="replace").strip().splitlines()
+    return "".join(f": {line.strip()[:200]}" for line in dict.fromkeys(lines[:1] + lines[-1:]))
 
 
 def _open_and_lock(name: str, *, create: bool) -> int:

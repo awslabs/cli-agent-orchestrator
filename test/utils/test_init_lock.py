@@ -12,6 +12,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -112,45 +113,144 @@ def test_a_lock_that_does_not_exclude_is_never_trusted(lock_dir, monkeypatch):
     init_lock._locked_here.clear()  # which does not hold the lock
     monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
     assert _state() is InitLockState.UNKNOWN, "held by a live creator, on a no-op flock"
-    with pytest.raises(init_lock.InitLockUnprovenError, match="a second process could lock"):
-        init_lock.acquire("ffff0000")
+    for _ in range(2):  # tested, then remembered
+        with pytest.raises(init_lock.InitLockUnprovenError, match="a second process could lock"):
+            init_lock.acquire("ffff0000")
     assert not init_lock.is_held_here("ffff0000")
     with pytest.raises(init_lock.InitLockUnprovenError):
         init_lock.prepare()
     assert os.listdir(lock_dir) == [f"{TID}.lock"], "nothing is left of what failed"
 
 
+def _says(code: int, word: str) -> str:
+    return f"import sys; print({word!r}); sys.exit({code})"
+
+
 @pytest.mark.parametrize(
     ("child", "message"),
     [
-        ("import sys; sys.exit('no fcntl here')", "it exited with 1 no fcntl here"),
-        ("", "it exited with 0"),
-        ("import time; time.sleep(60)", "no answer in 0.2 s"),
-        (None, "No such file"),
+        ("import sys; sys.exit('no fcntl here')", "ended with code 1 and no answer: no fcntl here"),
+        (
+            "import sys; sys.exit('Fatal: no encodings\\n\\n  <no Python frame>')",
+            "no answer: Fatal: no encodings: <no Python frame>",
+        ),
+        ("", "ended with code 0 and no answer"),
+        (_says(10, ""), "ended with code 10 and no answer"),
+        (_says(0, "cao-init-lock: refused"), "ended with code 0 and no answer"),
+        (_says(11, "cao-init-lock: refused"), "ended with code 11 and no answer"),
+        ("import time; time.sleep(60)", "gave no answer in 0.2 s"),
     ],
-    ids=["fails", "says-nothing", "hangs", "does-not-start"],
+    ids=["fails", "two-lines", "says-nothing", "code-only", "word-only", "mixed", "hangs"],
 )
 def test_a_self_test_without_an_answer_proves_nothing(lock_dir, monkeypatch, child, message):
-    with monkeypatch.context() as broken:
-        if child is None:
-            broken.setattr(init_lock.sys, "executable", str(lock_dir / "no-python"))
-        else:
-            broken.setattr(init_lock, "_SELF_TEST_CHILD", child)
-        if "sleep" in (child or ""):
-            broken.setattr(init_lock, "_SELF_TEST_TIMEOUT_SECONDS", 0.2)
-        with pytest.raises(init_lock.InitLockUnprovenError, match=message):
-            init_lock.acquire(TID)
+    monkeypatch.setattr(init_lock, "_SELF_TEST_CHILD", child)
+    if "sleep" in child:
+        monkeypatch.setattr(init_lock, "_SELF_TEST_TIMEOUT_SECONDS", 0.2)
+    _fails_untested(lock_dir, message)
+
+
+@pytest.mark.parametrize(
+    ("interpreter", "message"),
+    [
+        (None, "does not know the path of its own interpreter"),
+        ("", "does not know the path of its own interpreter"),
+        ("/nonexistent/python", "/nonexistent/python could not be started: .*No such file"),
+    ],
+)
+def test_an_interpreter_that_cannot_start_proves_nothing(
+    lock_dir, monkeypatch, interpreter, message
+):
+    monkeypatch.setattr(init_lock.sys, "executable", interpreter)
+    _fails_untested(lock_dir, message)
+
+
+def test_a_process_limit_proves_nothing(lock_dir, monkeypatch):
+    """No second descriptor in this process stands in for the child, though it would be refused."""
+
+    def _no_more(*args, **kwargs):
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+
+    monkeypatch.setattr(init_lock.subprocess, "run", _no_more)
+    _fails_untested(lock_dir, "could not be started: .*temporarily unavailable")
+
+
+def _fails_untested(lock_dir, message):
+    """Every entry point fails as documented, says what to do, and leaves nothing."""
+    for take in (init_lock.prepare, lambda: init_lock.acquire(TID)):
+        init_lock._failed.clear()
+        with pytest.raises(init_lock.InitLockUnprovenError, match=message) as error:
+            take()
+        assert "Check that this user can run that interpreter" in str(error.value)
+    init_lock._failed.clear()
+    assert _state() is InitLockState.UNKNOWN
     assert not init_lock.is_held_here(TID)
+    assert not init_lock._locked_here
     assert os.listdir(lock_dir) == []
-    init_lock.acquire(TID)  # a failure is not remembered
 
 
-def test_the_child_runs_once_per_folder(lock_dir, monkeypatch):
+def test_the_child_starts_where_the_interpreter_needs_pythonhome(lock_dir, monkeypatch):
+    """The child gets the environment that this process was started with."""
+    seen = lock_dir.parent / "seen"
+    monkeypatch.setenv("PYTHONHOME", sys.base_prefix)
+    monkeypatch.setattr(
+        init_lock,
+        "_SELF_TEST_CHILD",
+        "import sys\n"
+        f"open({str(seen)!r}, 'w').write(str(sys.flags.ignore_environment))\n"
+        + init_lock._SELF_TEST_CHILD,
+    )
+    init_lock.prepare()
+    assert seen.read_text() == "0", "PYTHONHOME is ignored"
+
+
+def test_creates_that_wait_for_a_hung_child_fail_with_it(lock_dir, monkeypatch):
+    children = _count_children(monkeypatch)
+    monkeypatch.setattr(init_lock, "_SELF_TEST_CHILD", "import time; time.sleep(60)")
+    monkeypatch.setattr(init_lock, "_SELF_TEST_TIMEOUT_SECONDS", 0.5)
+    errors = []
+
+    def _create(terminal_id):
+        try:
+            init_lock.acquire(terminal_id)
+        except init_lock.InitLockUnprovenError as exc:
+            errors.append(str(exc))
+
+    creates = [threading.Thread(target=_create, args=(f"create{n}",)) for n in range(4)]
+    for create in creates:
+        create.start()
+    for create in creates:
+        create.join(timeout=30)
+    assert len(errors) == 4 and len(set(errors)) == 1
+    assert "gave no answer" in errors[0]
+    assert len(children) == 1, "one hung child, not one after another"
+
+
+def test_a_failure_is_forgotten_after_a_while_and_is_never_proof(lock_dir, monkeypatch):
+    with monkeypatch.context() as broken:
+        broken.setattr(init_lock, "_SELF_TEST_CHILD", "")
+        with pytest.raises(init_lock.InitLockUnprovenError):
+            init_lock.acquire(TID)
+    with pytest.raises(init_lock.InitLockUnprovenError, match="tests again after 30 s"):
+        init_lock.acquire(TID)
+    assert not init_lock._proven
+    [(folder, (retry_at, reason))] = init_lock._failed.items()
+    assert 0 < retry_at - time.monotonic() <= init_lock._SELF_TEST_RETRY_SECONDS
+    init_lock._failed[folder] = (time.monotonic() - 1, reason)
+    init_lock.acquire(TID)
+    assert init_lock.is_held_here(TID)
+
+
+def _count_children(monkeypatch) -> list:
     children = []
     real = subprocess.run
     monkeypatch.setattr(
         init_lock.subprocess, "run", lambda *a, **k: children.append(a) or real(*a, **k)
     )
+    return children
+
+
+def test_the_child_runs_once_per_folder(lock_dir, monkeypatch):
+    children = _count_children(monkeypatch)
     init_lock.prepare()
     for terminal_id in (TID, "ffff0000"):
         init_lock.acquire(terminal_id)
