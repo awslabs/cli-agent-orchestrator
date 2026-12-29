@@ -449,7 +449,7 @@ class TestStaleClaimFix:
         ]
         result = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
         assert result.actions[0].status == "skipped"
-        assert result.actions[0].description == "state history"
+        assert result.actions[0].description.startswith("state history: line ")
         assert path.read_bytes() == before
 
     def test_body_tag_marker_cannot_turn_ordinary_note_into_import(self, svc, audit_base):

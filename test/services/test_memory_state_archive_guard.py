@@ -6,11 +6,13 @@ from test.fixtures.vault_factory import build_vault_fixture
 from test.services.vault.test_vault_migrate import _migrate, svc  # noqa: F401
 
 import pytest
+from click.testing import CliRunner
 
+from cli_agent_orchestrator.cli.commands import memory as memory_commands
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 from cli_agent_orchestrator.services import audit_log, settings_service, wiki_compiler, wiki_healer
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
-from cli_agent_orchestrator.services.memory_state import has_state_archive
+from cli_agent_orchestrator.services.memory_state import archive_hint, has_state_archive
 from cli_agent_orchestrator.services.wiki_lint import LintIssue
 
 MARKER = re.compile(r"(?m)^<!-- cao-state-history: .*$")
@@ -20,17 +22,19 @@ ARCHIVES = {
     "indented": lambda line: "  " + line,
     "below-a-date": lambda line: "## 1999-01-01T00:00:00Z\n" + line,
     "crlf": lambda line: line,
+    "cr": lambda line: line,
+    "tab": lambda line: "\t" + line,
+    "code-block": lambda line: f"```md\n{line}\n```",
+    "open-code-block": lambda line: f"```md\n{line}",
     "space-after": lambda line: line + " ",
     "bad-count": lambda line: re.sub(r"(history: \S+) \d+", r"\1 x", line),
     "bad-archive": lambda line: re.sub(r"\S+ -->$", "! -->", line),
     "no-end": lambda line: line.removesuffix(" -->"),
 }
-READABLE = {"top", "crlf"}
-# Ordinary notes that only write about the line.
-MENTIONS = {
-    "fenced": "```md\n<!-- cao-state-history: 2026-01-01T00:00:00Z 0  W10= -->\n```",
-    "prose": "The line `<!-- cao-state-history: … -->` holds the archive.",
-}
+READABLE = {"top", "crlf", "open-code-block"}
+LINE_ENDS = {"crlf": "\r\n", "cr": "\r"}
+MENTION = "The line `<!-- cao-state-history: … -->` holds the archive."
+EXAMPLE = "An example:\n\n```md\n<!-- cao-state-history: … -->\n```"
 
 
 @pytest.fixture
@@ -48,9 +52,9 @@ def save(service, text, kind=None):
 
 
 def note_with(service, form, dated=True):
-    """A retyped note with an archived text, or an ordinary note that shows the line."""
-    if form in MENTIONS:
-        save(service, f"Guide for src/gone.py.\n\n{MENTIONS[form]}", kind="fact")
+    """A retyped note with an archived text, or an ordinary note with ``form`` as its text."""
+    if form not in ARCHIVES:
+        save(service, f"Guide for src/gone.py.\n\n{form}")
     else:
         save(service, "Archived.", kind="state")
         save(service, "Waiting.")
@@ -62,7 +66,7 @@ def note_with(service, form, dated=True):
         text = text.replace(line, ARCHIVES[form](line))
     if not dated:
         text = re.sub(r"(?m)^## \S+$", "## Status", text)
-    path.write_bytes(text.replace("\n", "\r\n" if form == "crlf" else "\n").encode())
+    path.write_bytes(text.replace("\n", LINE_ENDS.get(form, "\n")).encode())
     return path
 
 
@@ -109,10 +113,9 @@ def test_a_note_with_an_archive_is_left_alone(service, monkeypatch, tmp_path, ca
     assert path.exists() and path.read_bytes() == before
 
 
-@pytest.mark.parametrize("form", MENTIONS)
 @pytest.mark.parametrize("caller", CALLERS)
-def test_a_note_that_mentions_the_line_is_ordinary(service, monkeypatch, tmp_path, caller, form):
-    path = note_with(service, form, dated=caller is not add_heading)
+def test_a_note_that_mentions_the_line_is_ordinary(service, monkeypatch, tmp_path, caller):
+    path = note_with(service, MENTION, dated=caller is not add_heading)
     before = path.read_bytes()
     caller(service, monkeypatch, path, tmp_path)
     assert not path.exists() or path.read_bytes() != before
@@ -138,7 +141,7 @@ def test_a_state_save_never_buries_an_archive(service, form):
 def test_the_way_out_of_a_refused_save_keeps_the_archive(service, form, supersede):
     """With replacement off the text is added as an entry, and the damaged line stays."""
     path = note_with(service, form)
-    [line] = MARKER.findall(path.read_text().replace("  <!--", "<!--"))
+    [line] = MARKER.findall(re.sub(r"(?m)^[ \t]+", "", path.read_text()))
     if form == "bad-archive":  # CAO can still read the lengths in this line and updates them
         line = " ! -->"
     settings_service.set_memory_setting("state.replace", False)
@@ -165,19 +168,53 @@ def test_a_repaired_line_makes_the_whole_history_readable_again(service):
 
 
 @pytest.mark.parametrize(
-    "text, found",
+    "text, line",
     [
-        ("~~~\n{m}\n~~~\n", False),
-        ("````\n```\n{m}\n````\n", False),
-        ("```\r\n{m}\r\n```\r\n", False),
-        ("```\ncode\n```\n{m}\n", True),
-        ("> {m}\n", False),
-        ("see {m}\n", False),
-        # An unclosed block can have swallowed the real line, so this stays protected.
-        ("```\n{m}\n", True),
-        ("## 2026-01-01T00:00:00Z\n\ttext\n\t{m}\n", True),
+        ("{m}", 1),
+        ("~~~\n{m}\n~~~\n", 2),
+        ("````\n```\n{m}\n````\n", 3),
+        ("```\r\n{m}\r\n```\r\n", 2),
+        ("```\ncode\n```\n{m}\n", 4),
+        ("```\n{m}\n", 2),
+        ("1. Step\n\n    ```\n    {m}\n    ```\n", 4),
+        ("## 2026-01-01T00:00:00Z\n\ttext\n\t{m}\n", 3),
+        ("one\rtwo\r \t{m}\rthree\r", 3),
+        ("> {m}\n", None),
+        ("see {m}\n", None),
+        ("`{m}`\n", None),
     ],
 )
-def test_the_rule_for_the_line(text, found):
-    marker = "<!-- cao-state-history: 2026-01-01T00:00:00Z 0  W10= -->"
-    assert has_state_archive(text.replace("{m}", marker)) is found
+def test_the_rule_for_the_line(text, line):
+    text = text.replace("{m}", "<!-- cao-state-history: 2026-01-01T00:00:00Z 0  W10= -->")
+    assert has_state_archive(text) is (line is not None)
+    if line:
+        assert archive_hint(text).startswith(f"line {line} of the note")
+
+
+def test_every_refusal_names_the_line_and_the_way_out(service, monkeypatch, tmp_path):
+    path = note_with(service, EXAMPLE)
+    [number] = [
+        n for n, line in enumerate(path.read_text().split("\n"), 1) if line.startswith("<!-- cao-s")
+    ]
+    hint = f"line {number} of the note starts with"
+    monkeypatch.setattr(memory_commands, "_get_memory_service", lambda: service)
+    compacted = CliRunner().invoke(memory_commands.memory, ["compact", "--key", "note"])
+    moved = _migrate(service, build_vault_fixture(tmp_path))
+    with pytest.raises(ValueError) as refused:
+        save(service, "Next.", kind="state")
+    for text in (compacted.output, moved.errors["note"], str(refused.value)):
+        assert hint in text and "put it inside a sentence or remove it" in text
+
+    path.write_text(path.read_text().replace("<!-- cao-s", "Like this: <!-- cao-s"))
+    assert _migrate(service, build_vault_fixture(tmp_path / "again"), apply=True).migrated == 1
+
+
+def test_a_code_block_in_a_later_save_cannot_hide_a_damaged_archive(service, monkeypatch):
+    path = note_with(service, "open-code-block")
+    path.write_text(path.read_text().replace(" -->\n", " --> \n"))
+    settings_service.set_memory_setting("state.replace", False)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "llm")
+    compiled = []
+    monkeypatch.setattr(service, "_schedule_background_compile", lambda **k: compiled.append(k))
+    asyncio.run(service.store("Try:\n\n```\nexample\n```", scope="global", key="note"))
+    assert has_state_archive(path.read_text()) and compiled == []

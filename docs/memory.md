@@ -427,6 +427,10 @@ The archive is the `cao-state-history` line in the note's file. If CAO can't rea
 it, for example after a hand edit, a save that would replace the text is refused
 and the file stays as it is. Repair the line, or set `memory.state.replace` to
 `false`: the save then adds a new entry and keeps the line.
+Every line that starts with `<!-- cao-state-history:`, also after spaces or tabs
+or in a code block, counts as an archive, so a note that shows such a line as an
+example can't be moved to a vault or compacted until you put the example inside
+a sentence or remove it.
 
 Upgrade all writers before enabling replacement. An older CAO can damage the
 archive or append directly to the current entry. After such an append, the new

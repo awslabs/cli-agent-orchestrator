@@ -157,7 +157,8 @@ def test_retyped_state_history_stays_in_the_native_file(
     path.write_text(text.replace(marker, re.sub(pattern, replacement, marker)), encoding="utf-8")
     before = path.read_bytes()
     report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
-    assert report.errors == {"status": "vault migration cannot preserve state history"}
+    assert list(report.errors) == ["status"]
+    assert report.errors["status"].startswith("vault migration cannot preserve state history: line")
     assert report.deleted_source == report.migrated == 0
     assert path.read_bytes() == before
 

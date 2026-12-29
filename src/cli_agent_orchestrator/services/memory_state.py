@@ -7,11 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from cli_agent_orchestrator.services.vault.fences import fence_transition
-
 _MARKER = "\n<!-- cao-state-history: "
 _HEADING = "\n## "
-_ANY_MARKER = re.compile(r"[ \t]*<!--[ \t]*cao-state-history:")
+_ARCHIVE_LINE = re.compile(r"(?:\A|[\r\n])[ \t]*<!--[ \t]*cao-state-history:")
 _DATED_HEADING = re.compile(r"\n## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\r?(?=\n|$)")
 
 
@@ -110,25 +108,23 @@ def current_wiki(text: str) -> str:
 
 
 def has_state_archive(text: str) -> bool:
-    """The one rule for an archive: its marker on a line of its own, readable or damaged.
+    """The one rule for an archive: a line that starts with its marker, readable or damaged.
 
-    The line can be indented or below other entries, because a hand edit or an added
-    heading can put it there. A line in a code block is an example. In a block that is
-    never closed it still counts, because the block can have swallowed the real archive.
+    The line can be indented, below other entries or in a code block, because a hand edit
+    can put a real archive there. So an example on a line of its own counts too.
     """
-    if "cao-state-history:" not in text:
-        return False
-    fence = None
-    in_open_block = False
-    for line in text.split("\n"):
-        fence, _ = fence_transition(line.removesuffix("\r"), fence)
-        if fence is None:
-            in_open_block = False
-        if _ANY_MARKER.match(line):
-            if fence is None:
-                return True
-            in_open_block = True
-    return in_open_block
+    # The first check is only for speed: most notes don't have the word at all.
+    return "cao-state-history:" in text and _ARCHIVE_LINE.search(text) is not None
+
+
+def archive_hint(text: str) -> str:
+    """Name the line that makes a note with an archive off limits, and what to do about it."""
+    found = _ARCHIVE_LINE.search(text)
+    number = len(re.findall(r"\r\n?|\n", text[: found.end()])) + 1 if found else 0
+    return (
+        f"line {number} of the note starts with `<!-- cao-state-history:`, which marks earlier "
+        "texts. If it is only an example, put it inside a sentence or remove it."
+    )
 
 
 def is_unreadable_archive(text: str) -> bool:

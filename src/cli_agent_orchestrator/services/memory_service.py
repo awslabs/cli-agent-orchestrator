@@ -60,6 +60,7 @@ from cli_agent_orchestrator.services.memory_kind import (
 )
 from cli_agent_orchestrator.services.memory_state import (
     StateTopic,
+    archive_hint,
     current_wiki,
     has_state_archive,
     is_unreadable_archive,
@@ -1474,13 +1475,14 @@ class MemoryService:
             created_at = now
             previous_kind: Optional[str] = None
             state_topic = None
-            unreadable_archive = False
+            unreadable_archive = ""
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = read_topic(wiki_path)
                 state_topic = read_state_topic(existing_content)
-                unreadable_archive = is_unreadable_archive(existing_content)
+                if is_unreadable_archive(existing_content):
+                    unreadable_archive = archive_hint(existing_content)
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
@@ -1591,8 +1593,8 @@ class MemoryService:
             replace_state = kind == "state" and is_memory_state_replace_enabled()
             if replace_state and unreadable_archive:
                 raise ValueError(
-                    f"{key!r} was not changed: it has earlier texts that CAO can't read. "
-                    "Repair the cao-state-history line in the note's file. Or set "
+                    f"{key!r} was not changed: CAO can't read its earlier texts. Repair their "
+                    f"line in the note's file: {unreadable_archive} Or set "
                     "memory.state.replace to false: the save then adds the text as a new "
                     "entry and keeps that line."
                 )
@@ -3068,7 +3070,8 @@ class MemoryService:
 
         Runs compiles sequentially (one CLI process at a time) and AWAITS
         them — this is the explicit, interactive path, not the deferred one.
-        Returns ``{key: status}`` per topic plus a ``_summary`` count.
+        Returns ``{key: status}`` per topic plus a ``_summary`` count, and ``_hints``
+        for topics refused because of a line that may be only an example.
         """
         from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 
@@ -3113,6 +3116,7 @@ class MemoryService:
             return {"_summary": {"error": str(e)}}
 
         results: dict = {}
+        hints: dict = {}
         for topic_key, topic_scope_id, fallback_updated_at in candidates:
             wiki_path = self.get_wiki_path(scope, topic_scope_id, topic_key)
             try:
@@ -3133,11 +3137,15 @@ class MemoryService:
                 expected_content=article,
                 provider_hint=provider_hint,
             )
+            if results[topic_key] == "refused:state_history" and is_unreadable_archive(article):
+                hints[topic_key] = archive_hint(article)
 
         summary: dict = {}
         for status in results.values():
             summary[status] = summary.get(status, 0) + 1
         results["_summary"] = summary
+        if hints:
+            results["_hints"] = hints
         return results
 
     @staticmethod

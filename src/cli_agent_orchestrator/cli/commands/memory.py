@@ -1623,11 +1623,14 @@ def compact_cmd(scope, key):
         raise click.ClickException(f"compact failed: {e}")
 
     summary = results.pop("_summary", {})
+    hints = results.pop("_hints", {})
     if not results:
         click.echo("Nothing to compact — all topics are up to date.")
         return
     for topic_key, status in sorted(results.items()):
         click.echo(f"{status:<22} {topic_key}")
+        if topic_key in hints:
+            click.echo(f"  {hints[topic_key]}")
     click.echo(f"\nSummary: {summary}")
 
 
