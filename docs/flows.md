@@ -97,6 +97,73 @@ else
 fi
 ```
 
+## Run only when there is news
+
+A flow's `script` checks for changes before CAO starts an agent. Make it executable
+and print one JSON object. On `{"execute": false, "output": {}}`, CAO skips the
+launch and advances the schedule. Relative `script` paths start at the flow file's directory.
+
+Keep `cao-server` running with `python3` and Claude Code on its `PATH`. Save
+`report-news.md` and `check-news.py` in the same directory.
+
+```markdown
+---
+name: report-news
+schedule: "*/5 * * * *"
+agent_profile: developer
+provider: claude_code
+script: ./check-news.py
+---
+
+Read [[item]] and write a short report to [[item]].report.md. Then record
+[[number]] in [[cursor]]. Write the number to a temporary file beside the
+cursor and rename it over the cursor file.
+```
+
+Save this guard as `check-news.py`.
+
+```python
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+
+news = Path(__file__).resolve().parent / "news"
+cursor = news / "last-reported.txt"
+try:
+    last = int(cursor.read_text(encoding="utf-8"))
+except FileNotFoundError:
+    last = 0
+
+number = last + 1
+item = news / f"{number}.txt"
+output = {"item": str(item), "number": number, "cursor": str(cursor)} if item.is_file() else {}
+print(json.dumps({"execute": bool(output), "output": output}))
+```
+
+Publish items in order (`1.txt`, `2.txt`, and so on). Rename each finished
+file into place and keep it unchanged. An item stays due until the cursor records it.
+
+```bash
+mkdir -p news
+printf '%s\n' 'The weekly report is ready.' > news/1.tmp
+mv news/1.tmp news/1.txt
+chmod +x check-news.py
+cao install developer --provider claude_code
+cao schedule add report-news.md
+```
+
+### Use the same check with an existing terminal
+
+Run the script from your timer and end the tick on `execute: false`. On `true`,
+send the item path and number to the idle agent using `POST /terminals/{terminal_id}/input`
+with the `message` query parameter. Keep one item in flight and advance the
+cursor after the agent acknowledges it.
+
+An empty CAO inbox already returns without typing. A worker's automatic
+reply can still wake its caller when the worker finishes or fails to pick up
+the task. Set `expect_callback: false` on `assign` only when the caller can
+continue without a reply. [Inbox delivery](inbox-delivery.md)
+
 ## Flow commands
 
 ```bash

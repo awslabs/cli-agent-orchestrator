@@ -141,6 +141,8 @@ Omit a field or use `null` to inherit its [CAO server default](configuration.md#
 If that is also unset, the provider handles the setting. Changes apply on the
 next launch.
 
+See [Lower the cost of long-running agents](long-running-agents.md).
+
 ## Tool restrictions
 
 If neither `role` nor `allowedTools` is set, CAO resolves the profile with the

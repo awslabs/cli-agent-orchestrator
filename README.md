@@ -139,6 +139,8 @@ provider override while keeping the same sequence.
   session from a Kiro Crew chat.
 - [Flows](docs/flows.md) and [workflows](docs/workflows.md): scheduled runs and
   multi-step pipelines.
+- [Lower the cost of long-running agents](docs/long-running-agents.md) with
+  prompt caching, change checks, and shorter conversations.
 - [Outward actions](docs/act.md): see what a push or a pull request would make public.
 - [Launch decisions](docs/decisions.md): local routing settings and content-free records.
 - [Skills](docs/skills.md): install, scope, and author reusable agent guidance.
