@@ -1,8 +1,9 @@
 """Session identity regressions using real SQLite persistence and selection."""
 
+import json
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import create_engine
@@ -11,6 +12,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome, TerminalCleanupResult
+from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.clients import database as db
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.flow import Flow
@@ -27,7 +29,14 @@ def isolated_lifecycle(isolated_memory_db, tmp_path, monkeypatch):
 
 
 def add_terminal(
-    terminal_id, name, incarnation=None, *, current=False, failed=False, reclaimed=False
+    terminal_id,
+    name,
+    incarnation=None,
+    *,
+    current=False,
+    failed=False,
+    reclaimed=False,
+    backend_native_id=None,
 ):
     db.create_terminal(
         terminal_id,
@@ -37,6 +46,7 @@ def add_terminal(
         agent_profile=terminal_id,
         session_incarnation_id=incarnation,
         new_session_incarnation=current,
+        backend_native_id=backend_native_id,
     )
     if failed:
         db.update_terminal_deferred_init_failure(terminal_id, {"message": f"failure-{terminal_id}"})
@@ -400,3 +410,59 @@ async def test_absent_flow_preserves_history_and_retries_ordinary_cleanup(monkey
         "cleanup",
         "cleanup",
     ]
+
+
+def _herdr_snapshot_response(*panes: dict[str, str], returncode: int = 0) -> MagicMock:
+    payload = (
+        json.dumps({"result": {"snapshot": {"panes": list(panes)}}}) if returncode == 0 else ""
+    )
+    return MagicMock(returncode=returncode, stdout=payload, stderr="")
+
+
+def test_pre_upgrade_herdr_failed_only_session_skips_null_id_row(monkeypatch):
+    """session_service skips NULL-id pre-upgrade herdr rows in failed-only legacy sessions."""
+    add_terminal("legacy-null", "cao-s", failed=True)
+    add_terminal("legacy-live", "cao-s", failed=True, backend_native_id="term_live")
+    add_terminal("only-null", "cao-only-null", failed=True)
+    add_terminal("recorded-unknown", "cao-recorded", failed=True, backend_native_id="term_recorded")
+
+    with patch.object(HerdrBackend, "_ensure_session_running"):
+        backend = HerdrBackend()
+    monkeypatch.setattr(registry, "_backend", backend)
+
+    live_snapshot = _herdr_snapshot_response({"pane_id": "w1:p1", "terminal_id": "term_live"})
+    with patch.object(backend, "_run_herdr", return_value=live_snapshot):
+        assert [
+            row["id"] for row in ss.list_current_session_terminals("cao-s", backend_exists=True)
+        ] == ["legacy-live"]
+        assert ss.list_current_session_terminals("cao-only-null", backend_exists=True) == []
+
+    failed_snapshot = _herdr_snapshot_response(returncode=1)
+    with patch.object(backend, "_run_herdr", return_value=failed_snapshot):
+        with pytest.raises(ts.TerminalRecordCorruptError, match="Could not verify session"):
+            ss.list_current_session_terminals("cao-recorded", backend_exists=True)
+
+
+def test_pre_upgrade_herdr_active_session_skips_null_id_failed_sibling(monkeypatch):
+    """session_service skips NULL-id pre-upgrade herdr failed siblings alongside an active row."""
+    add_terminal("conductor", "cao-s")
+    add_terminal("legacy-null", "cao-s", failed=True)
+    add_terminal("live-sibling", "cao-s", failed=True, backend_native_id="term_sib")
+
+    add_terminal("conductor-rec", "cao-recorded")
+    add_terminal("recorded-sib", "cao-recorded", failed=True, backend_native_id="term_recorded")
+
+    with patch.object(HerdrBackend, "_ensure_session_running"):
+        backend = HerdrBackend()
+    monkeypatch.setattr(registry, "_backend", backend)
+
+    live_snapshot = _herdr_snapshot_response({"pane_id": "w1:p2", "terminal_id": "term_sib"})
+    with patch.object(backend, "_run_herdr", return_value=live_snapshot):
+        assert [
+            row["id"] for row in ss.list_current_session_terminals("cao-s", backend_exists=True)
+        ] == ["conductor", "live-sibling"]
+
+    failed_snapshot = _herdr_snapshot_response(returncode=1)
+    with patch.object(backend, "_run_herdr", return_value=failed_snapshot):
+        with pytest.raises(ts.TerminalRecordCorruptError, match="legacy failed sibling"):
+            ss.list_current_session_terminals("cao-recorded", backend_exists=True)
