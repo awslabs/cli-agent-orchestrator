@@ -126,6 +126,7 @@ class ShelfError(Exception):
         *,
         detail: Optional[Dict[str, Any]] = None,
         http_status: Optional[int] = None,
+        retryable: Optional[bool] = None,
     ) -> None:
         super().__init__(message)
         if code not in HTTP_STATUS:
@@ -134,6 +135,9 @@ class ShelfError(Exception):
         self.message = message[:300]
         self.detail = detail
         self.http_status = http_status if http_status is not None else HTTP_STATUS[code]
+        # None: the code decides (``RETRYABLE``). Set for one error whose code is retryable but
+        # where a blind retry is wrong, as for a Start that CAO may still be running.
+        self._retryable = retryable
         # True when the request certainly never reached CAO: a refused connection, a connect that
         # timed out, or a refusal before the send (an ask whose checks ran out of time). Not part
         # of the envelope.
@@ -141,7 +145,7 @@ class ShelfError(Exception):
 
     @property
     def retryable(self) -> bool:
-        return self.code in RETRYABLE
+        return self.code in RETRYABLE if self._retryable is None else self._retryable
 
     def inner(self) -> Dict[str, Any]:
         """The ``error`` object, also embedded in ``cao.error`` of the shelf."""

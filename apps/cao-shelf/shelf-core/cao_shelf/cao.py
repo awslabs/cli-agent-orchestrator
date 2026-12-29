@@ -44,7 +44,46 @@ SESSION_PREFIX = "cao-"
 _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
-_OUTPUT_MODES = ("full", "last")
+_OUTPUT_MODES = ("full", "last", "screen")
+# A start error names the session, the working directory and the profile, and CAO formats paths
+# with ``!r``: 1 KiB cut long ones off. The text is only classified, never shown.
+_CAO_DETAIL_MAX = 8192
+
+
+MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
+
+
+def init_timeout_value(raw: Any) -> Optional[int]:
+    """A ``provider_init_timeout`` CAO reported: a whole number of seconds, 1 to a day."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_INIT_TIMEOUT:
+        return None
+    return raw
+
+
+MAX_START_ALLOWANCE = 5 * MAX_INIT_TIMEOUT  # CAO's allowance is at most 4T + 60 s
+
+
+def start_allowance_value(raw: Any) -> Optional[int]:
+    """A ``start_allowance_seconds`` CAO reported: a whole number of seconds, 1 to five days."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or not 1 <= raw <= MAX_START_ALLOWANCE:
+        return None
+    return raw
+
+
+def extract_cao_detail(body: bytes) -> Optional[str]:
+    """Read the ``detail`` string from a CAO error body, bounded and sanitised."""
+    if not body or len(body) > _CAO_DETAIL_MAX:
+        return None
+    try:
+        obj = json.loads(body.decode("utf-8", "replace"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    raw = obj.get("detail") if isinstance(obj, dict) else None
+    if isinstance(raw, dict):
+        raw = raw.get("detail") or raw.get("message")
+    if not isinstance(raw, str) or not raw:
+        return None
+    return raw[:_CAO_DETAIL_MAX]
 
 
 def _is_loopback(address: str) -> bool:
@@ -171,13 +210,23 @@ class _EndingSocket(socket.socket):
         return super().recv_into(buffer, nbytes, flags)
 
 
+class ConnectTimeout(ConnectionError):
+    """The connection to CAO was not made within ``CONNECT_TIMEOUT``: nothing was sent.
+
+    Not a ``TimeoutError``, which means the request went out and CAO did not answer in time.
+    (``_NumberedConnection``, the ``loopback_numbers`` one, says ``_ConnectTimeout`` instead.)"""
+
+
 class _LoopbackConnection(http.client.HTTPConnection):
     """Connects with a short connect timeout, then reads with the request's timeout, and refuses a
     peer that is not on loopback even if a name resolved elsewhere."""
 
     def connect(self) -> None:
         read_timeout = self.timeout
-        sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=CONNECT_TIMEOUT)
+        except TimeoutError:
+            raise ConnectTimeout("CAO did not accept the connection in time") from None
         if not _is_loopback(str(sock.getpeername()[0])):
             sock.close()
             raise ConnectionRefusedError("peer is not on loopback")
@@ -335,11 +384,15 @@ class CaoClient:
         *,
         observer: Optional[Callable[[str, str], None]] = None,
         loopback_numbers: bool = False,
+        connect_timeout_not_sent: bool = False,
     ) -> None:
         # ``loopback_numbers``: the host option of that name (``options.HostOptions``)
         self.base_url = validate_cao_url(base_url, once=loopback_numbers)
         self._opener = opener if opener is not None else build_opener(numbers=loopback_numbers)
         self._observer = observer
+        # A host option (the Hermes host sets it): a connection not made within CONNECT_TIMEOUT is
+        # ``cao_unreachable`` with nothing sent. Off, it is the ``cao_timeout`` of a read timeout.
+        self._connect_timeout_not_sent = connect_timeout_not_sent
 
     # ------------------------------------------------------------------ transport
     def _request(
@@ -394,8 +447,13 @@ class CaoClient:
             finally:
                 resp.close()
         except urllib.error.HTTPError as exc:
-            exc.close()
-            raise self._http_error(exc.code) from None
+            try:
+                err_body = exc.read(_CAO_DETAIL_MAX + 1)
+            except Exception:
+                err_body = b""
+            finally:
+                exc.close()
+            raise self._http_error(exc.code, err_body) from None
         except urllib.error.URLError as exc:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -412,30 +470,36 @@ class CaoClient:
                 "cao_incompatible", "CAO answered with something that is not JSON"
             ) from None
 
-    @staticmethod
-    def _transport_error(reason: Any) -> ShelfError:
+    def _transport_error(self, reason: Any) -> ShelfError:
         if isinstance(reason, _SendExpired):
             return RequestExpired()
+        if isinstance(reason, ConnectTimeout) and not self._connect_timeout_not_sent:
+            return ShelfError("cao_timeout", "CAO did not answer in time")
+        if isinstance(reason, _ConnectTimeout) and self._connect_timeout_not_sent:
+            reason = ConnectTimeout("CAO did not accept the connection in time")
         if isinstance(reason, (TimeoutError, socket.timeout)):
             late = ShelfError("cao_timeout", "CAO did not answer in time")
             # a connect that timed out is before the request; a read that timed out is not proof
             late.not_sent = isinstance(reason, _ConnectTimeout)
             return late
         err = ShelfError("cao_unreachable", "CAO is not reachable")
-        # A refused connection happens before the request is sent. A reset or a disconnect can
-        # come after CAO read it, so only a refusal proves that nothing was sent.
-        err.not_sent = isinstance(reason, ConnectionRefusedError)
+        # A refused connection, or one not made in time, happens before the request is sent. A
+        # reset or a disconnect can come after CAO read it, so only these prove nothing was sent.
+        err.not_sent = isinstance(reason, (ConnectionRefusedError, ConnectTimeout))
         return err
 
     @staticmethod
-    def _http_error(code: int) -> ShelfError:
+    def _http_error(code: int, body: bytes = b"") -> ShelfError:
         if code in (401, 403):
             return ShelfError("cao_auth_required", "CAO requires authentication")
         if code == 404:
             return ShelfError("not_found", "CAO does not know that session or terminal")
         if 300 <= code < 400:
             return ShelfError("cao_error", "CAO answered with a redirect, which is refused")
-        return ShelfError("cao_error", f"CAO answered {code}", detail={"cao_status": code})
+        detail: Dict[str, Any] = {"cao_status": code}
+        err = ShelfError("cao_error", f"CAO answered {code}", detail=detail)
+        err._cao_body = body  # type: ignore[attr-defined]
+        return err
 
     # ------------------------------------------------------------------ reads
     def health(self) -> Dict[str, Any]:
@@ -514,6 +578,25 @@ class CaoClient:
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")
         return [r for r in data[:100] if isinstance(r, dict)]
+
+    def profile_allowance(self, name: str, read_timeout: float = READ_TIMEOUT) -> int:
+        """CAO's ``start_allowance_seconds`` for a Start of profile ``name``
+        (``GET /agents/profiles/{name}/start-allowance``, in CAO releases after 2.7.0): how long
+        CAO's own clients wait for ``POST /sessions``. Anything else raises, a refused read as any
+        other and an answer without the number as ``cao_incompatible``: a Start is never sized
+        from a guess."""
+        if not name or len(name) > 200:
+            raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
+        path = "/agents/profiles/" + urllib.parse.quote(name, safe="") + "/start-allowance"
+        data = self._request("GET", path, read_timeout=read_timeout)
+        value = (
+            start_allowance_value(data.get("start_allowance_seconds"))
+            if isinstance(data, dict)
+            else None
+        )
+        if value is None:
+            raise ShelfError("cao_incompatible", "CAO did not say how long the start may take")
+        return value
 
     def list_profiles(self) -> List[Dict[str, Any]]:
         data = self._request("GET", "/agents/profiles")

@@ -41,6 +41,11 @@ unaffected.
   [Tool Restrictions](tool-restrictions.md#cross-provider-inheritance)).
   Its `instance_label` is the operator's name for this server
   (`CAO_INSTANCE_LABEL`, null when unset), which the web UI shows in its header.
+  `provider_init_timeout` is the init budget this server applies, and
+  `start_allowance_seconds` is how long a client should wait for `POST /sessions`
+  without a profile override of it (`utils/init_allowance.py` `init_allowance`, the
+  budget `cao launch` and the MCP servers wait; 430 s at the default 60 s). Releases after
+  CAO 2.7.0 report it; 2.7.0 and earlier do not.
 - `GET /.well-known/oauth-protected-resource` publishes OAuth protected
   resource metadata when applicable.
 
@@ -339,6 +344,15 @@ plain text.
   body: each one always carries `type` and `required`, and carries `default`,
   `description` and `enum` only when set, in declaration order. See
   [Workflow step params](agent-profile.md#workflow-step-params).
+- `GET /agents/profiles/{name}/start-allowance` returns
+  `{"provider_init_timeout": T, "start_allowance_seconds": N}` for a `POST /sessions`
+  of that profile: T is the larger of the server's `provider_init_timeout` and the
+  profile's own, and N is the client allowance at T (`utils/init_allowance.py`
+  `profile_start_allowance`). A profile that is not installed gives the server's
+  values; one that exists but cannot be loaded is a 400 (or a 500 for a read
+  error), never the server-only bound. Requires `cao:read`, `cao:write`, or
+  `cao:admin`. The CAO Shelf for Hermes sizes its Start wait from it. Releases
+  after CAO 2.7.0 have it.
 - `GET /agents/profiles/search` ranks installed, loadable profiles by capability
   using the same service as `cao profile find`.
 - `GET /agents/profiles/templates` lists public template metadata (`name` and
@@ -641,11 +655,22 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   sets one. Omitted, the profile's engine applies, else `v2`. An ephemeral Kiro helper
   runs on v3 only: an explicit `v2` is refused with `kiro_ephemeral_engine:v2`; omit
   the engine, or use `v3` (`kas`). See [Kiro v3 (preview)](kiro-cli.md#kiro-v3-preview).
-- `GET /terminals/{terminal_id}/output?mode=full` returns the StatusMonitor
-  rolling buffer (most recent `state_buffer_max` bytes of streamed output —
-  server setting, 32KB by default, see [Configuration](configuration.md)),
+- `GET /terminals/{terminal_id}/output?mode=full` (default) returns the
+  StatusMonitor rolling buffer (most recent `state_buffer_max` bytes of streamed
+  output — server setting, 32KB by default, see [Configuration](configuration.md)),
   not unbounded scrollback. Long sessions are truncated to the tail; use the
   on-disk terminal log for complete history.
+- `GET /terminals/{terminal_id}/output?mode=screen` returns the backend's
+  rendered current screen as plain text (no ANSI escapes), with trailing blank
+  lines stripped. It reads directly from the backend's visible viewport, never
+  from the StatusMonitor buffer — it is what the terminal is showing right now,
+  not a history. On tmux this is `capture-pane -S 0` (the visible pane, no
+  scrollback); on herdr CLI it is an approximation (the 50 most recent rendered
+  lines); on herdr app it is `terminal.read` with `lines=0` (screen only, plain
+  text). On the herdr backends a screen that could not be read answers 500
+  rather than an empty `output`. Takes the same read, write or admin scope as `mode=full`. Clients that
+  need to show the user what the terminal is displaying (e.g. the CAO Shelf
+  "Needs you" card) can use this mode.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns

@@ -48,23 +48,26 @@ function changed(): void {
   listeners.forEach(fn => fn())
 }
 
-/** The time a write sent at `sent` (an RPC deadline of `ms`) and settled now does nothing after:
- *  the page's deadline of it (its backend refuses it after its `expires_at`, which comes before
- *  that), or now when its answer came later (a REST Start answers once its backend is done). */
-const expiryOf = (sent: number, ms = RPC_TIMEOUT_MS.start) => Math.max(clock(), sent + ms)
+/** The time a Start sent at `sent` with `body` and settled now does nothing after: the page's
+ *  deadline of it (its backend refuses it after its `expires_at`, which comes before that), or now
+ *  when its answer came later (a REST Start answers once its backend is done). The deadline is the
+ *  one its RPC call was sent with (`rpcDeadline`: its machine's Start wait plus the margins, #2048);
+ *  a Start that went out over REST has none, and gets at least the fixed RPC deadline from `sent`. */
+const expiryOf = (sent: number, body: unknown) =>
+  Math.max(clock(), rpcDeadline(body) ?? sent + RPC_TIMEOUT_MS.start)
 
 /** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. While
  *  that machine is held (`heldReason`), it is refused with that text: nothing is sent or recorded
  *  (Copilot 5065981838: the focus can move to a held machine after the page last rendered its
  *  Start button). Start anyway ends the hold before the user starts again. */
-export function startOn<T>(connection: string, start: () => Promise<T>): Promise<T> {
+export function startOn<T>(connection: string, start: () => Promise<T>, body?: object): Promise<T> {
   const held = heldReason(connection)
   if (held !== null) return Promise.reject(new Error(held))
   const entry: Start = { connection, sent: clock(), expiry: null, mark: null, noClock: false, read: false }
   starts = [...starts, entry]
   changed()
   const settle = (unknown: boolean) => {
-    if (unknown) entry.expiry = expiryOf(entry.sent)
+    if (unknown) entry.expiry = expiryOf(entry.sent, body)
     else starts = starts.filter(s => s !== entry)
     changed()
   }
@@ -194,7 +197,7 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
   if (connection === null) return api
   const out: ShelfApi = {
     ...api,
-    start: body => startOn(connection, () => api.start(body)),
+    start: body => startOn(connection, () => api.start(body), body),
     answer: (id, body) => answerOn(connection, id, body, b => api.answer(id, b)),
     shelf: since => {
       const sent = clock()

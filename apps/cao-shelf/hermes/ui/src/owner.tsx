@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, machineNotice } from './shared/machines'
 import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
-import type { Session, ShelfResponse } from 'shelf-core-ui/types'
+import type { Session, ShelfResponse, StopPlan } from 'shelf-core-ui/types'
 import { messageOf } from './api'
 import { ShelfContext } from './context'
 import { routeKey } from './machines'
@@ -19,6 +19,8 @@ export interface StopRequest {
   session: Session
   /** Why its Stop is off once its route is not on the page (default: not reachable). */
   gone?: string
+  /** Reads that route's shelf again (the dialog does after a stop). */
+  refresh?: () => void
 }
 
 /** The page's one Stop operation, from the moment Stop is pressed: its plan is null while it is
@@ -27,7 +29,7 @@ export interface StopRequest {
  *  replaces it before it ends. */
 export interface StopOperation extends StopRequest {
   id: number
-  plan: Record<string, unknown> | null
+  plan: StopPlan | null
 }
 
 /** What the page owner holds. It is mounted around the page and never unmounts while the page is
@@ -352,7 +354,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
     setOp(op)
     req.api.stopPlan({ scope: 'named', sessions: [req.session.name] })
       .then(res => {
-        if (current.current?.id === op.id) setOp({ ...op, plan: res as unknown as Record<string, unknown> })
+        if (current.current?.id === op.id) setOp({ ...op, plan: res })
       })
       .catch(err => {
         if (current.current?.id !== op.id) return
@@ -390,14 +392,15 @@ export function PageOwner({ children }: { children: ReactNode }) {
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
   const stopApi = stop?.api ?? null
+  const stopRefresh = stop?.refresh
   const stopCtx = useMemo(() => (stopApi ? {
     api: stopApi,
     disabledReason: null,
     reasonId: undefined,
     announce: setNotice,
-    refresh: () => {},
+    refresh: stopRefresh ?? (() => {}),
     now: new Date().toISOString(),
-  } : null), [stopApi])
+  } : null), [stopApi, stopRefresh])
   const stopLabel = stop?.label ?? ''
   const stopNotice = useCallback((msg: string) => setNotice(stopLabel ? machineNotice(stopLabel, msg) : msg), [stopLabel])
 
@@ -411,7 +414,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
         <ShelfContext.Provider value={stopCtx}>
           <StopDialog
             key={stop.id}
-            session={stop.session}
+            target={{ scope: 'named', name: stop.session.name }}
             plan={stop.plan}
             off={reasonOf(reasons, stop.key, stop.gone)}
             onClose={closeStop}

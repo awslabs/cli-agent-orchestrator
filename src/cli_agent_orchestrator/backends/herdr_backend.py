@@ -810,7 +810,34 @@ class HerdrBackend(TerminalBackend):
         ``input_pane`` is ignored too: ``send_keys`` finds the pane in the same way.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
+        args = self._pane_read_args(pane_id, tail_lines, strip_escapes, full_history, visible_only)
+        result = self._run_herdr(args, check=False)
+        if result.returncode != 0:
+            logger.warning(f"herdr pane read failed: {result.stderr}")
+            return ""
+        return cast(str, result.stdout)
 
+    def get_screen(self, session_name: str, window_name: str) -> str:
+        """The ``visible_only`` read of ``get_history``, as plain text, but a
+        failed ``pane read`` raises: ``get_history`` returns ``""`` for it, which
+        ``mode=screen`` would serve as an empty screen."""
+        pane_id = self._resolve_pane_id_from_window(session_name, window_name)
+        args = self._pane_read_args(pane_id, None, True, False, True)
+        result = self._run_herdr(args, check=False)
+        if result.returncode != 0:
+            logger.warning(f"herdr pane read failed: {result.stderr}")
+            raise TerminalBackendError(f"herdr pane read failed for pane {pane_id}")
+        return cast(str, result.stdout)
+
+    @staticmethod
+    def _pane_read_args(
+        pane_id: str,
+        tail_lines: Optional[int],
+        strip_escapes: bool,
+        full_history: bool,
+        visible_only: bool,
+    ) -> List[str]:
+        """The ``herdr pane read`` argv for one ``get_history`` request."""
         args = ["pane", "read", pane_id]
         if visible_only:
             # herdr has no viewport/scrollback split; approximate the "current
@@ -840,12 +867,7 @@ class HerdrBackend(TerminalBackend):
         # herdr's default so existing provider output parsing is unchanged.
         if strip_escapes:
             args.extend(["--format", "text"])
-
-        result = self._run_herdr(args, check=False)
-        if result.returncode != 0:
-            logger.warning(f"herdr pane read failed: {result.stderr}")
-            return ""
-        return cast(str, result.stdout)
+        return args
 
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
         """Get pane CWD via herdr pane get."""

@@ -2677,7 +2677,9 @@ async def health_check():
         return "ok" if shutil.which(binary) else "unavailable"
 
     from cli_agent_orchestrator.services.settings_service import get_server_settings
+    from cli_agent_orchestrator.utils.init_allowance import init_allowance
 
+    server_settings = get_server_settings()
     backend = get_backend()
     if isinstance(backend, HerdrAppBackend):
         backend_name = "herdr-app"
@@ -2710,6 +2712,12 @@ async def health_check():
         # can compare the two here when the client runs with a different
         # environment or on another host.
         "provider_init_timeout": int(get_server_settings()["provider_init_timeout"]),
+        # How long a client should wait for ``POST /sessions`` without a profile
+        # of its own override, computed by ``utils.init_allowance`` from the value
+        # above. A client that is not this package (the CAO Shelf) reads it here
+        # instead of copying the formula; ``GET /agents/profiles/{name}/start-allowance``
+        # gives it for one profile.
+        "start_allowance_seconds": init_allowance(None, server_settings),
         # The operator's name for this server (CAO_INSTANCE_LABEL), so the web UI
         # can say which server it is talking to. Read per request: display only.
         "instance_label": os.environ.get(INSTANCE_LABEL_ENV, "").strip() or None,
@@ -4399,6 +4407,30 @@ async def get_agent_profile_endpoint(
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except RuntimeError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@app.get("/agents/profiles/{name}/start-allowance")
+async def get_agent_profile_start_allowance(
+    name: str,
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, int]:
+    """How long a client should wait for ``POST /sessions`` of this profile.
+
+    ``{"provider_init_timeout": T, "start_allowance_seconds": N}``: T is the larger
+    of this server's ``provider_init_timeout`` and the profile's own, and N is
+    ``utils.init_allowance`` at T -- the budget CAO's own clients (``cao launch``,
+    the MCP servers) wait. A profile that is not installed gives the server's
+    value (the create then runs with no profile). One that exists but cannot be
+    loaded is an error, never the server-only bound.
+    """
+    from cli_agent_orchestrator.utils.init_allowance import profile_start_allowance
+
+    try:
+        return profile_start_allowance(name)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except (OSError, RuntimeError) as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 

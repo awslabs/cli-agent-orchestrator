@@ -27,6 +27,7 @@ import plugin_rpc  # noqa: E402
 METHODS = {
     "shelf",
     "profiles",
+    "profiles.start_timeout",
     "history",
     "history.rows",
     "history.all",
@@ -119,6 +120,21 @@ def in_time(seconds=60.0):
     return int((time.time() + seconds) * 1000)
 
 
+def start_deadline_ms():
+    """The page's deadline of an RPC Start (``rpc.ts`` ``startRpcTimeoutMs``) on these fake CAOs:
+    their /health says no ``start_allowance_seconds``, so the Start waits the fallback allowance
+    plus the setup margin (#2048, ``start_wait_from_cao``); the page adds the connect and 15 s."""
+    from cao_shelf import actions, cao
+
+    wait = actions.FALLBACK_START_ALLOWANCE + actions.START_SETUP_MARGIN
+    return int((cao.CONNECT_TIMEOUT + wait) * 1000 + 15000)
+
+
+def write_time(name):
+    """A write's ``expires_at`` a minute from now; a Start's, its page deadline from now."""
+    return in_time(start_deadline_ms() / 1000 if name == "start" else 60.0)
+
+
 @pytest.fixture
 def rpc(raw):
     """The handlers as the page calls them on a route of the profile the gateway serves (the
@@ -133,7 +149,7 @@ def rpc(raw):
             if isinstance(params, dict):
                 sent = {"expect_profile": "default", **params}
                 if name in WRITES:
-                    sent = {"expires_at": in_time(), **sent}
+                    sent = {"expires_at": write_time(name), **sent}
             before = int(time.time() * 1000)
             result = handler(sent, **kwargs)
             assert result.pop("served_profile") == "default"
@@ -269,6 +285,17 @@ def test_a_hermes_without_plugin_rpc_gets_no_methods():
         ("shelf", {"since": 7}, ("poller", "shelf", (7,))),
         ("shelf", {"since": "7"}, ("poller", "shelf", (7,))),
         ("profiles", {}, ("actions", "profiles", ())),
+        (
+            # the Start wait of this machine's CAO, for the Start the page sends to this machine
+            "profiles.start_timeout",
+            {"name": "developer", "idempotency_key": "k" * 16},
+            ("actions", "profile_start_timeout", ("developer", "k" * 16)),
+        ),
+        (
+            "profiles.start_timeout",
+            {"name": "developer"},
+            ("actions", "profile_start_timeout", ("developer", None)),
+        ),
         ("history", {"name": "payments-fix"}, ("poller", "history", ("payments-fix",))),
         (
             "history.rows",
@@ -707,6 +734,48 @@ def test_both_doors_make_the_same_history_call(rpc, recorded, path, method, para
 
 
 @pytest.mark.parametrize(
+    ("path", "params"),
+    [
+        (
+            "/profiles/developer/start-timeout?idempotency_key=" + "k" * 16,
+            {"name": "developer", "idempotency_key": "k" * 16},
+        ),
+        ("/profiles/developer/start-timeout", {"name": "developer"}),
+    ],
+)
+def test_both_doors_make_the_same_start_wait_lookup(rpc, recorded, path, params):
+    """#2048 on #2040's door: the page asks the machine it starts on for that machine's Start wait,
+    over RPC as over REST. Each asks the runtime's actions the same thing and answers the same."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get(path)
+    via_rest = list(recorded)
+    recorded.clear()
+    sent = rpc["profiles.start_timeout"](params, session_id=None)
+    assert rest.status_code == 200
+    assert via_rest == recorded and len(recorded) == 1
+    assert sent == rest.json()
+
+
+def test_a_bad_start_wait_lookup_is_refused_the_same_way_by_both_doors(rpc, closed_cao_url):
+    """A bad key is refused before CAO is asked, over RPC as over REST."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get("/profiles/developer/start-timeout?idempotency_key=x")
+    sent = rpc["profiles.start_timeout"]({"name": "developer", "idempotency_key": "x"})
+    assert rest.status_code == 400 and rest.json()["error"]["code"] == "invalid_request"
+    assert {"status": sent.pop("status"), **sent} == {"status": rest.status_code, **rest.json()}
+
+
+@pytest.mark.parametrize(
     ("path", "method", "params"),
     [
         ("/sessions/a%20b/history", "history", {"name": "a b"}),
@@ -895,6 +964,7 @@ def other_owner(watched):
 CALLS = {
     "shelf": {},
     "profiles": {},
+    "profiles.start_timeout": {"name": "developer", "idempotency_key": "k" * 16},
     "history": {"name": "payments-fix"},
     "history.rows": {"name": "payments-fix", "terminal_id": TID},
     "history.all": {},
@@ -1076,7 +1146,7 @@ def test_a_backend_clock_minutes_off_the_pages_runs_a_write_in_time(raw, cao, mo
     monkeypatch.setattr(served, "wall", lambda: real() + skew_s)
     page = _Page(raw, lambda: time.time() * 1000)
     page.call("shelf", {})
-    got = page.call("start", {"body": START_BODY}, deadline_ms=47000)
+    got = page.call("start", {"body": START_BODY}, deadline_ms=start_deadline_ms())
     assert "error" not in got, got
     assert cao.writes() == [("POST", "/sessions")]
 
@@ -1085,7 +1155,7 @@ def test_a_backend_clock_minutes_off_the_pages_runs_a_write_in_time(raw, cao, mo
 @pytest.mark.parametrize(
     ("method", "params", "deadline_ms"),
     [
-        ("start", {"body": START_BODY}, 47000),
+        ("start", {"body": START_BODY}, None),
         ("ask", {"name": "payments-fix", "body": ASK_BODY}, 63000),
     ],
 )
@@ -1098,6 +1168,7 @@ def test_a_write_queued_past_its_expiry_sends_nothing_to_cao(
     from cao_shelf import served
     from cao_shelf.errors import REQUEST_EXPIRED_MESSAGE
 
+    deadline_ms = start_deadline_ms() if deadline_ms is None else deadline_ms
     waited = {"s": 0.0}
     real = served.wall
     monkeypatch.setattr(served, "wall", lambda: real() + skew_s + waited["s"])
@@ -1178,7 +1249,7 @@ def test_a_write_whose_deadline_passed_in_a_system_suspend_sends_nothing(
 
     suspend = _Suspend(monkeypatch)
     suspend.at = at
-    sent = {"expect_profile": "default", "expires_at": in_time(), **params}
+    sent = {"expect_profile": "default", "expires_at": write_time(method), **params}
     got = raw[method](sent, session_id=None)
     assert suspend.done, "no suspend happened"
     assert "error" in got, f"the write ran after the suspend: {got}"
@@ -1204,7 +1275,8 @@ def test_a_write_in_time_runs_on_a_machine_that_slept_before(raw, cao, monkeypat
     suspend = _Suspend(monkeypatch)
     suspend.slept = 3600.0
     # the page sends the time in this backend's clock (``served_at``)
-    expires_at = int((served.wall() + 60) * 1000)
+    left = start_deadline_ms() / 1000 if method == "start" else 60
+    expires_at = int((served.wall() + left) * 1000)
     sent = {"expect_profile": "default", "expires_at": expires_at, **params}
     got = raw[method](sent, session_id=None)
     assert "error" not in got, got

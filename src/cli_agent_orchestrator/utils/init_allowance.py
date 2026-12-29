@@ -22,6 +22,12 @@ operator who sets ``CAO_PROVIDER_INIT_TIMEOUT`` only in cao-server's
 environment, or points a client at another host through ``CAO_API_HOST``, has
 to set the same value where the client runs; ``GET /health`` reports the
 server's value so the two can be compared. See ``docs/configuration.md``.
+
+The server reports its own allowance too, for a client that is not a Python
+process of this package (the CAO Shelf): ``GET /health`` gives
+``start_allowance_seconds`` for a create without a profile, and
+``GET /agents/profiles/{name}/start-allowance`` gives it for one profile
+(:func:`profile_start_allowance`). Both are computed here, in the server.
 """
 
 from __future__ import annotations
@@ -117,6 +123,17 @@ def resolve_init_timeout(
     both processes read the same configuration; see the module docstring.
     """
 
+    return _resolve_init_timeout(agent_profile, settings, strict=False)
+
+
+def _resolve_init_timeout(
+    agent_profile: Optional[str], settings: Optional[Dict[str, Any]], *, strict: bool
+) -> int:
+    """:func:`resolve_init_timeout`. With ``strict``, a profile that exists but cannot be
+    loaded raises instead of giving the global value. A profile that is not installed
+    gives the global value either way: ``terminal_service.create_terminal`` starts such
+    a create with no profile, so no override applies to it."""
+
     from cli_agent_orchestrator.services.settings_service import get_server_settings
 
     if settings is None:
@@ -130,7 +147,11 @@ def resolve_init_timeout(
 
     try:
         profile, _source = load_launch_profile(agent_profile)
+    except FileNotFoundError:
+        return base
     except Exception:  # noqa: BLE001 -- sizing a wait must never fail the call
+        if strict:
+            raise
         return base
     override = getattr(profile, "provider_init_timeout", None)
     return max(base, int(override)) if override is not None else base
@@ -180,13 +201,34 @@ def init_allowance(
     confirmation headroom.
     """
 
-    timeout = resolve_init_timeout(agent_profile, settings)
+    return _allowance_for(resolve_init_timeout(agent_profile, settings))
+
+
+def _allowance_for(timeout: int) -> int:
     bound = max(
         _INIT_PHASES * timeout,
         _antigravity_successful_init_s(timeout),
         _kimi_successful_init_s(timeout),
     )
     return int(bound) + _DELIVERY_CONFIRM_ALLOWANCE
+
+
+def profile_start_allowance(
+    agent_profile: str, settings: Optional[Dict[str, Any]] = None
+) -> Dict[str, int]:
+    """The body of ``GET /agents/profiles/{name}/start-allowance``.
+
+    ``provider_init_timeout`` is T as :func:`resolve_init_timeout` resolves it, and
+    ``start_allowance_seconds`` is :func:`init_allowance` at that T: how long a
+    client should wait for ``POST /sessions`` of ``agent_profile``. Unlike the
+    client-side sizing, a profile that exists but cannot be loaded raises
+    (``load_launch_profile``'s error), so a caller never gets the global value for
+    a profile whose own override could not be read. A profile that is not installed
+    gives the global value, because the create then runs with no profile.
+    """
+
+    timeout = _resolve_init_timeout(agent_profile, settings, strict=True)
+    return {"provider_init_timeout": timeout, "start_allowance_seconds": _allowance_for(timeout)}
 
 
 def synchronous_create_timeout(

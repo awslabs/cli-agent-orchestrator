@@ -39,7 +39,7 @@ stop). Each host folder adds the page and the HTTP routes for one desktop app.
 |--------|------------|---------|
 | [`shelf-core/`](shelf-core/README.md) | The shared `cao_shelf` package, its contract, schemas, fixtures and tests | `cao_shelf.__version__` |
 | [`kiro-crew/`](kiro-crew/README.md) | The Kiro Crew App: ask, answer, start, stop, and the remote-control chat | `app.json` and `package.json` |
-| [`hermes/`](hermes/README.md) | The Hermes desktop plugin: ask, answer, start and stop. No remote control. | `plugin.yaml` |
+| [`hermes/`](hermes/README.md) | The Hermes desktop plugin: the Kiro Crew page (ask, answer, start, stop, clean up stale) without remote control. It turns on shelf-core's host options (a long Start wait, Start error reasons, screen prompts with Claude Code menu answers); Kiro Crew leaves them off. | `plugin.yaml` |
 
 ## Install
 

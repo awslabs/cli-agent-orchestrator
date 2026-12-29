@@ -11,8 +11,9 @@ import { makeRpcApi, restOnly, withRestFallback } from '../rpc'
 import { onMachine, startHeld, useStarts } from '../starts'
 import { MachineSection, type SectionSummary } from './MachineSection'
 import { type StartMachine, StartDialog } from './StartDialog'
+import { HERMES_CSS } from '../styles'
 
-const PAGE = 'flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)'
+const PAGE = 'cs-root flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)'
 
 /** The page until the first read of the machines answers. It reads nothing over
  *  `pluginCtx.rest()`, so the page does not change kind under the user. */
@@ -119,6 +120,7 @@ export function MachinesPage({ machines, timer, readAgain }: { machines: HostMac
 
   return (
     <div className={PAGE}>
+      <style data-cao-shelf="">{HERMES_CSS}</style>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-base font-medium">
           CAO Shelf

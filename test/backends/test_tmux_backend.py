@@ -166,6 +166,28 @@ class TestTmuxBackendDelegation:
         backend.get_history("cao-test", "window-0", **{keyword: True})
         assert mock_client.get_history.call_args.kwargs[keyword] is True
 
+    def test_get_screen_is_the_default_visible_stripped_read(self, backend, mock_client):
+        """pr-review F7 on #2048: tmux serves ``mode=screen`` through the base class's
+        ``get_screen``: the rendered viewport only, escapes stripped, nothing from scrollback."""
+        assert type(backend).get_screen is TerminalBackend.get_screen
+        mock_client.get_history.return_value = "  1. Red\n  2. Blue\n"
+        assert backend.get_screen("cao-test", "window-0") == "  1. Red\n  2. Blue\n"
+        mock_client.get_history.assert_called_once_with(
+            "cao-test",
+            "window-0",
+            tail_lines=None,
+            strip_escapes=True,
+            full_history=False,
+            visible_only=True,
+            join_wrapped=False,
+            input_pane=False,
+        )
+
+    def test_get_screen_passes_a_failed_read_through(self, backend, mock_client):
+        mock_client.get_history.side_effect = TerminalBackendError("no pane")
+        with pytest.raises(TerminalBackendError, match="no pane"):
+            backend.get_screen("cao-test", "window-0")
+
     def test_get_history_delegates_visible_only(self, backend, mock_client):
         mock_client.get_history.return_value = "viewport text"
         result = backend.get_history("cao-test", "window-0", visible_only=True)

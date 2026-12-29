@@ -4,6 +4,7 @@ import { RPC_TIMEOUT_MS, makeRpcApi, withRestFallback } from '../src/rpc'
 import { makeApi } from '../src/api'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { answerHeld, clearStarts, heldReason, onMachine, readOn, shelfShown, startAnyway, startHeld, startOn, subscribeStarts } from '../src/starts'
+import { START_WAIT, isWaitMethod, isWaitPath } from './startWait'
 
 // The page's record of its Starts (Copilot 5064659182, 5064659197): one rule, by machine, kept
 // outside the page components. No read ends a held Start (round 17). Start anyway only after a
@@ -115,7 +116,8 @@ describe('starts: one rule for Start on a machine', () => {
     // what pluginCtx.rest rejects with: a plain Error at Desktop's 30 s deadline
     // (electron/api-transport.ts withRequestDeadline), an HTTP error as "<status>: <body>" (httpStatusError)
     let fail: unknown = new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms")
-    const rest = onMachine(makeApi(vi.fn(() => Promise.reject(fail))), 'local')
+    // the Start's wait lookup answers; the Start itself fails with `fail`
+    const rest = onMachine(makeApi(vi.fn((path: string) => (isWaitPath(path) ? Promise.resolve(START_WAIT) : Promise.reject(fail)))), 'local')
     const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
     await expect(rest.start(START)).rejects.toMatchObject({ error: { code: 'result_unknown' }, message: MACHINE_TEXT.startUnknown })
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
@@ -281,6 +283,7 @@ describe('starts: Start anyway over REST', () => {
    *  answers name its clock as it answers (`served_at`); a Start CAO got and did not answer. */
   function overRest(readAt: () => number) {
     const rest = vi.fn(async (path: string) => {
+      if (isWaitPath(path)) return START_WAIT
       if (path === '/sessions') {
         now += 5000 // the backend answers once it is done: before the page's deadline
         throw new Error(`502: ${JSON.stringify(unknown)}`)
@@ -327,6 +330,7 @@ describe('starts: Start anyway over REST', () => {
 
   it('a REST answer whose CAO is down offers nothing; main\'s backend (no served_at) keeps the way out', async () => {
     const down = vi.fn(async (path: string) => {
+      if (isWaitPath(path)) return START_WAIT
       if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return { ...fresh(backend - 500), cao: { reachable: false }, served_at: backend }
     })
@@ -339,6 +343,7 @@ describe('starts: Start anyway over REST', () => {
     expect(heldReason('local')).toBe(MACHINE_TEXT.startHeld)
     clearStarts()
     const main = onMachine(makeApi(async (path: string) => {
+      if (isWaitPath(path)) return START_WAIT
       if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return fresh(backend + 60_000)
     }), 'local')
@@ -353,6 +358,7 @@ describe('onMachine: the adapter of one machine', () => {
   // a machine read through the RPC door; each answer comes at the backend's clock then
   const api = () => {
     const request = vi.fn(async (method: string): Promise<unknown> => {
+      if (isWaitMethod(method)) return { ...START_WAIT, served_profile: 'default', served_at: backend }
       if (method.endsWith('.start')) return { ...unknown, status: 502, served_profile: 'default', served_at: backend }
       return { ...fresh(backend - 500), served_profile: 'default', served_at: backend }
     })
@@ -515,7 +521,8 @@ describe('starts: why Start is off, and Start anyway', () => {
 // the page shows (`shelfShown`, from the Hermes poll hook) count for the Starts
 describe('starts: only a shelf the page shows counts', () => {
   it('a dropped answer with a read of CAO after the mark offers nothing; the one shown does', async () => {
-    const rpc = makeRpcApi(async (method: string) => (method.endsWith('.start')
+    const rpc = makeRpcApi(async (method: string) => (isWaitMethod(method) ? { ...START_WAIT, served_profile: 'default', served_at: backend }
+      : method.endsWith('.start')
       ? { ...unknown, status: 502, served_profile: 'default', served_at: backend }
       : { ...fresh(backend - 500), served_profile: 'default', served_at: backend }), 'default', () => now)
     const m = onMachine(rpc, 'vm-1')

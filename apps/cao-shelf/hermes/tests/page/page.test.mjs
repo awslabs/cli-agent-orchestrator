@@ -52,8 +52,13 @@ async function mount(routes, { clock = true } = {}) {
     (clock && method === 'GET' && path.startsWith('/shelf') && r && typeof r === 'object' ? { ...r, served_at: backendNow() } : r)
   plugin.register({
     rest: (path, opts = {}) => {
-      calls.push({ path, method: opts.method || 'GET', body: opts.body })
-      const handler = routes[`${opts.method || 'GET'} ${path}`]
+      calls.push({ path, method: opts.method || 'GET', body: opts.body, timeoutMs: opts.timeoutMs })
+      // the shelf poll sends ?since=<revision>; a route is keyed by its path without the query.
+      // A Start asks its wait first; unless a test routes it, it is the backend's 445 s.
+      const routeKey = `${opts.method || 'GET'} ${path.split('?')[0]}`
+      const handler =
+        routes[routeKey] ??
+        (/^GET \/profiles\/[^/]+\/start-timeout$/.test(routeKey) ? () => ({ start_timeout_seconds: 445 }) : undefined)
       if (!handler) return Promise.reject(new Error(`no route ${path}`))
       try {
         return Promise.resolve(handler(opts.body)).then(r => stamp(path, opts.method || 'GET', r))
@@ -84,6 +89,13 @@ async function tick(ms) {
 const text = () => document.body.textContent
 const button = label => [...document.querySelectorAll('button')].find(b => b.textContent === label)
 const input = placeholder => document.querySelector(`input[placeholder="${placeholder}"]`)
+/** The control a visible <label> names, by the label's exact text. */
+const field = label => {
+  const l = [...document.querySelectorAll('label')].find(x => x.textContent.trim() === label)
+  assert.ok(l, `a label "${label}" exists`)
+  return document.getElementById(l.htmlFor)
+}
+const dialog = () => document.querySelector('[role=dialog]')
 const sent = path => calls.filter(c => c.path === path && c.method !== 'GET')
 
 async function click(el) {
@@ -106,20 +118,39 @@ const UP = { reachable: true, base_url: 'http://127.0.0.1:9889', version: '2.x' 
 const DOWN = { reachable: false, base_url: 'http://127.0.0.1:9889', error: { message: 'connection refused' } }
 const READ_AT = '2026-12-14T00:00:00Z'
 
+// The backend's asks: one per terminal waiting for an answer or in error (tiering.py).
+const asksOf = s =>
+  [s.conductor, ...s.helpers]
+    .filter(t => t && (t.status === 'waiting_user_answer' || t.status === 'error'))
+    .map(t => ({ terminal_id: t.id, label: t.label, status: t.status, since: t.last_active ?? '', since_is_approximate: true }))
+
 function shelf(cao, sessions, { stale = false, lastGood = cao.reachable ? READ_AT : null } = {}) {
+  sessions = sessions.map(s => ({ asks: asksOf(s), ...s }))
   return {
+    revision: 1,
     cao,
     sessions,
     stale_snapshot: stale,
     last_good_at: lastGood,
-    counts: { by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
+    counts: { sessions: sessions.length, hidden_sessions: 0, by_tier: { needs_you: 0, live: sessions.length, parked: 0, stale: 0 } },
     // the backend always sends the thresholds (shelf.schema.json); the tier labels read stale_hours
     thresholds: { stale_hours: 24 }
   }
 }
 
 function session(name, extra = {}) {
-  return { name, tier: 'live', conductor: { id: `c-${name}`, status: 'processing', profile: 'dev' }, helpers: [], ...extra }
+  const helpers = (extra.helpers || []).map(h => ({ role: 'helper', caller_id: `c-${name}`, last_active: READ_AT, ...h }))
+  return {
+    name,
+    tier: 'live',
+    tier_reason: 'processing',
+    poll_class: 'hot',
+    conductor_missing: false,
+    in_flight: null,
+    conductor: { id: `c-${name}`, label: 'conductor', status: 'processing', profile: 'dev', role: 'conductor', caller_id: null, last_active: READ_AT },
+    ...extra,
+    helpers
+  }
 }
 
 beforeEach(() => {
@@ -132,46 +163,61 @@ afterEach(async () => {
 })
 
 // ----------------------------------------------------------------------------- CAO down states
-test('CAO down and never read: says CAO is not reachable, not "No sessions", actions off', async () => {
+const CANNOT_REACH = 'Cannot reach CAO.|Cannot reach CAO at http://127.0.0.1:9889. Start it with cao-server, or change the address in Settings.'
+
+test('CAO down and never read: says CAO cannot be reached, not "No CAO sessions", actions off', async () => {
   await mount({ 'GET /shelf': () => shelf(DOWN, []) })
-  assert.ok(text().includes('CAO is not reachable|'))
-  assert.ok(!text().includes('No sessions'))
+  assert.ok(text().includes(CANNOT_REACH))
+  assert.ok(!text().includes('No CAO sessions'))
+  assert.ok(button('Open Settings'), 'the empty state holds its action')
   assert.equal(button('Start session').disabled, true)
 })
 
 test('CAO down since startup, shelf marked stale by the poller: still "not reachable", no last-read banner', async () => {
   // Poller._fail marks the empty first-failure shelf stale on the next failure; last_good_at stays null.
   await mount({ 'GET /shelf': () => shelf(DOWN, [], { stale: true, lastGood: null }) })
-  assert.ok(text().includes('CAO is not reachable|'))
-  assert.ok(!text().includes('No sessions'))
-  assert.ok(!text().includes('Showing the last read'))
+  assert.ok(text().includes(CANNOT_REACH))
+  assert.ok(!text().includes('No CAO sessions'))
+  assert.ok(!text().includes('Showing the last snapshot'))
 })
 
 test('CAO down with an earlier read: the cards stay, every action is off', async () => {
   await mount({ 'GET /shelf': () => shelf(DOWN, [session('pay')], { stale: true, lastGood: READ_AT }) })
-  assert.ok(text().includes('Showing the last read'))
-  assert.ok(text().includes('pay'))
-  for (const label of ['Start session', 'Stop…', 'Ask']) {
+  const banner = document.getElementById('cs-reason')
+  assert.ok(banner, 'one banner says why')
+  assert.ok(banner.textContent.startsWith('CAO is not reachable at http://127.0.0.1:9889.Showing the last snapshot, '))
+  assert.ok(banner.textContent.endsWith(' old. Actions are off until CAO answers.'))
+  assert.ok(!text().includes('connection refused'), 'the raw error is not the text')
+  assert.ok(card('pay'))
+  for (const label of ['Start session', 'Stop...', 'Ask', 'Clean up stale (0)...']) {
     assert.equal(button(label).disabled, true, `${label} is off`)
     assert.equal(button(label).title, 'CAO is not reachable.', `${label} says why`)
+    assert.equal(button(label).getAttribute('aria-describedby'), 'cs-reason', `${label} points at the banner`)
   }
 })
 
-test('CAO up with no sessions: "No sessions" and Start on', async () => {
+test('CAO up with no sessions: the empty state holds the one Start session', async () => {
   await mount({ 'GET /shelf': () => shelf(UP, []) })
-  assert.ok(text().includes('No sessions'))
-  assert.equal(button('Start session').disabled, false)
+  assert.ok(text().includes('No CAO sessions yet.|Start one and it shows up here as a card.'))
+  const starts = [...document.querySelectorAll('button')].filter(b => b.textContent === 'Start session')
+  assert.equal(starts.length, 1, 'no second Start session in the header')
+  assert.equal(starts[0].disabled, false)
 })
 
 // ------------------------------------------------------------------------------- session card
-test('more than five helpers: five chips and "+N more" listing the rest, orphans included', async () => {
+test('more than five helpers: five chips, and "+2" opens the details with every terminal', async () => {
   const helpers = Array.from({ length: 7 }, (_, i) => ({ id: `h${i}`, label: `helper-${i}`, status: 'idle', orphan: i === 6 }))
   await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { helpers })]) })
-  assert.ok(text().includes('helper-4'))
-  assert.ok(!text().includes('helper-5 '))
-  const more = [...document.querySelectorAll('span')].find(s => s.textContent === '+2 more')
-  assert.ok(more)
-  assert.ok(more.title.includes('helper-5 idle') && more.title.includes('orphan helper-6'))
+  const chips = card('pay').querySelectorAll('ul[aria-label="helpers of pay"] li.cs-chip')
+  assert.equal(chips.length, 5)
+  assert.ok(!card('pay').querySelector('ul.cs-chips').textContent.includes('helper-5'))
+  const more = button('+2')
+  assert.equal(more.getAttribute('aria-label'), '2 more helpers, show details')
+  assert.equal(card('pay').querySelector('table'), null)
+  await click(more)
+  const ids = [...card('pay').querySelectorAll('table tbody tr td:first-child')].map(td => td.textContent)
+  assert.deepEqual(ids, ['c-pay', 'h0', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'])
+  assert.ok(text().includes('helper-6: caller no longer exists'), 'the orphan note')
 })
 
 test('a helper with an empty label shows "helper <first 4 of id>"', async () => {
@@ -194,10 +240,11 @@ test('ask: each delivery code is shown in words', async () => {
       'GET /shelf': () => shelf(UP, [session('pay')]),
       'POST /sessions/pay/ask': () => ({ delivery })
     })
-    await type(input('Ask the conductor'), 'status?')
     await click(button('Ask'))
+    await type(input('Ask the conductor...'), 'status?')
+    await click(button('Send'))
     assert.deepEqual(sent('/sessions/pay/ask')[0].body, { message: 'status?', conductor_id: 'c-pay' })
-    assert.ok(text().includes(said), `${delivery} -> ${said}`)
+    assert.ok(card('pay').querySelector('[role=status]').textContent === said, `${delivery} -> ${said} on the card`)
     await act(async () => root.unmount())
     root = null
   }
@@ -210,15 +257,21 @@ test('stopping a working session needs the acknowledgement, then sends acknowled
     'POST /stop/plan': () => ({ plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: true, terminals: [] }] }),
     'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
   })
-  await click(button('Stop…'))
-  assert.equal(button('Stop session').disabled, true)
-  await click(button('Stop session'))
+  await click(button('Stop...'))
+  assert.deepEqual(sent('/stop/plan')[0].body, { scope: 'named', sessions: ['pay'] }, 'the list is made in the dialog')
+  assert.ok(dialog().textContent.includes('Heads up:pay is working or waiting for you right now. Stopping it throws that work away.'))
+  assert.equal(button('Stop 0 sessions (0 terminals)').disabled, true, 'nothing is ticked at first')
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  assert.equal(button('Stop 1 session (0 terminals)').disabled, true, 'working: the acknowledgement is asked first')
+  await click(button('Stop 1 session (0 terminals)'))
   assert.equal(sent('/stop/execute').length, 0, 'nothing is sent before the tick')
-  await click(document.querySelector('[role=dialog] input[type=checkbox]'))
-  assert.equal(button('Stop session').disabled, false)
-  await click(button('Stop session'))
+  await click(dialog().querySelector('[data-testid=ack]'))
+  assert.equal(button('Stop 1 session (0 terminals)').disabled, false)
+  await click(button('Stop 1 session (0 terminals)'))
   assert.equal(sent('/stop/execute')[0].body.sessions[0].acknowledge_working, true)
-  assert.ok(text().includes('pay: stopped'))
+  assert.equal(dialog().querySelector('ul[aria-label=Results]').textContent, 'pay: stopped')
+  await click(button('Done'))
+  assert.equal(dialog(), null)
 })
 
 test('stopping an idle session: no acknowledgement asked or sent', async () => {
@@ -227,9 +280,11 @@ test('stopping an idle session: no acknowledgement asked or sent', async () => {
     'POST /stop/plan': () => ({ plan_id: 'p2', sessions: [{ name: 'idle1', last_active: 't', working: false, terminals: [] }] }),
     'POST /stop/execute': () => ({ results: [{ name: 'idle1', outcome: 'stopped' }] })
   })
-  await click(button('Stop…'))
-  assert.equal(document.querySelector('[role=dialog] input[type=checkbox]'), null)
-  await click(button('Stop session'))
+  await click(button('Stop...'))
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  assert.equal(dialog().querySelector('[data-testid=ack]'), null)
+  assert.ok(!dialog().textContent.includes('Heads up'))
+  await click(button('Stop 1 session (0 terminals)'))
   assert.ok(!('acknowledge_working' in sent('/stop/execute')[0].body.sessions[0]))
 })
 
@@ -239,8 +294,9 @@ test('a skipped stop shows the outcome in words and the reason; a missing result
     'POST /stop/plan': () => ({ plan_id: 'p3', sessions: [{ name: 'chg', last_active: 't', working: false, terminals: [] }] }),
     'POST /stop/execute': () => ({ results: [{ name: 'chg', outcome: 'skipped_changed', message: 'last_active moved' }] })
   })
-  await click(button('Stop…'))
-  await click(button('Stop session'))
+  await click(button('Stop...'))
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  await click(button('Stop 1 session (0 terminals)'))
   assert.ok(text().includes('chg: skipped, it changed since the list was made (last_active moved)'))
   await act(async () => root.unmount())
 
@@ -249,8 +305,9 @@ test('a skipped stop shows the outcome in words and the reason; a missing result
     'POST /stop/plan': () => ({ plan_id: 'p4', sessions: [{ name: 'nr', last_active: 't', working: false, terminals: [] }] }),
     'POST /stop/execute': () => ({ results: [] })
   })
-  await click(button('Stop…'))
-  await click(button('Stop session'))
+  await click(button('Stop...'))
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  await click(button('Stop 1 session (0 terminals)'))
   assert.ok(text().includes('nr: not confirmed'))
   assert.ok(!text().includes('nr: done'))
 })
@@ -263,13 +320,133 @@ test('start: the notice names the session CAO started', async () => {
     'POST /sessions': () => ({ session: 'cao-quiet-otter', conductor_id: 'c1' })
   })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   assert.equal(sent('/sessions')[0].body.working_directory, '/tmp/x')
-  assert.ok(text().includes('Started cao-quiet-otter'))
+  assert.equal(dialog(), null, 'the dialog closes')
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Session cao-quiet-otter started'))
+})
+
+test('start: the Start waits the backend Start time plus 15 s, and only the Start sets a timeout', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions')[0].timeoutMs, 460000)
+  assert.deepEqual(calls.filter(c => c.path !== '/sessions').map(c => c.timeoutMs).filter(t => t !== undefined), [])
+})
+
+test("start: the wait is asked with the dialog's key right before each Start, and the Start waits it plus 15 s", async () => {
+  // Copilot on #2048: the backend's Start with that key waits exactly what it reported, so the
+  // page (15 s longer) never gives up while the backend is still waiting for CAO
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 1275 }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  const lookups = calls.filter(c => c.path.startsWith('/profiles/'))
+  const key = sent('/sessions')[0].body.idempotency_key
+  assert.deepEqual(lookups.map(c => c.path), [`/profiles/dev/start-timeout?idempotency_key=${encodeURIComponent(key)}`])
+  assert.ok(calls.indexOf(lookups[0]) < calls.indexOf(sent('/sessions')[0]), 'the lookup comes first')
+  assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
+})
+
+test('start: a wait lookup that fails sends no Start and shows its error in the dialog, ready to retry', async () => {
+  // Copilot on #2048: a transient lookup failure must not leave the page with a shorter wait
+  let lookups = 0
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'GET /profiles/dev/start-timeout': () => {
+      lookups++
+      if (lookups === 1) throw { status: 504, error: { code: 'cao_timeout', message: 'CAO did not answer in time', retryable: true } }
+      return { start_timeout_seconds: 1275 }
+    },
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 0, 'no Start is sent')
+  assert.ok(dialog(), 'the dialog stays')
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('CAO did not answer in time'))
+  assert.equal(field('Working directory (required)').value, '/tmp/x', 'what was typed is kept')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 1)
+  assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
+  assert.equal(dialog(), null, 'the dialog closes once the Start answers')
+})
+
+test('start: a wait lookup without a number sends no Start', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'GET /profiles/dev/start-timeout': () => ({ start_timeout_seconds: 'soon' }),
+    'POST /sessions': () => ({ session: 's1', conductor_id: 'c1' })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.equal(sent('/sessions').length, 0)
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('did not say how long a Start may take'))
+})
+
+test('start: a Start CAO is still running keeps the dialog open and says to check the shelf', async () => {
+  const still = 'CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.'
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => {
+      throw { status: 504, error: { code: 'cao_timeout', message: still, retryable: false, detail: { reason: 'still_starting' } } }
+    }
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.ok(dialog(), 'the dialog stays')
+  assert.equal(dialog().querySelector('[role=alert]').textContent.includes(still), true)
+  assert.ok(!text().includes('Try again'))
+})
+
+test('start: while a Start is pending, Cancel and Escape do not close the dialog', async () => {
+  // Copilot on #2048: closing does not stop the Start, and a dialog opened again has a new
+  // idempotency key, so a second Start would make a second session.
+  let finish = null
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
+    'POST /sessions': () => new Promise(resolve => { finish = resolve })
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  assert.ok(button('Starting...'))
+  assert.equal(button('Cancel').disabled, true)
+  await click(button('Cancel'))
+  assert.ok(dialog(), 'Cancel does not close a pending Start')
+  await key(field('Working directory (required)'), 'Escape')
+  assert.ok(dialog(), 'Escape does not close a pending Start')
+  await act(async () => finish({ session: 's1', conductor_id: 'c1' }))
+  await flush()
+  assert.equal(dialog(), null, 'the dialog closes once the Start answers')
+  assert.equal(sent('/sessions').length, 1)
 })
 
 // --------------------------------------------------------------------------------------- answer
+/** Open the prompt tail of the answer box, when it is closed. */
+async function showPrompt() {
+  const b = button('Show prompt')
+  if (b) await click(b)
+}
+
 function waitingShelf(lastActive = 't1') {
   const waiter = { id: 'w1', label: 'helper-a', status: 'waiting_user_answer', last_active: lastActive }
   return shelf(UP, [session('ap', { helpers: [waiter] })])
@@ -304,17 +481,22 @@ test('suggested answers ({label, send}) render by label, are marked as sending a
     'GET /terminals/w1/prompt': promptRoute(state),
     'POST /terminals/w1/answer': () => ({ delivered: true })
   })
-  assert.ok(text().includes('helper-a asks: Allow? [y/n]'))
+  assert.ok(text().includes('helper-a asks: \u201cAllow? [y/n]\u201d'))
   assert.ok(text().includes('Sends at once:'))
   assert.ok(button('Approve') && button('Deny'))
-  assert.ok(text().includes('Last 2 lines') && text().includes('Running tool: rm -rf build'))
+  assert.ok(input('Type an answer...'), 'the typed answer stays next to the buttons')
+  assert.ok(!text().includes('Running tool: rm -rf build'), 'the tail is behind Show prompt')
+  await click(button('Show prompt'))
+  assert.ok(text().includes('Running tool: rm -rf build'))
+  assert.ok(button('Hide prompt'))
   await click(button('Approve'))
   assert.deepEqual(sent('/terminals/w1/answer')[0].body, {
     answer: 'y',
     expect_status: 'waiting_user_answer',
     prompt_token: tokenOf(state)
   })
-  assert.ok(text().includes('helper-a: answered'))
+  assert.ok(text().includes('Answer sent to helper-a'))
+  assert.ok(card('ap').textContent.includes('Answer sent.'))
 })
 
 test('a malformed suggestion is not offered and does not break the page', async () => {
@@ -327,30 +509,33 @@ test('a malformed suggestion is not offered and does not break the page', async 
 test('a new question on the same terminal is read by the refresh and clears a typed answer', async () => {
   const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'yes do it')
+  await type(input('Type an answer...'), 'yes do it')
   state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
   await tick(10000)
+  await showPrompt()
   assert.ok(text().includes('git push --force'))
-  assert.equal(input('Answer').value, '')
+  assert.equal(input('Type an answer...').value, '')
   assert.ok(text().includes('The question changed.'))
-  assert.equal(button('Answer').disabled, true)
+  assert.equal(button('Send answer').disabled, true)
 })
 
 test('a read error between two questions does not let the old typed answer through', async () => {
   const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
 
   state.fail = true
   await tick(10000)
-  assert.ok(text().includes('The question could not be read: CAO timed out'))
-  assert.equal(button('Answer').disabled, true, 'no answer while the question is unknown')
+  assert.ok(text().includes('The prompt could not be loaded (CAO timed out). An answer is sent only to a prompt you can see.'))
+  assert.ok(button('Read again'))
+  assert.equal(button('Send answer').disabled, true, 'no answer while the question is unknown')
 
   state.fail = false
   state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
   await tick(10000)
+  await showPrompt()
   assert.ok(text().includes('git push --force'))
-  assert.equal(input('Answer').value, '', 'the answer typed for the old question is gone')
+  assert.equal(input('Type an answer...').value, '', 'the answer typed for the old question is gone')
   assert.ok(text().includes('The question changed.'))
 })
 
@@ -358,32 +543,33 @@ test('a read with no token between two questions does not let the old typed answ
   // pr-review F1 on #1688: a draft for A, then a read while the terminal works, then B.
   const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
 
   state.tail = []
   state.token = null // no question on screen for one read
   await tick(10000)
-  await type(input('Answer'), 'y') // typed while no question is shown
+  await type(input('Type an answer...'), 'y') // typed while no question is shown
 
   delete state.token
   state.tail = ['Running tool: git push --force', 'Allow? [y/n]']
   await tick(10000)
+  await showPrompt()
   assert.ok(text().includes('git push --force'))
-  assert.equal(input('Answer').value, '', 'the answer typed for A is gone before B can be answered')
+  assert.equal(input('Type an answer...').value, '', 'the answer typed for A is gone before B can be answered')
   assert.ok(text().includes('The question changed.'))
 })
 
 test('the same question read again after an error keeps the typed answer', async () => {
   const state = { tail: ['Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
   state.fail = true
   await tick(10000)
   state.fail = false
   await tick(10000)
-  assert.equal(input('Answer').value, 'y')
+  assert.equal(input('Type an answer...').value, 'y')
   assert.ok(!text().includes('The question changed.'))
-  assert.equal(button('Answer').disabled, false)
+  assert.equal(button('Send answer').disabled, false)
 })
 
 test('the prompt is read again when the terminal moves (last_active), between refreshes', async () => {
@@ -396,7 +582,7 @@ test('the prompt is read again when the terminal moves (last_active), between re
   lastActive = 't2'
   await tick(5000) // the shelf poll, not the prompt refresh
   assert.ok(reads() > before)
-  assert.ok(text().includes('helper-a asks: second?'))
+  assert.ok(text().includes('helper-a asks: \u201csecond?\u201d'))
 })
 
 test('answering a terminal that is no longer waiting says nothing was sent', async () => {
@@ -406,9 +592,41 @@ test('answering a terminal that is no longer waiting says nothing was sent', asy
     'GET /terminals/w1/prompt': promptRoute(state),
     'POST /terminals/w1/answer': () => ({ error: { code: 'not_waiting', message: 'that terminal is no longer waiting' } })
   })
-  await type(input('Answer'), 'y')
-  await click(button('Answer'))
-  assert.ok(text().includes('helper-a is no longer waiting. Nothing was sent.'))
+  await type(input('Type an answer...'), 'y')
+  await click(button('Send answer'))
+  assert.ok(card('ap').textContent.includes('helper-a is no longer waiting. Nothing was sent.'))
+  assert.equal(input('Type an answer...'), null, 'the terminal-gone state replaces the answer box')
+})
+
+test('after not_waiting, a new question on the same terminal brings the answer box back', async () => {
+  // Copilot on #2048: the box is keyed by terminal id, so it stays mounted when the shelf never
+  // sees the terminal leave waiting; the controls must not stay hidden for the next question.
+  const state = { tail: ['Allow? [y/n]'] }
+  let waiting = false
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () =>
+      waiting ? { delivered: true } : { error: { code: 'not_waiting', message: 'that terminal is no longer waiting' } }
+  })
+  await type(input('Type an answer...'), 'y')
+  await click(button('Send answer'))
+  assert.ok(card('ap').textContent.includes('helper-a is no longer waiting. Nothing was sent.'))
+  await tick(10000) // the same prompt read again: still gone
+  assert.equal(input('Type an answer...'), null)
+
+  state.tail = ['Run the migration? [y/n]']
+  waiting = true
+  await tick(10000)
+  assert.ok(!card('ap').textContent.includes('is no longer waiting'))
+  assert.ok(text().includes('helper-a asks: \u201cRun the migration? [y/n]\u201d'))
+  await type(input('Type an answer...'), 'n')
+  await click(button('Send answer'))
+  assert.deepEqual(sent('/terminals/w1/answer').at(-1).body, {
+    answer: 'n',
+    expect_status: 'waiting_user_answer',
+    prompt_token: tokenOf(state)
+  })
 })
 
 // ------------------------------------------- the answer reaches the prompt read (Copilot P1 on #1676)
@@ -423,24 +641,25 @@ test('prompt_changed: nothing was sent, the new question is read at once, the ty
     }
   })
   const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
   const before = reads()
-  await click(button('Answer'))
+  await click(button('Send answer'))
   await tick(0)
-  assert.ok(text().includes('helper-a asks something new. Nothing was sent.'))
+  assert.ok(card('ap').querySelector('[role=alert]').textContent.includes('helper-a asks something new. Nothing was sent. Read the prompt and answer again.'))
   assert.ok(reads() > before, 'read again at once, not at the next refresh')
+  await showPrompt()
   assert.ok(text().includes('git push --force'))
-  assert.equal(input('Answer').value, '')
+  assert.equal(input('Type an answer...').value, '')
   assert.ok(text().includes('The question changed.'))
 })
 
 test('the same text asked again (a new prompt_token) also clears a typed answer', async () => {
   const state = { tail: ['Allow? [y/n]'], gen: 4 }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
   state.gen = 6
   await tick(10000)
-  assert.equal(input('Answer').value, '')
+  assert.equal(input('Type an answer...').value, '')
   assert.ok(text().includes('The question changed.'))
 })
 
@@ -462,10 +681,10 @@ test('after an answer, the old question is not offered again until it is read ag
 test('without a prompt_token there is no way to answer, and the page says why', async () => {
   const state = { tail: ['Allow? [y/n]'], suggested: [{ label: 'Approve', send: 'y' }], token: null }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
-  await type(input('Answer'), 'y')
-  assert.equal(button('Answer').disabled, true)
+  await type(input('Type an answer...'), 'y')
+  assert.equal(button('Send answer').disabled, true)
   assert.equal(button('Approve').disabled, true)
-  assert.ok(text().includes('The question has no readable text yet'))
+  assert.ok(text().includes('helper-a is waiting, but its prompt has no readable text yet. An answer is sent only to a prompt you can see.'))
 })
 
 test('already_answered: nothing was sent, the prompt is read again, the typed answer is gone', async () => {
@@ -476,13 +695,13 @@ test('already_answered: nothing was sent, the prompt is read again, the typed an
     'POST /terminals/w1/answer': () => ({ error: { code: 'already_answered', message: 'answered' } })
   })
   const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
-  await type(input('Answer'), 'y')
+  await type(input('Type an answer...'), 'y')
   const before = reads()
-  await click(button('Answer'))
+  await click(button('Send answer'))
   await tick(0)
-  assert.ok(text().includes('helper-a was answered moments ago. Nothing was sent.'))
+  assert.ok(card('ap').querySelector('[role=alert]').textContent.includes('helper-a was answered moments ago. Nothing was sent.'))
   assert.ok(reads() > before)
-  assert.equal(input('Answer').value, '')
+  assert.equal(input('Type an answer...').value, '')
 })
 
 // -------------------------------------------------------------------- host timer and count line
@@ -515,13 +734,13 @@ test('start with a model: the body includes model', async () => {
     'POST /sessions': () => ({ session: 'cao-m1', conductor_id: 'c1' })
   })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
-  await type(input('Model (optional)'), 'claude-sonnet-4-20250514')
+  await type(field('Working directory (required)'), '/tmp/x')
+  await type(field('Model (optional)'), 'claude-sonnet-4-20250514')
   await click(button('Start'))
   const body = sent('/sessions')[0].body
   assert.equal(body.model, 'claude-sonnet-4-20250514')
   assert.equal(body.working_directory, '/tmp/x')
-  assert.ok(text().includes('Started cao-m1'))
+  assert.ok(text().includes('Session cao-m1 started'))
 })
 
 test('start with an empty model: no model key in the body', async () => {
@@ -531,7 +750,7 @@ test('start with an empty model: no model key in the body', async () => {
     'POST /sessions': () => ({ session: 'cao-m2', conductor_id: 'c1' })
   })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   const body = sent('/sessions')[0].body
   assert.ok(!('model' in body), 'no model key when empty')
@@ -544,8 +763,8 @@ test('start with a bad model: Start is disabled with the shared text', async () 
     'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
   })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
-  await type(input('Model (optional)'), 'bad model!')
+  await type(field('Working directory (required)'), '/tmp/x')
+  await type(field('Model (optional)'), 'bad model!')
   assert.ok(text().includes('Letters, digits, dot, underscore, colon, slash and dash only'))
   assert.equal(button('Start').disabled, true)
 })
@@ -557,8 +776,8 @@ test('start: model_honored false keeps the dialog open with the shared notice', 
     'POST /sessions': () => ({ session: 'cao-m3', conductor_id: 'c1', model_honored: false })
   })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
-  await type(input('Model (optional)'), 'some-model')
+  await type(field('Working directory (required)'), '/tmp/x')
+  await type(field('Model (optional)'), 'some-model')
   await click(button('Start'))
   assert.ok(text().includes('did not apply the model'), 'shows the shared notice')
   assert.ok(text().includes('some-model'), 'names the model')
@@ -587,7 +806,7 @@ test('a bad model marks the input aria-invalid and aria-describedby points at th
     'POST /sessions': () => ({ session: 'x', conductor_id: 'c1' })
   })
   await click(button('Start session'))
-  const modelInput = input('Model (optional)')
+  const modelInput = field('Model (optional)')
   await type(modelInput, 'bad model!')
   assert.equal(modelInput.getAttribute('aria-invalid'), 'true')
   const describedBy = modelInput.getAttribute('aria-describedby')
@@ -733,9 +952,9 @@ test('stale dimming: a stale card is dimmed and its section says so; a live card
   localStorage.setItem('cao-shelf:tiers', JSON.stringify({ stale: true }))
   await mount({ 'GET /shelf': () => tiered([session('a'), session('old', { tier: 'stale' })]) })
   assert.equal(card('old').dataset.stale, 'true')
-  assert.ok(card('old').className.includes('opacity-60'))
+  assert.ok(card('old').className.includes('cs-k-stale'))
   assert.equal(card('a').dataset.stale, undefined)
-  assert.ok(!card('a').className.includes('opacity-60'))
+  assert.ok(!card('a').className.includes('cs-k-stale'))
   assert.ok(text().includes('Stale, over 24 h, dimmed'))
 })
 
@@ -966,10 +1185,11 @@ test('settings: Close and Escape both close the panel', async () => {
   assert.equal(document.querySelector('form[aria-label=Settings]'), null)
 })
 
-test('every tier that holds sessions hidden: the empty state says the tiers are hidden', async () => {
+test('every tier that holds sessions hidden: the page says so, and the shown tiers say they are empty', async () => {
   await mount({ 'GET /shelf': () => tiered([session('a')]) })
   await click(tierButton('live'))
-  assert.ok(text().includes('No sessions|Start one here, or launch one with cao. The tiers that hold sessions are hidden.'))
+  assert.ok(text().includes('Every session is in a hidden tier. Press a tier above to show it.'))
+  assert.ok(text().includes('Needs you (0)Nothing needs you.'))
 })
 
 test('the status line says "1 terminal" for one, and Settings opens below its button', async () => {
@@ -992,11 +1212,12 @@ test('an ask CAO got but did not answer (result_unknown over REST): said so, the
     'GET /shelf': () => shelf(UP, [session('pay')]),
     'POST /sessions/pay/ask': () => ({ error: { code: 'result_unknown', message: said, retryable: false } })
   })
-  await type(input('Ask the conductor'), 'status?')
   await click(button('Ask'))
+  await type(input('Ask the conductor...'), 'status?')
+  await click(button('Send'))
   assert.ok(text().includes(said))
-  assert.equal(input('Ask the conductor').value, '')
-  assert.equal(button('Ask').disabled, true)
+  assert.equal(input('Ask the conductor...').value, '')
+  assert.equal(button('Send').disabled, true)
 })
 
 // ------------------------------- PR #2040 after the rebase: a Desktop without host.agents is main's page
@@ -1028,7 +1249,7 @@ test('5064862657, 5065350435, 5065981858: without the multi-machine door and wit
   }
   await mount(routes, { clock: false })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   assert.equal(sent('/sessions').length, 1)
   assert.ok(text().includes('CAO did not answer the start.'), text())
@@ -1074,7 +1295,7 @@ test('pr-review F2: without the multi-machine door, a REST Start that Desktop ti
   }
   await mount(routes)
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   assert.equal(document.querySelector('[role=dialog]') === null, true, 'the dialog stayed open after a Start that is not known')
   assert.ok(text().includes('it is not known whether the session started'), text())
@@ -1084,7 +1305,7 @@ test('pr-review F2: without the multi-machine door, a REST Start that Desktop ti
   started = () => { throw new Error(`502: ${JSON.stringify(refused)}`) }
   await mount(routes)
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   assert.ok(document.querySelector('[role=dialog]').textContent.includes('CAO refused to start the session.'))
   assert.equal(button('Start').disabled, false, 'a known failure did not keep the form')
@@ -1110,7 +1331,7 @@ test('5065981858, round 18b: one machine over REST: a snapshot from before the e
   const held = () => document.querySelector('[data-start-held]')
   const startAnyway = () => [...document.querySelectorAll('[data-start-held] button')].find(b => b.textContent === 'Start anyway')
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/x')
+  await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
   assert.equal(sent('/sessions').length, 1)
   assert.equal(held() && held().textContent, START_HELD)
@@ -1141,7 +1362,7 @@ test('5065981858, round 18b: one machine over REST: a snapshot from before the e
   // the next Start goes over REST as on main: its body as the form made it, no expires_at
   started = () => ({ session: 'cao-otter', conductor_id: 'c1' })
   await click(button('Start session'))
-  await type(input('Working directory'), '/tmp/y')
+  await type(field('Working directory (required)'), '/tmp/y')
   await click(button('Start'))
   const bodies = sent('/sessions').map(c => c.body)
   assert.equal(bodies.length, 2)
@@ -1151,3 +1372,433 @@ test('5065981858, round 18b: one machine over REST: a snapshot from before the e
 const START_HELD = "Start is off on this machine: the last start's result is not known. It stays off until that start's time has run out and this machine has read CAO since then."
 const START_CHECK = "Start is off on this machine: the last start's result is not known, and it may still have made a session. Check the shelf first: Start anyway can start that session a second time."
 
+// =============================================================== Kiro Crew parity (PR #2048)
+async function key(el, k) {
+  assert.ok(el, 'element for the key exists')
+  await act(async () => el.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: k, bubbles: true })))
+  await flush()
+}
+const reads = path => calls.filter(c => c.method === 'GET' && c.path.split('?')[0] === path).length
+const poll = async () => {
+  // each poll schedules the next one, so run only the timers set so far (not the 15 s clock)
+  for (const t of [...ticks].filter(t => t.ms !== 15000)) await act(async () => t.fn())
+  await flush()
+}
+const PROFILES = { profiles: [{ name: 'dev', description: 'Developer Agent in a multi-agent system', provider: 'kiro_cli' }] }
+/** Freeze the page clock at `ms` (the page's now follows Date.now when the shelf has no generated_at). */
+async function withClock(ms, fn) {
+  const real = Date.now
+  Date.now = () => ms
+  try {
+    await fn()
+  } finally {
+    Date.now = real
+  }
+}
+
+// ------------------------------------------------------------------- gap 1: Start Provider field
+const providerInput = () => field('Provider (optional)')
+const profileSelect = () => field('Profile')
+
+test('start with a provider typed: the body includes the trimmed provider', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => PROFILES, 'POST /sessions': () => ({ session: 'cao-p1', conductor_id: 'c1' }) })
+  await click(button('Start session'))
+  await type(providerInput(), '  claude_code ')
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  const body = sent('/sessions')[0].body
+  assert.equal(body.provider, 'claude_code')
+  assert.equal(body.agent_profile, 'dev')
+  assert.ok(text().includes('Session cao-p1 started'))
+})
+
+test('start with an empty or blank provider: no provider key in the body', async () => {
+  for (const typed of ['', '   ']) {
+    await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => PROFILES, 'POST /sessions': () => ({ session: 'cao-p2', conductor_id: 'c1' }) })
+    await click(button('Start session'))
+    if (typed) await type(providerInput(), typed)
+    await type(field('Working directory (required)'), '/tmp/x')
+    await click(button('Start'))
+    assert.ok(!('provider' in sent('/sessions')[0].body), `no provider key for ${JSON.stringify(typed)}`)
+    await act(async () => root.unmount())
+    root = null
+  }
+})
+
+test('provider placeholder: the chosen profile\'s provider, else "profile default"', async () => {
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev', description: '', provider: 'claude_code' }, { name: 'plain', description: '', provider: null }] })
+  })
+  await click(button('Start session'))
+  assert.equal(providerInput().tagName, 'INPUT')
+  assert.equal(providerInput().getAttribute('placeholder'), 'claude_code')
+  await act(async () => {
+    profileSelect().value = 'plain'
+    profileSelect().dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  await flush()
+  assert.equal(providerInput().getAttribute('placeholder'), 'profile default')
+})
+
+// -------------------------------------------------------------- gap 6: the rest of the Start dialog
+test('start dialog: every field has a visible label, in the Kiro Crew order, and the profile description shows', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => PROFILES })
+  await click(button('Start session'))
+  assert.equal(dialog().querySelector('h2').textContent, 'Start a session')
+  assert.ok(dialog().textContent.includes('Nothing is sent until you press Start.'))
+  const labels = ['Profile', 'Provider (optional)', 'Working directory (required)', 'First message (optional)', 'Session name (optional)', 'Model (optional)']
+  const fields = labels.map(field)
+  for (let i = 1; i < fields.length; i++) {
+    assert.ok(fields[i - 1].compareDocumentPosition(fields[i]) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, `${labels[i]} follows ${labels[i - 1]}`)
+  }
+  assert.equal(field('First message (optional)').tagName, 'TEXTAREA')
+  assert.equal(field('First message (optional)').maxLength, 8000)
+  assert.ok(dialog().textContent.includes('Developer Agent in a multi-agent system'))
+  assert.ok(dialog().textContent.includes("Leave empty to use the profile's model, or the provider's default."))
+})
+
+test('start dialog: "Loading profiles..." while they load, "No profiles found" and Start off when there are none', async () => {
+  let answer
+  await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => new Promise(r => { answer = r }) })
+  await click(button('Start session'))
+  assert.equal(profileSelect().textContent, 'Loading profiles...')
+  assert.equal(profileSelect().disabled, true)
+  await act(async () => answer({ profiles: [] }))
+  await flush()
+  assert.equal(profileSelect().textContent, 'No profiles found')
+  assert.equal(profileSelect().disabled, true)
+  await type(field('Working directory (required)'), '/tmp/x')
+  assert.equal(button('Start').disabled, true, 'no profile, no Start')
+})
+
+test('start dialog: a bad session name is refused inline with the shared rule, and a good one is sent', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => PROFILES, 'POST /sessions': () => ({ session: 'ok-1', conductor_id: 'c1' }) })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  const name = field('Session name (optional)')
+  await type(name, '-bad name')
+  assert.equal(name.getAttribute('aria-invalid'), 'true')
+  const alert = document.getElementById(name.getAttribute('aria-describedby'))
+  assert.equal(alert.getAttribute('role'), 'alert')
+  assert.equal(alert.textContent, 'Letters, digits, dash and underscore only, starting with a letter or digit, up to 59 characters.')
+  assert.equal(button('Start').disabled, true)
+  await type(name, 'a'.repeat(60))
+  assert.equal(button('Start').disabled, true, 'over 59 characters')
+  await type(name, 'ok-1')
+  assert.equal(name.getAttribute('aria-invalid'), 'false')
+  await click(button('Start'))
+  assert.equal(sent('/sessions')[0].body.name, 'ok-1')
+})
+
+test('start dialog: Escape closes an empty form, not a filled one; Cancel closes a filled one', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, []), 'GET /profiles': () => PROFILES })
+  await click(button('Start session'))
+  await key(field('Working directory (required)'), 'Escape')
+  assert.equal(dialog(), null, 'nothing typed: Escape closes it')
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await key(field('Working directory (required)'), 'Escape')
+  assert.ok(dialog(), 'a filled form is not thrown away by Escape')
+  assert.equal(field('Working directory (required)').value, '/tmp/x')
+  await click(button('Cancel'))
+  assert.equal(dialog(), null)
+  assert.equal(sent('/sessions').length, 0)
+})
+
+test('start: a refused start keeps the dialog with the reason; the retry keeps the key and reads the shelf again', async () => {
+  let fail = true
+  await mount({
+    'GET /shelf': () => shelf(UP, []),
+    'GET /profiles': () => PROFILES,
+    'POST /sessions': () => {
+      if (fail) throw { error: { code: 'invalid_request', message: 'working_directory does not exist' } }
+      return { session: 's1', conductor_id: 'c1' }
+    }
+  })
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/nope')
+  await click(button('Start'))
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('working_directory does not exist'))
+  fail = false
+  const before = reads('/shelf')
+  await click(button('Start'))
+  assert.equal(dialog(), null)
+  assert.ok(reads('/shelf') > before, 'refreshed after the start')
+  const keys = sent('/sessions').map(c => c.body.idempotency_key)
+  assert.equal(keys[0], keys[1], 'the retry sends the same idempotency key')
+})
+
+// -------------------------------------------------------- gap 2: the error terminal and s.asks
+test('a terminal in error shows on its card: the shelf cannot answer it, and no prompt is read', async () => {
+  const helpers = [{ id: 'e1', label: 'helper-e', status: 'error', orphan: false }]
+  await mount({ 'GET /shelf': () => tiered([session('err', { tier: 'needs_you', tier_reason: 'error', helpers })]) })
+  const need = card('err').querySelector('.cs-need-error')
+  assert.ok(need, 'the error block')
+  assert.ok(need.textContent.trim().startsWith('helper-e reported an error about '))
+  assert.ok(need.textContent.includes('The shelf cannot answer an error. Look at that terminal in CAO.'))
+  assert.equal(input('Type an answer...'), null)
+  assert.equal(calls.filter(c => c.path.includes('/prompt')).length, 0)
+  assert.ok(card('err').className.includes('cs-err'))
+})
+
+test('the card answers what the backend lists in asks, not what it works out from terminal status', async () => {
+  const helpers = [{ id: 'w9', label: 'helper-w', status: 'waiting_user_answer', orphan: false }]
+  await mount({ 'GET /shelf': () => shelf(UP, [session('ap', { helpers, asks: [] })]) })
+  assert.equal(card('ap').querySelector('.cs-need'), null, 'no ask listed, no answer box')
+  assert.equal(calls.filter(c => c.path.includes('/prompt')).length, 0)
+})
+
+// ------------------------------------------------------------------------- gap 4: the card
+test('card: an article with its name and tier, the shared tier tag, the conductor line and the section titles', async () => {
+  await withClock(Date.parse(READ_AT) + 5 * 60 * 1000, async () => {
+    const idle = { id: 'c-nap', label: 'c', status: 'idle', profile: 'developer', role: 'conductor', caller_id: null, last_active: READ_AT }
+    await mount({
+      'GET /shelf': () => tiered([
+        session('pay'),
+        session('nap', { tier: 'parked', tier_reason: 'idle_under_stale_hours', last_active: READ_AT, conductor: idle }),
+        session('ask', { tier: 'needs_you', tier_reason: 'waiting_user_answer', asks: [] }),
+        session('err', { tier: 'needs_you', tier_reason: 'error', asks: [] })
+      ])
+    })
+    const tag = name => card(name).querySelector('[data-testid=tier-tag]')
+    assert.equal(card('pay').tagName, 'ARTICLE')
+    assert.equal(card('pay').getAttribute('aria-label'), 'session pay, live')
+    assert.equal(tag('pay').textContent, 'LIVE')
+    assert.equal(tag('nap').textContent, 'PARKED, idle 5 min')
+    assert.equal(tag('nap').dataset.variant, 'muted')
+    assert.equal(tag('ask').textContent, 'NEEDS YOU')
+    assert.equal(tag('ask').dataset.variant, 'warn')
+    assert.equal(tag('err').textContent, 'NEEDS YOU, error')
+    assert.equal(tag('err').dataset.variant, 'destructive')
+    assert.equal(card('pay').querySelector('.cs-cond').textContent, 'conductor (dev)processing')
+    assert.equal(card('nap').querySelector('.cs-cond').textContent, 'conductor (developer)idle 5 min')
+    const titles = [...document.querySelectorAll('h2.cs-sec')].map(h => h.textContent)
+    assert.deepEqual(titles, ['Needs you (2)', 'Live now (1)', 'Parked, idle under 24 h (1)'])
+  })
+})
+
+test('card: pressing the name opens the terminals table with the poll class', async () => {
+  const helpers = [
+    { id: 'h1', label: 'helper-1', status: 'idle', orphan: false },
+    { id: 'h2', label: 'helper-2', status: 'idle', orphan: true, caller_id: 'dead0000' },
+    { id: 'p1', label: 'peer-1', status: 'idle', orphan: false, role: 'peer', caller_id: null }
+  ]
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { helpers, poll_class: 'hot' })]) })
+  const name = card('pay').querySelector('button.cs-ttl')
+  assert.equal(name.getAttribute('aria-expanded'), 'false')
+  await click(name)
+  assert.equal(name.getAttribute('aria-expanded'), 'true')
+  const det = document.getElementById(name.getAttribute('aria-controls'))
+  assert.deepEqual([...det.querySelectorAll('th')].map(th => th.textContent), ['terminal', 'status', 'last_active', 'caller_id'])
+  const callers = [...det.querySelectorAll('tbody tr td:last-child')].map(td => td.textContent)
+  assert.deepEqual(callers, ['none', 'c-pay', 'dead0000 (gone)', 'none (peer)'])
+  assert.ok(det.textContent.includes('Status is read off the screen, so treat it as a hint. last_active is the better clock. Poll class: hot (read every poll).'))
+  const chips = [...card('pay').querySelectorAll('li.cs-chip')].map(li => li.textContent)
+  assert.ok(chips[1].includes('ORPHAN'), 'the orphan chip is marked')
+  assert.ok(chips[2].endsWith('(peer)'), 'the peer chip says so')
+  await click(name)
+  assert.equal(card('pay').querySelector('table'), null)
+})
+
+test('card without a conductor: the head is an orphan chip, Ask is off and points at the note', async () => {
+  const head = { id: 'o1', label: 'orphan-1', status: 'idle', profile: null, role: 'helper', caller_id: 'gone0000', orphan: true, last_active: READ_AT }
+  await mount({ 'GET /shelf': () => shelf(UP, [session('lost', { conductor_missing: true, conductor: head })]) })
+  const c = card('lost')
+  assert.ok(c.querySelector('.cs-cond').textContent.startsWith('no conductor'))
+  assert.ok(c.querySelector('li.cs-chip').textContent.includes('orphan-1'))
+  const ask = button('Ask')
+  assert.equal(ask.disabled, true)
+  assert.equal(ask.title, 'This session has no conductor, so there is nobody to ask.')
+  const note = document.getElementById(ask.getAttribute('aria-describedby'))
+  assert.equal(note.textContent, 'Ask is off: with no conductor there is nobody to ask. You can still answer a waiting helper or stop the session.')
+  assert.equal(button('Stop...').disabled, false, 'it can still be stopped')
+})
+
+test('card: the in-flight line names the helper the conductor waits on', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay', { in_flight: { helper_terminal_id: 'h1', label: 'helper-1' } })]) })
+  assert.equal(card('pay').querySelector('.cs-hof').textContent, 'conductor working, waiting on helper helper-1')
+})
+
+// -------------------------------------------------------------------------- gap 5: the Ask form
+test('ask form: opened by Ask with focus in the field, 8000 characters at most, Escape closes it', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay')]) })
+  assert.equal(input('Ask the conductor...'), null, 'closed at first')
+  await click(button('Ask'))
+  assert.equal(button('Ask').getAttribute('aria-expanded'), 'true')
+  const q = input('Ask the conductor...')
+  assert.equal(document.activeElement, q, 'focus goes to the field')
+  assert.equal(q.maxLength, 8000)
+  assert.equal(button('Send').disabled, true, 'nothing typed')
+  await key(q, 'Escape')
+  assert.equal(input('Ask the conductor...'), null)
+  assert.equal(button('Ask').getAttribute('aria-expanded'), 'false')
+})
+
+test('ask form: a delivered message says Sent; conflict_changed sends nothing and offers Reload', async () => {
+  let code = null
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /sessions/pay/ask': () => {
+      if (code) throw { error: { code, message: 'the conductor changed' } }
+      return { delivery: 'delivered' }
+    }
+  })
+  await click(button('Ask'))
+  await type(input('Ask the conductor...'), 'status?')
+  await click(button('Send'))
+  assert.ok(button('Sent'), 'the button says Sent')
+  code = 'conflict_changed'
+  await type(input('Ask the conductor...'), 'again?')
+  await click(button('Sent'))
+  const alert = card('pay').querySelector('[role=alert]')
+  assert.ok(alert.textContent.includes('This session changed, reload. Nothing was sent.'))
+  const before = reads('/shelf')
+  await click(button('Reload'))
+  assert.ok(reads('/shelf') > before, 'Reload reads the shelf')
+  code = 'cao_unreachable'
+  await click(button('Sent'))
+  assert.ok(card('pay').textContent.includes('the conductor changed'), 'another error shows its message on the card')
+})
+
+// -------------------------------------------------------------------- gap 7: Stop and clean up
+test('stop: "Making the list..." while the plan is made, and an expired list says so', async () => {
+  let answer
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /stop/plan': () => new Promise(r => { answer = r }),
+    'POST /stop/execute': () => { throw { error: { code: 'plan_expired', message: 'expired' } } }
+  })
+  await click(button('Stop...'))
+  assert.equal(dialog().querySelector('h2').textContent, 'Stop session pay?')
+  assert.ok(dialog().textContent.includes('Making the list...'))
+  assert.ok(dialog().textContent.includes('Nothing is stopped until you press the red button. A stopped session does not come back.'))
+  const terminals = [{ id: 'c-pay', label: 'c', role: 'conductor', status: 'idle' }, { id: 'h1', label: 'helper-1', role: 'helper', status: 'idle' }]
+  await act(async () => answer({ plan_id: 'p9', sessions: [{ name: 'pay', last_active: READ_AT, working: false, terminals }] }))
+  await flush()
+  assert.ok(dialog().querySelector('ul.cs-list').textContent.includes('stops 2 terminals: conductor, helper-1'))
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  await click(button('Stop 1 session (2 terminals)'))
+  assert.ok(dialog().querySelector('[role=alert]').textContent.includes('This list expired. Close the dialog and open it again.'))
+  await key(dialog(), 'Escape')
+  assert.equal(dialog(), null, 'closing stops nothing, so Escape closes it')
+})
+
+test('clean up stale: the footer button counts stale sessions; Select all ticks them; the results end with Done', async () => {
+  const data = tiered([session('a'), session('old1', { tier: 'stale' }), session('old2', { tier: 'stale' })])
+  const terms = n => Array.from({ length: n }, (_, i) => ({ id: `t${i}`, label: `t${i}`, role: i ? 'helper' : 'conductor', status: 'idle' }))
+  await mount({
+    'GET /shelf': () => data,
+    'POST /stop/plan': () => ({ plan_id: 'ps', sessions: [{ name: 'old1', last_active: READ_AT, working: false, terminals: terms(1) }, { name: 'old2', last_active: READ_AT, working: false, terminals: terms(2) }] }),
+    'POST /stop/execute': body => ({ results: body.sessions.map(s => ({ name: s.name, outcome: s.name === 'old1' ? 'stopped' : 'not_found' })) })
+  })
+  assert.ok(text().includes('Cleanup always asks first and starts with nothing ticked.'))
+  await click(button('Clean up stale (2)...'))
+  assert.deepEqual(sent('/stop/plan')[0].body, { scope: 'stale' })
+  assert.equal(dialog().querySelector('h2').textContent, 'Clean up stale sessions')
+  assert.equal(button('Stop 0 sessions (0 terminals)').disabled, true)
+  await click(button('Select all'))
+  await click(button('Stop 2 sessions (3 terminals)'))
+  assert.deepEqual(sent('/stop/execute')[0].body.sessions.map(s => s.name), ['old1', 'old2'])
+  assert.equal(dialog().querySelector('ul[aria-label=Results]').textContent, 'old1: stoppedold2: already gone')
+  assert.equal(document.activeElement, button('Done'), 'focus moves to Done')
+  assert.ok(document.querySelector('[data-testid=live-region]').textContent.includes('Stopped 1 of 2 sessions'))
+  await click(button('Done'))
+  assert.equal(dialog(), null)
+})
+
+test('clean up stale: off while nothing is stale', async () => {
+  await mount({ 'GET /shelf': () => tiered([session('a')]) })
+  assert.equal(button('Clean up stale (0)...').disabled, true)
+})
+
+test('hidden sessions: the page says how many it cannot show and why', async () => {
+  const data = tiered([session('a')])
+  data.counts.hidden_sessions = 2
+  await mount({ 'GET /shelf': () => data })
+  assert.ok(text().includes('2 sessions hidden (unsupported name). The shelf can only address names of letters, digits, - and _ (up to 59 characters), so it cannot show, answer or stop them. Use CAO for them.'))
+})
+
+// ----------------------------------------------------------------------- gap 8: the answer box
+test('answer box: the age is "about N min", Read again reads the prompt again, an answer is 2000 characters at most', async () => {
+  await withClock(Date.parse(READ_AT) + 12 * 60 * 1000, async () => {
+    const state = { tail: ['Allow? [y/n]'], token: null }
+    await mount({ 'GET /shelf': () => waitingShelf(READ_AT), 'GET /terminals/w1/prompt': promptRoute(state) })
+    assert.equal(card('ap').querySelector('.cs-need em').textContent, 'about 12 min')
+    assert.equal(input('Type an answer...').maxLength, 2000)
+    const before = calls.filter(c => c.path === '/terminals/w1/prompt').length
+    delete state.token
+    await click(button('Read again'))
+    assert.ok(calls.filter(c => c.path === '/terminals/w1/prompt').length > before)
+    assert.equal(button('Read again'), undefined, 'readable now')
+    assert.equal(button('Send answer').disabled, true, 'nothing typed')
+  })
+})
+
+test('answer box: a refused answer shows the backend message on the card', async () => {
+  const state = { tail: ['Allow? [y/n]'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => { throw { error: { code: 'cao_error', message: 'CAO said no' } } }
+  })
+  await type(input('Type an answer...'), 'y')
+  await click(button('Send answer'))
+  assert.ok(card('ap').querySelector('[role=alert]').textContent.includes('CAO said no'))
+})
+
+// --------------------------------------------------------------------- gap 9: banners, empty states
+test('backend down after a good read: "Lost contact" banner, the cards stay, actions say the backend is not reachable', async () => {
+  let down = false
+  await mount({ 'GET /shelf': () => { if (down) throw new Error('fetch failed'); return shelf(UP, [session('pay')]) } })
+  down = true
+  await poll()
+  const banner = document.getElementById('cs-reason')
+  assert.ok(banner.textContent.startsWith('Lost contact with the CAO Shelf backend.Showing the last snapshot, '))
+  assert.ok(banner.textContent.endsWith(' old. Actions are off until it answers.'))
+  assert.ok(card('pay'))
+  assert.equal(button('Stop...').title, 'The CAO Shelf backend is not reachable.')
+  assert.equal(button('Start session').disabled, true)
+  assert.ok(document.querySelector('.cs-dim'), 'the cards are dimmed')
+})
+
+test('backend never answered: its own empty state with Try again', async () => {
+  let ok = false
+  await mount({ 'GET /shelf': () => { if (!ok) throw new Error('fetch failed'); return shelf(UP, []) } })
+  assert.ok(text().includes('Cannot reach the CAO Shelf backend.|fetch failed It runs in the Hermes dashboard; check that the plugin is enabled (hermes plugins enable cao-shelf).'))
+  ok = true
+  await click(button('Try again'))
+  assert.ok(text().includes('No CAO sessions yet.'))
+})
+
+test('CAO problems use the shared texts: a sign-in CAO, and an incompatible one with a snapshot', async () => {
+  await mount({ 'GET /shelf': () => shelf({ ...DOWN, error: { code: 'cao_auth_required', message: '401' } }, []) })
+  assert.ok(text().includes('This CAO needs a sign-in.|CAO answered 401 or 403: it has authentication on.'))
+  await act(async () => root.unmount())
+  root = null
+  const incompatible = { ...DOWN, error: { code: 'cao_incompatible', message: 'no sessions key' } }
+  await mount({ 'GET /shelf': () => shelf(incompatible, [session('pay')], { stale: true, lastGood: READ_AT }) })
+  assert.ok(document.getElementById('cs-reason').textContent.startsWith('CAO at http://127.0.0.1:9889 answered in a shape this version does not understand: no sessions key'))
+})
+
+test('the poll sends the last revision; an unchanged answer keeps the cards', async () => {
+  let n = 0
+  await mount({ 'GET /shelf': () => (n++ === 0 ? shelf(UP, [session('pay')]) : { unchanged: true, revision: 1 }) })
+  assert.equal(calls.filter(c => c.path.startsWith('/shelf'))[0].path, '/shelf', 'the first read is a full read')
+  await poll()
+  const paths = calls.filter(c => c.path.startsWith('/shelf')).map(c => c.path)
+  assert.equal(paths[paths.length - 1], '/shelf?since=1')
+  assert.ok(card('pay'))
+  assert.ok(text().includes('1 CAO session at a glance: what needs you, what is working, what is parked.'))
+})
+
+// ------------------------------------------------------------------------------ gap 10: the look
+test('the page carries the shared stylesheet on tokens of its own, read from the Hermes theme', async () => {
+  await mount({ 'GET /shelf': () => shelf(UP, [session('pay')]) })
+  const css = document.querySelector('style[data-cao-shelf]').textContent
+  assert.ok(css.includes('--cs-text:var(--ui-text-primary'), 'the tokens are read from the Hermes theme')
+  assert.ok(css.includes('.cs-grid{'), 'the shared card grid')
+  assert.equal(/var\(--(?!cs-|ui-)/.test(css), false, 'no token of the shared sheet is read under its host name')
+  assert.ok(document.querySelector('.cs-root .cs-grid article.cs-card'), 'cards sit in the grid')
+  assert.ok(text().includes('http://127.0.0.1:9889 · 2.x'), 'the CAO address and version line stays')
+})

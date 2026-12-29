@@ -14,7 +14,8 @@ worker's ticket carries only ``worker:adopt``. Those are the clients the dashboa
 reach the REST routes, so this door reaches no one the routes do not.
 
 Each method makes the same shelf-core call as its REST route, with the same checks
-(``shelf-core/api-contract.md``, "Hermes plugin RPC methods", lists them): ``history``,
+(``shelf-core/api-contract.md``, "Hermes plugin RPC methods", lists them): ``profiles.start_timeout``
+is the ``/profiles/{name}/start-timeout`` route (the Start wait from this machine's CAO); ``history``,
 ``history.rows`` and ``history.all`` are the history routes of phase 2b. The name and the terminal
 id are checked before the runtime is built, so a bad one never starts a poller.
 
@@ -175,6 +176,13 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     def profiles(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         return api.runtime()[3].profiles()
 
+    def profile_start_timeout(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
+        # the Start wait of one profile on THIS machine, from this machine's CAO; the page asks the
+        # machine it sends the Start to, right before it, with the dialog's key
+        return api.runtime()[3].profile_start_timeout(
+            params.get("name"), params.get("idempotency_key")
+        )
+
     def history(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         name = check_name(params.get("name"))
         return api.runtime()[2].history(name)
@@ -245,6 +253,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     table: Dict[str, Method] = {
         "shelf": shelf,
         "profiles": profiles,
+        "profiles.start_timeout": profile_start_timeout,
         "history": history,
         "history.rows": history_rows,
         "history.all": history_all,

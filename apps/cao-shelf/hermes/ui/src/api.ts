@@ -32,8 +32,38 @@ import type {
 
 export type { ShelfError } from './shared/api'
 
+/** `ctx.rest`. The Hermes host gives up on a request after its default 30 s unless `timeoutMs` says otherwise. */
 export interface PluginRest {
-  (path: string, options?: { method?: string; body?: unknown }): Promise<unknown>
+  (path: string, options?: RestOptions): Promise<unknown>
+}
+
+export interface RestOptions {
+  method?: string
+  body?: unknown
+  timeoutMs?: number
+}
+
+/** How much longer than the backend the page waits for a Start, so the backend's own answer arrives first. */
+export const START_TIMEOUT_MARGIN_SECONDS = 15
+
+/** What the Start dialog shows when the backend's answer to the wait lookup has no usable number. */
+export const START_WAIT_UNKNOWN_MESSAGE = 'The CAO Shelf backend did not say how long a Start may take, so the Start was not sent. Try again.'
+
+function isSeconds(seconds: unknown): seconds is number {
+  return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+}
+
+/** The Start wait (s) in the backend's answer to the wait lookup (`start_timeout_seconds`), or the
+ *  not-sent failure `START_WAIT_UNKNOWN_MESSAGE` when it has no usable number: no Start is sent. */
+export function startWaitOf(reply: { start_timeout_seconds?: unknown } | null | undefined): number {
+  const seconds = reply?.start_timeout_seconds
+  if (!isSeconds(seconds)) throw { error: { code: 'internal', message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } }
+  return seconds
+}
+
+/** The `timeoutMs` for a Start that the backend waits `seconds` for: always longer than the backend. */
+export function startTimeoutMs(seconds: number): number {
+  return Math.round((seconds + START_TIMEOUT_MARGIN_SECONDS) * 1000)
 }
 
 export function toShelfError(e: unknown): ShelfError {
@@ -114,7 +144,7 @@ export function restEnvelope(e: unknown): { status: number; error: ApiError } | 
   return { status: Number(m[1]), error: error as unknown as ApiError }
 }
 
-async function call<T>(rest: PluginRest, path: string, options?: { method?: string; body?: unknown }): Promise<T> {
+async function call<T>(rest: PluginRest, path: string, options?: RestOptions): Promise<T> {
   let result: unknown
   try {
     result = await rest(path, options)
@@ -131,9 +161,10 @@ async function call<T>(rest: PluginRest, path: string, options?: { method?: stri
  *  a known failure too: Hermes refused the request before the plugin ran (its auth middleware's
  *  plain 401, a 404; Copilot 5070891777). Any other failure is not known: Hermes Desktop ends a
  *  REST call after 30 s with a plain error (desktop `electron/api-transport.ts`
- *  `withRequestDeadline`), a transport failure is the socket's own error, and a proxy's 5xx says
- *  nothing of the backend, while the backend may still make that session (its create call takes
- *  up to 32 s). */
+ *  `withRequestDeadline`; a Start's own deadline is its wait plus 15 s), a transport failure is
+ *  the socket's own error, and a proxy's 5xx says nothing of the backend, while the backend may
+ *  still make that session (its create call takes up to its Start wait). A failed wait lookup
+ *  before it is not this: no Start was sent, so it keeps its own error. */
 function startFailure(e: unknown): unknown {
   const env = e as { error?: { code?: unknown } } | null
   if (env?.error && typeof env.error.code === 'string') return e
@@ -153,9 +184,18 @@ export function makeApi(rest: PluginRest): ShelfApi {
     ask: (name: string, body: AskRequest) => call<AskResponse>(rest, `/sessions/${enc(name)}/ask`, { method: 'POST', body }),
     answer: (id: string, body: AnswerRequest) => call<AnswerResponse>(rest, `/terminals/${enc(id)}/answer`, { method: 'POST', body }),
     profiles: () => call<Profiles>(rest, '/profiles'),
-    start: (body: StartRequest) => call<StartResponse>(rest, '/sessions', { method: 'POST', body }).catch((e: unknown) => {
-      throw startFailure(e)
-    }),
+    // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
+    // is asked for right before each Start, with the dialog's idempotency key, and the backend's
+    // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
+    // waits START_TIMEOUT_MARGIN_SECONDS longer, never gives up first. When the wait cannot be read,
+    // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
+    start: async (body: StartRequest) => {
+      const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`
+      const seconds = startWaitOf(await call<{ start_timeout_seconds?: unknown }>(rest, path))
+      return call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs: startTimeoutMs(seconds) }).catch((e: unknown) => {
+        throw startFailure(e)
+      })
+    },
     stopPlan: (body: StopPlanRequest) => call<StopPlan>(rest, '/stop/plan', { method: 'POST', body }),
     stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>(rest, '/stop/execute', { method: 'POST', body }),
     getConfig: () => call<Config>(rest, '/config'),

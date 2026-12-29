@@ -30,6 +30,26 @@ class HostOptions:
     #: it, and the connect resolves the name. Read by the host's client factories and its
     #: ``ConfigStore`` (``once``).
     loopback_numbers: bool = False
+    #: A connection to CAO not made within ``cao.CONNECT_TIMEOUT`` is ``cao_unreachable`` with
+    #: nothing sent, so a Start that never reached CAO is not ``still_starting`` and an answer that
+    #: never reached CAO is not counted as answered. Off: it is ``cao_timeout`` (with
+    #: ``loopback_numbers``, one marked as not sent). Read by the host's client factories
+    #: (``CaoClient(connect_timeout_not_sent=...)``).
+    connect_timeout_not_sent: bool = False
+    #: A Start waits as long as CAO says its own clients wait (CAO's ``start_allowance_seconds``
+    #: for the profile, plus ``actions.START_SETUP_MARGIN``), its create call's room under a write
+    #: expiry is that wait, a Start CAO did not answer says ``detail.reason`` ``still_starting``
+    #: (not retryable), and ``/profiles`` says ``start_timeout_seconds``. Off: a Start waits
+    #: ``actions.START_READ_TIMEOUT``, never asks CAO for an allowance, and a timeout is the
+    #: transport's own code (or ``result_unknown``).
+    start_wait_from_cao: bool = False
+    #: A refused Start is classified (``detail.reason`` and a fixed message per cause,
+    #: ``actions._classify_start_error``). Off: one fixed message and ``detail.cao_status`` only.
+    start_error_reasons: bool = False
+    #: A waiting prompt is read with ``mode=screen`` when CAO has it (``full`` otherwise), and a
+    #: Claude Code numbered menu on that screen gets its options as quick answers. Off: the prompt
+    #: is read with ``mode=full`` and only ``prompts.suggest`` answers are offered.
+    screen_prompts: bool = False
 
 
 #: All off: Kiro Crew's server, and any host that passes no options.

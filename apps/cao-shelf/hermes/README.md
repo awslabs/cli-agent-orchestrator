@@ -5,8 +5,42 @@ each other. The CAO Shelf is a plugin for the Hermes desktop app. It shows every
 session as a card, sorted into tiers (**Needs you**, **Live**, **Parked**, **Stale**). It has
 controls to ask a conductor, answer a waiting terminal, start a session and stop a session.
 
-This version does not have remote control (no chat). It does not read CAO output into a
-chat.
+The page shows and drives CAO as the Kiro Crew CAO Shelf page does, with the same words and
+layout: the tier tags, the conductor line and helper chips, the terminals table under the
+session name, the Ask form, the answer box, the error and orphan notes, the CAO and backend
+banners and empty states, the Start dialog (Profile, Provider, Working directory, First
+message, Session name, Model) and the Stop and Clean up stale dialogs. It reuses the shared
+logic and stylesheet in `../shelf-core/ui/`. The stylesheet's colour tokens are renamed to
+`--cs-*` and read from the Hermes theme (`ui/src/styles.ts`), so the Hermes kit's own tokens
+inside the page are left as they are.
+
+Kept from the Hermes page: the **NEEDS YOU: *N*** count in the title (the Hermes sidebar has
+no badge for a plugin item), the CAO address and version line, a new read of a waiting prompt
+every 10 seconds, the **Sends at once:** label on suggested answers and the typed answer
+next to them.
+
+Right before each Start the page asks `/profiles/{name}/start-timeout` with the dialog's
+`idempotency_key`; the backend answers CAO's own allowance for that profile plus 15 s (445 s at
+CAO's default `provider_init_timeout`) and its Start with that key waits exactly that. The page
+waits 15 s longer, through the host's per-request `timeoutMs`, so it never gives up first. When
+the lookup fails, the Start is not sent and the error shows in the Start dialog. Every other
+request keeps the Hermes default of 30 s.
+
+With several machines, the lookup goes to the machine the Start goes to, on the same route and
+door: over the plugin RPC door it is the read method `profiles.start_timeout` and the Start's
+deadline is 2 s of connect plus that wait plus 15 s (never less than the 47 s of any Start);
+over REST it is the route above. Each machine's backend reads its own CAO's allowance.
+
+The backend turns on the shared backend's host options (`HostOptions` in
+`../shelf-core/cao_shelf/options.py`, set once in `dashboard/plugin_api.py` as `OPTIONS` for
+the REST routes and the RPC door, so the backend of every machine has them): that long Start wait
+with `still_starting`, a reason for each refused Start, prompts read from the rendered screen
+(`mode=screen`) with Claude Code numbered menus as quick answers, a connect timeout counted as
+nothing sent, and shelf revisions numbered from the clock so a restart never reuses one. The
+Kiro Crew CAO Shelf leaves them off and keeps its own behaviour.
+
+This version does not have remote control (no chat, no relay routes). It does not read CAO
+output into a chat.
 
 Which page shows depends on the machines Hermes Desktop has connected that the page can read. A
 machine that is not connected (an SSH host not opened yet), not reachable, or run as another

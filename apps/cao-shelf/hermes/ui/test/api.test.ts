@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, toShelfError, messageOf, servedAt } from '../src/api'
+import { makeApi, toShelfError, messageOf, servedAt, startTimeoutMs, type RestOptions, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
 import { resultUnknown } from '../src/rpc'
 import { MACHINE_TEXT } from '../src/shared/machines'
+import { START_WAIT, isWaitPath } from './startWait'
 
 describe('toShelfError', () => {
   it('extracts a shelf-core error envelope', () => {
@@ -93,12 +94,75 @@ describe('makeApi', () => {
     })
   })
 
-  it('start sends POST /sessions', async () => {
-    const { rest, calls } = mockRest()
+  /** A rest whose start-timeout lookup answers `lookup()`; every other call answers {}. */
+  function startRest(lookup: () => Promise<unknown>) {
+    const seen: Array<{ path: string; o?: RestOptions }> = []
+    const rest = vi.fn((path: string, o?: RestOptions) => {
+      seen.push({ path, o })
+      if (path.includes('/start-timeout')) return lookup()
+      return Promise.resolve({})
+    })
+    return { rest, seen, starts: () => seen.filter(c => c.path === '/sessions') }
+  }
+
+  it("start asks the profile's Start wait with the dialog's key, then sends POST /sessions", async () => {
+    const { rest, seen } = startRest(() => Promise.resolve({ start_timeout_seconds: 445 }))
     const api = makeApi(rest)
-    await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
-    expect(calls[0].path).toBe('/sessions')
-    expect(calls[0].method).toBe('POST')
+    await api.start({ idempotency_key: 'k e/y', agent_profile: 'my dev', working_directory: '/tmp' })
+    expect(seen.map(c => `${c.o?.method || 'GET'} ${c.path}`)).toEqual([
+      'GET /profiles/my%20dev/start-timeout?idempotency_key=k%20e%2Fy',
+      'POST /sessions',
+    ])
+  })
+
+  it('start waits longer than the backend: the reported wait plus the margin, and only the Start sets a timeout', async () => {
+    // Copilot on #2048: the backend's Start with this key waits exactly the reported seconds
+    // (Actions._start_wait), so page wait = backend wait + 15 s > backend wait.
+    for (const backendWait of [445, 1275, 3615]) {
+      const { rest, seen, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: backendWait }))
+      const api = makeApi(rest)
+      await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+      const pageWaitMs = starts()[0].o?.timeoutMs ?? 0
+      expect(pageWaitMs).toBe((backendWait + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+      expect(pageWaitMs).toBeGreaterThan(backendWait * 1000)
+      expect(seen.filter(c => c.path !== '/sessions').map(c => c.o?.timeoutMs).filter(t => t !== undefined)).toEqual([])
+    }
+    // /profiles no longer sizes a Start: its server-wide number is ignored
+    const { rest, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: 1275 }))
+    const api = makeApi(rest)
+    await api.profiles()
+    await api.start({ idempotency_key: 'k', agent_profile: 'slow', working_directory: '/tmp' })
+    expect(starts()[0].o?.timeoutMs).toBe((1275 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+  })
+
+  it('a failed wait lookup is the Start error, and no Start is sent', async () => {
+    // Copilot on #2048: never a shorter server-only wait when the profile's own could not be read
+    const failed = { status: 504, error: { code: 'cao_timeout', message: 'CAO did not answer in time', retryable: true } }
+    const cases: Array<[() => Promise<unknown>, string, boolean]> = [
+      [() => Promise.reject(failed), 'CAO did not answer in time', true],
+      [() => Promise.resolve({ error: { code: 'cao_error', message: 'CAO refused the request', retryable: false } }), 'CAO refused the request', false],
+      [() => Promise.reject(new Error('network')), 'network', true],
+      [() => Promise.resolve({ start_timeout_seconds: 'later' }), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve({}), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve({ start_timeout_seconds: 0 }), START_WAIT_UNKNOWN_MESSAGE, true],
+      [() => Promise.resolve(null), START_WAIT_UNKNOWN_MESSAGE, true],
+    ]
+    for (const [lookup, message, retryable] of cases) {
+      const { rest, starts } = startRest(lookup)
+      const api = makeApi(rest)
+      const err = await api.start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' }).then(
+        () => null,
+        e => toShelfError(e),
+      )
+      expect(err?.message).toBe(message)
+      expect(err?.retryable).toBe(retryable)
+      expect(starts()).toEqual([])
+    }
+  })
+
+  it('startTimeoutMs adds the margin', () => {
+    expect(startTimeoutMs(100)).toBe((100 + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    expect(startTimeoutMs(0.5)).toBe(15500)
   })
 
   it('stopPlan sends POST /stop/plan', async () => {
@@ -166,9 +230,11 @@ describe('makeApi', () => {
   describe('a REST error from Hermes Desktop', () => {
     const body = JSON.stringify({ error: { code: 'result_unknown', message: 'not known', retryable: false } })
     const failing = (e: unknown) => makeApi(vi.fn(() => Promise.reject(e)))
+    // the Start's wait lookup answers; the Start itself fails with `e`
+    const failingStart = (e: unknown) => makeApi(vi.fn((path: string) => (isWaitPath(path) ? Promise.resolve(START_WAIT) : Promise.reject(e))))
 
     it('keeps the backend envelope of "<status>: <json>", so result_unknown survives', async () => {
-      const e = await failing(new Error(`502: ${body}`)).start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }).catch(x => x)
+      const e = await failingStart(new Error(`502: ${body}`)).start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }).catch(x => x)
       expect(resultUnknown(e)).toBe(true)
       expect(toShelfError(e)).toEqual({ status: 502, code: 'result_unknown', message: 'not known', retryable: false, detail: undefined })
     })
@@ -201,7 +267,8 @@ describe('makeApi', () => {
   // backend's envelope, and the backend may still make that session (up to 32 s): not known
   describe('a REST Start that fails without the backend\'s envelope', () => {
     const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
-    const failing = (e: unknown) => makeApi(vi.fn(() => Promise.reject(e)))
+    // the Start's wait lookup answers; the Start itself fails with `e`
+    const failing = (e: unknown) => makeApi(vi.fn((path: string) => (isWaitPath(path) ? Promise.resolve(START_WAIT) : Promise.reject(e))))
 
     it('is not known: a Desktop timeout, a transport error, a body that is not the envelope', async () => {
       for (const sent of [
@@ -212,6 +279,17 @@ describe('makeApi', () => {
         expect(resultUnknown(e)).toBe(true)
         expect(messageOf(e)).toBe(MACHINE_TEXT.startUnknown)
       }
+    })
+
+    // #2048: the lookup before the Start failed the same way: no Start was sent, so it is known
+    it('the same failure of the wait lookup is known: the Start was not sent', async () => {
+      const sent = new Error("Error invoking remote method 'hermes:api': Error: Timed out connecting to Hermes backend after 30000ms")
+      const rest = vi.fn(() => Promise.reject(sent))
+      const e = await makeApi(rest).start(START).catch(x => x)
+      expect(e).toBe(sent)
+      expect(resultUnknown(e)).toBe(false)
+      expect(rest).toHaveBeenCalledTimes(1)
+      expect((rest.mock.calls[0] as unknown[])[0]).toBe('/profiles/dev/start-timeout?idempotency_key=k')
     })
 
     // Copilot 5070891777: Hermes's auth middleware answers a plain 401 before the plugin runs, and
@@ -232,7 +310,7 @@ describe('makeApi', () => {
       const e = await failing(new Error(`Error invoking remote method 'hermes:api': Error: 502: ${refused}`)).start(START).catch(x => x)
       expect(resultUnknown(e)).toBe(false)
       expect(toShelfError(e)).toMatchObject({ status: 502, code: 'cao_error', message: 'CAO refused' })
-      const inBody = await makeApi(vi.fn(async () => ({ error: { code: 'cao_error', message: 'no', retryable: false } }))).start(START).catch(x => x)
+      const inBody = await makeApi(vi.fn(async (path: string) => (isWaitPath(path) ? START_WAIT : { error: { code: 'cao_error', message: 'no', retryable: false } }))).start(START).catch(x => x)
       expect(toShelfError(inBody).code).toBe('cao_error')
       const unknown = JSON.stringify({ error: { code: 'result_unknown', message: 'CAO did not answer', retryable: false } })
       const u = await failing(new Error(`502: ${unknown}`)).start(START).catch(x => x)
@@ -275,6 +353,7 @@ describe('makeApi', () => {
       const calls: Array<{ path: string; method: string; body: unknown }> = []
       const rest = vi.fn(async (path: string, opts?: { method?: string; body?: unknown }) => {
         calls.push({ path, method: opts?.method || 'GET', body: opts?.body })
+        if (isWaitPath(path)) return START_WAIT
         return path === '/shelf' ? { revision: 3, served_at: 5_000_000 } : {}
       })
       const api = makeApi(rest)
@@ -288,8 +367,11 @@ describe('makeApi', () => {
       await api.answer('t1', answer)
       await api.stopPlan(plan as never)
       await api.stopExecute(stop as never)
-      expect(calls.slice(1).map(c => c.body)).toEqual([START, ask, answer, plan, stop])
-      for (const c of calls.slice(1)) {
+      // the Start's wait lookup is a GET with no body
+      const writes = calls.slice(1).filter(c => !isWaitPath(c.path))
+      expect(calls.slice(1).filter(c => isWaitPath(c.path)).map(c => [c.method, c.body])).toEqual([['GET', undefined]])
+      expect(writes.map(c => c.body)).toEqual([START, ask, answer, plan, stop])
+      for (const c of writes) {
         expect(c.body).not.toHaveProperty('expires_at')
         expect(c.body).not.toHaveProperty('expect_profile')
       }

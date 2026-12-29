@@ -374,6 +374,31 @@ class TestOutput:
             backend.get_history("cao-a", "w1")
         assert len(hc.calls_to("terminal.read")) == 1
 
+    def test_screen_reads_the_screen_only(self, backend, hc, two_windows):
+        two_windows[1]["text"] = "screen"
+        assert backend.get_screen("cao-a", "w1") == "screen"
+        two_windows[1]["text"] = ""
+        assert backend.get_screen("cao-a", "w1") == ""  # an empty screen is not an error
+        assert [c["lines"] for c in hc.calls_to("terminal.read")] == [0, 0]
+
+    def test_screen_read_failure_raises(self, backend, hc, two_windows):
+        """Copilot on #2048: mode=screen reports a failed read, it never serves it as ""."""
+        hc.fail_methods.add("terminal.read")
+        with pytest.raises(TerminalBackendError):
+            backend.get_screen("cao-a", "w1")
+
+    def test_screen_reply_without_text_raises(self, backend, hc, two_windows, monkeypatch):
+        call = hc.call
+
+        def no_text(method, params=None, timeout=10.0):
+            result = call(method, params, timeout)
+            return {} if method == "terminal.read" else result
+
+        monkeypatch.setattr(hc, "call", no_text)
+        assert backend.get_history("cao-a", "w1", visible_only=True) == ""  # unchanged
+        with pytest.raises(TerminalBackendError, match="no screen text"):
+            backend.get_screen("cao-a", "w1")
+
     def test_cwd_and_command_from_foreground(self, backend, two_windows):
         two_windows[1]["foreground"] = {"name": "kiro-cli", "cwd": "/repo", "argv": ["kiro-cli"]}
         assert backend.get_pane_working_directory("cao-a", "w1") == "/repo"

@@ -319,6 +319,14 @@ def recorded(client, monkeypatch):
         ("/status", ("poller", "status", ())),
         ("/config", ("config", "get", ())),
         ("/profiles", ("actions", "profiles", ())),
+        (
+            "/profiles/my%20dev/start-timeout",
+            ("actions", "profile_start_timeout", ("my dev", None)),
+        ),
+        (
+            "/profiles/dev/start-timeout?idempotency_key=" + "k" * 32,
+            ("actions", "profile_start_timeout", ("dev", "k" * 32)),
+        ),
         ("/sessions/payments-fix/history", ("poller", "history", ("payments-fix",))),
         ("/history", ("poller", "history_all", ())),
         (
@@ -534,3 +542,124 @@ def test_kiro_crews_settings_resolve_a_localhost_override_on_each_read(tmp_path,
     store.get()
     store.get()
     assert asked == ["localhost", "localhost"]
+
+
+class _StubWriter:
+    """The write client of the shared runtime, without a CAO."""
+
+    def __init__(self, start_error=None, allowance=430):
+        self.start_error = start_error
+        self.allowance = allowance
+        self.read_timeouts = []
+        self.allowance_reads = []
+
+    def list_profiles(self):
+        return [{"name": "developer", "description": "writes code"}]
+
+    def profile_allowance(self, name, read_timeout):
+        self.allowance_reads.append(name)
+        if isinstance(self.allowance, Exception):
+            raise self.allowance
+        return self.allowance
+
+    def create_session(self, **kwargs):
+        self.read_timeouts.append(kwargs["read_timeout"])
+        raise self.start_error
+
+
+def test_profiles_say_the_start_wait_from_cao_health(client, monkeypatch):
+    """The shared ``Actions`` serves ``start_timeout_seconds``: CAO's own
+    ``start_allowance_seconds`` from the poller's health read plus the 15 s margin."""
+    _, _, poller, actions = plugin_api.runtime()
+    monkeypatch.setattr(actions, "_writer", lambda: _StubWriter())
+    monkeypatch.setattr(poller, "start_allowance", lambda: 540)
+    body = client.get("/api/plugins/cao-shelf/profiles").json()
+    assert body["start_timeout_seconds"] == 555
+    assert [p["name"] for p in body["profiles"]] == ["developer"]
+
+
+def test_a_start_cao_did_not_answer_is_result_unknown_still_starting(client, monkeypatch):
+    """#2040's ``result_unknown`` (not sent again with the same key), with #2048's reason: the
+    Start waited CAO's own allowance, so CAO may still be starting it."""
+    from cao_shelf.errors import START_UNKNOWN_MESSAGE, ShelfError
+
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter(ShelfError("cao_timeout", "CAO did not answer in time"))
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    response = client.post(
+        "/api/plugins/cao-shelf/sessions",
+        json={
+            "idempotency_key": "k" * 32,
+            "agent_profile": "analysis_supervisor",
+            "working_directory": "/work/project",
+        },
+    )
+    assert response.status_code == 502
+    error = response.json()["error"]
+    assert error["code"] == "result_unknown" and error["retryable"] is False
+    assert error["message"] == START_UNKNOWN_MESSAGE
+    assert error["detail"] == {"reason": "still_starting"}
+    # no health read said CAO's allowance (an older CAO): the fixed fallback, 430 + 15
+    assert writer.read_timeouts == [445.0] and writer.allowance_reads == []
+
+
+def test_the_runtime_turns_on_the_hermes_host_options(client):
+    """The shelf-core behaviours the Kiro Crew host leaves off are this host's (HostOptions), and
+    its runtime's revisions and CAO clients use them."""
+    import time
+
+    _, _, poller, actions = plugin_api.runtime()
+    assert actions._options is plugin_api.OPTIONS
+    assert plugin_api.OPTIONS.start_wait_from_cao and plugin_api.OPTIONS.screen_prompts
+    # revisions start from the clock (hundredths of a second), so a restart cannot reuse one
+    assert poller._revision >= int((time.time() - 3600) * 100)
+    for client_of in (poller._factory, actions._factory):
+        assert client_of("http://127.0.0.1:9889", lambda m, p: None)._connect_timeout_not_sent
+
+
+def test_a_profile_start_wait_is_caos_allowance_and_the_start_waits_it(client, monkeypatch):
+    """The page's lookup gives CAO's allowance for the profile plus 15 s, and the Start with the
+    same key waits exactly that, even if CAO would now say more (page wait >= backend wait)."""
+    from cao_shelf.errors import ShelfError
+
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter(ShelfError("cao_timeout", "CAO did not answer in time"), allowance=1260)
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    monkeypatch.setattr(poller, "start_allowance", lambda: 430)
+    key = "k" * 32
+    response = client.get(
+        f"/api/plugins/cao-shelf/profiles/slow-one/start-timeout?idempotency_key={key}"
+    )
+    assert response.status_code == 200
+    assert response.json() == {"start_timeout_seconds": 1275}
+    writer.allowance = 2000  # CAO's answer changes between the lookup and the Start
+    client.post(
+        "/api/plugins/cao-shelf/sessions",
+        json={"idempotency_key": key, "agent_profile": "slow-one", "working_directory": "/w"},
+    )
+    assert writer.read_timeouts == [1275.0] and writer.allowance_reads == ["slow-one"]
+    bad = client.get("/api/plugins/cao-shelf/profiles/bad%07name/start-timeout")
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_request"
+    bad_key = client.get("/api/plugins/cao-shelf/profiles/dev/start-timeout?idempotency_key=x")
+    assert bad_key.status_code == 400 and bad_key.json()["error"]["code"] == "invalid_request"
+
+
+def test_a_failed_allowance_read_is_an_error_not_the_server_wait(client, monkeypatch):
+    """Copilot on #2048: the lookup never answers the server-wide wait when CAO's allowance for
+    the profile could not be read, and a Start whose wait cannot be read is not sent."""
+    from cao_shelf.errors import ShelfError
+
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter(allowance=ShelfError("cao_timeout", "CAO did not answer in time"))
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    monkeypatch.setattr(poller, "start_allowance", lambda: 430)
+    response = client.get("/api/plugins/cao-shelf/profiles/slow-one/start-timeout")
+    assert response.status_code == 504
+    assert response.json()["error"]["code"] == "cao_timeout"
+    assert response.json()["error"]["retryable"] is True
+    start = client.post(
+        "/api/plugins/cao-shelf/sessions",
+        json={"idempotency_key": "j" * 32, "agent_profile": "slow-one", "working_directory": "/w"},
+    )
+    assert start.status_code == 504 and start.json()["error"]["retryable"] is True
+    assert writer.read_timeouts == []  # nothing was sent to POST /sessions

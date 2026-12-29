@@ -15,11 +15,13 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from . import history as history_mod
 from . import tiering
-from .cao import SESSION_PREFIX, CaoClient, cao_session_name, validate_cao_url
+from .cao import SESSION_PREFIX, CaoClient, cao_session_name
+from .cao import init_timeout_value as _init_timeout
+from .cao import start_allowance_value, validate_cao_url
 from .errors import TRANSPORT_CODES, ShelfError
 from .ledger import Ledger
 from .options import DEFAULTS, HostOptions
@@ -73,6 +75,8 @@ class _State:
     partial: Optional[ShelfError] = None
     version: Optional[str] = None
     backend: Optional[str] = None
+    init_timeout: Optional[int] = None  # CAO's provider_init_timeout from /health, when it says
+    start_allowance: Optional[int] = None  # CAO's start_allowance_seconds from /health, likewise
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
@@ -90,6 +94,14 @@ def _slim(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def restart_revision_base(clock: Callable[[], float] = time.time) -> int:
+    """A ``revision_base`` above every revision an earlier run of this backend gave: the wall
+    clock in hundredths of a second. It holds while a run bumps the revision fewer than 100 times
+    a second (a poll bumps it at most once, and polls are seconds apart) and the clock does not go
+    back. Twelve digits until the year 2286, which ``?since=`` accepts."""
+    return int(clock() * 100)
+
+
 class Poller:
     def __init__(
         self,
@@ -100,6 +112,7 @@ class Poller:
         clock: Callable[[], float] = time.time,
         wait: Optional[Callable[[float], Any]] = None,
         options: HostOptions = DEFAULTS,
+        revision_base: int = 0,
     ) -> None:
         self._factory = client_factory
         self._settings = settings
@@ -116,7 +129,10 @@ class Poller:
         self._wait = wait if wait is not None else self._wake.wait
         self._thread: Optional[threading.Thread] = None
         self._st = _State()
-        self._revision = 0
+        # The first projection is ``revision_base + 1``. A host whose backend restarts under an open
+        # page passes a base that grows across restarts (``restart_revision_base``), so a revision
+        # the page kept from the last run is never a current one, and ``?since=`` cannot match it.
+        self._revision = revision_base
         self._signature = ""
         self._ticks = 0
         self._last_touch = -1e18
@@ -159,6 +175,25 @@ class Poller:
                 self._signature = ""
                 self._ledger.set_cao_url(wanted)
             return self._client
+
+    def cao_identity(self) -> "Tuple[Optional[str], Optional[str]]":
+        """The (version, backend) from the latest health read, or (None, None)."""
+        with self._lock:
+            return (self._st.version, self._st.backend)
+
+    def provider_init_timeout(self) -> Optional[int]:
+        """CAO's ``provider_init_timeout`` (seconds) from the latest health read, or None when no
+        health read has said it (none yet, or a CAO that does not report it)."""
+        with self._lock:
+            return self._st.init_timeout
+
+    def start_allowance(self) -> Optional[int]:
+        """CAO's ``start_allowance_seconds`` from the latest health read: how long CAO's own
+        clients wait for ``POST /sessions`` without a profile override. None when no health read
+        has said it (none yet, or a CAO of 2.7.0 or earlier, which has no per-profile
+        ``start-allowance`` route either)."""
+        with self._lock:
+            return self._st.start_allowance
 
     # ------------------------------------------------------------------ activity
     def active(self) -> bool:
@@ -249,6 +284,8 @@ class Poller:
                 st.version = info.get("version") if isinstance(info.get("version"), str) else None
                 backend = info.get("terminal_backend")
                 st.backend = backend if isinstance(backend, str) else None
+                st.init_timeout = _init_timeout(info.get("provider_init_timeout"))
+                st.start_allowance = start_allowance_value(info.get("start_allowance_seconds"))
                 st.health_at = now
             except ShelfError as err:
                 if err.code in TRANSPORT_CODES:

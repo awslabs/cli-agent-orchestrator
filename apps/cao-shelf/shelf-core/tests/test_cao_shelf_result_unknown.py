@@ -256,7 +256,7 @@ def test_a_connect_that_timed_out_proves_nothing_was_sent(monkeypatch: pytest.Mo
         client.health()
     assert exc.value.code == "cao_timeout" and exc.value.not_sent is True
     # a read timeout is not proof: the request may have gone out
-    read = cao.CaoClient._transport_error(socket.timeout("timed out"))
+    read = client._transport_error(socket.timeout("timed out"))
     assert read.code == "cao_timeout" and read.not_sent is False
 
 

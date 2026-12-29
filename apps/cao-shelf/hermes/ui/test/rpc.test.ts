@@ -4,13 +4,15 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
   RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
-  rpcTimeoutMs, toRpcShelfError, withRestFallback,
+  rpcTimeoutMs, startRpcTimeoutMs, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
-import { makeApi, servedAt } from '../src/api'
+import { makeApi, servedAt, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
+import { START_WAIT, START_WAIT_S, isWaitMethod, isWaitPath, withoutWait } from './startWait'
 
 /** The adapter of a route for the profile its gateway serves (`default`): each answer names that
  *  profile, as the backend's answers do (`plugin_rpc.py`). The answer object itself is marked, so a
- *  test can still check that an envelope is passed through as it came. */
+ *  test can still check that an envelope is passed through as it came. A Start's wait lookup is
+ *  answered here (`START_WAIT`), so `request` sees the Start itself (the lookup has its own tests). */
 function rpcOf(request: RpcRequest): ShelfApi {
   // the page's clock stands still at 0, and the backend's answers say 0 too: a write's expires_at
   // is its deadline less CLOCK_MARGIN_MS. The adapter has read the backend's clock once (a write
@@ -18,6 +20,7 @@ function rpcOf(request: RpcRequest): ShelfApi {
   let primed = false
   const api = makeRpcApi(async (...a: Parameters<RpcRequest>) => {
     if (!primed) return { served_profile: 'default', served_at: 0 }
+    if (isWaitMethod(a[0])) return { ...START_WAIT, served_profile: 'default', served_at: 0 }
     const result = await request(...a)
     if (result && typeof result === 'object') Object.assign(result, { served_profile: 'default', served_at: 0 })
     return result
@@ -269,13 +272,14 @@ describe('withRestFallback', () => {
     const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
     function doors(gateway: (method: string) => unknown) {
       const request = vi.fn(async (method: string, _params: Record<string, unknown>) => {
-        const out = gateway(method)
+        const out = isWaitMethod(method) ? { ...START_WAIT, served_profile: 'default', served_at: 50_000 } : gateway(method)
         if (out instanceof Error) throw out
         return out
       })
       const restCalls: Array<{ path: string; body: unknown }> = []
       const rest = makeApi(async (path, opts) => {
         restCalls.push({ path, body: opts?.body })
+        if (isWaitPath(path)) return START_WAIT
         return path === '/shelf' ? { revision: 1, last_good_at: '2031-01-01T00:00:00Z', served_at: 7_000_000 } : { session: 'cao-x', conductor_id: 'c1' }
       })
       let clock = 1000
@@ -294,9 +298,10 @@ describe('withRestFallback', () => {
         expect(shelf).not.toHaveProperty('served_at')
         expect(await d.api.start(START)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
         expect(d.request).toHaveBeenCalledTimes(1) // the shelf only: the write was not sent to the gateway
-        expect(d.restCalls.map(c => c.path)).toEqual(['/shelf', '/sessions'])
-        expect(d.restCalls[1].body).toBe(START)
-        expect(d.restCalls[1].body).not.toHaveProperty('expires_at')
+        // the Start's wait is asked of the door the Start goes to, right before it
+        expect(d.restCalls.map(c => c.path)).toEqual(['/shelf', '/profiles/dev/start-timeout?idempotency_key=k', '/sessions'])
+        expect(d.restCalls[2].body).toBe(START)
+        expect(d.restCalls[2].body).not.toHaveProperty('expires_at')
         // the refusal is asked again only by a read of the gateway, as before
         d.later(RETRY_RPC_MS)
         await d.api.shelf(null)
@@ -563,7 +568,7 @@ describe('round 5: the profile a call ran in (5063708307)', () => {
     vi.fn(async (..._a: Parameters<RpcRequest>) => (profile === undefined ? { ...body, served_at: 0 } : { ...body, served_profile: profile, served_at: 0 }))
 
   it('every call names the route\'s profile', async () => {
-    const request = served('work')
+    const request = served('work', { profiles: [], ...START_WAIT })
     const api = makeRpcApi(request, 'work')
     await api.profiles()
     await api.start({ idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' })
@@ -598,7 +603,8 @@ describe('round 5: the profile a call ran in (5063708307)', () => {
 
   it('a write the backend refused for another profile is its refusal: nothing ran, so not "unknown"', async () => {
     const refusal = { status: 409, error: { code: 'wrong_profile', message: 'nothing was done', retryable: false }, served_profile: 'work' }
-    const api = makeRpcApi(async (m: string) => (m.endsWith('.profiles') ? { profiles: [], served_profile: 'default', served_at: 0 } : refusal), 'default')
+    const api = makeRpcApi(async (m: string) => (m.endsWith('.profiles') ? { profiles: [], served_profile: 'default', served_at: 0 }
+      : isWaitMethod(m) ? { ...START_WAIT, served_profile: 'default', served_at: 0 } : refusal), 'default')
     await api.profiles() // the backend's clock is read first
     const e = await api.start({} as never).then(() => null, (x: unknown) => x)
     expect(e).toMatchObject(refusal)
@@ -674,11 +680,11 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
   /** A backend whose wall clock is `skew` ms off the page's, answering after `half` ms each way. */
   function backend(skew: number, half = 50) {
     const page = { now: 1_000_000 } // the page's monotonic clock (ms)
-    const request = vi.fn(async (..._a: Parameters<RpcRequest>) => {
+    const request = vi.fn(async (..._a: Parameters<RpcRequest>): Promise<Record<string, unknown>> => {
       page.now += half
       const servedAt = page.now + skew
       page.now += half
-      return { served_profile: 'default', served_at: servedAt }
+      return { served_profile: 'default', served_at: servedAt, ...START_WAIT }
     })
     const api = makeRpcApi(request, 'default', () => page.now)
     return { page, request, api }
@@ -693,11 +699,14 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
       page.now += 2000 // the user presses Start two seconds after the read
       const press = page.now
       await api.start({} as never)
-      // the backend's time at the press (press + skew), plus the deadline, less half the round trip
-      // (50 ms) and the margin: the write expires before the page stops waiting
-      expect(sentAt(request, 1)).toBe(Math.floor(press + skew + RPC_TIMEOUT_MS.start - 50 - CLOCK_MARGIN_MS))
-      const givesUp = press + skew + RPC_TIMEOUT_MS.start // in the backend's clock
-      expect(sentAt(request, 1)).toBeLessThan(givesUp)
+      // the Start's wait lookup (call 1) takes one round trip (100 ms) first; the Start is sent then:
+      // the backend's time at that send (+ skew), plus the deadline, less half the round trip (50 ms)
+      // and the margin: the write expires before the page stops waiting
+      expect(isWaitMethod(request.mock.calls[1][0])).toBe(true)
+      const send = press + 100
+      expect(sentAt(request, 2)).toBe(Math.floor(send + skew + RPC_TIMEOUT_MS.start - 50 - CLOCK_MARGIN_MS))
+      const givesUp = send + skew + RPC_TIMEOUT_MS.start // in the backend's clock
+      expect(sentAt(request, 2)).toBeLessThan(givesUp)
     })
   }
 
@@ -738,6 +747,7 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
     const answers: unknown[] = [
       { served_profile: 'default' },
       { status: 409, error: { code: 'not_found', message: 'x', retryable: false }, served_profile: 'default', served_at: 777 },
+      { ...START_WAIT, served_profile: 'default' }, // the Start's wait lookup, without a clock of its own
       {},
     ]
     const request = vi.fn(async (..._a: Parameters<RpcRequest>) => answers.shift())
@@ -746,11 +756,11 @@ describe('round 10: the time a write expires, in the backend\'s clock (506442208
     await expect(api.start({} as never)).rejects.toThrow(MACHINE_TEXT.noClock)
     await api.history('pay').catch(() => null)
     await api.start({} as never)
-    expect(request.mock.calls[2][1].expires_at).toBe(777 + RPC_TIMEOUT_MS.start - CLOCK_MARGIN_MS)
+    expect(request.mock.calls[3][1].expires_at).toBe(777 + RPC_TIMEOUT_MS.start - CLOCK_MARGIN_MS)
   })
 
   it('a write\'s answer that is not an object is passed through as it came', async () => {
-    const answers: unknown[] = [{ served_profile: 'default', served_at: 0 }, null]
+    const answers: unknown[] = [{ served_profile: 'default', served_at: 0 }, { ...START_WAIT, served_profile: 'default' }, null]
     const api = makeRpcApi(async () => answers.shift(), 'default', () => 0)
     await api.shelf(null)
     expect(await api.start({} as never)).toBeNull()
@@ -891,6 +901,7 @@ describe('round 22: a late RPC refusal sends nothing over REST (Copilot 50707081
     let refuse: () => void = () => {}
     const rpcCall = vi.fn(async (method: string) => {
       if (method.endsWith('.shelf')) return { served_profile: 'default', served_at: 0 }
+      if (isWaitMethod(method)) return { ...START_WAIT, served_profile: 'default', served_at: 0 }
       await new Promise<void>(resolve => { refuse = resolve })
       throw missing
     })
@@ -910,7 +921,7 @@ describe('round 22: a late RPC refusal sends nothing over REST (Copilot 50707081
       const g = gateway()
       await g.api.shelf(null)
       const sent = send(g.api).then(() => null, (e: unknown) => e)
-      await vi.waitFor(() => expect(g.rpcCall).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(withoutWait(g.rpcCall.mock.calls)).toHaveLength(2))
       g.page.now = ms // the page's deadline of that write has come
       g.refuse()
       const e = await sent
@@ -923,7 +934,7 @@ describe('round 22: a late RPC refusal sends nothing over REST (Copilot 50707081
       const g = gateway()
       await g.api.shelf(null)
       const sent = send(g.api)
-      await vi.waitFor(() => expect(g.rpcCall).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() => expect(withoutWait(g.rpcCall.mock.calls)).toHaveLength(2))
       g.page.now = ms - 1
       g.refuse()
       expect(await sent).toEqual({ from: 'rest' })
@@ -942,5 +953,86 @@ describe('round 22: a late RPC refusal sends nothing over REST (Copilot 50707081
     expect(resultUnknown(e)).toBe(false)
     expect((e as Error).message).toBe(MACHINE_TEXT.noBackend)
     expect(g.restCall).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('#2048: the Start wait lookup on the machine the Start goes to', () => {
+  // a gateway that has served its clock, answering the lookup with `wait` and recording each call
+  function gateway(wait: unknown, startAnswer: unknown = { session: 'cao-x', conductor_id: 'c1' }) {
+    const request = vi.fn(async (method: string, _params: Record<string, unknown>, _fg: boolean, _ms?: number) => {
+      if (isWaitMethod(method)) {
+        if (wait instanceof Error) throw wait
+        return { ...(wait as object), served_profile: 'default', served_at: 0 }
+      }
+      return { ...(startAnswer as object), served_profile: 'default', served_at: 0 }
+    })
+    const api = makeRpcApi(request, 'default', () => 0)
+    return { request, api }
+  }
+  const BODY = { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' }
+
+  it('asks the wait with the profile and the dialog\'s key, then sends the Start with a deadline past it', async () => {
+    const { request, api } = gateway({ start_timeout_seconds: 445 })
+    await api.profiles()
+    await api.start(BODY)
+    const [, lookup, start] = request.mock.calls
+    expect(lookup).toEqual([`${RPC_PREFIX}profiles.start_timeout`, { expect_profile: 'default', name: 'dev', idempotency_key: BODY.idempotency_key }, true, undefined])
+    // the lookup is a read: no expires_at, Hermes keeps its own deadline
+    expect(lookup[1]).not.toHaveProperty('expires_at')
+    const ms = (CAO_CONNECT_S + 445) * 1000 + 15000
+    expect(startRpcTimeoutMs(445)).toBe(ms)
+    expect(start[0]).toBe(`${RPC_PREFIX}start`)
+    expect(start[3]).toBe(ms)
+    expect(start[1].expires_at).toBe(ms - CLOCK_MARGIN_MS)
+  })
+
+  it('never waits less than the fixed Start deadline', () => {
+    expect(startRpcTimeoutMs(1)).toBe(RPC_TIMEOUT_MS.start)
+    expect(startRpcTimeoutMs(START_WAIT_S)).toBe(RPC_TIMEOUT_MS.start)
+  })
+
+  it('a lookup with no usable number sends no Start, and is not "result unknown"', async () => {
+    for (const wait of [{}, { start_timeout_seconds: 0 }, { start_timeout_seconds: -3 }, { start_timeout_seconds: '445' }, { start_timeout_seconds: Infinity }]) {
+      const { request, api } = gateway(wait)
+      await api.profiles()
+      const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+      expect(e).toEqual({ error: { code: 'internal', message: START_WAIT_UNKNOWN_MESSAGE, retryable: true } })
+      expect(resultUnknown(e)).toBe(false)
+      expect(request.mock.calls.map(c => c[0])).toEqual([`${RPC_PREFIX}profiles`, `${RPC_PREFIX}profiles.start_timeout`])
+    }
+  })
+
+  it('a lookup that fails sends no Start: its failure is a read\'s, not "result unknown"', async () => {
+    const { request, api } = gateway(new Error('Request timed out'))
+    await api.profiles()
+    const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+    expect((e as Error).message).toBe('Request timed out')
+    expect(resultUnknown(e)).toBe(false)
+    expect(request.mock.calls.map(c => c[0])).toEqual([`${RPC_PREFIX}profiles`, `${RPC_PREFIX}profiles.start_timeout`])
+  })
+
+  it('the backend\'s refusal of the lookup (an unknown profile) is passed through, and no Start is sent', async () => {
+    const refusal = { status: 404, error: { code: 'not_found', message: 'no profile dev', retryable: false } }
+    const { request, api } = gateway(refusal)
+    await api.profiles()
+    const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+    expect(e).toMatchObject(refusal)
+    expect(request.mock.calls).toHaveLength(2)
+  })
+
+  it('over REST the lookup goes to REST too, with the Start: never one door for each', async () => {
+    const restCalls: string[] = []
+    const rest = makeApi(async path => {
+      restCalls.push(path)
+      return isWaitPath(path) ? START_WAIT : { session: 'cao-x', conductor_id: 'c1' }
+    })
+    const missing = Object.assign(new Error('unknown method'), { code: METHOD_NOT_FOUND })
+    const request = vi.fn(async () => { throw missing })
+    const api = withRestFallback(makeRpcApi(request, 'default', () => 0), rest, () => true)
+    await api.shelf(null).catch(() => null)
+    await api.start(BODY)
+    expect(restCalls.filter(p => p !== '/shelf')).toEqual([`/profiles/dev/start-timeout?idempotency_key=${BODY.idempotency_key}`, '/sessions'])
+    expect(request.mock.calls.map(c => (c as unknown[])[0])).not.toContain(`${RPC_PREFIX}profiles.start_timeout`)
   })
 })

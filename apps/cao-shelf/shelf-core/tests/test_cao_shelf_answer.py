@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import http.client
 import json
 import logging
@@ -14,14 +15,27 @@ import cao_shelf_support as sup
 import pytest
 from cao_shelf import prompts
 from cao_shelf.errors import ShelfError
-from cao_shelf_support import ActionsRig, validate
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig, validate
+
+# The Hermes host's options without the ones of #2040 that change how a write's failure is told
+# (``result_unknown``, ``write_bounds``, ``loopback_numbers``): those have their own tests
+# (test_cao_shelf_result_unknown.py, test_cao_shelf_budgets.py), and these keep the codes they pin.
+SCREEN_OPTIONS = dataclasses.replace(
+    HERMES_OPTIONS, result_unknown=False, write_bounds=False, loopback_numbers=False
+)
 
 WAITING = "b94da5c6"  # the tester in payments-fix, waiting_user_answer on the busy day
 
 
-@pytest.fixture
-def rig(tmp_path: Path) -> ActionsRig:
-    r = ActionsRig(tmp_path, "busy").warm()
+@pytest.fixture(params=[True, False], ids=["screen", "full-fallback"])
+def rig(tmp_path: Path, request: pytest.FixtureRequest) -> ActionsRig:
+    """pr-review F12 on #2048: every prompt and answer test runs twice, against a CAO with
+    ``mode=screen`` (rendered, escape-free text) and against an older one that answers it 422.
+    Both with the Hermes host's prompt options (``SCREEN_OPTIONS``); test_cao_shelf_host_options.py
+    has the Kiro Crew host's (the defaults)."""
+    r = ActionsRig(tmp_path, "busy", options=SCREEN_OPTIONS)
+    r.cao.screen_mode = request.param
+    r.warm()
     real = r.cao._route
 
     def guarded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
@@ -60,14 +74,14 @@ def test_prompt_of_a_waiting_terminal_has_tail_and_suggestions(rig: ActionsRig) 
     assert got["status"] == "waiting_user_answer" and got["provider"] == "mock_cli"
     assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
     assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     assert rig.cao.writes() == []
 
 
 def test_prompt_of_a_terminal_that_is_not_waiting_reads_no_output(rig: ActionsRig) -> None:
     got = rig.actions.prompt("1b964846")
     assert got["status"] == "processing" and got["tail"] == [] and got["suggested"] == []
-    assert rig.cao.count("GET", "/terminals/1b964846/output") == 0
+    assert rig.cao.output_reads("1b964846") == 0
 
 
 def test_prompt_of_an_error_terminal_has_a_tail_but_no_suggestions(rig: ActionsRig) -> None:
@@ -110,10 +124,10 @@ def test_prompt_tail_is_kept_ten_seconds_only(rig: ActionsRig) -> None:
     rig.actions.prompt(WAITING)
     rig.now += 9
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.now += 2
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
 
 
 def test_prompt_errors(rig: ActionsRig) -> None:
@@ -622,13 +636,13 @@ def test_the_prompt_cache_ends_at_a_new_generation(rig: ActionsRig) -> None:
     rig.cao.terminals[WAITING]["status_generation"] = 3
     rig.actions.prompt(WAITING)
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 1
+    assert rig.cao.output_reads(WAITING) == 1
     rig.cao.terminals[WAITING]["status_generation"] = 4
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 2
+    assert rig.cao.output_reads(WAITING) == 2
     rig.cao.terminals[WAITING]["output_generation"] = 9  # new output, same status
     rig.actions.prompt(WAITING)
-    assert rig.cao.count("GET", f"/terminals/{WAITING}/output") == 3
+    assert rig.cao.output_reads(WAITING) == 3
 
 
 # -------------------------------------------------------------------------------------- ask
@@ -697,7 +711,8 @@ def test_start_sends_the_profile_name_directory_key_and_message_body(rig: Action
         "idempotency_key": f"{1:032x}",
     }
     assert json.loads(rig.cao.bodies[-1] or b"{}") == {"initial_message": "hello there"}
-    assert 30.0 in rig.opener.timeouts  # start may take as long as the provider needs
+    # a CAO that does not report its start allowance: the fixed fallback, 430 + 15 s
+    assert 445.0 in rig.opener.timeouts
 
 
 def test_start_without_name_provider_or_message(rig: ActionsRig) -> None:
@@ -954,3 +969,825 @@ def test_profiles_are_cached_for_a_minute(rig: ActionsRig) -> None:
     rig.now += 2
     assert rig.actions.profiles()["profiles"][0]["name"] == "developer"
     assert rig.cao.count("GET", "/agents/profiles") == 2
+
+
+# ----------------------------------------------------------------------------- start error reasons
+def _start_body(key: int = 100) -> Dict[str, Any]:
+    return {
+        "idempotency_key": f"{key:032x}",
+        "agent_profile": "developer",
+        "working_directory": "/work/project",
+    }
+
+
+def _start_body_with_provider(provider: str, key: int = 100) -> Dict[str, Any]:
+    return {**_start_body(key), "provider": provider}
+
+
+def _make_cao_fail(rig: ActionsRig, status: int, detail: str) -> None:
+    """Replace the FakeCao POST /sessions handler to return an error."""
+    real_route = rig.cao._route
+
+    def failing_route(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if method == "POST" and path == "/sessions":
+            return status, {"detail": detail}
+        return real_route(method, path, query, body)
+
+    rig.cao._route = failing_route  # type: ignore[assignment]
+
+
+def test_start_error_name_taken(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Session 'cao-my-project' already exists")
+    e = err(rig.actions.start, _start_body())
+    assert e.code == "cao_error"
+    assert e.detail["reason"] == "name_taken"
+    assert "already exists" in e.message
+    assert "cao-my-project" not in e.message
+
+
+def test_start_error_directory_does_not_exist(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Working directory does not exist: /nonexistent")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "working directory" in e.message.lower()
+    assert "/nonexistent" not in e.message
+
+
+def test_start_error_directory_cannot_be_used(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Working directory '/etc/shadow' cannot be used: not allowed by policy",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "/etc/shadow" not in e.message
+
+
+def test_start_error_directory_must_be_absolute(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Working directory must be an absolute path, got 'relative/path'")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_directory_is_not_a_folder(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "'/tmp/file.txt' is not a folder")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_cannot_expand_home(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Cannot expand '~nobody/proj': no home directory for that user")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+
+
+def test_start_error_unknown_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Unknown provider type: imaginary_cli")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_invalid"
+    assert "imaginary_cli" not in e.message
+
+
+def _kiro_refusal(fn: Any, *args: Any, **kwargs: Any) -> str:
+    """The detail CAO sends for a Kiro identity refusal: the message its raise site builds."""
+    from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
+
+    with pytest.raises(KiroAgentIdentityError) as exc:
+        fn(*args, **kwargs)
+    return str(exc.value)
+
+
+def _kiro_not_found(agent: str) -> str:
+    from cli_agent_orchestrator.providers.kiro_identity import require_kiro_agent_defined
+
+    return _kiro_refusal(require_kiro_agent_defined, agent, [])
+
+
+def _kiro_header(expected: str, observed: List[str], **kwargs: Any) -> str:
+    from cli_agent_orchestrator.providers.kiro_identity import require_header_identity
+
+    return _kiro_refusal(require_header_identity, expected, observed, **kwargs)
+
+
+@pytest.mark.parametrize("agent", ["analysis_supervisor", "team's-agent"])
+def test_start_error_kiro_agent_not_found(rig: ActionsRig, agent: str) -> None:
+    """Copilot P2 on #2048: CAO quotes the name without escaping, so it can hold an apostrophe."""
+    _make_cao_fail(rig, 400, _kiro_not_found(agent))
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "profile_missing"
+    assert agent not in e.message
+
+
+def test_start_error_kiro_fallback_agent_is_refused(rig: ActionsRig) -> None:
+    """Copilot P2 on #2048: a Kiro fallback agent is refused before any install check, so the
+    remedy is another profile, not installing this one."""
+    from cli_agent_orchestrator.providers.kiro_identity import KIRO_FALLBACK_AGENTS
+
+    for i, agent in enumerate(sorted(KIRO_FALLBACK_AGENTS)):
+        _make_cao_fail(rig, 400, _kiro_not_found(agent))
+        e = err(rig.actions.start, _start_body(300 + i))
+        assert e.detail["reason"] == "profile_refused"
+        assert "fallback agent" in e.message and "not installed" not in e.message
+        assert agent not in e.message
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        pytest.param(lambda: _kiro_header("analysis_supervisor", []), id="header_not_found"),
+        pytest.param(lambda: _kiro_header("team's-agent", []), id="apostrophe"),
+        pytest.param(
+            lambda: _kiro_header("developer", ["developer", "kiro_default"]), id="two_headers"
+        ),
+        pytest.param(lambda: _kiro_header("developer", ["develo…"]), id="partial_name"),
+        pytest.param(
+            lambda: _kiro_header("developer", ["developer"], fallback="kiro_default"),
+            id="fallback_notice",
+        ),
+    ],
+)
+def test_start_error_kiro_identity_not_confirmed(rig: ActionsRig, detail: Any) -> None:
+    """pr-review F1 on #2048: CAO raises these after kiro-cli started, so "did not start" and
+    "check that the CLI is installed" would send the user the wrong way."""
+    for i, provider in enumerate((None, "kiro_cli")):
+        _make_cao_fail(rig, 400, detail())
+        body = _start_body(400 + i) if provider is None else _start_body_with_provider(provider)
+        e = err(rig.actions.start, body)
+        assert e.detail["reason"] == "identity_unconfirmed"
+        assert "started" in e.message and "did not start" not in e.message
+        assert "pane width" in e.message and "kiro-cli version" in e.message
+        assert "developer" not in e.message and "analysis_supervisor" not in e.message
+
+
+@pytest.mark.parametrize(
+    ("observed", "expected"),
+    [("kiro_default", "developer"), ("team's-agent", "developer"), ("other", "team's-agent")],
+)
+def test_start_error_kiro_started_wrong_agent(
+    rig: ActionsRig, observed: str, expected: str
+) -> None:
+    """pr-review F1 on #2048: kiro-cli fell back because the agent is missing or did not load;
+    CAO's remedy is ``cao install <expected> --provider kiro_cli``."""
+    _make_cao_fail(rig, 400, _kiro_header(expected, [observed]))
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "profile_missing"
+    assert observed not in e.message and expected not in e.message
+
+
+def test_start_error_kiro_wording_without_the_fixed_suffix_is_unknown(rig: ActionsRig) -> None:
+    """The name fields are anchored by CAO's fixed literals on both sides, not by a prefix only."""
+    _make_cao_fail(rig, 400, "Kiro started agent 'a' instead of 'b'. Something else.")
+    assert err(rig.actions.start, _start_body()).detail["reason"] == "unknown"
+    _make_cao_fail(rig, 400, "Kiro agent 'a' was not found")
+    assert err(rig.actions.start, _start_body(101)).detail["reason"] == "unknown"
+
+
+def test_start_error_fallback_for_unknown_detail(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "Something entirely unexpected happened")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "unknown"
+    assert "name" in e.message.lower() and "directory" in e.message.lower()
+    assert "Something entirely unexpected" not in e.message
+
+
+def test_start_error_no_echo_of_request_values(rig: ActionsRig) -> None:
+    """The error message must not contain the session name, path, or profile from the request."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Session 'cao-secret-project-name' already exists",
+    )
+    body = {
+        "idempotency_key": f"{200:032x}",
+        "name": "secret-project-name",
+        "agent_profile": "my-custom-profile",
+        "working_directory": "/home/user/secret/path",
+    }
+    e = err(rig.actions.start, body)
+    assert "secret-project-name" not in e.message
+    assert "my-custom-profile" not in e.message
+    assert "/home/user/secret/path" not in e.message
+
+
+def test_start_error_body_size_cap(rig: ActionsRig) -> None:
+    """pr-review F3 on #2048: a body over 8 KiB is not read, even when its detail would match.
+    The detail alone classifies (name_taken); the padding key only makes the body too big."""
+    real_route = rig.cao._route
+
+    def padded(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if method == "POST" and path == "/sessions":
+            return 400, {"detail": "Session 'cao-x' already exists", "pad": "x" * 9000}
+        return real_route(method, path, query, body)
+
+    rig.cao._route = padded  # type: ignore[method-assign]
+    e = err(rig.actions.start, _start_body())
+    assert e.code == "cao_error"
+    assert e.detail["reason"] == "unknown"
+    _make_cao_fail(rig, 400, "Session 'cao-x' already exists")  # the same detail, unpadded
+    assert err(rig.actions.start, _start_body(101)).detail["reason"] == "name_taken"
+
+
+def test_start_error_with_a_long_path_is_classified(rig: ActionsRig) -> None:
+    """pr-review F2 on #2048: a long working directory (here 3 KiB, so the body passes the old
+    1 KiB cap) is still classified, and its text is still not echoed."""
+    long_dir = "/work/" + "/".join(["a-rather-long-folder-name"] * 120)
+    assert len(long_dir) > 3000
+    _make_cao_fail(rig, 400, f"Working directory does not exist: {long_dir!r}")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail == {"cao_status": 400, "reason": "directory_missing"}
+    assert "a-rather-long-folder-name" not in e.message
+
+
+@pytest.mark.parametrize(
+    "path", ["/tmp/it's", "Z:\\O'Brien\\project", "/tmp/plain", 'C:\\say "hi"\\x']
+)
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{p!r} is not a folder",
+        "{p!r} is a Windows path, but drive Z: is not mounted at /mnt/z. "
+        "Use the Linux path instead.",
+        "{p!r} leaves drive Z: (/x is not under /mnt/z)",
+    ],
+)
+def test_start_error_paths_in_either_quote_style(rig: ActionsRig, path: str, template: str) -> None:
+    """pr-review F2 and Copilot on #2048: utils/paths.py formats the path with ``!r``, which
+    switches to double quotes for a path holding an apostrophe."""
+    _make_cao_fail(rig, 400, template.format(p=path))
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert path not in e.message
+
+
+def test_start_error_unpaired_quotes_are_not_a_path(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 400, "'/tmp/x\" is not a folder")
+    assert err(rig.actions.start, _start_body()).detail["reason"] == "unknown"
+
+
+def test_start_error_non_json_body(rig: ActionsRig) -> None:
+    """A non-JSON response body must still classify as unknown."""
+    import io
+
+    real_open = rig.opener.open
+
+    def raw_open(req: Any, timeout: Any = None) -> Any:
+        import urllib.parse
+
+        parts = urllib.parse.urlsplit(req.full_url)
+        if req.get_method() == "POST" and parts.path == "/sessions":
+            body = io.BytesIO(b"<html>Bad Gateway</html>")
+            raise urllib.error.HTTPError(req.full_url, 502, "err", {}, body)  # type: ignore[arg-type]
+        return real_open(req, timeout=timeout)
+
+    rig.opener.open = raw_open  # type: ignore[assignment]
+    e = err(rig.actions.start, _start_body())
+    assert e.code == "cao_error"
+    assert e.detail["reason"] == "unknown"
+
+
+def test_start_error_cao_detail_not_in_envelope(rig: ActionsRig) -> None:
+    """The cao_detail from the CAO body must not leak into the client-facing error envelope."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Session 'cao-x' already exists",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert "cao_detail" not in (e.detail or {})
+    assert "cao_status" in (e.detail or {})
+    assert "reason" in (e.detail or {})
+
+
+def test_start_error_preserves_cao_status(rig: ActionsRig) -> None:
+    _make_cao_fail(rig, 422, "Validation error on the request")
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["cao_status"] == 422
+
+
+def test_start_error_confusing_path_already_exists(rig: ActionsRig) -> None:
+    """A working-directory error whose path contains 'already exists' must not misclassify."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Working directory '/tmp/already exists/proj' cannot be used: permission denied",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "already exists" not in e.message.lower()
+
+
+def test_start_error_confusing_path_identity_not_confirmed(rig: ActionsRig) -> None:
+    """A working-directory error whose path contains 'identity not confirmed' stays directory_missing."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Folder '/tmp/identity not confirmed' does not exist and could not be created: denied",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "directory_missing"
+    assert "identity not confirmed" not in e.message
+
+
+def test_start_error_known_provider_in_message(rig: ActionsRig) -> None:
+    """A provider from _KNOWN_PROVIDERS is named in the error message."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("claude_code"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "claude_code" in e.message
+
+
+def test_start_error_unknown_provider_uses_generic_message(rig: ActionsRig) -> None:
+    """A provider NOT in _KNOWN_PROVIDERS gets the provider-less message."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("custom_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "custom_cli" not in e.message
+    assert "agent CLI" in e.message
+
+
+def test_start_error_kiro_missing_cli(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro engine 'v2' cannot start because 'kiro-cli' was not found. "
+        "Install Kiro CLI or select another provider.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "kiro-cli" not in e.message
+
+
+def test_start_error_kiro_missing_cli_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro engine 'v2' cannot start because 'kiro-cli' was not found. "
+        "Install Kiro CLI or select another provider.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_timeout(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "5.0" not in e.message
+
+
+def test_start_error_kiro_probe_timeout_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' timed out after 5.0s.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_unusable(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' returned unusable help output.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v2" not in e.message
+    assert "unusable" not in e.message
+
+
+def test_start_error_kiro_probe_unusable_with_provider(rig: ActionsRig) -> None:
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v2' returned unusable help output.",
+    )
+    e = err(rig.actions.start, _start_body_with_provider("kiro_cli"))
+    assert e.detail["reason"] == "provider_failed"
+    assert "kiro_cli" in e.message
+
+
+def test_start_error_kiro_probe_v3_engine(rig: ActionsRig) -> None:
+    """The pattern matches any engine value, not just 'v2'."""
+    _make_cao_fail(
+        rig,
+        400,
+        "Kiro capability probe for engine 'v3' timed out after 10.0s.",
+    )
+    e = err(rig.actions.start, _start_body())
+    assert e.detail["reason"] == "provider_failed"
+    assert "v3" not in e.message
+    assert "10.0" not in e.message
+
+
+def test_known_providers_match_cao_provider_type() -> None:
+    """_KNOWN_PROVIDERS must stay in step with CAO's ProviderType enum values."""
+    from cao_shelf.actions import _KNOWN_PROVIDERS
+
+    provider_py = sup.ROOT.parents[2] / "src" / "cli_agent_orchestrator" / "models" / "provider.py"
+    text = provider_py.read_text("utf-8")
+    values = set(re.findall(r'= "([^"]+)"', text))
+    assert values, "could not parse ProviderType values; has the file moved?"
+    assert _KNOWN_PROVIDERS == values
+
+
+# ------------------------------------------------------------------------------- screen mode
+MENU_FIXTURE = (sup.FIXTURES / "screens" / "claude_code_menu.txt").read_text()
+
+
+def _screen_rig(tmp_path: Path, *, screen_mode: bool = True) -> ActionsRig:
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
+    r.cao.screen_mode = screen_mode
+    r.cao.terminals[WAITING]["provider"] = "claude_code"
+    r.cao.screen_outputs[WAITING] = MENU_FIXTURE
+    return r.warm()
+
+
+def test_screen_mode_used_when_available(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    validate("actions.schema.json", got, "PromptResponse")
+    assert any("screen" in c[2].get("mode", "") for c in rig.cao.calls)
+    assert got["tail"][0].strip() == "Pick a colour"
+    assert got["provider"] == "claude_code"
+
+
+def test_screen_422_falls_back_to_full(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["tail"] == ["line one", "APPROVAL_REQUIRED: push to origin?"]
+    assert got["suggested"] == []  # claude_code provider, but fallback path: no Claude suggestions
+
+
+def test_screen_422_then_cached_skip(tmp_path: Path) -> None:
+    """pr-review F13 on #2048: past the 10 s tail cache, so the second prompt reads CAO again;
+    the remembered 422 means it goes straight to mode=full."""
+    from cao_shelf.actions import PROMPT_CACHE_SECONDS
+
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
+    assert rig.cao.reads_in_mode(WAITING, "full") == 1
+    rig.now += PROMPT_CACHE_SECONDS + 1
+    rig.actions.prompt(WAITING)
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1  # no second probe
+    assert rig.cao.reads_in_mode(WAITING, "full") == 2  # exactly one more full read
+    # the answer's uncached read follows the same rule
+    rig.actions.answer(WAITING, answer_body(rig))
+    assert rig.cao.reads_in_mode(WAITING, "screen") == 1
+
+
+def test_screen_reprobe_on_identity_change(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.poller._st.version = "3.0.0"
+    rig.now += 11
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_reprobe_after_health_interval(tmp_path: Path) -> None:
+    from cao_shelf.poller import HEALTH_INTERVAL
+
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.actions.prompt(WAITING)
+    rig.now += HEALTH_INTERVAL + 1
+    rig.cao.screen_mode = True
+    rig.actions.prompt(WAITING)
+    screen_attempts = sum(1 for _, _, q in rig.cao.calls if q.get("mode") == "screen")
+    assert screen_attempts == 2
+
+
+def test_screen_text_shown_without_damage(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    joined = "\n".join(got["tail"])
+    assert "❯" in joined
+    assert "↑/↓" in joined
+    assert "\x1b" not in joined
+
+
+def test_claude_suggestions_from_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [
+        {"label": "1. Red", "send": "1"},
+        {"label": "2. Blue", "send": "2"},
+    ]
+
+
+def test_no_claude_suggestions_from_fallback(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path, screen_mode=False)
+    rig.cao.outputs[WAITING] = MENU_FIXTURE
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_stray_numbered_lines_above_block_not_offered(tmp_path: Path) -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Step 2. configure\n"
+        "\n"
+        "  ❯ 1. Continue\n"
+        "    2. Cancel\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = screen
+    got = rig.actions.prompt(WAITING)
+    assert len(got["suggested"]) == 2
+    labels = [s["label"] for s in got["suggested"]]
+    assert "install" not in labels and "configure" not in labels
+    assert labels == ["1. Continue", "2. Cancel"]
+
+
+def test_non_menu_screen_offers_none(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    rig.cao.screen_outputs[WAITING] = "  Running tests...\n  All passed.\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == []
+
+
+def test_prompt_changed_digest_with_screen(tmp_path: Path) -> None:
+    rig = _screen_rig(tmp_path)
+    body_a = answer_body(rig, WAITING)
+    rig.cao.screen_outputs[WAITING] = MENU_FIXTURE.replace("Red", "Green")
+    rig.now += 11
+    changed(rig, body_a)
+
+
+def test_mock_cli_unchanged_with_screen_mode(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+def test_mock_cli_suggest_works_on_screen_text(tmp_path: Path) -> None:
+    rig = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS).warm()
+    rig.cao.screen_outputs[WAITING] = "line one\nAPPROVAL_REQUIRED: push to origin?\n"
+    got = rig.actions.prompt(WAITING)
+    assert got["suggested"] == [{"label": "Approve", "send": "y"}, {"label": "Deny", "send": "n"}]
+
+
+# -------------------------------------------------------------------------- prompt shape unit tests
+def test_claude_code_menu_parsing() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_claude_code_menu_with_capital_enter() -> None:
+    screen = "  1. Yes\n" "  2. No\n" "\n" "  ↑/↓ to navigate · Enter to select · Esc to cancel\n"
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Yes", "send": "1"}, {"label": "2. No", "send": "2"}]
+
+
+def test_claude_code_free_text_excluded() -> None:
+    screen = (
+        "  1. Red\n"
+        "  2. Blue\n"
+        "  3. Type something else\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_claude_code_chat_about_excluded() -> None:
+    screen = (
+        "  1. Apply fix\n"
+        "  2. Chat about this\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Apply fix", "send": "1"}]
+
+
+def test_no_footer_no_suggestions() -> None:
+    tail = prompts.clean_screen("  1. Yes\n  2. No\n")
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_question_no_blank_line_above_options() -> None:
+    screen = (
+        "  Step 1. install\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_numbered_line_above_question_not_collected() -> None:
+    screen = (
+        "  3. Stray option\n"
+        "  Pick a colour\n"
+        "    1. Red\n"
+        "    2. Blue\n"
+        "\n"
+        "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    got = prompts.suggest_from_screen(tail, "claude_code")
+    assert len(got) == 2
+    assert got[0]["send"] == "1"
+
+
+def test_non_consecutive_numbers_give_empty() -> None:
+    screen = (
+        "    1. Red\n" "    3. Blue\n" "\n" "  ↑/↓ to navigate · enter to select · esc to cancel\n"
+    )
+    tail = prompts.clean_screen(screen)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+
+
+def test_other_provider_no_claude_menu() -> None:
+    tail = prompts.clean_screen(MENU_FIXTURE)
+    assert prompts.suggest_from_screen(tail, "copilot_cli") == []
+
+
+FOOTER = "  \u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel"
+RECORDED_2351 = (
+    sup.ROOT.parents[2]
+    / "test"
+    / "providers"
+    / "fixtures"
+    / "claude_code_2351_ask_user_question.txt"
+)
+
+
+def _menu(*rows: str) -> List[Dict[str, str]]:
+    return prompts.suggest_from_screen(prompts.clean_screen("\n".join(rows) + "\n"), "claude_code")
+
+
+def test_recorded_2351_menu_gets_its_options() -> None:
+    """The AskUserQuestion screen recorded from Claude Code 2.1.351 (descriptions under each
+    option, the cursor on 1, "Type something else" last)."""
+    got = prompts.suggest_from_screen(
+        prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_recorded_2351_menu_offers_no_free_text_button() -> None:
+    """Regression for 388c459d, which offered "3. Type something else" (send "3") as a button.
+    Live through the Hermes gateway on Claude Code 2.1.358, POST /terminals/{id}/answer with "3"
+    (the digit, then Enter) did not open Claude Code's text field: Claude recorded
+    "Pick a colour → 3", replied "3" and the terminal went to completed. Sending a free-text
+    row's digit submits the digit as the answer, so free answers go through the typed answer."""
+    got = prompts.suggest_from_screen(
+        prompts.clean_screen(RECORDED_2351.read_text("utf-8")), "claude_code"
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+    assert not any(s["label"].endswith("Type something else") or s["send"] == "3" for s in got)
+
+
+def test_recorded_2351_menu_with_the_cursor_on_type_something_else_gets_no_buttons() -> None:
+    """With the cursor on the free-text row its text box may have the focus, and a number sent
+    there is typed as text (the 2.1.330 recording keeps the menu and its footer then)."""
+    screen = RECORDED_2351.read_text("utf-8")
+    screen = screen.replace("  \u276f 1. Red", "    1. Red").replace(
+        "    3. Type something else", "  \u276f 3. Type something else"
+    )
+    tail = prompts.clean_screen(screen)
+    assert any("\u276f 3. Type something else" in line for line in tail)
+    assert prompts.suggest_from_screen(tail, "claude_code") == []
+    for row in ("Type something.", "Chat about this"):
+        assert _menu("    1. Red", f"  \u276f 2. {row}", "", FOOTER) == []
+
+
+def test_a_fake_menu_above_a_permission_dialog_gets_no_buttons() -> None:
+    """pr-review on #2048 (security): agent text above a Bash permission dialog prints a fake
+    menu and a fake footer. A "1. No" button would send "1", which the real dialog reads as Yes.
+    The real footer is the last line, and it is not the menu footer."""
+    got = _menu(
+        "  Pick one:",
+        "    1. No",
+        "    2. Yes, and delete everything",
+        "",
+        FOOTER,
+        "",
+        " Bash command",
+        "   rm -rf build",
+        " Do you want to proceed?",
+        " \u276f 1. Yes",
+        "   2. No",
+        "",
+        " Esc to cancel \u00b7 Tab to amend",
+    )
+    assert got == []
+
+
+def test_a_footer_that_is_not_the_last_line_gets_no_buttons() -> None:
+    assert _menu("  1. Red", "  2. Blue", "", FOOTER, "  some text below") == []
+
+
+def test_more_than_four_options_get_no_buttons() -> None:
+    """schemas/actions.schema.json caps suggested at 4; a cut list would hide options."""
+    rows = [f"  {i}. Option {i}" for i in range(1, 6)]
+    assert _menu(*rows, "", FOOTER) == []
+    assert len(_menu(*rows[:4], "", FOOTER)) == 4
+    # the free-text rows do not count toward the cap
+    assert len(_menu(*rows[:4], "  5. Type something.", "  6. Chat about this", "", FOOTER)) == 4
+
+
+def test_a_real_option_starting_with_type_keeps_its_button() -> None:
+    """Copilot and pr-review F10 on #2048: only the recorded free-text rows are dropped."""
+    got = _menu("  1. Lint", "  2. Type checking", "", FOOTER)
+    assert got == [{"label": "1. Lint", "send": "1"}, {"label": "2. Type checking", "send": "2"}]
+    got = _menu("  1. Red", "  2. Chat about colours", "  3. Type something else", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Chat about colours"]
+
+
+def test_the_free_text_rows_are_removed_once_each() -> None:
+    got = _menu("  1. Type something.", "  2. Type something else", "", FOOTER)
+    assert got == [{"label": "1. Type something.", "send": "1"}]
+    got = _menu("  1. Red", "  2. Type something.", "  3. Chat about this", "", FOOTER)
+    assert got == [{"label": "1. Red", "send": "1"}]
+
+
+def test_a_numbered_description_under_the_last_option_is_not_the_option_column() -> None:
+    """Copilot P1 on #2048: "1. Choose blue" (column 7) under the last option, just above the
+    footer, was taken as the option column, and its button sent "1", which selects Red."""
+    rows = ("  \u276f 1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER)
+    assert [s["send"] for s in _menu(*rows)] == ["1", "2"]
+    assert [s["label"] for s in _menu(*rows)] == ["1. Red", "2. Blue"]
+    # without a cursor row both columns read as a menu, so nothing is offered
+    assert _menu("    1. Red", "    2. Blue", "       1. Choose blue", "", FOOTER) == []
+
+
+def test_the_cursor_row_sets_the_option_column() -> None:
+    # a numbered line directly above the options, shallower, is not read as the menu
+    got = _menu("1. done", "  \u276f 1. Red", "    2. Blue", "", FOOTER)
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue"]
+    # without the cursor, that line also reads as a menu (option 1 "done"): nothing is offered
+    assert _menu("1. done", "    1. Red", "    2. Blue", "", FOOTER) == []
+    # a cursor row that is not one of the options read, or two cursor rows, give nothing
+    assert (
+        _menu("  \u276f 1. Old", "  Pick a colour", "    1. Red", "    2. Blue", "", FOOTER) == []
+    )
+    assert _menu("  \u276f 1. Red", "  \u276f 2. Blue", "", FOOTER) == []
+
+
+def test_a_numbered_description_is_not_an_option() -> None:
+    """Copilot and pr-review F6 on #2048: "3. Choose blue" under option 2 is its description."""
+    got = _menu(
+        "  \u276f 1. Red",
+        "       Choose red",
+        "    2. Blue",
+        "       3. Choose blue",
+        "    3. Green",
+        "",
+        FOOTER,
+    )
+    assert [s["label"] for s in got] == ["1. Red", "2. Blue", "3. Green"]
+
+
+def test_a_shallower_numbered_line_ends_the_walk() -> None:
+    got = _menu("  9. Stray", "    1. Red", "    2. Blue", "", FOOTER)
+    assert [s["send"] for s in got] == ["1", "2"]
+
+
+def test_the_last_option_may_have_a_description() -> None:
+    """Copilot and pr-review F8 on #2048: the walk met the description before the option
+    column was known and gave []."""
+    got = _menu(
+        "  \u276f 1. Red", "       Choose red", "    2. Blue", "       Choose blue", "", FOOTER
+    )
+    assert got == [{"label": "1. Red", "send": "1"}, {"label": "2. Blue", "send": "2"}]
+
+
+def test_text_under_the_last_option_that_is_not_deeper_gets_no_buttons() -> None:
+    """Pins behaviour (the old walk also stopped there): only deeper text is a description."""
+    assert _menu("    1. Red", "    2. Blue", "  Pick one", "", FOOTER) == []

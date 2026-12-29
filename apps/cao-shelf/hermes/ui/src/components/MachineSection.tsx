@@ -161,7 +161,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
                   </div>
                   {rows.map(session => (
                     // keyed by the CAO address too, as on the one-machine page
-                    <SessionCard key={`${cards.cao.base_url}/${session.name}`} session={session} onNotice={announce} />
+                    <SessionCard key={`${cards.cao.base_url}/${session.name}`} session={session} />
                   ))}
                 </div>
               )

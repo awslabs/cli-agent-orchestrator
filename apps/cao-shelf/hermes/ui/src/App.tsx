@@ -1,11 +1,13 @@
 import { Badge, Button, EmptyState, ROUTES_AREA, SIDEBAR_NAV_AREA } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
+import { ageSince, fmtAge, hours } from 'shelf-core-ui/format'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
+import { caoProblem, groupByTier, type TierKey } from 'shelf-core-ui/logic/shelf'
+import { Section } from 'shelf-core-ui/Section'
+import type { ShelfResponse } from 'shelf-core-ui/types'
 import { useShelfCore } from './shared/useShelf'
 import { MACHINE_TEXT, machineView } from './shared/machines'
-import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
-import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
 import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
@@ -17,12 +19,15 @@ import { StartHold } from './components/StartHold'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
 import { AllHistory } from './components/AllHistory'
+import { ErrorNotice } from './components/kit'
 import { SessionCard } from './components/SessionCard'
 import { Settings } from './components/Settings'
 import { StartDialog } from './components/StartDialog'
+import { StopDialog } from './components/StopDialog'
 import { HonestLine, TierToggles } from './components/TierToggles'
 import { ShelfContext } from './context'
 import { type HermesPluginCtx, ctxSetInterval, getCtx, setCtx } from './ctx'
+import { HERMES_CSS } from './styles'
 
 /** The poll runs on the host's interval timer, as a one-shot: the Hermes desktop clears a
  *  plugin's intervals when it unloads the page. */
@@ -46,6 +51,9 @@ const hostTimer: PollTimer = {
  *  focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
+/** The id of the banner that says why actions are off; the controls it turns off point at it. */
+const REASON_ID = 'cs-reason'
+
 /** The machine of the one-machine page's Starts on a Desktop without the multi-machine door: the
  *  SDK names no connection there, and the page reads one machine only (Copilot 5064862657). */
 const LOCAL = '\nthe page\'s machine'
@@ -60,18 +68,22 @@ const READ_AT = new WeakMap<object, RestTarget>()
 const pinRefusal = (at: RestTarget) => () =>
   at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved
 
-/** The one-machine page. `door`: the Desktop has the multi-machine door (`host.agents`), so the
- *  page kind and the route `pluginCtx.rest()` goes to can change under it, also when the machines
- *  could not be read. `machines`: the roster's machines (null: none read), which name the route of
- *  each read. `others`: the machines it does not read, each shown with its status line. */
+/** The one-machine page, laid out as the Kiro Crew page. `door`: the Desktop has the multi-machine
+ *  door (`host.agents`), so the page kind and the route `pluginCtx.rest()` goes to can change under
+ *  it, also when the machines could not be read. `machines`: the roster's machines (null: none
+ *  read), which name the route of each read. `others`: the machines it does not read, each shown
+ *  with its status line. */
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
+  const owner = usePageOwner()
   const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
+  // Clean up stale: the page's own Stop dialog, with the cards' adapter (the read's route)
+  const [cleanup, setCleanup] = useState(false)
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
@@ -98,18 +110,26 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   )
   const local = useMemo(() => onMachine(api, LOCAL), [api])
   const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : local), [local, door, pinTo])
-  // a full read every time, as the page did before it used the shared poll; each answer keeps the
-  // route it was sent to, and is a read of that machine for its Starts (`onMachine`)
-  const apiFn = useMemo(() => () => {
+  // Each answer keeps the route it was sent to, and is a read of that machine for its Starts
+  // (`onMachine`). The last revision seen goes with a read (#2048), so an unchanged shelf comes back
+  // as a short answer, only while that answer can be the shown cards' own: on a Desktop without the
+  // door (one machine), or while REST still goes to the route the shown read came from. After the
+  // route moved, or before it is known, a full read, as on main: another backend's "unchanged" is
+  // not these cards'.
+  const shown = useRef<ShelfResponse | null>(null)
+  const apiFn = useMemo(() => (since: number | null) => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
-    return onMachine(api, door ? at.connectionId : LOCAL).shelf(null).then(r => {
+    const was = shown.current && READ_AT.get(shown.current)
+    const same = !door || Boolean(was && restStillAt(getHost(), was))
+    return onMachine(api, door ? at.connectionId : LOCAL).shelf(same ? since : null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
   }, [api, door, offNow])
-  const { data, receivedAt, error, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: !off, timer: hostTimer })
+  const { data, receivedAt, error, loading, refresh } = useShelfCore({ apiFn, toError: toShelfError, enabled: !off, timer: hostTimer })
   const shelf = data as ShelfResponse | null
+  shown.current = shelf
   // One rule for the cards: every call of a card (Ask, Answer and its question, History, Stop) and
   // All history goes to the route of the read the cards came from, through one adapter pinned to it,
   // not to where REST goes when it is pressed: after the focus moves, a session of the same name
@@ -148,26 +168,32 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const [historyOpen, toggleHistory] = usePanel('all-history', panelScope)
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
   const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
-  const loadError = error ? error.message : ''
 
   const sessions = useMemo(() => (shelf && shelf.sessions) || [], [shelf])
-  const visible = sessions.filter(s => tiers[s.tier])
   const needsYou = (shelf && shelf.counts && shelf.counts.by_tier.needs_you) || 0
 
   const needsNotice = useNeedsNotice(shelf)
   const now = useShelfNow(shelf ? shelf.generated_at : undefined, receivedAt)
   const cao = (shelf && shelf.cao) || ({} as ShelfResponse['cao'])
-  const everRead = Boolean(shelf && shelf.last_good_at)
-  const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead
+  const problem = shelf ? caoProblem(shelf) : null
+  // never read: CAO has not answered since the backend started, so there is no snapshot to show
+  // (the poller can mark that empty shelf stale, so last_good_at is the test, not stale_snapshot)
+  const noSnapshot = Boolean(shelf) && !cao.reachable && !(shelf && shelf.last_good_at)
+  const backendDown = !off && Boolean(error)
+  // one banner says why actions are off; the controls it turns off point at it
   const disabledReason = off
     ? MACHINE_TEXT.notConnected
-    : loadError
-      ? 'The CAO Shelf API is not answering.'
-    : shelf && !cao.reachable
+    : backendDown
+      ? 'The CAO Shelf backend is not reachable.'
+      : problem
         ? 'CAO is not reachable.'
         : null
+  const problemBanner = !off && Boolean(problem) && Boolean(shelf) && !noSnapshot
+  const backendBanner = backendDown && Boolean(shelf)
+  const reasonId = disabledReason && (problemBanner || backendBanner) ? REASON_ID : undefined
+  const snapshotAge = shelf ? fmtAge(ageSince(shelf.last_good_at ?? shelf.generated_at, now)) : ''
 
-  const groups = visible.length > 0 ? groupByTier(visible) : null
+  const grouped = useMemo(() => groupByTier(sessions), [sessions])
   // what is typed in the cards is held under the same route (`useDraft`): a read that shows the
   // cards ends the drafts of the sessions it no longer has
   useKeepDrafts(panelScope || null, shelf && !noSnapshot ? shelf : null)
@@ -193,52 +219,168 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const ctx = useMemo(() => ({
     api: cardApi,
     disabledReason: disabledReason ?? cardsOff,
-    reasonId: undefined,
+    reasonId,
     announce: setNotice,
     refresh,
     now,
-  }), [cardApi, disabledReason, cardsOff, refresh, now, setNotice])
+  }), [cardApi, disabledReason, cardsOff, reasonId, refresh, now, setNotice])
+
+  const subtitle =
+    shelf && !noSnapshot
+      ? `${shelf.counts.sessions} CAO session${shelf.counts.sessions === 1 ? '' : 's'} at a glance: what needs you, what is working, what is parked.`
+      : 'Your CAO sessions at a glance: what needs you, what is working, what is parked.'
+  const hidden = (shelf && shelf.counts && shelf.counts.hidden_sessions) || 0
+  const hiddenNote =
+    hidden > 0 ? (
+      <p className="cs-note" role="status">
+        {hidden} session{hidden === 1 ? '' : 's'} hidden (unsupported name). The shelf can only address names of letters, digits, - and _ (up to 59 characters), so it cannot show, answer or stop {hidden === 1 ? 'it' : 'them'}. Use CAO for {hidden === 1 ? 'it' : 'them'}.
+      </p>
+    ) : null
+
+  // with zero sessions the empty state holds the one Start session
+  const zeroSessions = Boolean(shelf) && !noSnapshot && sessions.length === 0
+  const startWhy = disabledReason || startOff
+  const startButton = (
+    <Button
+      size="sm"
+      onClick={() => setStartApi(pin())}
+      disabled={!shelf || Boolean(startWhy)}
+      title={startWhy ?? undefined}
+      aria-describedby={disabledReason ? reasonId : undefined}
+    >
+      Start session
+    </Button>
+  )
+  const staleCount = (shelf && shelf.counts && shelf.counts.by_tier.stale) || 0
+  // one Stop at a time: while the page owner holds a card's Stop, Clean up stale waits too
+  const busyStop = door ? owner?.stopping : null
+  const cleanupOff = disabledReason ?? cardsOff ?? (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
+
+  let body
+  if (!shelf && (loading || off)) {
+    body = off ? null : (
+      <div className="cs-grid" aria-busy="true" aria-label={MACHINE_TEXT.reading}>
+        {[0, 1, 2].map(i => (
+          <div key={i} className="cs-skel" />
+        ))}
+      </div>
+    )
+  } else if (!shelf) {
+    body = (
+      <div className="cs-empty">
+        <EmptyState
+          title="Cannot reach the CAO Shelf backend."
+          description={`${(error && error.message) || 'No answer yet.'} It runs in the Hermes dashboard; check that the plugin is enabled (hermes plugins enable cao-shelf).`}
+        />
+        <Button size="sm" onClick={refresh}>
+          Try again
+        </Button>
+      </div>
+    )
+  } else if (noSnapshot) {
+    body = (
+      <div className="cs-empty">
+        <EmptyState
+          title={problem && problem.kind === 'auth' ? 'This CAO needs a sign-in.' : 'Cannot reach CAO.'}
+          description={
+            problem && problem.kind === 'unreachable'
+              ? `Cannot reach CAO at ${cao.base_url}. Start it with cao-server, or change the address in Settings.`
+              : problem
+                ? problem.text
+                : undefined
+          }
+        />
+        <Button size="sm" onClick={() => setSettingsApi(pin())}>
+          Open Settings
+        </Button>
+      </div>
+    )
+  } else if (sessions.length === 0) {
+    body = (
+      <>
+        <div className="cs-empty">
+          <EmptyState title="No CAO sessions yet." description="Start one and it shows up here as a card." />
+          {startButton}
+        </div>
+        {hiddenNote}
+      </>
+    )
+  } else {
+    const dim = Boolean(problem) || backendDown
+    const sections: Array<[TierKey, string, string | undefined]> = [
+      ['needs_you', 'Needs you', 'Nothing needs you.'],
+      ['live', 'Live now', 'Nothing is working.'],
+      ['parked', `Parked, idle under ${hours(shelf.thresholds.stale_hours)} h`, undefined],
+      ['stale', `Stale, over ${hours(shelf.thresholds.stale_hours)} h, dimmed`, undefined],
+    ]
+    const allHidden = sessions.every(s => !tiers[s.tier])
+    body = (
+      <div className={dim ? 'cs-dim' : undefined}>
+        <TierToggles data={shelf} visible={tiers} onToggle={toggle} />
+        <HonestLine data={shelf} />
+        {hiddenNote}
+        {allHidden ? <p className="cs-note">Every session is in a hidden tier. Press a tier above to show it.</p> : null}
+        {sections.map(([k, title, empty]) =>
+          tiers[k] ? (
+            <Section key={k} title={title} count={grouped[k].length} empty={empty}>
+              {grouped[k].map(session => (
+                // keyed by the CAO address too: a session of the same name on another CAO is a new card,
+                // so an open history drawer does not keep the old server's rows
+                // (and its drawer, held by the page owner, is that CAO's); and by the read's route
+                <CaoScope key={`${readScope}${cao.base_url}/${session.name}`} base={cao.base_url}>
+                  <StopScopeContext.Provider value={stopScope}>
+                    <SessionCard session={session} />
+                  </StopScopeContext.Provider>
+                </CaoScope>
+              ))}
+            </Section>
+          ) : null,
+        )}
+      </div>
+    )
+  }
 
   return (
     <PanelScopeContext.Provider value={panelScope}>
     <ShelfContext.Provider value={ctx}>
-      <div className="flex h-full flex-col gap-3 overflow-auto p-4 text-sm text-(--ui-text-primary)">
-        <div className="flex items-center justify-between gap-2">
+      <style data-cao-shelf="">{HERMES_CSS}</style>
+      <div className="cs-root flex h-full flex-col gap-3 overflow-auto p-4">
+        <header className="cs-head-row">
           <div>
-            <div className="flex items-center gap-2 text-base font-medium">
+            <h1 className="cs-title">
               CAO Shelf
               {/* the Hermes sidebar has no badge for a plugin item, so the count is shown here */}
-              {needsYou > 0 ? (
-                <Badge variant="warn" data-testid="needs-you-count">{`NEEDS YOU: ${needsYou}`}</Badge>
-              ) : null}
-            </div>
-            <div className="text-(--ui-text-tertiary)">
-              {cao.reachable
-                ? `${cao.base_url} · ${cao.version || 'CAO'}`
-                : `CAO unreachable${cao.error ? `: ${cao.error.message}` : ''}`}
-            </div>
+              {needsYou > 0 ? <Badge variant="warn" data-testid="needs-you-count">{`NEEDS YOU: ${needsYou}`}</Badge> : null}
+            </h1>
+            <p className="cs-sub">{subtitle}</p>
+            {cao.reachable ? (
+              <p className="cs-sub" data-testid="cao-line">
+                {`${cao.base_url} · ${cao.version || 'CAO'}`}
+              </p>
+            ) : null}
           </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              disabled={!shelf || Boolean(disabledReason) || startOff !== null}
-              title={disabledReason || startOff || undefined}
-              onClick={() => setStartApi(pin())}
-            >
-              Start session
-            </Button>
-          </div>
-        </div>
+          {zeroSessions ? null : startButton}
+        </header>
         <StartHold connection={startAt.connectionId} id={door ? startAt.connectionId ?? '' : ''} />
-        {shelf && shelf.stale_snapshot && everRead ? (
-          <div className="text-(--ui-text-secondary)">
-            Showing the last read. CAO is not answering, so actions are off.
-          </div>
-        ) : null}
         {off ? (
-          <div className="text-(--ui-text-secondary)" data-testid="not-connected">{MACHINE_TEXT.notConnected}</div>
-        ) : loadError ? <div className="text-destructive">{loadError}</div> : null}
-        <div className="text-(--ui-text-secondary)" role="status" aria-live="polite" data-testid="live-region">
+          <p className="cs-note" data-testid="not-connected">{MACHINE_TEXT.notConnected}</p>
+        ) : null}
+        {problemBanner && problem ? (
+          // a problem banner implies an earlier read: without one the page shows the empty state instead
+          <ErrorNotice
+            id={backendBanner ? undefined : REASON_ID}
+            title={problem.text}
+            message={`Showing the last snapshot, ${snapshotAge} old. Actions are off until CAO answers.`}
+          />
+        ) : null}
+        {backendBanner ? (
+          <ErrorNotice
+            id={REASON_ID}
+            title="Lost contact with the CAO Shelf backend."
+            message={`Showing the last snapshot, ${snapshotAge} old. Actions are off until it answers.`}
+          />
+        ) : null}
+        <div className="cs-live-region" role="status" aria-live="polite" data-testid="live-region">
           {notice ? <div>{notice}</div> : null}
           {needsNotice ? <div data-testid="needs-notice">{needsNotice}</div> : null}
         </div>
@@ -249,56 +391,30 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             <StatusLines machines={others} />
           </section>
         ) : null}
-        {shelf && shelf.counts ? (
-          <>
-            <TierToggles data={shelf} visible={tiers} onToggle={toggle} />
-            <HonestLine data={shelf} />
-          </>
-        ) : null}
-        {!shelf ? (
-          <EmptyState title="Reading CAO…" />
-        ) : noSnapshot ? (
-          <EmptyState
-            title="CAO is not reachable"
-            description={`Sessions cannot be read${cao.base_url ? ` from ${cao.base_url}` : ''}. Check that cao-server is running. Actions are off until it answers.`}
-          />
-        ) : visible.length === 0 ? (
-          <EmptyState
-            title="No sessions"
-            description={`Start one here, or launch one with cao.${sessions.length > 0 ? ' The tiers that hold sessions are hidden.' : ''}`}
-          />
-        ) : (
-          tierItems(shelf).filter(([id]) => tiers[id]).map(([id, label]) => {
-            const rows = groups![id]
-            if (!rows.length) return null
-            return (
-              <section key={id} className="flex flex-col gap-2" aria-label={label}>
-                <div className="text-xs font-medium text-(--ui-text-tertiary)">
-                  {id === 'stale' ? `${label}, dimmed` : label}
-                </div>
-                {rows.map(session => (
-                  // keyed by the CAO address too: a session of the same name on another CAO is a new card,
-                  // so an open history drawer does not keep the old server's rows
-                  // (and its drawer, held by the page owner, is that CAO's); and by the read's route
-                  <CaoScope key={`${readScope}${cao.base_url}/${session.name}`} base={cao.base_url}>
-                    <StopScopeContext.Provider value={stopScope}>
-                      <SessionCard session={session} onNotice={setNotice} />
-                    </StopScopeContext.Provider>
-                  </CaoScope>
-                ))}
-              </section>
-            )
-          })
-        )}
+        {body}
         {shelf ? (
           // history and settings are the backend's own data, so they stay on while CAO is down
-          <div className="flex items-center gap-2">
+          <div className="cs-foot">
+            {!noSnapshot && sessions.length > 0 ? (
+              <Button
+                variant="destructiveOutline"
+                size="sm"
+                aria-haspopup="dialog"
+                onClick={() => setCleanup(true)}
+                disabled={Boolean(cleanupOff) || staleCount === 0 || cleanup}
+                title={cleanupOff ?? undefined}
+                aria-describedby={disabledReason ? reasonId : undefined}
+              >
+                {`Clean up stale (${staleCount})...`}
+              </Button>
+            ) : null}
             <Button variant="outline" size="sm" aria-expanded={historyOpen} onClick={toggleHistory}>
               {`All history${shelf.history_total == null ? '' : ` (${shelf.history_total} closed helpers)`}`}
             </Button>
             <Button variant="outline" size="sm" aria-expanded={settingsApi !== null} onClick={() => setSettingsApi(v => (v ? null : pin()))}>
               Settings
             </Button>
+            {!noSnapshot && sessions.length > 0 ? <span>Cleanup always asks first and starts with nothing ticked.</span> : null}
           </div>
         ) : null}
         {/* keyed by the CAO address: after Settings changes it, the panel reads the new CAO's history;
@@ -315,6 +431,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             <StartDialog onClose={() => setStartApi(null)} onNotice={setNotice} />
           </ShelfContext.Provider>
         ) : null}
+        {cleanup ? <StopDialog target={{ scope: 'stale' }} onClose={() => setCleanup(false)} /> : null}
       </div>
     </ShelfContext.Provider>
     </PanelScopeContext.Provider>
