@@ -2118,12 +2118,17 @@ class TmuxClient:
             # it does to the paste path — but only when something is actually
             # written: an empty payload with enter_count=0 writes nothing, so
             # there is no "before the write" point to sample. The hook fires
-            # after the leading cancel (which delivers nothing) and before the
-            # first write of either kind.
+            # immediately before the first write of either kind — the first
+            # literal chunk, or the first submitting Enter when the payload
+            # is empty.
             writes_anything = bool(chunks) or enter_count > 0
-            if pre_write_hook is not None and writes_anything:
-                pre_write_hook()
+            hook_pending = pre_write_hook is not None and writes_anything
             for chunk in chunks:
+                if hook_pending:
+                    # The first chunk is the first write — the hook fires
+                    # immediately before it, never a submit_delay early.
+                    pre_write_hook()
+                    hook_pending = False
                 try:
                     subprocess.run(
                         ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
@@ -2147,6 +2152,10 @@ class TmuxClient:
             if enter_count > 0:
                 time.sleep(submit_delay)
             for i in range(enter_count):
+                if hook_pending:
+                    # Empty payload: the first C-m is the first write.
+                    pre_write_hook()
+                    hook_pending = False
                 if i > 0:
                     time.sleep(0.1)
                 # Re-cancel right before each submitting Enter: a wheel scroll

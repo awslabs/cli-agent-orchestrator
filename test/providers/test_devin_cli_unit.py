@@ -815,3 +815,4 @@ class TestDevinCliMcpOwnershipReconciliation:
         provider, _ = self._provider_in(tmp_path, monkeypatch, "term-a")
         frame = "────\x1b[4;1H#"
         assert provider._clean(frame).splitlines()[-1].strip() == "#"
+        assert provider.get_status(frame) == TerminalStatus.IDLE
