@@ -249,6 +249,17 @@ class TestWorktreeRequestedFromAWorktree:
         )
         return head.stdout.strip()
 
+    @staticmethod
+    def _cao_branches(repo: Path) -> dict[str, str]:
+        listed = subprocess.run(
+            ["git", "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/cao/"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return dict(line.split() for line in listed.stdout.splitlines())
+
     def test_removing_the_parent_keeps_the_childs_uncommitted_work(self, repo: Path) -> None:
         # A can end first: `assign` does not block, so A's turn finishes (and a
         # handoff tears A down) while B is still working.
@@ -284,10 +295,7 @@ class TestWorktreeRequestedFromAWorktree:
 
         assert not Path(child).exists()
         assert [e["worktree"] for e in list_worktrees(str(repo))] == [str(repo.resolve())]
-        branches = subprocess.run(
-            ["git", "branch", "--list", "cao/*"], cwd=repo, capture_output=True, text=True
-        )
-        assert branches.stdout == ""
+        assert self._cao_branches(repo) == {}
 
     def test_every_generation_shares_one_worktrees_directory(self, repo: Path) -> None:
         root = find_repo_root(str(repo))
@@ -322,6 +330,30 @@ class TestWorktreeRequestedFromAWorktree:
 
         assert not Path(nested).exists()
         assert Path(parent).exists()
+
+    def test_child_of_a_worktree_that_the_parent_made_survives(self, repo: Path) -> None:
+        # The parent ran `git worktree add` itself, below its own checkout.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        own = Path(parent) / "own"
+        subprocess.run(
+            ["git", "worktree", "add", "-q", "--detach", str(own)], cwd=parent, check=True
+        )
+        child = create_worktree(find_repo_root(str(own)), "term_b")
+
+        remove_worktree(*parse_worktree_path(parent))
+
+        assert find_repo_root(child) == child
+
+    def test_a_clone_in_the_worktrees_directory_is_its_own_repository(self, tmp_path: Path) -> None:
+        clone = tmp_path / ".cao" / "worktrees" / "clone"
+        _init_repo(clone)
+
+        created = create_worktree(find_repo_root(str(clone)), "term_b")
+        assert created == worktree_path_for(find_repo_root(str(clone)), "term_b")
+
+        remove_worktree(*parse_worktree_path(created))
+        assert not Path(created).exists()
+        assert self._cao_branches(clone) == {}
 
     def test_a_clone_inside_a_worktree_keeps_its_own_directory(self, repo: Path) -> None:
         # A clone (or submodule) below a CAO worktree is a different repository.

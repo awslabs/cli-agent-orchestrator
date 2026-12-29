@@ -94,10 +94,20 @@ def worktree_path_for(repo_root: str, terminal_id: str) -> str:
     return os.path.join(repo_root, WORKTREE_SUBDIR, terminal_id)
 
 
+def _shared_git_dir(checkout: str) -> str:
+    """The git directory that every worktree of ``checkout``'s repository shares."""
+    result = _run_git(["rev-parse", "--git-common-dir"], cwd=checkout)
+    return os.path.realpath(os.path.join(checkout, result.stdout.strip()))
+
+
 def _main_checkout(repo_root: str) -> str:
-    """``repo_root``, or the checkout that holds it when it is a CAO worktree."""
+    """``repo_root``, or the checkout above it when it is in a CAO worktree.
+
+    The path alone is not enough: a separate clone or a submodule can also sit
+    below ``.cao/worktrees/``, and its worktrees belong in its own checkout.
+    """
     parsed = parse_worktree_path(repo_root)
-    while parsed is not None and repo_root == worktree_path_for(*parsed):
+    while parsed is not None and _shared_git_dir(parsed[0]) == _shared_git_dir(repo_root):
         repo_root = parsed[0]
         parsed = parse_worktree_path(repo_root)
     return repo_root
@@ -140,7 +150,7 @@ def create_worktree(repo_root: str, terminal_id: str) -> str:
 
 
 def _ensure_worktree_subdir_gitignored(worktrees_dir: str) -> None:
-    """Best-effort: write ``<repo_root>/.cao/worktrees/.gitignore`` (``*``) the
+    """Best-effort: write ``<worktrees_dir>/.gitignore`` (``*``) the
     first time a worktree is created there, so the main checkout's own
     ``git status``/``git add -A`` never sees -- and never stages as an
     embedded-repo gitlink -- the worktrees CAO provisions inside it. The
@@ -251,11 +261,11 @@ def parse_worktree_path(path: object) -> tuple[str, str] | None:
       (``pane_current_path``): a worker that ``cd``s into a subdirectory
       (very likely) would otherwise no longer be recognized as
       worktree-backed at teardown, leaking the worktree/branch.
-    - ``rfind`` (last occurrence), not ``find`` (first), so a
-      worktree-backed supervisor spawning a worktree-backed worker --
-      nesting ``<repo_root>/.cao/worktrees/A/.cao/worktrees/B`` -- resolves
-      to B's own ``(repo_root, terminal_id)`` (repo_root = A's worktree
-      root, terminal_id = B) instead of failing to parse and leaking B.
+    - ``rfind`` (last occurrence), not ``find`` (first), so a nested
+      worktree -- ``<repo_root>/.cao/worktrees/A/.cao/worktrees/B``, which
+      ``create_worktree`` made before it put B beside A -- resolves to B's
+      own ``(repo_root, terminal_id)`` (repo_root = A's worktree root,
+      terminal_id = B) instead of failing to parse and leaking B.
 
     Accepts ``object`` (not just ``str | None``) and returns ``None`` for
     anything that isn't a real string, deliberately: the caller
