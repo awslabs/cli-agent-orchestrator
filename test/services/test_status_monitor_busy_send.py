@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, List, NamedTuple
 from unittest.mock import MagicMock, patch
 
+import pyte
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
@@ -940,6 +941,35 @@ def test_after_a_stray_busy_frame_only_the_pane_capture_is_left():
         assert bench.loop.live() == []
 
 
+@pytest.mark.parametrize(
+    "turns, corrected",
+    [(_claude, True), (_codex, True), (_omp, False)],
+    ids=lambda v: v.__name__.strip("_") if callable(v) else "",
+)
+def test_a_pane_capture_corrects_a_stray_busy_frame_unless_omp_reported_working(turns, corrected):
+    """OMP's last report decides, and it is an escape sequence that no pane capture shows."""
+    case = turns()
+    pane = pyte.Screen(220, 50)
+    stream = pyte.Stream(pane)
+    for chunk in case.busy + case.old_end:
+        stream.feed(chunk)
+    with _Bench(case.provider, timers=True) as bench:
+        _run_first_turn(bench, case)
+        bench.send("second message")
+        for chunk in case.old_end:
+            bench.monitor._process_chunk(TID, chunk)
+        bench.loop.run_for(0.5)
+        bench.monitor._process_chunk(TID, case.work[0])  # and then nothing
+        bench.loop.run_for(60.0)
+        assert bench.monitor.cached_status(TID) == PROCESSING, "premise: the frame reads busy"
+        bench.backend.get_history.return_value = "\n".join(row.rstrip() for row in pane.display)
+        for _ in range(10):
+            bench.status()
+            bench.loop.run_for(1.0)
+        assert bench.backend.get_history.call_count >= 2
+        assert bench.status() == (COMPLETED if corrected else PROCESSING)
+
+
 # ---------------------------------------------------------------------------
 # The read at the end of the window: failures, races, other callers.
 # ---------------------------------------------------------------------------
@@ -1383,17 +1413,30 @@ def test_a_flickering_turn_keeps_one_timer():
         assert len([t for t in bench.loop.live() if t.callback == due]) == 1
 
 
-def test_a_poll_with_no_message_to_a_busy_terminal_returns_what_it_read():
-    """As before #2140: a verdict that newer output outdates is returned but not applied."""
+def test_a_poll_does_not_return_a_ready_verdict_that_newer_output_outdates():
+    """As before #2140, also when no turn end is held: the inbox would type into a busy agent."""
     with (
         patch.object(sm_module, "CAO_PYTE_STATUS", True),
         _busy_bench(_ScreenProvider()) as bench,
     ):
         _start_turn(bench)
-        generation = bench.monitor._output_generation[TID]
-        with patch.object(bench.monitor, "_redetect", return_value=(COMPLETED, generation - 1)):
-            assert bench.status() == COMPLETED
+        bench.loop.run_for(1.0)
+        redetect = bench.monitor._redetect
+
+        def output_after_the_read(terminal_id: str, buffer: str) -> Any:
+            verdict = redetect(terminal_id, buffer)
+            bench.monitor._process_chunk(TID, "processing ")
+            return verdict
+
+        with patch.object(bench.monitor, "_schedule_screen_detection"):
+            bench.monitor._process_chunk(TID, "completed ")
+            with patch.object(
+                bench.monitor, "_redetect", side_effect=output_after_the_read
+            ) as read:
+                assert bench.status() == PROCESSING
+        assert read.call_count == 1
         assert bench.monitor.cached_status(TID) == PROCESSING
+        assert bench.published == ["processing"]
 
 
 # ---------------------------------------------------------------------------

@@ -137,6 +137,11 @@ _STICKY_READY_STATUSES = frozenset(
         TerminalStatus.ERROR,
     }
 )
+# What a turn that ran to its end reads as. After a send to a busy terminal it can be the old
+# turn's end, so it is held (#2140).
+_TURN_END_STATUSES = frozenset(  # subset-ok: an error or a prompt stops a turn; it is never held
+    {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+)
 
 # Stale-PROCESSING self-heal (#558). get_status()'s cheap re-check re-derives from the SAME
 # rolling buffer the FIFO pipeline feeds — and the moment a process goes genuinely idle it also
@@ -789,8 +794,6 @@ class StatusMonitor:
             if detected == TerminalStatus.WAITING_USER_ANSWER:
                 self._waiting_generation[terminal_id] = self._capture_generation.get(terminal_id, 0)
             changed = self._apply_detection_locked(terminal_id, detected)
-            if changed:
-                detected = self._last_status[terminal_id]  # a held end can replace the verdict
             if dispatch_latch:
                 # Marked in the critical section that applies the guess. A verdict can still land
                 # after notify_input_sent arms the revert and before this apply. If it consumes the
@@ -878,7 +881,7 @@ class StatusMonitor:
             return False
         held: Optional[_RunningTurn] = None
         if detected in _STICKY_READY_STATUSES:
-            if detected in (TerminalStatus.IDLE, TerminalStatus.COMPLETED):
+            if detected in _TURN_END_STATUSES:
                 turn = self._running_turn.get(terminal_id)
                 if turn is not None and not turn.new_turn:
                     if self._hold_turn_end_locked(terminal_id, turn, detected):
@@ -1072,7 +1075,7 @@ class StatusMonitor:
             return
         if not last_try:
             return
-        if detected in (TerminalStatus.ERROR, TerminalStatus.WAITING_USER_ANSWER):
+        if detected in _STICKY_READY_STATUSES - _TURN_END_STATUSES:  # never held
             self._apply_detection(terminal_id, detected, running_turn=turn)
             return
         with self._lock:
@@ -2271,12 +2274,13 @@ class StatusMonitor:
                 f"fresh={fresh.value}, buffer_len={len(buffer)}"
             )
             if fresh != TerminalStatus.PROCESSING and fresh != TerminalStatus.UNKNOWN:
-                self._apply_detection(terminal_id, fresh, output_generation=generation)
+                applied = self._apply_detection(terminal_id, fresh, output_generation=generation)
                 with self._lock:
-                    if turn is not None or terminal_id in self._running_turn:
-                        # Not always ``fresh``: it can be a turn end that is held (#2140).
-                        return self._last_status.get(terminal_id, TerminalStatus.UNKNOWN)
-                return fresh
+                    if applied and turn is None and terminal_id not in self._running_turn:
+                        return fresh
+                    # Newer output landed after the read, so the verdict is stale, or it is a
+                    # turn end that can be held (#2140).
+                    return self._last_status.get(terminal_id, TerminalStatus.UNKNOWN)
             if fresh == TerminalStatus.PROCESSING and turn is not None and end_held:
                 self._apply_new_turn(terminal_id, turn, read_at)  # only this read may show it
 

@@ -8134,7 +8134,7 @@ def dispatch_input(
         # so that it does not take the old turn's end for this message's (#2140). A status can
         # read UNKNOWN there after a re-attach; with no running turn that changes nothing.
         busy: dict[str, Any] = {}
-        if provider is not None and current_status in (
+        if provider is not None and current_status in (  # subset-ok: the others end or stop a turn
             TerminalStatus.PROCESSING,
             TerminalStatus.UNKNOWN,
         ):
