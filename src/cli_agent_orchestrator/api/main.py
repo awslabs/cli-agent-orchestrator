@@ -2285,7 +2285,10 @@ async def lifespan(app: FastAPI):
     if isinstance(backend, HerdrBackend):
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            return inbox_service.deliver_pending(terminal_id, registry=registry, source=source)
+            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            return inbox_service.deliver_pending(
+                terminal_id, registry=registry, source=source, wait_for_lock=False
+            )
 
         svc = HerdrInboxService(
             herdr_session=backend.herdr_session,
@@ -11605,13 +11608,14 @@ async def create_inbox_message_endpoint(
 
     The answer's ``delivery`` is the outcome of this message's immediate
     attempt (reply-delivery-failure D5): ``delivered`` (the paste reached the
-    terminal), ``queued`` (the receiver was not ready, or older messages were
+    terminal), ``queued`` (the receiver was not ready, a person typed there, or older messages were
     ahead), ``failed`` (nothing was typed) or ``uncertain`` (some or all of it
     may have been typed), or ``in_progress`` when the wait ran out first.
     ``failed`` and ``uncertain`` set ``success`` false and ``error``; such a
     message is marked failed and never retried by the server, because the
     sender now owns the retry. After ``in_progress`` a failure of the message
-    is handled as a queued one (retry or notice).
+    is handled as a queued one (retry or notice). If the receiver is removed
+    before delivery, the message can fail without a notice.
 
     The POST waits at most INBOX_IMMEDIATE_DELIVERY_WAIT (5 s) by default.
     ``wait_for_outcome=true`` raises the wait to INBOX_DELIVERY_OUTCOME_WAIT

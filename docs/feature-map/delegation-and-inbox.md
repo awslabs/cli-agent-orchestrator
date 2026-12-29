@@ -3,7 +3,7 @@
 Supervisors delegate work with `handoff` and `assign`, and agents
 exchange messages through `send_message` and `read_inbox`. All queued messages
 converge on `InboxService.deliver_pending()`, which pastes into the target terminal
-only when its status allows.
+only when its status allows. On tmux, a message also waits while a person types there.
 
 Code citations in this entry were checked against commit
 `8ab4cae9d0e71882e62451cdb754aafd9c94675b`.
@@ -13,6 +13,7 @@ Code citations in this entry were checked against commit
 - **`handoff`** (`mcp_server/server.py:400, 532`; `utils/orchestration.py:2263`):
   synchronous delegation over `POST /terminals/run-step`. Waits for the worker's
   output and cleans up the worker unless `terminal.keep_finished.enabled` is on (see [terminal-lifecycle.md](../terminal-lifecycle.md)).
+  A waiting message normally postpones the closing of a kept worker ([exception](../inbox-delivery.md#while-a-person-types)).
 - **`assign`** (`mcp_server/server.py:766, 812`, and `981, 1028` with optional `task_id` when `TASKS_ENABLED`;
   `utils/orchestration.py:2988`): asynchronous delegation. Returns immediately with
   the worker `terminal_id`; `services/delegation_callback_service.py` tracks open
@@ -32,7 +33,9 @@ Code citations in this entry were checked against commit
   terminal to show work on the one before it ([limits](../inbox-delivery.md#submit-confirmation)).
   Four triggers: immediate POST, status
   events (`IDLE`/`COMPLETED` on tmux, `idle`/`done` on herdr), the OpenCode 5 s poller,
-  and the 30 s reconciliation sweep. See [inbox-delivery.md](../inbox-delivery.md).
+  and the 30 s reconciliation sweep. On tmux, a message waits for these triggers
+  [while a person types](../inbox-delivery.md#while-a-person-types) in the receiver's
+  window. See [inbox-delivery.md](../inbox-delivery.md).
 
 ## How a user reaches it
 
@@ -150,6 +153,17 @@ were not run in this check.
   `mark_read` call transitions them to `DELIVERED`
   ([inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
   **Fix:** Pass `mark_read=[...]` with the IDs the agent handled.
+- **Symptom:** A message stays `PENDING` although the receiver is idle.
+  **Cause:** On tmux, a person used the receiver's window in the last 60 s
+  (`CAO_INBOX_TYPING_QUIET_SECONDS`), and its input box is not known to be empty.
+  Scrolling and attaching count too. The server log says `Message <id> waits`
+  ([inbox-delivery.md](../inbox-delivery.md#while-a-person-types)).
+  **Fix:** Wait. If the receiver is ready and has no older message in front, CAO types the
+  message at most about 90 seconds after the last activity, or 60 seconds after the message
+  was sent if that is later. New work, older messages or a late sweep can make it longer.
+  If CAO can read the input box of this CLI, you can also empty it: the next trigger then
+  types the message. For another CLI, the keys that clear the box start the 60 s again.
+  `0` turns the check off.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

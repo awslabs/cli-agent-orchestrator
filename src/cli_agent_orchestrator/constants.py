@@ -390,6 +390,11 @@ INBOX_BATCH_MAX_CHARS = 30_000
 # it is stored, and a message that opened a wait is typed alone.
 INBOX_BATCH_MIN_AGE_SECONDS = 5
 
+# A message waits this many seconds after a person last used the receiver's window (a
+# key, the mouse), unless its input box is empty: the paste would join their draft, and
+# the Enter would submit both. 0 or less turns the check off.
+INBOX_TYPING_QUIET_SECONDS = _env_int("CAO_INBOX_TYPING_QUIET_SECONDS", 60)
+
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the
 # receiving TUI is input-ready; when it guesses wrong the TUI swallows the Enter
