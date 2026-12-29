@@ -70,7 +70,7 @@ Run the shared backend tests:
 uv run pytest -c pyproject.toml apps/cao-shelf/shelf-core/tests -o addopts= -p no:cacheprovider -q
 ```
 
-Run the page tests (Node 20.6+):
+Run the page tests (Node 22.12+):
 
 ```bash
 cd apps/cao-shelf/hermes/tests/page
@@ -87,7 +87,7 @@ make -C apps/cao-shelf/hermes bundle-drift
 ```
 
 The page tests render `desktop/plugin.js` in jsdom, with the React version of the Hermes
-desktop app, against a scripted plugin API. They need Node.js 20.6 or later.
+desktop app, against a scripted plugin API. They need Node.js 22.12 or later.
 
 CI runs the route tests in the **CAO Shelf apps** job on Python 3.12. The coverage floor is
 94% (line and branch coverage combined). CI runs the tests again without the floor on
