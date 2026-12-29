@@ -13,7 +13,7 @@ import { PluginsPanel } from './components/PluginsPanel'
 import { WorkspacePanel } from './components/WorkspacePanel'
 import { PLUGINS_TAB_ENABLED } from './featureFlags'
 import { CaoMark } from './components/CaoMark'
-import { AgentDetail } from './components/mobile/AgentDetail'
+import { AgentDetail, type AgentView } from './components/mobile/AgentDetail'
 import { BottomBar } from './components/mobile/BottomBar'
 import { MoreScreen, type MoreItem } from './components/mobile/MoreScreen'
 import { InboxScreen } from './components/mobile/InboxScreen'
@@ -140,9 +140,13 @@ export default function App() {
 
   // The agent screen covers the tab's content without unmounting Home, so
   // filters, drafts, and expanded sessions survive Back.
-  const openAgent = (id: string) => {
+  // Opening from a list starts on Output; following the Team graph stays on Team,
+  // and so does Back along that path.
+  const [agentView, setAgentView] = useState<AgentView>('output')
+  const openAgent = (id: string, view: AgentView = 'output') => {
     if (useStore.getState().navLockCount > 0) return
     openedAgentHere.current = true
+    setAgentView(view)
     setAgentId(id)
     window.location.hash = routeHash({ kind: 'agent', id })
   }
@@ -375,7 +379,10 @@ export default function App() {
         </ErrorBoundary>
       </main>
 
-      {agentId && <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent} />}
+      {agentId && (
+        <AgentDetail key={agentId} terminalId={agentId} onBack={closeAgent}
+          onOpenAgent={id => openAgent(id, 'team')} initialView={agentView} />
+      )}
 
       <div inert={Boolean(agentId) || tab === 'new' || modalOpen}>
         <BottomBar active={primaryFor(tab)} locked={navLocked} onNavigate={requestTabChange} />
