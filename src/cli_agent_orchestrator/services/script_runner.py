@@ -33,6 +33,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -238,6 +239,10 @@ def require_live_script_run(run_id: Optional[str]) -> None:
 # ---------------------------------------------------------------------------
 # A7 — bounded ring-buffer capture (Q7=A, NFR-REL-1 intent)
 # ---------------------------------------------------------------------------
+_RING_OVERLAP = 4096  # bytes kept beyond the cap, only to choose a safe cut
+_LINE_END = re.compile(rb"[\r\n]+")
+
+
 class _RingBuffer:
     """A bounded, tail-retaining byte buffer for one subprocess stream (E3).
 
@@ -246,6 +251,11 @@ class _RingBuffer:
     tail and, when truncated, prepends a one-line marker so a reader (sentinel
     scan / error field) knows the head was dropped. Bounding memory this way is
     what stops a chatty/runaway child from OOMing the single API process.
+
+    The text is redacted later, by its consumers, so the cut must not split a
+    credential: the rest of it would no longer match a pattern. The buffer holds
+    ``_RING_OVERLAP`` bytes more than ``cap`` for ``_safe_tail`` to see what the
+    cut would separate.
     """
 
     __slots__ = ("_buf", "_cap", "truncated")
@@ -258,19 +268,40 @@ class _RingBuffer:
     def append(self, chunk: bytes) -> None:
         self._buf.extend(chunk)
         if len(self._buf) > self._cap:
-            # Drop the oldest overflow, keep the last ``cap`` bytes (tail).
-            overflow = len(self._buf) - self._cap
-            del self._buf[:overflow]
             self.truncated = True
+            # Drop the oldest bytes, keep the last ``cap`` plus the overlap (tail).
+            del self._buf[: -(self._cap + _RING_OVERLAP)]
 
     def text(self) -> str:
-        tail = self._buf.decode("utf-8", errors="replace")
         if self.truncated:
             return (
                 "[... output truncated: exceeded "
-                f"{self._cap} bytes; showing tail only ...]\n" + tail
+                f"{self._cap} bytes; showing tail only ...]\n" + self._safe_tail()
             )
-        return tail
+        return self._buf.decode("utf-8", errors="replace")
+
+    def _safe_tail(self) -> str:
+        """The longest suffix tried, at most ``cap`` bytes, that is safe to redact alone.
+
+        It starts after a line end, so the rest of a cut line is dropped whatever
+        its length; a last line longer than ``cap`` leaves nothing. A pattern can
+        also match across a line end (``token:`` then the value on the next line),
+        so the suffix must redact to the same text alone as it does in the whole
+        buffer. If it does not, retry further on, in doubling steps so that no
+        output can cause more than a few retries.
+        """
+        start = len(self._buf) - self._cap
+        step = _RING_OVERLAP
+        whole: Optional[str] = None
+        while (line_end := _LINE_END.search(self._buf, start - 1)) is not None:
+            tail = self._buf[line_end.end() :].decode("utf-8", errors="replace")
+            if whole is None:
+                whole = redact_secrets(self._buf.decode("utf-8", errors="replace"))[0]
+            if whole.endswith(redact_secrets(tail)[0]):
+                return tail
+            start = line_end.end() + step
+            step *= 2
+        return ""
 
 
 async def _pump(stream: Optional[asyncio.StreamReader], ring: _RingBuffer) -> None:

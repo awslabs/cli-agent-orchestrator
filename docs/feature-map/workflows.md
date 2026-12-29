@@ -119,3 +119,9 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   reads as running. **Cause:** the script has exited, but its output and journal row
   may still be on their way ([api.md](../api.md#workflows)).
   **Fix:** read the final run result instead of retrying the cancel.
+- **Symptom:** the error of a failed script shows only `[... output truncated: exceeded
+  262144 bytes; showing tail only ...]`, or less than 256 KiB after it.
+  **Cause:** the kept tail starts after a line end where the cut splits no credential
+  (`_RingBuffer._safe_tail` in `services/script_runner.py`), so a last line longer than
+  the limit is dropped whole.
+  **Fix:** make the script write shorter lines to stderr.
