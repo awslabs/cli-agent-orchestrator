@@ -22,12 +22,13 @@ This document is the full reference: install, configure, use, troubleshoot and r
 To see the sessions of more than one machine on one page, each machine needs its own
 `cao-server` and the plugin. See [Several machines](#several-machines).
 
-For several machines, use a Hermes Desktop with the fix that sends a plugin's REST calls to the
-focused agent (NousResearch/hermes-agent commit `f05d8aa717`, 10 Dec 2026; first in Hermes
-v1.0.3). An older Desktop that already tells the page the focused agent still sends them to the
-window's own machine and profile, while the page takes them to go to the focused agent's. The
-page can then show one machine's sessions under another machine's name, and an action sent over
-REST can change sessions on the wrong machine.
+For several machines, or one machine with agents on more than one Hermes profile, use a Hermes
+Desktop with the fix that sends a plugin's REST calls to the focused agent's machine and profile
+(NousResearch/hermes-agent commit `f05d8aa717`, 10 Dec 2026; first in Hermes v1.0.3). An older
+Desktop that already tells the page the focused agent still sends them to the window's own
+machine and profile, while the page takes them to go to the focused agent's. The page can then
+show one machine's or profile's sessions under another's name, and an action sent over REST can
+change sessions on the wrong machine or profile.
 
 ## Architecture
 

@@ -22,9 +22,11 @@ profile cannot be read; it shows only its status line.
 
 Each machine needs its own `cao-server` and this plugin. Each machine's backend talks only to the
 CAO on its own loopback. See [Several machines](../../../examples/ui/apps/cao-shelf/hermes/README.md#several-machines).
-For several machines, Hermes Desktop needs the fix that sends a plugin's REST calls to the focused
-agent (NousResearch/hermes-agent `f05d8aa717`, 10 Dec 2026; first in v1.0.3). Without it, those
-calls go to the window's own machine, so the page can show or change another machine's sessions.
+For several machines, or one machine with agents on more than one Hermes profile, Hermes Desktop
+needs the fix that sends a plugin's REST calls to the focused agent's machine and profile
+(NousResearch/hermes-agent `f05d8aa717`, 10 Dec 2026; first in v1.0.3). Without it, those calls go
+to the window's own machine and profile, so the page can show or change another machine's or
+profile's sessions.
 
 Each limit below is explained once, in
 [Limits](../../../examples/ui/apps/cao-shelf/hermes/README.md#limits) in the guide. These apply
