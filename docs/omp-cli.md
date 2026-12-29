@@ -138,21 +138,23 @@ scope can set it. With an `orchestration_type` or a `sender_id` it has no effect
 
 If OMP sends no `working`, `error` or `blocked` report within 15 seconds of that
 message (a slash command, a swallowed paste, a slow start), the next status read
-gives `ERROR`. Another message sent inside the 15 seconds starts them again. After
-that `ERROR`:
+gives `ERROR`. Another message sent within those 15 seconds restarts the wait.
+After that `ERROR`:
 
-- The next `idle` or `done` report lifts it. If that `idle` is OMP accepting the
-  message late, the status reads `COMPLETED` while the turn runs, as for a turn
-  started by hand in the pane.
-- A `working` report does not replace it. The status stays `ERROR` until the turn
-  ends or asks something. If nothing read the status in between, it stays
-  `PROCESSING`.
+- The next `idle` or `done` report lifts the `ERROR`. If OMP sent that `idle`
+  because it accepted the message late, the status reads `COMPLETED` while the turn
+  runs, as for a turn started by hand in the pane.
+- A `working` report does not lift the `ERROR`. The status stays `ERROR` until the
+  turn ends or asks something.
 - CAO types nothing more until OMP sends a new `error` report or leaves `ERROR`.
 
-CAO cannot tell when OMP wrote a report, only when it read it. If CAO reads an
-`error` report that OMP wrote before the message only after it sent the message,
-that report ends the wait. The status can then read `ERROR`, or `COMPLETED` if an
-`idle` follows, before the new turn starts.
+If a late `working` report arrives before any status read gave `ERROR`, the status
+stays `PROCESSING` until the turn ends or asks something.
+
+CAO knows when it read a report, but not when OMP wrote the report. An `error` report
+from the failed turn can therefore reach CAO after CAO sent the new message. That
+old report ends the 15-second wait. The status can then read `ERROR`, or `COMPLETED`
+if an `idle` report follows, before the new turn starts.
 
 A send whose write to tmux fails also uses up the exception for that failed turn.
 
