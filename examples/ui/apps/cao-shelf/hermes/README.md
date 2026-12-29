@@ -461,8 +461,11 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
 - Text typed in an **Ask** or **Answer** box stays when the page switches between one machine and
   several, on the same card of the focused agent's machine and profile, as an open drawer does. An
   Answer you typed is for the question it was typed under: when the box reads a new question, it is
-  cleared and the box says so. A draft ends when it is sent, or when a read no longer shows its
-  session (for an Answer, its waiting terminal).
+  cleared and the box says so. A draft ends when what was sent is answered, or when a read no
+  longer shows its session (for an Answer, its waiting terminal). A reply clears the box only if it
+  still holds the text that was sent, for the same question, so text typed since (also in the box
+  of the other page kind, after a switch) stays. When the page learns its route only after the
+  cards show (the machine's routes are slow to read), what is typed and the open drawers stay.
 - Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
   the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
   machine section shows the same sessions. Copy the text first, or focus an agent of that machine.

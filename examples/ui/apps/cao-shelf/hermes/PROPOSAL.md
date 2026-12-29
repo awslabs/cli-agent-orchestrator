@@ -853,7 +853,11 @@ Hermes README has the user's view of it.
   route that no longer shows a draft's session (or waiting terminal) ends that draft. With no
   focused agent the one-machine page's route is not known (the window's own profile is not told),
   so its drafts stay with its cards and do not follow a switch; a pending Ask is still held, by the
-  window's own machine.
+  window's own machine. A reply of an Ask or Answer clears the draft only if it is still the text
+  that was sent (an Answer: for the same prompt), so a reply that comes after a switch keeps what
+  was typed since. Until the roster names the one-machine page's route (its routes are slow to
+  read), the owner holds its drafts and drawers under that read's connection and profile, and
+  moves them to the route's key once it is known, from the same connection and profile only.
 - After the rebase on phase 2b, each section has that machine's tier buttons (one choice for the
   page), terminal status line, stale dimming, History and All history through its own adapter.
   The page has one NEEDS YOU count and one live region for every machine. Settings stays on the
