@@ -271,8 +271,11 @@ file with `cao config path` and remove the key from the `server` object.
 | `codex_auto_compact_tokens` | `null` | Positive integer token threshold for Codex automatic compaction. |
 
 CAO checks the Claude Code version in the launch pane when either Claude
-setting applies. It names conflicting environment switches in that pane if
-they disable caching, force a shorter cache, or disable auto-compaction.
+setting applies. With fish, the probe requires version 3.4.0 or later for
+quoted `$(...)` command substitution. [fish 3.4 release notes](https://fishshell.com/docs/3.4/relnotes.html)
+
+CAO names conflicting environment switches in the pane if they disable
+caching, force a shorter cache, or disable auto-compaction.
 For these options, the corresponding variables in a Claude Code settings
 file’s `env` block take precedence over the values CAO passes. See
 [Cache lifetime and compaction](agent-profile.md#cache-lifetime-and-compaction)

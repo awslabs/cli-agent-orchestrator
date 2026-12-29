@@ -223,10 +223,11 @@ async def test_claude_probe_quotes_the_posix_script_for_fish(monkeypatch):
     await provider._check_context_launch(provider._build_claude_command(profile), timeout=1)
 
     probe = backend.send_keys.call_args.args[2]
-    shell, option, script = shlex.split(probe)
-    assert (shell, option) == ("sh", "-c")
+    shell, option, script, argv0, version = shlex.split(probe)
+    assert (shell, option, argv0) == ("sh", "-c", "sh")
     assert "'" not in script
-    assert probe == f"sh -c '{script}'"
+    assert probe == f"sh -c '{script}' sh \"{version}\""
+    assert version == "$(claude --version 2>/dev/null)"
 
 
 @pytest.mark.asyncio
@@ -276,3 +277,40 @@ async def test_claude_probe_checks_switches(name, value, warn_only, tmp_path, mo
     else:
         with pytest.raises(claude_code.ProviderError, match=name):
             await provider._check_context_launch(command, timeout=1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "alias claude='printf \"2.1.242 (Claude Code)\\n\"'",
+        "claude() { printf '2.1.242 (Claude Code)\\n'; }",
+    ],
+    ids=["alias", "function"],
+)
+async def test_claude_probe_resolves_wrapper_in_pane_shell(wrapper, tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    provider = claude_code.ClaudeCodeProvider("tid", "session", "pane", None)
+    profile = _profile(claudeConfig={"prompt_cache_ttl": "1h"})
+    backend = Mock()
+    # Keep a child sh available and make sure PATH has no real Claude executable.
+    (tmp_path / "sh").symlink_to(Path("/bin/sh"))
+
+    def send_probe(_session, _pane, probe):
+        result = subprocess.run(
+            ["/bin/sh", "-c", f"{wrapper}\n{probe}"],
+            env={"PATH": str(tmp_path)},
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        backend.get_history.return_value = result.stdout
+
+    backend.send_keys.side_effect = send_probe
+    monkeypatch.setattr(claude_code, "get_backend", lambda: backend)
+
+    await provider._check_context_launch(provider._build_claude_command(profile), timeout=1)
+    backend.send_keys.assert_called_once()

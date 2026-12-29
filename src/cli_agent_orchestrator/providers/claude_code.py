@@ -1328,11 +1328,12 @@ class ClaudeCodeProvider(BaseProvider):
         script = (
             'enabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) '
             'printf "%s" "$2";; esac; }; '
-            "version=$(claude --version 2>/dev/null) || version=; "
+            "version=$1; "
             "version=${version%%[[:space:]]*}; "
             f'printf "\\n%s%s %s %s\\n" CAO_CONTEXT_ {nonce} "$version" "$({flags})"'
         )
-        probe = shlex.join(["sh", "-c", script])
+        # Resolve claude in the pane shell so its aliases and functions are visible.
+        probe = shlex.join(["sh", "-c", script, "sh"]) + ' "$(claude --version 2>/dev/null)"'
         unreadable = (
             f"Could not read the Claude Code version in the launch pane for {', '.join(required)}. "
             "Check that claude --version works there."
