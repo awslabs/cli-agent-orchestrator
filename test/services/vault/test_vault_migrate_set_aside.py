@@ -368,6 +368,34 @@ def test_the_move_checks_the_file_the_same_way_as_the_scan(
     assert path_of(svc, "note").exists() is not allowed
 
 
+@pytest.mark.parametrize("options", [{}, {"apply": True}, DELETE])
+def test_a_note_file_made_by_hand_is_named_if_it_is_not_moved(tmp_path, svc, options):  # noqa: F811
+    _store(svc, "oldnote", "Stored text.")
+    source = path_of(svc, "oldnote")
+    texts = {}
+    for name in ("Old_Note", "old--note", "own-note"):
+        path = source.with_name(f"{name}.md")
+        path.write_text(source.read_text().replace("Stored text.", f"By hand: {name}."))
+        texts[path] = path.read_bytes()
+    text = source.with_name("own-note.md").read_text().replace("# oldnote", "# own-note")
+    source.with_name("own-note.md").write_text(text)
+    texts[source.with_name("own-note.md")] = text.encode()
+    fixture = build_vault_fixture(tmp_path)
+
+    report = _migrate(svc, fixture, **options)
+
+    assert set(report.source_kept) == {"Old_Note", "old--note", "own-note"}
+    assert all("no database row" in why for why in report.source_kept.values())
+    assert {path: path.read_bytes() for path in texts} == texts
+    assert report.migrated == bool(options)
+
+    MemoryReconciliationService(svc.base_dir, svc._db_engine).apply()
+    report = _migrate(svc, fixture, **DELETE)
+    assert {"Old_Note", "old--note"} <= set(report.source_kept)
+    assert "own-note" in report.set_aside and "own-note" not in report.source_kept
+    assert b"By hand: own-note." in (fixture.root / "CAO" / "own-note.md").read_bytes()
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monkeypatch, exists):
     state = lifecycle._lifecycle(tmp_path, monkeypatch)

@@ -346,7 +346,9 @@ relationships actually copied into `cao.links` are marked superseded. Text above
 the first dated entry moves too, for example an entry whose date heading somebody
 edited. A linked file is not moved, and neither is a note in a linked folder inside the
 memory folder; they are listed under `errors`. A memory folder that is itself a link
-still works. Migration is a dry-run unless `--apply` is present.
+still works. A note file without a database row, for example one you made by hand, is
+not moved either; it is listed under `source_kept` with what you can do.
+Migration is a dry-run unless `--apply` is present.
 `--delete-source` additionally requires both `--apply` and
 `--confirm-delete-source`; without both flags, the command refuses before
 migration.

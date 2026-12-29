@@ -74,6 +74,12 @@ _SKIPPED_SOURCE_STAYS = (
     "now, so check yourself that the vault note has all you need. CAO does not show the "
     "original while the scope is mapped to the vault."
 )
+_NO_ROW = (
+    "not moved by this run: the file has no database row, for example because it was made by "
+    "hand. It stays where it is, but CAO does not show it while the scope is mapped to the "
+    "vault. If its name is a key and the same as its heading, run `cao memory repair --apply` "
+    "and move again; else correct it first"
+)
 
 
 class StateNoteMigrationError(ValueError):
@@ -104,7 +110,7 @@ class MigrationReport:
     errors: dict[str, str] = field(default_factory=dict)
     lossy_fields: dict[str, dict[str, int]] = field(default_factory=dict)
     skipped_vault_authoritative: dict[str, str] = field(default_factory=dict)
-    # Why --delete-source leaves an original where it is.
+    # Why an original stays where it is.
     source_kept: dict[str, str] = field(default_factory=dict)
     # The new file names of the originals that --delete-source took out of the store.
     set_aside: dict[str, str] = field(default_factory=dict)
@@ -146,6 +152,9 @@ def migrate_scope(
     with lock:
         rows = _native_rows(memory_service, scope, scope_id)
         report = MigrationReport(planned=len(rows), dry_run=not apply)
+        folder = memory_service.get_wiki_path(scope, scope_id, "any").parent
+        for name in sorted({path.stem for path in folder.glob("*.md")} - {row.key for row in rows}):
+            report.source_kept[name] = _NO_ROW
         snapshots: dict[str, _NativeSnapshot] = {}
         state_keys: list[str] = []
         for row in rows:
