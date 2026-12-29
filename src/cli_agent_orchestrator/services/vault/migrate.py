@@ -41,6 +41,7 @@ from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
 from cli_agent_orchestrator.services.vault.reconcile import reconcile
+from cli_agent_orchestrator.services.vault.scan import note_sha256
 from cli_agent_orchestrator.services.vault.vault_lock import vault_projection_lock
 from cli_agent_orchestrator.services.vault.writer import (
     VaultWriteResult,
@@ -268,8 +269,8 @@ def migrate_scope(
                 def unchanged(
                     note: bytes, sha256: str = native.sha256, copy: VaultWriteResult = write
                 ) -> bool:
-                    vault_note = Path(copy.path).read_bytes()
-                    return (_sha256(note), _sha256(vault_note)) == (sha256, copy.content_sha256)
+                    vault_sha256 = note_sha256(vault, binding.mapping, copy.path)
+                    return (_sha256(note), vault_sha256) == (sha256, copy.content_sha256)
 
                 try:
                     forgotten = asyncio.run(

@@ -299,6 +299,43 @@ def test_an_edit_of_the_vault_note_after_it_is_indexed_keeps_the_original(
     assert path_of(svc, "note").exists() and report.set_aside == {}
 
 
+@pytest.mark.parametrize("form", ["crlf", "bom"])
+def test_an_unchanged_note_with_crlf_or_a_bom_moves_completely(tmp_path, svc, form):  # noqa: F811
+    _store(svc, "note", "Small text.")
+    source, fixture = path_of(svc, "note"), build_vault_fixture(tmp_path)
+    before = source.read_bytes()
+    before = before.replace(b"\n", b"\r\n") if form == "crlf" else b"\xef\xbb\xbf" + before
+    source.write_bytes(before)
+
+    report = _migrate(svc, fixture, **DELETE)
+
+    assert (report.deleted_source, report.source_kept, report.errors) == (1, {}, {})
+    assert Path(report.set_aside["note"]).read_bytes() == before
+    assert b"Small text." in (fixture.root / "CAO" / "note.md").read_bytes()
+
+
+@pytest.mark.parametrize("swap", ["link", "too long"])
+def test_a_vault_note_that_the_vault_would_not_read_keeps_the_original(
+    tmp_path, svc, monkeypatch, swap  # noqa: F811
+):
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Only copy.")
+    vault_note, real = fixture.root / "CAO" / "note.md", svc.forget
+
+    async def forget_after_a_swap(*args, **kwargs):
+        if swap == "link":
+            vault_note.symlink_to(vault_note.rename(tmp_path / "elsewhere.md"))
+        else:
+            vault_note.write_bytes(vault_note.read_bytes() + b"x" * 2**20)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "forget", forget_after_a_swap)
+    report = _migrate(svc, fixture, **DELETE)
+
+    assert "changed during the move" in report.source_kept["note"]
+    assert path_of(svc, "note").exists() and report.set_aside == {}
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monkeypatch, exists):
     state = lifecycle._lifecycle(tmp_path, monkeypatch)
