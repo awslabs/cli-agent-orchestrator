@@ -48,7 +48,7 @@ The Devin CLI provider detects terminal states by analyzing output patterns:
 - **UNKNOWN**: Empty, whitespace-only, or otherwise ambiguous output (kept polling; nothing is latched)
 - **ERROR**: Explicit error markers matched in `ERROR_PATTERNS` (e.g., crash stack traces)
 
-Status detection checks patterns in priority order: PROCESSING → `#` prompt branch (an error appearing *after* the prompt means ERROR; otherwise user input distinguishes COMPLETED from IDLE) → ERROR_PATTERNS without a prompt → welcome screen → UNKNOWN.
+Status detection checks patterns in priority order: PROCESSING → `#` prompt branch (an error appearing *after* the prompt means ERROR; otherwise a visible `> text` user-input line — or the `_task_dispatched` fallback when that line has scrolled out of the buffer — distinguishes COMPLETED from IDLE) → ERROR_PATTERNS without a prompt → welcome screen → UNKNOWN.
 
 ### Message Extraction
 

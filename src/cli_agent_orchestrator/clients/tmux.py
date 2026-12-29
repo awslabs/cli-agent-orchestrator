@@ -2113,11 +2113,20 @@ class TmuxClient:
             # chunked on character boundaries; each send-keys -l appends without
             # submitting. Use '--' so a payload beginning with '-' is not parsed
             # as an option.
+            # The leading cancel delivers nothing, so this is the last point
+            # before the pane is written to — the hook contract (#709) applies
+            # to the literal path exactly as it does to the paste path.
+            if pre_write_hook is not None:
+                pre_write_hook()
             for chunk in _literal_key_chunks(keys):
                 subprocess.run(
                     ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
                     check=True,
                 )
+            # Same contract as the paste path: the TUI gets submit_delay to
+            # process the typed text before the submitting Enter, so a fast
+            # C-m cannot be swallowed ahead of it.
+            time.sleep(submit_delay)
             for i in range(enter_count):
                 subprocess.run(
                     ["tmux", "send-keys", "-t", target, "C-m"],

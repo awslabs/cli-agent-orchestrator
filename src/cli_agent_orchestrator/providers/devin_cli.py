@@ -391,6 +391,10 @@ class DevinCliProvider(BaseProvider):
             isinstance(t, dict)
             and t.get("id") != self.terminal_id
             and t.get("working_directory") == target
+            # Only a Devin sibling is served by ``.devin/mcp_config.local.json``
+            # — other providers never read it, so their rows must not defer the
+            # cleanup of entries that exist solely for Devin terminals.
+            and t.get("provider") == "devin_cli"
             for t in terminals
         )
 
@@ -421,9 +425,10 @@ class DevinCliProvider(BaseProvider):
             return
         try:
             mutated = False
+            sibling_blocked = False
 
             def compute(existing_text: str) -> str:
-                nonlocal mutated
+                nonlocal mutated, sibling_blocked
                 try:
                     data = json.loads(existing_text)
                 except json.JSONDecodeError:
@@ -435,6 +440,7 @@ class DevinCliProvider(BaseProvider):
                 # or cleaning up concurrently must see either the pre- or the
                 # post-cleanup file, never an intermediate state.
                 if self._has_live_siblings(config_path.parent.parent):
+                    sibling_blocked = True
                     return existing_text
                 for name, (written, prior) in owned.items():
                     if servers.get(name) != written:
@@ -458,10 +464,16 @@ class DevinCliProvider(BaseProvider):
             locked_atomic_rewrite_or_delete(config_path, compute, should_delete)
             # The sidecar is consumed once the rewrite completes; on a raised
             # error it stays in place so a later cleanup retry can reload it.
-            try:
-                self._mcp_sidecar_path().unlink(missing_ok=True)
-            except OSError:
-                pass
+            # A sibling-blocked pass is NOT consumption: the file still holds
+            # this terminal's entries byte-for-byte, and a non-Devin sibling
+            # will never clean them up — the ownership record is the only way
+            # a later cleanup (e.g. of a stale leftover) can still restore the
+            # operator's overwritten entries rather than dropping everything.
+            if not sibling_blocked:
+                try:
+                    self._mcp_sidecar_path().unlink(missing_ok=True)
+                except OSError:
+                    pass
             if mutated:
                 try:
                     if not config_path.exists():

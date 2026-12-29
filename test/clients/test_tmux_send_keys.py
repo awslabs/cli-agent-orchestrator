@@ -236,6 +236,30 @@ class TestSendKeys:
         assert len(literal_calls) > 1
         assert "".join(c[0][0][-1] for c in literal_calls) == msg
 
+    def test_literal_path_fires_pre_write_hook_before_the_first_write(
+        self, client, mock_subprocess
+    ):
+        """The hook contract (#709) covers the literal path too: the leading
+        cancel delivers nothing, so the hook must fire before send-keys -l."""
+        seen = []
+
+        def hook():
+            seen.append(len(payload_calls(mock_subprocess)))
+
+        client.send_keys("sess", "win", "hello", use_paste_buffer=False, pre_write_hook=hook)
+
+        # At hook time no literal payload had been written yet.
+        assert seen == [0]
+        assert payload_calls(mock_subprocess)
+
+    def test_literal_path_waits_submit_delay_before_enter(self, client, mock_subprocess):
+        """The typing must settle for submit_delay before the submitting C-m."""
+        events = []
+        with patch("cli_agent_orchestrator.clients.tmux.time.sleep", side_effect=lambda s: events.append(("sleep", s))):
+            client.send_keys("sess", "win", "hello", use_paste_buffer=False, submit_delay=0.7)
+
+        assert ("sleep", 0.7) in events
+
     def test_send_keys_without_paste_buffer_resolves_pane_target(self, mock_subprocess):
         """In pane mode the literal path must target the resolved pane id.
 

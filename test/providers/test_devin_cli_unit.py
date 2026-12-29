@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.providers.devin_cli import DevinCliProvider
+from cli_agent_orchestrator.utils import agent_profiles
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -555,7 +555,7 @@ class TestDevinCliMcpSiblingRegistry:
         provider, workdir = self._provider_in(
             tmp_path,
             monkeypatch,
-            [{"id": "term-a", "working_directory": str(tmp_path / "repo")}],
+            [{"id": "term-a", "working_directory": str(tmp_path / "repo"), "provider": "devin_cli"}],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
 
@@ -569,7 +569,7 @@ class TestDevinCliMcpSiblingRegistry:
         provider, workdir = self._provider_in(
             tmp_path,
             monkeypatch,
-            [{"id": "term-a", "working_directory": str(tmp_path / "repo")}],
+            [{"id": "term-a", "working_directory": str(tmp_path / "repo"), "provider": "devin_cli"}],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
         config_path.parent.mkdir(parents=True)
@@ -589,8 +589,8 @@ class TestDevinCliMcpSiblingRegistry:
             tmp_path,
             monkeypatch,
             [
-                {"id": "term-a", "working_directory": str(workdir)},
-                {"id": "term-b", "working_directory": str(workdir)},
+                {"id": "term-a", "working_directory": str(workdir), "provider": "devin_cli"},
+                {"id": "term-b", "working_directory": str(workdir), "provider": "devin_cli"},
             ],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
@@ -600,6 +600,24 @@ class TestDevinCliMcpSiblingRegistry:
 
         servers = json.loads(config_path.read_text())["mcpServers"]
         assert "tools" in servers
+
+    def test_a_non_devin_sibling_does_not_defer_cleanup(self, tmp_path, monkeypatch):
+        """Only Devin terminals are served by `.devin/mcp_config.local.json`."""
+        workdir = tmp_path / "repo"
+        provider, _ = self._provider_in(
+            tmp_path,
+            monkeypatch,
+            [
+                {"id": "term-a", "working_directory": str(workdir), "provider": "devin_cli"},
+                {"id": "term-b", "working_directory": str(workdir), "provider": "claude_code"},
+            ],
+        )
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        provider.cleanup()
+
+        assert not config_path.exists()
 
     def test_a_row_in_another_workdir_is_not_a_sibling(self, tmp_path, monkeypatch):
         """Same shape, different directory: cleanup still runs."""
@@ -718,7 +736,7 @@ class TestDevinCliLaunchProfileRouting:
         )
 
         provider = DevinCliProvider("t-eph", "sess", "win", agent_profile="eph-name")
-        provider._load_profile()
+        assert provider._load_profile() is mock_profile
 
         assert calls == []
 
@@ -740,6 +758,6 @@ class TestDevinCliLaunchProfileRouting:
         )
 
         provider = DevinCliProvider("t-inst", "sess", "win", agent_profile="worker")
-        provider._load_profile()
+        assert provider._load_profile() is mock_profile
 
         assert calls == [(mock_profile, "devin_cli")]
