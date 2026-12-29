@@ -232,6 +232,32 @@ def test_the_last_foreground_read_must_be_the_cli(make_world, monkeypatch, provi
 
 
 @pytest.mark.parametrize("provider_cls", PROVIDERS)
+def test_send_passes_when_a_report_lifts_error_between_the_guards(
+    make_world, monkeypatch, provider_cls
+):
+    """The status left ERROR after the first guard and the CLI still runs: a normal send."""
+    world = make_world(provider_cls, APPS[provider_cls])
+    retry = MagicMock()
+    monkeypatch.setattr(world.provider, "mark_failed_turn_retry", retry)
+    seen = []
+
+    def report_then_inject(text, *_args):
+        # ``dispatch_input`` adds the memory context after the first guard and before the second.
+        seen.append(world.monitor.get_status(TID))
+        reports(world, "done")
+        seen.append(world.monitor.get_status(TID))
+        return text
+
+    monkeypatch.setattr(terminal_service, "inject_memory_context", report_then_inject)
+    send()
+    assert seen == [ERROR, TerminalStatus.COMPLETED]
+    world.backend.send_keys.assert_called_once()
+    assert world.backend.send_keys.call_args.args[2] == "next task"
+    # The last report is not a failed turn's, so no wait for a retried turn starts.
+    retry.assert_not_called()
+
+
+@pytest.mark.parametrize("provider_cls", PROVIDERS)
 def test_no_other_foreground_read_follows_the_exact_one(make_world, provider_cls):
     """The exact check is the last read before the write, so no weaker one can replace it."""
     world = make_world(provider_cls, APPS[provider_cls])
