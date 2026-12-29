@@ -47,6 +47,7 @@ from typing import (
 
 import requests
 from pydantic import ValidationError
+from sqlalchemy.exc import OperationalError
 
 from cli_agent_orchestrator.backends.base import (
     InputNotSentError,
@@ -89,13 +90,16 @@ from cli_agent_orchestrator.clients.database import (
 from cli_agent_orchestrator.clients.database import (
     get_terminal_metadata,
     list_all_terminals,
+    list_damaged_initial_delivery_terminal_ids,
     list_pending_deferred_init_external_owner_terminal_ids,
     list_pending_initial_delivery_terminal_ids,
     list_siblings_by_group_prefix,
+    list_terminal_ids,
     list_terminals_by_session,
     list_unverified_kiro_terminal_ids,
     mark_assign_edges_delivered,
     mark_terminal_identity_verified,
+    repair_damaged_initial_delivery,
     terminal_id_in_use,
     update_last_active,
     update_terminal_deferred_init_external_owner,
@@ -2891,9 +2895,25 @@ async def _create_terminal_unguarded(
             # (no `working_directory` on the model, `metadata` vs
             # `metadata_json`), so a future column rename reaches this arm; it
             # must fail loudly rather than silently duplicate the job.
+            #
+            # A damaged first-task record would fail that model, or the read of
+            # the row itself, and the caller would never hear about that task
+            # (#882). So it is repaired before the row is read.
+            _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError:
+            except ValueError as exc:
+                # A row that is there but cannot be read raises a ValueError too
+                # (a JSONDecodeError is one). Only a missing row is absent: for
+                # the other one the worker may be live, and a second one would
+                # run the same task.
+                if existing_terminal_id in list_terminal_ids():
+                    raise TerminalRecordCorruptError(
+                        f"terminal {existing_terminal_id!r} is mapped by "
+                        f"idempotency_key {idempotency_key!r} but its stored row "
+                        f"cannot be read: {exc}. Check the worker's terminal, and use a "
+                        "new idempotency key if the worker is gone."
+                    ) from exc
                 # A failed original deletes its row during rollback before it
                 # removes its waiter (review on PR #773). A replay that lands in
                 # that window must report the original's failure, keeping the
@@ -5161,9 +5181,14 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
         # only after it stores ``delivered``. ``cao launch`` rows are such rows
         # (no caller, so the bit is set), and this sweep reaches them before
         # recover_interrupted_initial_deliveries does. Say what that sweep
-        # says, not "Re-assign the task." (#882).
+        # says, not "Re-assign the task." (#882). The same goes for a damaged
+        # record, and for one that the startup repair marked as possibly typed.
         delivery = metadata.get("initial_delivery")
-        if isinstance(delivery, dict) and delivery.get("state") == "pending":
+        if isinstance(delivery, dict):
+            may_be_typed = delivery.get("state") == "pending" or delivery.get("typed") is True
+        else:
+            may_be_typed = delivery is not None
+        if may_be_typed:
             interrupted_message = (
                 f"Worker {terminal_id} deferred initialization was interrupted by "
                 "cao-server restart before its initial message was confirmed delivered. "
@@ -5183,6 +5208,7 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
             message=interrupted_message,
             exception_type="ServerRestart",
             registry=None,
+            typed=may_be_typed,
             delete_on_failure=False,
             provider_hint=metadata.get("provider"),
         )
@@ -5222,6 +5248,7 @@ def _persist_initial_delivery(
     *,
     kind: str | None = None,
     message: str | None = None,
+    typed: bool = False,
     only_if_pending: bool = True,
 ) -> bool:
     """Settle the durable ``initial_delivery`` outcome of a deferred-init terminal.
@@ -5229,14 +5256,26 @@ def _persist_initial_delivery(
     ``delivered`` is written once ``_confirm_worker_started_or_resubmit`` has
     seen post-dispatch evidence; ``failed`` carries the same ``kind`` vocabulary
     as ``deferred_init_failure`` plus ``waiting_user_answer`` (worker parked on
-    a prompt, alive, message not delivered) and ``interrupted`` (settled by the
+    a prompt, alive, delivery not confirmed: nothing typed if the first send was
+    refused, typed at least once if a re-send was) and ``interrupted`` (settled by the
     restart sweep). Conditional on the row still reading ``pending`` so a late
     failure never overwrites a confirmed delivery and a terminal created with
     no initial message is left alone. Blocking DB I/O: callers to_thread it.
+
+    ``typed=True`` stores ``"typed": true``: the task was, or may have been,
+    typed into the pane at least once before the failure -- the first
+    ``dispatch_input()`` returned, or raised in or after its write
+    (``_dispatch_may_have_written``), or a restart cut the delivery off, which
+    leaves no record of how far it got. Restart recovery reads it to tell the
+    caller not to send the task again without checking (#882). Absent means
+    nothing is known to have been typed, which is how rows written before the
+    marker existed read too.
     """
     payload: dict[str, Any] = {"state": state}
     if kind:
         payload["kind"] = str(kind)
+    if typed:
+        payload["typed"] = True
     if message:
         payload["message"] = _sanitize_deferred_failure_message(message)
     try:
@@ -5246,6 +5285,66 @@ def _persist_initial_delivery(
     except Exception as exc:  # noqa: BLE001 — the delivery itself must not fail on bookkeeping
         logger.warning("Could not persist initial_delivery=%s for %s: %s", state, terminal_id, exc)
         return False
+
+
+def _repair_damaged_initial_delivery(terminal_id: str) -> None:
+    """Replace a stored ``initial_delivery`` that is not an object with a usable one.
+
+    The damaged record shows that the terminal was created with a first task and
+    nothing about what became of it. While this process still delivers the task,
+    the record is ``pending`` again and that delivery settles it. Otherwise it
+    becomes an ``interrupted`` one that may have been typed, so a caller who was
+    not told about the task yet is told to check the terminal first (#882).
+    Blocking DB I/O.
+    """
+    delivery: dict[str, Any] = {"state": "pending"}
+    if not initial_delivery_pending(terminal_id):
+        delivery = {
+            "state": "failed",
+            "kind": "interrupted",
+            "typed": True,
+            "message": (
+                f"The stored outcome of worker {terminal_id}'s initial message is damaged. The "
+                "message may already have reached the worker, so check the terminal before you "
+                "re-send the task or re-launch."
+            ),
+        }
+    if repair_damaged_initial_delivery(terminal_id, delivery):
+        logger.warning(
+            "Replaced the damaged initial_delivery of %s with state %s",
+            terminal_id,
+            delivery["state"],
+        )
+
+
+async def repair_damaged_initial_deliveries() -> None:
+    """Repair every damaged ``initial_delivery`` at startup, before the restart sweeps read it.
+
+    ``GET /terminals/{id}`` cannot return a terminal with such a record, so a live
+    worker looked deleted until its create was repeated. The repair is best-effort:
+    a row that stays damaged is repaired by a repeated create or the next start. It
+    stops at the first locked database: every further row would wait for the same
+    lock until SQLite's timeout, and nothing is served meanwhile.
+    """
+    try:
+        terminal_ids = await asyncio.to_thread(list_damaged_initial_delivery_terminal_ids)
+    except Exception as exc:  # noqa: BLE001 — startup remains resilient
+        logger.warning("Could not list damaged initial deliveries: %s", type(exc).__name__)
+        return
+    for terminal_id in terminal_ids:
+        try:
+            await asyncio.to_thread(_repair_damaged_initial_delivery, terminal_id)
+        except Exception as exc:  # noqa: BLE001 — the other rows are still repaired
+            if isinstance(exc, OperationalError) and "database is locked" in str(exc.orig):
+                logger.warning(
+                    "The database is locked; damaged initial deliveries from %s on are not "
+                    "repaired. A repeated create or the next start repairs them.",
+                    terminal_id,
+                )
+                return
+            logger.warning(
+                "Could not repair the initial delivery of %s: %s", terminal_id, type(exc).__name__
+            )
 
 
 async def recover_interrupted_initial_deliveries() -> bool:
@@ -5287,6 +5386,10 @@ async def recover_interrupted_initial_deliveries() -> bool:
                 "failed",
                 kind="interrupted",
                 message=message,
+                # The row stays ``pending`` from the create until the worker is
+                # seen to start, so it does not show whether the task was typed
+                # before the restart. Count it as possibly typed (#882).
+                typed=True,
             )
             if not settled:
                 continue
@@ -5933,8 +6036,12 @@ async def _surface_deferred_init_failure(
     delete_on_failure: bool | None = None,
     provider_hint: str | None = None,
     rule: str | None = None,
+    typed: bool = False,
 ) -> bool:
     """Persist/notify one init failure and apply lifecycle ownership.
+
+    ``typed`` is passed to ``_persist_initial_delivery``: True when the task was,
+    or may have been, typed into the pane at least once before this failure.
 
     Returns True when CAO owns teardown, False when an external observer owns
     the retained terminal. Failure metadata is written before either branch so
@@ -6023,12 +6130,20 @@ async def _surface_deferred_init_failure(
     reclaimed: bool | None = None
     if untrusted and not delete_worker and not terminal_missing:
         reclaimed = await asyncio.to_thread(_reclaim_deferred_failure_runtime, terminal_id)
-    # The initial message (if this terminal had one) is now known not to have
-    # been delivered; settle its durable outcome alongside the failure marker
-    # so a client waiting on initial_delivery stops with the reason (#566).
+    # Delivery of the initial message (if this terminal had one) is now not
+    # confirmed. It is known not to have been typed only for some kinds (such
+    # as provider_exited); task_not_started and provider_exited_after_dispatch,
+    # among others, may already have typed it (utils/terminal.py). Settle its
+    # durable outcome alongside the failure marker so a client waiting on
+    # initial_delivery stops with the reason (#566).
     if not terminal_missing:
         await asyncio.to_thread(
-            _persist_initial_delivery, terminal_id, "failed", kind=kind, message=message
+            _persist_initial_delivery,
+            terminal_id,
+            "failed",
+            kind=kind,
+            message=message,
+            typed=typed,
         )
     if not terminal_missing:
         # Issue #1082: the launch ended here, whoever owns the row's teardown.
@@ -6167,7 +6282,13 @@ def _worker_is_started_direct(
     return status in _DEFERRED_STARTED_STATUSES
 
 
-def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
+def _capture_current_composer_region(
+    terminal_id: str, *, input_pane: bool = False
+) -> Optional[str]:
+    """The text in the CLI's input box, or None if it cannot be read.
+
+    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -6181,6 +6302,7 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
             metadata["tmux_window"],
             strip_escapes=True,
             visible_only=True,
+            input_pane=input_pane,
         )
         return provider.extract_current_composer(viewport)
     except Exception:
@@ -6188,9 +6310,12 @@ def _capture_current_composer_region(terminal_id: str) -> Optional[str]:
         return None
 
 
-def input_box_is_empty(terminal_id: str) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing."""
-    return _capture_current_composer_region(terminal_id) == ""
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
+    """True only when the CLI's input box is on screen and holds nothing.
+
+    With ``input_pane``, also only when the next paste reaches that box.
+    """
+    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
 
 
 def _normalized_box_text(text: str) -> str:
@@ -6257,7 +6382,7 @@ def _message_in_composer(
 
 
 def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
-    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
+    """A paste repaint alone can earn a fresh PROCESSING stamp.
 
     ``None`` means the box cannot be read, or holds a collapsed paste, and no
     activity followed the send.
@@ -6272,7 +6397,14 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     if composer is None or isinstance(composer, ComposerPasteToken):
         # A collapsed paste or an unknown frame can still hold the draft, and
         # a running turn hides the box too. Only activity tells them apart.
-        started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
+        if getattr(provider, "supports_direct_status_probe", False) is True:
+            started = _worker_is_started_direct(
+                terminal_id, provider, accept_retained_completed=False
+            )
+        else:
+            # A dispatch-dependent detector can report PROCESSING on an old
+            # frame. Use only activity observed since the send.
+            started = status_monitor.probe_execution_evidence(terminal_id, provider)
         return False if started else None
     # Any readable draft can cause the repaint. Only the recovery path
     # decides if it matches the message closely enough to retry Enter.
@@ -6884,6 +7016,21 @@ async def _confirm_worker_started_or_resubmit(
     return False
 
 
+def _dispatch_may_have_written(exc: BaseException) -> bool:
+    """Whether a failed ``dispatch_input`` call may have typed into the pane.
+
+    Read from the exception's type, as ``dispatch_input`` documents it: an
+    ``InputNotSentError`` (a missing row is one) or a ``TerminalNotFoundError``
+    means nothing was written, and a ``TerminalInputBlockedError`` is a guard
+    refusal raised before the send. Any other exception came in or after the
+    backend's send call, when some or all of the text may have reached the
+    terminal.
+    """
+    return not isinstance(
+        exc, (InputNotSentError, TerminalNotFoundError, TerminalInputBlockedError)
+    )
+
+
 def _schedule_deferred_init(
     provider_instance,
     terminal_id: str,
@@ -6929,9 +7076,15 @@ def _schedule_deferred_init(
         # Whether the first dispatch_input() returned, i.e. the task was pasted
         # at least once. A provider-exited refusal before that point means
         # nothing was typed; one after it (a refused resubmit) means the task
-        # went into the pane once already and its effect is unknown (#1018
-        # review round 2, P3).
+        # went into the pane at least once (twice if an earlier re-send went
+        # through) and its delivery and effect are not confirmed (#1018 review
+        # round 2, P3).
         task_dispatched = False
+        # Whether the first dispatch_input() was entered. With
+        # ``_dispatch_may_have_written`` this tells a failure inside it that may
+        # have typed the task (in or after the backend's write, before it
+        # returned) from one that provably typed nothing (#882).
+        first_dispatch_started = False
         try:
             await provider_instance.initialize()
             if is_kiro:
@@ -6986,6 +7139,7 @@ def _schedule_deferred_init(
                         status_monitor.get_status, terminal_id
                     )
                 boundary_samples = DispatchBoundarySamples()
+                first_dispatch_started = True
                 dispatch_boundary = await asyncio.to_thread(
                     dispatch_input,
                     terminal_id,
@@ -7113,6 +7267,7 @@ def _schedule_deferred_init(
                                 "the provider/model configuration and re-assign the task."
                             ),
                             registry=registry,
+                            typed=task_dispatched,
                             delete_on_failure=delete_on_failure,
                         )
                         return
@@ -7120,7 +7275,8 @@ def _schedule_deferred_init(
                     _bind_decision_launch(launch_plan, launch_status="launch_failed")
                     logger.error(
                         "Deferred init for %s: worker never started after "
-                        "resubmits; task not delivered.",
+                        "resubmits; delivery not confirmed (the task was typed at "
+                        "least once).",
                         terminal_id,
                     )
                     box_note = ""
@@ -7150,6 +7306,7 @@ def _schedule_deferred_init(
                             "or delivery state." + box_note
                         ),
                         registry=registry,
+                        typed=task_dispatched,
                         delete_on_failure=delete_on_failure,
                     )
                     return
@@ -7170,6 +7327,7 @@ def _schedule_deferred_init(
                 kind="provider_error_after_delivery",
                 message=f"The provider refused the first task for worker {terminal_id}. {e}",
                 registry=registry,
+                typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
             )
         except ProviderExitedInputBlockedError as e:
@@ -7186,17 +7344,18 @@ def _schedule_deferred_init(
             # Two refusals land here and they must not be described the same
             # way (#1018 review round 2, P3). Before the first dispatch_input()
             # returned, nothing was typed. After it -- the confirm loop's
-            # resubmit was refused -- the task was pasted once already, into the
-            # provider or, if it stopped inside the check-then-send window, into
-            # the shell, and the message must not invite the supervisor to
+            # resubmit was refused -- the task was pasted at least once (twice
+            # if an earlier re-send went through), into the provider or, if it
+            # stopped inside the check-then-send window, into the shell, and the message must not invite the supervisor to
             # assign it again as if it never ran. The guard's own text says
             # "may have exited" for the ERROR case; neither message claims more.
             if task_dispatched:
                 kind = "provider_exited_after_dispatch"
                 detail = (
                     f"Worker {terminal_id} provider process stopped after the task had been "
-                    f"typed once; a re-delivery was refused. The task's effect is unknown: "
-                    f"inspect the worker's output before assigning it again. {e}"
+                    "typed into the worker's pane at least once; a re-delivery was refused. "
+                    "Its delivery and effect are not confirmed: inspect the worker's output "
+                    f"before assigning it again. {e}"
                 )
             else:
                 kind = "provider_exited"
@@ -7211,6 +7370,7 @@ def _schedule_deferred_init(
                 message=detail,
                 exception_type=type(e).__name__,
                 registry=registry,
+                typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
             )
         except TerminalInputBlockedError as e:
@@ -7223,42 +7383,91 @@ def _schedule_deferred_init(
             # check found the dialog and the reported status is not
             # waiting_user_answer, so answer_user_prompt refuses. Both texts
             # below then name the remedy that works, answering in the terminal.
+            #
+            # Two refusals land here, as with ProviderExitedInputBlockedError
+            # above. Before the first dispatch_input() returned, nothing was
+            # typed. After it -- a resubmit of the confirm loop was refused --
+            # the task went into the pane at least once (twice if an earlier
+            # re-send went through), so none of the texts below may say it was
+            # not delivered, or the supervisor sends it again (#882). The kind stays waiting_user_answer either way: the worker
+            # is alive and the remedy (answer the prompt) is the same, and the
+            # CLI already reports this kind as "not confirmed", never as "not
+            # delivered" (utils/terminal.py).
             unreported = e.dialog_unreported_by_status
+            if task_dispatched:
+                log_state = "task typed into the pane at least once, re-send refused"
+            else:
+                log_state = "task not yet delivered"
             logger.warning(
                 "Deferred init for terminal %s: worker is waiting on a user "
-                "prompt; task not yet delivered. Leaving worker alive for "
-                "%s. (%s)",
+                "prompt; %s. Leaving worker alive for %s. (%s)",
                 terminal_id,
+                log_state,
                 "an answer in the terminal" if unreported else "answer_user_prompt",
                 e,
             )
             await _clear_deferred_init_external_owner(terminal_id)
             # Not a deferred_init_failure (the worker is alive and answerable), but
-            # the initial message was NOT delivered and a client waiting on the
+            # the initial message was not confirmed and a client waiting on the
             # outcome must learn that rather than watch WAITING_USER_ANSWER until
             # its deadline (round-9 P1, --async durability).
+            if task_dispatched:
+                delivery_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
+                    "message was typed into the worker's pane at least once and a re-send was "
+                    "refused. Its delivery and effect are not confirmed. "
+                )
+                notice_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the assigned "
+                    "task was typed into the worker's pane at least once and a re-send was "
+                    "refused, so its delivery and effect are not confirmed. "
+                )
+                delivery_remedy = (
+                    "Answer the prompt in the terminal itself (attach), then check the "
+                    "worker's output before sending the task again. "
+                    f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                    if unreported
+                    else "Answer the prompt (answer_user_prompt, or attach), then check the "
+                    "worker's output before sending the task again."
+                )
+                notice_resend = (
+                    " check the worker's output before re-sending the task yourself (e.g. via "
+                    "send_message) -- it is not automatically re-delivered once the prompt is "
+                    "answered."
+                )
+            else:
+                delivery_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
+                    "message was not delivered. "
+                )
+                notice_state = (
+                    f"Worker {terminal_id} is waiting on an interactive prompt; the "
+                    "assigned task has not been delivered. "
+                )
+                delivery_remedy = (
+                    "Answer the prompt in the terminal itself (attach), then send "
+                    f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
+                    if unreported
+                    else "Answer the prompt (answer_user_prompt, or attach), then "
+                    "send the task again."
+                )
+                notice_resend = (
+                    " re-send the task yourself (e.g. via "
+                    "send_message) -- it is not automatically re-delivered once the "
+                    "prompt is answered."
+                )
             await asyncio.to_thread(
                 _persist_initial_delivery,
                 terminal_id,
                 "failed",
                 kind="waiting_user_answer",
-                message=(
-                    f"Worker {terminal_id} is waiting on an interactive prompt; the initial "
-                    "message was not delivered. "
-                    + (
-                        "Answer the prompt in the terminal itself (attach), then send "
-                        f"the task again. {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}"
-                        if unreported
-                        else "Answer the prompt (answer_user_prompt, or attach), then "
-                        "send the task again."
-                    )
-                ),
+                message=delivery_state + delivery_remedy,
+                typed=task_dispatched,
             )
             await asyncio.to_thread(
                 _notify_caller_of_deferred_failure,
                 terminal_id,
-                f"Worker {terminal_id} is waiting on an interactive prompt; the "
-                f"assigned task has not been delivered. "
+                notice_state
                 + (
                     "The prompt has to be answered in the worker's terminal itself "
                     f"(attach to it). {_PANE_CHECK_ANSWER_USER_PROMPT_NOTE} Once it "
@@ -7266,9 +7475,7 @@ def _schedule_deferred_init(
                     if unreported
                     else "Use answer_user_prompt to clear the prompt, then"
                 )
-                + " re-send the task yourself (e.g. via "
-                "send_message) -- it is not automatically re-delivered once the "
-                "prompt is answered.",
+                + notice_resend,
                 registry,
                 delete_worker=False,
             )
@@ -7292,12 +7499,18 @@ def _schedule_deferred_init(
             # failed marker write) is untrusted whatever ended its init. Only
             # this path passes the provider hint, for a row that cannot be read:
             # the other failures above happen after the check was recorded.
+            # The task may be in the pane when the first dispatch_input() raised
+            # in or after its write: it says so through the exception's type.
+            may_be_typed = task_dispatched or (
+                first_dispatch_started and _dispatch_may_have_written(e)
+            )
             await _surface_deferred_init_failure(
                 terminal_id,
                 kind="provider_init_error",
                 message=f"Worker {terminal_id} failed to initialize: {e}",
                 exception_type=type(e).__name__,
                 registry=registry,
+                typed=may_be_typed,
                 delete_on_failure=delete_on_failure,
                 provider_hint=provider_hint,
                 rule=_kiro_refusal_rule(e),
@@ -9024,7 +9237,9 @@ def dismantle_terminal_runtime(
         if parsed is not None:
             worktree_repo_root, worktree_terminal_id = parsed
             if worktree_terminal_id == terminal_id:
-                worktree_service.remove_worktree(worktree_repo_root, worktree_terminal_id)
+                worktree_service.remove_worktree(
+                    worktree_repo_root, worktree_terminal_id, metadata.get("caller_id")
+                )
 
     # Grok cleanup can be deferred when a private-home owner cannot yet be
     # inspected/stopped.  Keep both the provider mapping and DB metadata so

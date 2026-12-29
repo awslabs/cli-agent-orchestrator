@@ -185,6 +185,7 @@ from cli_agent_orchestrator.services import (
     ephemeral_service,
     flow_service,
     keep_service,
+    lineage_service,
     manifest_freeze,
     secret_gate,
     session_service,
@@ -2126,6 +2127,8 @@ async def lifespan(app: FastAPI):
     from cli_agent_orchestrator.utils import agent_profiles
 
     agent_profiles.warn_reserved_installed_profiles()
+    # First, because both sweeps below and every reader need a readable record.
+    await terminal_service.repair_damaged_initial_deliveries()
     # Deferred-init tasks are process-local.  Recover any external-owner rows
     # left pending by a prior cao-server crash/restart into durable ERROR before
     # background cleanup can mistake them for ordinary ghosts.
@@ -2293,7 +2296,10 @@ async def lifespan(app: FastAPI):
     if isinstance(backend, HerdrBackend):
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            return inbox_service.deliver_pending(terminal_id, registry=registry, source=source)
+            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            return inbox_service.deliver_pending(
+                terminal_id, registry=registry, source=source, wait_for_lock=False
+            )
 
         svc = HerdrInboxService(
             herdr_session=backend.herdr_session,
@@ -6052,8 +6058,8 @@ async def create_terminal_in_session(
             # server knows it is waiting on this worker. An idempotent replay returns
             # the worker the first attempt created, whose edge already exists. Any
             # edge counts, closed ones too: a replay after the first edge closed
-            # would otherwise write an edge that is never armed (the task was
-            # delivered once already) and would stay OPEN for good.
+            # would otherwise write an edge that is never armed (the first attempt
+            # already delivered the task) and would stay OPEN for good.
             if expect_callback:
                 existing_edge = await asyncio.to_thread(find_any_edge, caller_id, result.id)
                 # The wait of a follow-up says nothing about the first task (#2015).
@@ -6529,6 +6535,54 @@ async def list_terminal_siblings(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to list siblings: {str(e)}",
+        )
+
+
+@app.get("/terminals/{terminal_id}/lineage")
+async def get_terminal_lineage(
+    terminal_id: TerminalId,
+    up: bool = Query(
+        default=True, description="Include the launch that started this one, its parent, and so on."
+    ),
+    down: bool = Query(
+        default=True,
+        description="Include the launches this one started, their children, and so on.",
+    ),
+    depth: int = Query(
+        default=lineage_service.DEFAULT_DEPTH,
+        ge=1,
+        le=lineage_service.MAX_DEPTH,
+        description="How many levels to walk in each direction.",
+    ),
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Who started this agent, and whom it started (issue #1667, P0-1).
+
+    Reads the ``spawn_edges`` lineage through ``lineage_service.walk_lineage``,
+    which in-process callers use directly. Nodes are launches, keyed on the launch
+    and never on the reusable terminal id, plus a ``run`` node for a workflow run
+    that started a step and an ``unresolved`` node for a parent terminal that the
+    child's edge names without a launch. ``truncated`` is true when ``depth`` or
+    the node cap left a node out.
+
+    The root is the terminal id's newest open launch, or its newest launch when
+    none is open, so an agent that has ended still shows its team. 404 only when
+    the terminal id has no launch record. Content-free: ids, labels and times. Read
+    scope, like ``GET /journal``.
+    """
+    try:
+        return await asyncio.to_thread(
+            lineage_service.walk_lineage, terminal_id, up=up, down=down, depth=depth
+        )
+    except lineage_service.LineageNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No launch is recorded for terminal {terminal_id}",
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read lineage: {str(e)}",
         )
 
 
@@ -11613,13 +11667,14 @@ async def create_inbox_message_endpoint(
 
     The answer's ``delivery`` is the outcome of this message's immediate
     attempt (reply-delivery-failure D5): ``delivered`` (the paste reached the
-    terminal), ``queued`` (the receiver was not ready, or older messages were
+    terminal), ``queued`` (the receiver was not ready, a person typed there, or older messages were
     ahead), ``failed`` (nothing was typed) or ``uncertain`` (some or all of it
     may have been typed), or ``in_progress`` when the wait ran out first.
     ``failed`` and ``uncertain`` set ``success`` false and ``error``; such a
     message is marked failed and never retried by the server, because the
     sender now owns the retry. After ``in_progress`` a failure of the message
-    is handled as a queued one (retry or notice).
+    is handled as a queued one (retry or notice). If the receiver is removed
+    before delivery, the message can fail without a notice.
 
     The POST waits at most INBOX_IMMEDIATE_DELIVERY_WAIT (5 s) by default.
     ``wait_for_outcome=true`` raises the wait to INBOX_DELIVERY_OUTCOME_WAIT

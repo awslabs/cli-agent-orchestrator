@@ -753,8 +753,12 @@ class HerdrAppBackend(TerminalBackend):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
-        """terminal.read returns plain text (screen plus ``lines`` of history)."""
+        """terminal.read returns plain text (screen plus ``lines`` of history).
+
+        ``input_pane`` is ignored: ``send_keys`` types into the terminal that is read here.
+        """
         if visible_only:
             lines = 0
         elif full_history:

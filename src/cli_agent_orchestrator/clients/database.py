@@ -27,6 +27,7 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -39,6 +40,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
+from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -803,27 +805,123 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
         ]
 
 
+def _spawn_edge_dict(row: SpawnEdgeModel) -> Dict[str, Any]:
+    return {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+
+
+#: The most values one ``IN (...)`` list of the lineage reads holds. SQLite before
+#: 3.32 allows 999 bound variables in one statement, and a pair filter uses two lists.
+_IN_CHUNK = 400
+
+
+def _in_chunks(values: Collection[Any]) -> List[List[Any]]:
+    items = sorted(set(values))
+    return [items[start : start + _IN_CHUNK] for start in range(0, len(items), _IN_CHUNK)]
+
+
+def get_spawn_edges_for_launches(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
+    """The edges of these launches, keyed on ``launch_id``. May raise.
+
+    A launch with no edge (pruned, recorded before ``spawn_edges`` existed, or
+    whose edge insert failed) is absent from the result.
+    """
+    result: Dict[int, Dict[str, Any]] = {}
+    with SessionLocal() as db:
+        for chunk in _in_chunks(launch_ids):
+            for row in db.query(SpawnEdgeModel).filter(SpawnEdgeModel.launch_id.in_(chunk)):
+                result[int(row.launch_id)] = _spawn_edge_dict(row)
+    return result
+
+
+def list_spawn_edge_children(parents: Collection[Tuple[str, int]]) -> List[Dict[str, Any]]:
+    """The edges whose parent is one of these ``(terminal_id, launch_id)`` launches. May raise.
+
+    Matched on the parent's launch, never on its terminal id alone, so a child of
+    an older launch under a reused terminal id is not returned. Filtering on
+    ``parent_terminal_id`` as well lets SQLite use that column's index. Oldest
+    first.
+    """
+    wanted = set(parents)
+    found: Dict[int, Dict[str, Any]] = {}
+    with SessionLocal() as db:
+        for chunk in _in_chunks(wanted):
+            rows = db.query(SpawnEdgeModel).filter(
+                SpawnEdgeModel.parent_terminal_id.in_({terminal_id for terminal_id, _ in chunk}),
+                SpawnEdgeModel.parent_launch_id.in_({launch_id for _, launch_id in chunk}),
+            )
+            for row in rows:
+                if (row.parent_terminal_id, row.parent_launch_id) in wanted:
+                    found[int(row.id)] = _spawn_edge_dict(row)
+    return [found[edge_id] for edge_id in sorted(found)]
+
+
+def get_launch_records_by_ids(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
+    """These launch records, keyed on ``id``. May raise."""
+    result: Dict[int, Dict[str, Any]] = {}
+    with SessionLocal() as db:
+        for chunk in _in_chunks(launch_ids):
+            for row in db.query(LaunchRecordModel).filter(LaunchRecordModel.id.in_(chunk)):
+                result[int(row.id)] = _launch_record_dict(row)
+    return result
+
+
+def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
+    """Each terminal id's newest launch that has not ended. May raise.
+
+    A terminal id with no open launch is absent from the result.
+    """
+    result: Dict[str, int] = {}
+    with SessionLocal() as db:
+        for chunk in _in_chunks(terminal_ids):
+            rows = (
+                db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
+                .filter(
+                    LaunchRecordModel.terminal_id.in_(chunk),
+                    LaunchRecordModel.ended_at.is_(None),
+                )
+                .group_by(LaunchRecordModel.terminal_id)
+            )
+            for terminal_id, launch_id in rows:
+                result[str(terminal_id)] = int(launch_id)
+    return result
+
+
 def prune_spawn_edges(cutoff: datetime) -> int:
     """Delete edges created before ``cutoff`` whose launch has ended. May raise.
 
     An edge whose launch is still open (``launch_records.ended_at IS NULL``) is
     kept whatever its age, so a long-lived supervisor keeps its link. An edge
     whose launch row is missing counts as ended.
+
+    An edge is also kept while another edge names its launch as
+    ``parent_launch_id`` (#1667). Then the chain from any kept edge up to its root
+    stays whole, and a walk down from an ancestor still reaches a live
+    descendant of an ended launch. Edges go leaves first, repeated until no more
+    can go, so an ended chain with nothing kept below it goes in one call.
     """
+    deleted_total = 0
     with SessionLocal() as db:
-        open_launch_ids = db.query(LaunchRecordModel.id).filter(
-            LaunchRecordModel.ended_at.is_(None)
-        )
-        deleted = (
-            db.query(SpawnEdgeModel)
-            .filter(
-                SpawnEdgeModel.created_at < cutoff,
-                SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+        while True:
+            open_launch_ids = db.query(LaunchRecordModel.id).filter(
+                LaunchRecordModel.ended_at.is_(None)
             )
-            .delete(synchronize_session=False)
-        )
+            parent_launch_ids = db.query(SpawnEdgeModel.parent_launch_id).filter(
+                SpawnEdgeModel.parent_launch_id.isnot(None)
+            )
+            deleted = (
+                db.query(SpawnEdgeModel)
+                .filter(
+                    SpawnEdgeModel.created_at < cutoff,
+                    SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+                    SpawnEdgeModel.launch_id.notin_(parent_launch_ids),
+                )
+                .delete(synchronize_session=False)
+            )
+            if not deleted:
+                break
+            deleted_total += int(deleted)
         db.commit()
-        return int(deleted or 0)
+    return deleted_total
 
 
 def create_launch_record(
@@ -3829,6 +3927,53 @@ def get_terminal_label(terminal_id: str) -> Optional[Dict[str, Optional[str]]]:
         return None if row is None else {"agent_profile": row[0], "provider": row[1]}
 
 
+# What ``_decode_initial_delivery`` returns for a record that is stored but is not
+# a JSON object. Not None, which means that no initial message was accepted, and
+# not a dict, so no reader takes it for a real outcome.
+DAMAGED_INITIAL_DELIVERY = "damaged"
+
+
+def _decode_initial_delivery(raw: Any) -> Any:
+    """The stored ``initial_delivery``: a dict, None for SQL NULL, or DAMAGED_INITIAL_DELIVERY.
+
+    CAO stores an object as text or SQL NULL, so the JSON text ``null`` and a BLOB
+    are damaged too.
+    Text that is not JSON must not raise: a ``ValueError`` here reads as "no such
+    terminal" to the callers of ``get_terminal``.
+    """
+    import json as _json
+
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return DAMAGED_INITIAL_DELIVERY
+    try:
+        value = _json.loads(raw)
+    except (ValueError, RecursionError):
+        return DAMAGED_INITIAL_DELIVERY
+    return value if isinstance(value, dict) else DAMAGED_INITIAL_DELIVERY
+
+
+# How to select ``initial_delivery`` when it may be damaged: SQLite refuses to
+# return text that is not UTF-8, and one such row fails a query over all rows.
+# As a BLOB every value can be read; the type tells text from a stored BLOB.
+_INITIAL_DELIVERY_BYTES = sql_cast(TerminalModel.initial_delivery_json, LargeBinary)
+_INITIAL_DELIVERY_TYPE = func.typeof(TerminalModel.initial_delivery_json)
+
+
+def _is_damaged_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
+    """Whether a record selected as bytes and type is what ``_decode_initial_delivery`` calls damaged."""
+    if raw is None:
+        return False
+    if stored_as != "text":
+        return True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return bool(_decode_initial_delivery(text) == DAMAGED_INITIAL_DELIVERY)
+
+
 def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
     """Get terminal metadata by ID."""
     import json as _json
@@ -3852,9 +3997,8 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
         deferred_init_failure = (
             _json.loads(raw_deferred_failure) if isinstance(raw_deferred_failure, str) else None
         )
-        raw_initial_delivery = getattr(terminal, "initial_delivery_json", None)
-        initial_delivery = (
-            _json.loads(raw_initial_delivery) if isinstance(raw_initial_delivery, str) else None
+        initial_delivery = _decode_initial_delivery(
+            getattr(terminal, "initial_delivery_json", None)
         )
         raw_briefing = getattr(terminal, "memory_briefing_json", None)
         memory_briefing = _json.loads(raw_briefing) if isinstance(raw_briefing, str) else None
@@ -3988,8 +4132,10 @@ def update_terminal_initial_delivery(
     ``only_if_pending`` makes the write conditional on the row still reading
     ``pending`` -- a failure recorded after the task was already confirmed
     delivered must not rewrite history, and a terminal created without an
-    initial message has nothing to settle. Returns False when the row is gone
-    or the condition did not hold.
+    initial message has nothing to settle. A damaged record counts as ``pending``:
+    it holds no outcome to keep, and if the delivery that runs could not settle it,
+    a repair after that would leave the row ``pending`` for good. Returns False when
+    the row is gone or the condition did not hold.
     """
 
     import json as _json
@@ -3999,13 +4145,65 @@ def update_terminal_initial_delivery(
         if not terminal:
             return False
         if only_if_pending:
-            raw = getattr(terminal, "initial_delivery_json", None)
-            current = _json.loads(raw) if isinstance(raw, str) else None
-            if not isinstance(current, dict) or current.get("state") != "pending":
+            current = _decode_initial_delivery(getattr(terminal, "initial_delivery_json", None))
+            if current != DAMAGED_INITIAL_DELIVERY and (
+                not isinstance(current, dict) or current.get("state") != "pending"
+            ):
                 return False
         terminal.initial_delivery_json = _json.dumps(delivery) if delivery else None
         db.commit()
         return True
+
+
+def repair_damaged_initial_delivery(terminal_id: str, delivery: Dict[str, Any]) -> bool:
+    """Replace an initial-delivery outcome that is stored but is not an object.
+
+    Every other row is left alone: SQL NULL is no initial message, and an object
+    is a real outcome. The write is a compare-and-set on the damaged value, so an
+    outcome that another writer stores after the read is kept. Returns True when
+    this call replaced the record.
+    """
+
+    import json as _json
+
+    with SessionLocal() as db:
+        row = (
+            db.query(_INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
+            .filter(TerminalModel.id == terminal_id)
+            .first()
+        )
+        if row is None or not _is_damaged_initial_delivery(row[0], row[1]):
+            return False
+        replaced = (
+            db.query(TerminalModel)
+            .filter(
+                TerminalModel.id == terminal_id,
+                _INITIAL_DELIVERY_BYTES == row[0],
+                _INITIAL_DELIVERY_TYPE == row[1],
+            )
+            .update(
+                {TerminalModel.initial_delivery_json: _json.dumps(delivery)},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return bool(replaced)
+
+
+def list_damaged_initial_delivery_terminal_ids() -> List[str]:
+    """Terminals whose initial-delivery outcome is stored but is not an object."""
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(TerminalModel.id, _INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
+            .filter(TerminalModel.initial_delivery_json.isnot(None))
+            .all()
+        )
+    return [
+        str(terminal_id)
+        for terminal_id, raw, stored_as in rows
+        if _is_damaged_initial_delivery(raw, stored_as)
+    ]
 
 
 def list_pending_initial_delivery_terminal_ids() -> List[str]:

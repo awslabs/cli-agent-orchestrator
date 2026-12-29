@@ -45,6 +45,14 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CATALOG = REPO_ROOT / "tui" / "src" / "catalog.rs"
 
+ATTEMPT_LEAVES = {
+    "backlog attempts",
+    "backlog close-attempt",
+    "conductor backlog clear",
+    "conductor backlog set",
+}
+WAKE_LEAVES = {"backlog needs-you", "backlog wakes"}
+
 # The `flow` group is `hidden=True` (a deprecated alias for `schedule`, issue #378) and its six
 # leaves ARE in the catalog, classified HIDE. So hidden-ness is not a reason to exclude a command
 # from the table — the catalog's rule is that a hidden command is present and classified HIDE,
@@ -109,9 +117,23 @@ def _catalog_rows() -> dict[str, str]:
 
         parent = parent_match.group(1)
         leaf = leaf_match.group(1)
-        rows[f"{parent} {leaf}" if parent else leaf] = variant
+        path = f"{parent} {leaf}" if parent else leaf
+        assert path not in rows, f"duplicate catalog command path {path!r}"
+        rows[path] = variant
 
     return rows
+
+
+def _assert_click_matches_catalog(*, attempts: bool, wakes: bool) -> set[str]:
+    expected = set(_catalog_rows())
+    assert ATTEMPT_LEAVES | WAKE_LEAVES <= expected
+    if not attempts:
+        expected -= ATTEMPT_LEAVES
+    if not wakes:
+        expected -= WAKE_LEAVES
+    actual = _click_leaves()
+    assert actual == expected
+    return actual
 
 
 def test_the_catalog_parse_is_not_vacuous():
@@ -156,8 +178,8 @@ def test_every_click_command_has_a_catalog_row():
         f"tui/src/catalog.rs, so the TUI does not know they exist: {missing}\n"
         "Add a row for each, and classify it HIDE unless it has been deliberately reviewed as "
         "IN-APP or HANDOFF — an unclassified command defaults to HIDE so an unvetted command "
-        "cannot surface half-working (project.md, mandated). Then update COMMAND_COUNT, "
-        "DISPLAY_ORDER, the `route()` arm in tui/src/server.rs, and the policy-distribution test."
+        "cannot surface half-working (project.md, mandated). Add it to DISPLAY_ORDER and the "
+        "`route()` match in tui/src/server.rs."
     )
 
 
@@ -179,20 +201,19 @@ def test_every_catalog_row_has_a_click_command():
     )
 
 
-def test_the_declared_command_count_matches_the_click_tree():
-    """`COMMAND_COUNT` must equal the number of Click leaves.
-
-    The Rust side already asserts that `DISPLAY_ORDER` has `COMMAND_COUNT` distinct entries, so
-    the count and the table cannot disagree with each other. What no Rust test could check is
-    whether either agrees with the **CLI** — and that is the gap the missing four sat in for a
-    day: 61 was a consistent, well-tested, wrong number.
-    """
+def test_the_display_order_has_each_click_leaf_once():
+    """Every Click command must have one row and one display slot, including hidden ones."""
     source = CATALOG.read_text(encoding="utf-8")
-    declared = re.search(r"const COMMAND_COUNT: usize = (\d+);", source)
-    assert declared is not None, "COMMAND_COUNT is no longer declared in the expected form"
-
-    expected = len(_click_leaves())
-    assert int(declared.group(1)) == expected, (
-        f"COMMAND_COUNT is {declared.group(1)} but the Click tree has {expected} leaf commands. "
-        "The Rust tests cannot catch this: they compare the table against itself."
+    display = re.search(r"^pub\(crate\) const DISPLAY_ORDER:[^\n]* = \[([^\]]*)\n\];", source, re.M)
+    assert display is not None, "could not find DISPLAY_ORDER in catalog.rs"
+    listed = re.findall(r"CommandId::(\w+),", display.group(1))
+    rows = _catalog_rows()
+    click_leaves = _click_leaves()
+    assert click_leaves, "the Click tree returned no commands"
+    assert len(rows) == len(set(rows.values())), "the catalog contains a duplicate command ID"
+    assert len(listed) == len(set(listed)), "DISPLAY_ORDER contains a duplicate command ID"
+    assert set(listed) == set(rows.values()), (
+        f"Missing from DISPLAY_ORDER: {sorted(set(rows.values()) - set(listed))}. "
+        f"Missing from catalog rows: {sorted(set(listed) - set(rows.values()))}."
     )
+    assert len(listed) == len(click_leaves)

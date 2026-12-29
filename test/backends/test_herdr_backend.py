@@ -752,11 +752,13 @@ class TestHerdrBackendCommands:
         assert "--format" in cmd
         assert cmd[cmd.index("--format") + 1] == "text"
 
+    @pytest.mark.parametrize("keyword", ["join_wrapped", "input_pane"])
     @patch("subprocess.run")
-    def test_get_history_accepts_join_wrapped_and_reads_the_same_way(self, mock_run, backend):
-        """Contract parity: herdr has no rejoin flag, so join_wrapped changes
-        nothing here rather than raising (a TypeError inside the codex startup
-        check would be swallowed and silently disable the diagnostic)."""
+    def test_get_history_accepts_a_keyword_and_reads_the_same_way(self, mock_run, backend, keyword):
+        """Contract parity: herdr has no rejoin flag, and it types into the pane
+        that it reads. So these change nothing here rather than raising (a
+        TypeError inside the codex startup check, or inside the read of the
+        input box, would be swallowed and silently disable them)."""
         ws = [{"label": "cao-test", "workspace_id": "w1"}]
         tabs = [{"tab_id": "tab-0", "workspace_id": "w1", "label": "window-0"}]
         panes = [{"tab_id": "tab-0", "pane_id": "w1-1", "workspace_id": "w1"}]
@@ -768,7 +770,7 @@ class TestHerdrBackendCommands:
             _completed(stdout="pane output here"),  # pane read
         ]
 
-        result = backend.get_history("cao-test", "window-0", join_wrapped=True)
+        result = backend.get_history("cao-test", "window-0", **{keyword: True})
 
         assert result == "pane output here"
         cmd = mock_run.call_args_list[-1][0][0]

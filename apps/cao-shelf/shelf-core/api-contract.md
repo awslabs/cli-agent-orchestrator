@@ -45,6 +45,131 @@ test suites in one change.
 | `POST /api/relays/{id}/end` | End a relay: post the relay-ended message, or with `delete_chat: true` delete the chat. `chat: unreachable` means Kiro Crew did not answer: the relay is ended here and the message stays owed until it is posted. | `relays.schema.json#/$defs/RelayEndResponse` | none. Kiro Crew: `POST /api/chat?ws=1` or `DELETE /api/chat/slots/{slot}` |
 | `POST /api/relays/{id}/takeover` | `{label?, acknowledge_risk: true}`: attach a new chat to the session of an active relay; the old relay ends (`taken_over`) only once the new one is attached, and `replaced_chat` says whether its chat was told. | `relays.schema.json#/$defs/RelaySummary` (HTTP 201) | as attach, then the relay-ended message in the old chat |
 
+### Hermes plugin RPC methods
+
+Hermes only. The Hermes plugin also serves the page's reads and writes as plugin RPC methods,
+`plugin.cao-shelf.<name>` (`hermes/dashboard/plugin_rpc.py`), so the page can call the backend of
+each connected machine. Each method makes the same shelf-core call as its route, with the same
+checks before the runtime, and answers the route's JSON. A refusal is the same error envelope with
+the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
+
+| RPC method | Route | Params |
+|---|---|---|
+| `shelf` | `GET /api/shelf` | `since` |
+| `profiles` | `GET /api/profiles` | none |
+| `history` | `GET /api/sessions/{name}/history` | `name` |
+| `history.rows` | `GET /api/sessions/{name}/history/{terminal_id}/rows` | `name`, `terminal_id` |
+| `history.all` | `GET /api/history` | none |
+| `prompt` | `GET /api/terminals/{id}/prompt` | `terminal_id` |
+| `ask` | `POST /api/sessions/{name}/ask` | `name`, `body` |
+| `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` (its checks within 24 s, below) |
+| `start` | `POST /api/sessions` | `body` |
+| `stop.plan` | `POST /api/stop/plan` | `body` |
+| `stop.execute` | `POST /api/stop/execute` | `body` |
+
+Config, status and relays have no RPC method: they are read and changed over REST only, so the
+Hermes page shows Settings only on its one-machine page: when it can read at most one machine,
+and that one is the machine its REST calls go to (a machine that is not connected, not reachable
+or run as another profile does not count).
+
+Every answer, a refusal included, carries `served_profile`: the Hermes profile whose home the
+call was served in (`hermes_constants.profile_layout_name`; `null` when Hermes cannot tell). Every
+write (`ask`, `answer`, `start`, `stop.plan`, `stop.execute`) must carry `expect_profile`, the
+profile the page's route is for; a write without it, or for another profile than the served one,
+is refused `409 wrong_profile` before any CAO call. The page shows a read that names another
+profile as that machine running its calls as another profile (no sessions, no actions). A
+gateway launched as a named profile serves even the `default` route of a secondary URL
+connection in that profile, so this check is what keeps a write from going to the wrong
+profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
+`hermes/tests/test_hermes_rpc.py`.
+
+#### The write expiry (`served_at`, `expires_at`)
+
+Hermes runs a page's plugin RPC calls one after another, so a write can wait behind a slow call
+until the page has given up on it. The expiry keeps such a write from sending anything to CAO
+after the page gave up. Tests:
+`shelf-core/tests/test_cao_shelf_expiry.py`, `hermes/tests/test_hermes_rpc.py`,
+`hermes/ui/test/rpc.test.ts`.
+
+**What the backend sends.** Every RPC answer carries `served_at`: the backend's wall clock, in
+milliseconds, when it answered. So does every answer of the Hermes REST shelf route (the
+contract's `GET /api/shelf`, which Hermes serves at `GET /api/plugins/cao-shelf/shelf`), for the
+Start anyway mark only (below); other REST answers do not.
+
+**What the page sends.** Every RPC write carries `expires_at`: a time in that backend clock
+(milliseconds) after which the page has stopped waiting for the write.
+
+* The page keeps, from the latest `served_at` it read from that route, the offset between that
+  clock and its own monotonic clock (taken at the middle of the round trip), and the round trip
+  time.
+* It sends `sent + offset + timeout - rtt/2 - 1 s`, which is no later than the moment it gives up.
+* A write before the page has read that route's clock is not sent.
+* Reads take no `expires_at`. REST calls (the Hermes one-machine page, and every Kiro Crew call)
+  take none either: they are not queued behind other calls.
+
+**What the backend refuses.** `served.expiry_of` checks `expires_at` before any CAO call, and then
+turns the time left into a deadline on the backend's deadline clock (`served.monotonic`), which
+`Actions` checks before each CAO call of the write. That clock counts a system suspend, as the wall
+clock does: `CLOCK_BOOTTIME` on Linux, `CLOCK_MONOTONIC` on macOS, else `time.monotonic`. Python's
+`time.monotonic` stops while the machine sleeps on Linux and macOS, so a deadline that passed in a
+suspend would still be ahead after the resume. The Hermes host gives this one clock to `Actions`
+and to its CAO writers (`hermes/dashboard/plugin_api.py`), so every check of the deadline, and of
+the 24 s check budgets below, counts the suspend. Kiro Crew's server keeps `time.monotonic`.
+
+| When | Answer | Sent to CAO |
+|---|---|---|
+| `expires_at` missing, not a number, not finite, or an integer no float holds (`10**400`) | `400 invalid_request` | nothing |
+| `expires_at` already past | `409 request_expired` | nothing |
+| An Ask's CAO call up to and including its inbox post, or an answer's or a Start's next CAO call, that cannot end by the deadline | `409 request_expired` | nothing |
+| An Ask whose delivery read, after the inbox post, cannot end by the deadline | `200`, `accepted: true`, `delivery: "unknown"` | the message (it is in the conductor's inbox) |
+| A stop or a stop plan with no room for its first CAO call, or a stop whose wait for another stop left no room (checked once it holds the lock) | `409 request_expired`, no results, nothing of the plan used | nothing |
+| A stop that has started and has no room for its next session (its read or its `DELETE`) | those sessions `failed` (`not stopped: ...`); they are still in the plan, so the same plan can stop them again | the stops before |
+| The deadline passes after part of a request went out, or a send runs out of time (a read timeout after the send) | an Ask, an Answer or a Start: `502 result_unknown`. A stop: `200`, that session's outcome `unknown`, and the sessions after it `failed` (`not attempted: CAO stopped answering`). An Ask's delivery read: `200`, `delivery: "unknown"`, as in the row above | part of that request may have |
+
+**The per-call bounds.**
+
+* A CAO call is made only when it can end by the deadline: 2 s connect plus 10 s read, 32 s for a
+  Start. Each call is given only the time left.
+* The deadline goes with each call to its send. The monotonic clock is read before the wall clock,
+  the writer is built before the time left is taken, and a call is not made once the deadline has
+  passed.
+* It is checked after the connect and before each send (the headers, then each part of the body).
+  Each send waits at most the time left.
+* No call with a deadline resolves a name: `localhost` is resolved once per process, when the
+  address is first checked, and each call connects to the loopback number it resolved to (the
+  request still sends `Host: localhost:<port>`; the `loopback_numbers` option, below).
+
+So a write sends nothing to CAO after `expires_at`, within the limits below.
+
+**The limits.**
+
+* A jump of the backend's wall clock between its answers moves this time.
+* The last check of the time and the send are two steps. A suspend or a pause of the backend
+  between them lets the send go out after `expires_at`. CAO's API takes no deadline, so no check
+  in the backend can make the two one step.
+* A socket's own waits (a connect, a send, a receive) are the kernel's, and do not count a
+  suspend. A request already on the wire when the machine sleeps ends as any request CAO does not
+  answer in time: its result is not known (`result_unknown`).
+* It bounds the backend's request only. CAO finishes a request it got in time (it types an
+  accepted answer, and delivers a stored inbox message when the conductor is ready), so the "not
+  known" texts give no time after which nothing happens.
+
+**Start anyway.** The page reads `served_at` for one more thing. After a held Start's expiry, the
+first answer to a read of that machine sent after the expiry gives a mark, its `served_at`. Start
+anyway is offered once an answer of that machine reached CAO (`cao.reachable`) with `last_good_at`
+(when the poller's last good read of CAO began, on the same clock) at or after the mark. Either door
+gives the mark. A REST answer's `served_at` is read for this only: it sets no write clock and picks
+no door, and REST writes take no `expires_at`. An answer without `served_at` (`main`'s Hermes
+backend) gives no mark: the machine says so, and a new load of the plugin ends the hold
+(`hermes/ui/src/starts.ts`).
+
+**An Answer with no reply.** An RPC Answer whose call got no reply may still wait in the gateway
+and run until its `expires_at`, after the 30 s `already_answered` guard of a second answer has
+ended. So the page holds that terminal of that machine from the send: it offers and sends no other
+answer there, on any card or page kind. A reply of any kind ends the hold at once. A call with no
+reply keeps it until the page's own deadline of that call, which comes after the `expires_at` it
+sent (`hermes/ui/src/starts.ts`).
+
 ### Shelf semantics (A implements, B relies on)
 
 * **Terminal role.** The terminal at index 0 of CAO's list is the conductor. Index 0 is "oldest
@@ -167,7 +292,9 @@ test suites in one change.
   readable line. It answers `409 already_answered` when that token was answered in the last 30 s.
   In all three cases nothing is sent. A send that fails in a way CAO may have typed (a timeout, a
   reset or a disconnect after the request went out, a 5xx, an unreadable reply) still counts as
-  answered; a refused connection or a 4xx from CAO does not. A provider whose screen changes while
+  answered; a refused connection or a 4xx from CAO does not. With option `result_unknown`, a send
+  that went out and got no answer counts from when that failure came, not from before the send, so
+  a reply that trickled in for over 30 s still leaves the 30 s guard. A provider whose screen changes while
   it waits (a running timer) gets `prompt_changed` on every answer. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
@@ -192,6 +319,78 @@ test suites in one change.
 7. Each request makes at most 25 `DELETE`s. The name sent to CAO is always `cao-<name>`.
 8. The audit line `stop session=<name> terminals=<n> outcome=<o>` goes to the backend log: names and
    counts, no text.
+
+## Hermes only
+
+The schemas under `schemas/` and the sections above are what every host serves, and Kiro Crew's
+server serves exactly that. The Hermes host turns on shelf-core's host options
+(`cao_shelf/options.py`, `HostOptions`; all off by default) in one place
+(`hermes/dashboard/plugin_api.py`, `OPTIONS`), for its REST routes and its plugin RPC alike. Its
+answers then add the fields, codes and limits below, its RPC door adds `served_profile`,
+`served_at` and `expires_at`, and its REST shelf route adds `served_at` (above). The shared schemas, and the page types generated from them
+(`shelf-core/ui/types.ts`), do not have these: the Hermes page has its own
+(`hermes/ui/src/shared/`), and the backend tests check Hermes answers against the schemas widened
+by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
+`tests/test_cao_shelf_result_unknown.py`, `test_cao_shelf_budgets.py`, `test_cao_shelf_expiry.py`,
+`test_cao_shelf_cao_client.py`, `hermes/tests/test_hermes_api.py`
+(the options are on there, and off in `http.App`).
+
+* **`result_unknown`** (option `result_unknown`). An ask, an answer or a Start that went out to
+  CAO and got no answer (a read timeout, or the connection lost after the send) is
+  `502 result_unknown`, not retryable: it may have happened. The ask's message may be in the
+  inbox; the answer's keys may have been typed (it counts as answered either way); for a Start,
+  the page checks the shelf before it starts again, since CAO does not keep the idempotency key
+  once that session is deleted, so a repeat can start a second session. No shelf answer says such a
+  Start is over: the Hermes page keeps Start off on that machine until the user chooses Start
+  anyway, which it offers once the start's time ran out and the machine read CAO after that, on
+  its own clock (see "The write expiry", above). A failure that proves
+  nothing was sent keeps its code: a refused connection (`cao_unreachable`), a connect that timed
+  out (`cao_timeout`; with `loopback_numbers` it does not count an answer as typed), or CAO's own
+  HTTP answer. A stop whose `DELETE` went out with no answer gets the outcome **`unknown`** for that
+  session (it may have stopped; the next read shows it), not `failed`; the plan is used, so a second
+  press cannot send it again, and the stop halts as on a transport error. Without the option (Kiro
+  Crew) each of these is its transport code (`cao_timeout`, `cao_unreachable`) and a stop's
+  `failed`, as above.
+* **The ask's check budget** (option `write_bounds`). The checks before the inbox post end within
+  24 s (`ASK_CHECK_SECONDS`) or nothing is sent (`504 cao_timeout`, "CAO was too slow to check the
+  session, so nothing was sent. Try again."), so a host's deadline bounds when the post starts. The
+  24 s run on the monotonic clock; they are checked before each read (the session read and each
+  helper read), and each read ends within the time left, its headers and body included, even when
+  CAO sends them slowly. The post itself must start by them too: it is not
+  made, and its connection sends no byte, after the 24 s or after the write's expiry, whichever
+  comes first (`CaoClient.send_by`). Past the 24 s it gets the same refusal; past an earlier expiry,
+  `request_expired`. The post's answer keeps its own time: the expiry's room on RPC, none on REST.
+* **The `answer` RPC method's budget** (its door's deadline, not an option). Its checks end within
+  24 s (`ANSWER_CHECK_SECONDS`, monotonic): the wait for another answer to the same terminal, the
+  terminal read and the output read, each read within the time left, and the budget is checked once
+  more before the input. The input itself must start by them too, as the
+  ask's post does: it is not made, and its connection sends no byte, after the 24 s or after the
+  write's expiry, whichever comes first; its answer keeps the expiry's room. When the budget runs
+  out, nothing is typed and the prompt is not counted as answered: `504 cao_timeout`, "Another
+  answer to this terminal, or CAO, took too long, so nothing was typed. …" (past an earlier
+  expiry, `request_expired`). The REST route has no budget, as in Kiro Crew.
+* **The stop lock wait** (option `write_bounds`). One stop runs at a time per backend. A stop waits
+  at most 30 s (`STOP_LOCK_WAIT_SECONDS`) for the one before it; when that wait runs out it stops
+  nothing and each session gets `failed` with a message that starts "not stopped" (nothing of the
+  plan is used, so it can be sent again). Once the stop holds the lock, it checks the plan's expiry
+  again before any `DELETE`. Without the option a stop waits as long as the other one takes.
+  (With an `expires_at`, the stop also checks its room again then: see above.)
+* **Loopback numbers** (option `loopback_numbers`). `localhost` is resolved once per process, when
+  the address is first checked (it must resolve, and only to loopback), and each call connects to
+  the loopback numbers it resolved to, in order, so no call with a deadline waits on a resolver; the
+  request still sends `Host: localhost:<port>`. The settings reads check a `CAO_SHELF_CAO_URL`
+  override the same way (`ConfigStore(once=...)`). Without it each check resolves the name, and the
+  connect is made to the name.
+
+| Situation (Hermes only) | HTTP | `error.code` |
+|---|---|---|
+| The host ran the call in a process that does not own this profile's data directory, or cannot tell (plugin RPC of a secondary profile with `plugins.isolation: in_process`); refused before any runtime is built | 409 | `runtime_elsewhere` |
+| Another process on this machine owns the data directory (it holds the OS lock on `owner.lock`: a standalone `hermes dashboard` or `hermes serve` beside the gateway); every call is refused, nothing is built, and the call is tried again at the next request, so it serves once that process has exited. The message names its pid when it can | 409 | `runtime_elsewhere` |
+| The lock on `owner.lock` cannot be taken for another reason than another owner (a file system without locks: `ENOLCK`, `EOPNOTSUPP`; or the file cannot be opened): refused the same way, fail closed, with a text that names `owner.lock` and the OS error (`OWNER_LOCK_FAILED_MESSAGE`) | 409 | `runtime_elsewhere` |
+| A plugin RPC write whose `expect_profile` is missing or is not the profile the call is served in; refused before any CAO call | 409 | `wrong_profile` |
+| A plugin RPC write whose `expires_at` has passed in the backend's clock, or whose next CAO call could not end by it; nothing (more) is sent to CAO | 409 | `request_expired` (not retryable by itself: the page had stopped waiting; the user can try again) |
+| A plugin RPC write without a number `expires_at` | 400 | `invalid_request` |
+| An ask, an answer or a Start went out to CAO and CAO did not answer (option `result_unknown`) | 502 | `result_unknown` (not retryable) |
 
 ## Status codes
 

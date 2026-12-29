@@ -157,12 +157,14 @@ class TestTmuxBackendDelegation:
             full_history=False,
             visible_only=False,
             join_wrapped=False,
+            input_pane=False,
         )
         assert result == "output text"
 
-    def test_get_history_delegates_join_wrapped(self, backend, mock_client):
-        backend.get_history("cao-test", "window-0", join_wrapped=True)
-        assert mock_client.get_history.call_args.kwargs["join_wrapped"] is True
+    @pytest.mark.parametrize("keyword", ["join_wrapped", "input_pane"])
+    def test_get_history_delegates_a_keyword(self, backend, mock_client, keyword):
+        backend.get_history("cao-test", "window-0", **{keyword: True})
+        assert mock_client.get_history.call_args.kwargs[keyword] is True
 
     def test_get_history_delegates_visible_only(self, backend, mock_client):
         mock_client.get_history.return_value = "viewport text"
@@ -175,6 +177,7 @@ class TestTmuxBackendDelegation:
             full_history=False,
             visible_only=True,
             join_wrapped=False,
+            input_pane=False,
         )
         assert result == "viewport text"
 
@@ -195,6 +198,16 @@ class TestTmuxBackendDelegation:
     def test_stop_pipe_pane_delegates(self, backend, mock_client):
         backend.stop_pipe_pane("cao-test", "window-0")
         mock_client.stop_pipe_pane.assert_called_once_with("cao-test", "window-0")
+
+    def test_has_recent_client_input_delegates(self, backend, mock_client):
+        """The answer of the client reaches the inbox."""
+        mock_client.has_recent_client_input.return_value = True
+        assert backend.has_recent_client_input("cao-test", "window-0", 60) is True
+        mock_client.has_recent_client_input.assert_called_once_with("cao-test", "window-0", 60)
+
+    def test_a_backend_that_cannot_tell_holds_no_message(self, backend):
+        """The default of the base class, which both herdr backends keep."""
+        assert TerminalBackend.has_recent_client_input(backend, "cao-test", "window-0", 60) is False
 
 
 class TestTmuxBackendDefaultClient:
