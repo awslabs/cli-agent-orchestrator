@@ -174,8 +174,8 @@ two checks can share a name, is in
 
 - **The full `uv run pytest test/` is flaky locally** — it needs a running server, tmux,
   and real CLI binaries, and can hit a flaky OTel/gRPC abort. Run **targeted test files**
-  while iterating and lean on CI (the Unit Tests job) for breadth; get authoritative
-  missing-coverage lines from that job's `term-missing` output ∩ your diff. **CI is not the
+  while iterating and lean on CI (the Unit Tests jobs) for breadth; get authoritative
+  missing-coverage lines from the table in the Coverage ratchet job's log ∩ your diff. **CI is not the
   full suite, though** — it excludes `test/e2e` and the Kiro provider integration test by
   path (see the callout above); E2E (mock_cli) runs the keyless orchestration tests and the
   real-Claude-CLI tests against a fake model, while other e2e tests and the Kiro provider test need a deliberate local run.
