@@ -413,6 +413,7 @@ class TestFlowRunAsksServer:
         [
             {"status_code": 404, "body": b'{"detail": "Expecting value: line 1"}'},
             {"status_code": 404, "body": b"<h1>no route</h1>"},
+            {"status_code": 302, "body": b'{"status": "completed"}'},
             {"status_code": 500},
             {"body": b"not json"},
             {"body": b"[]"},
@@ -429,6 +430,7 @@ class TestFlowRunAsksServer:
         ids=[
             "unreadable-row",
             "proxy-404",
+            "redirect",
             "server-error",
             "not-json",
             "wrong-shape",
@@ -449,6 +451,30 @@ class TestFlowRunAsksServer:
         assert result.exit_code == 1
         assert "Its session was not replaced" in result.output
         assert "tmux kill-session -t '=cao-flow-nightly'" in result.output
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_does_not_follow_a_redirect(self, previous_run, monkeypatch):
+        """A login page that refuses the connection is not a stopped cao-server."""
+        sent = []
+
+        def send(self, request, **kwargs):
+            sent.append(request.url)
+            if len(sent) > 1:
+                raise _connection_refused()
+            response = requests.Response()
+            response.status_code = 302
+            response.headers["Location"] = "http://127.0.0.1:1/login"
+            response.url, response.request = request.url, request
+            response._content, response._content_consumed = b"", True
+            return response
+
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 1
+        assert "the answer was a redirect (HTTP 302)" in result.output
+        assert len(sent) == 1 and sent[0].endswith("/terminals/ab12cd34")
         previous_run.kill_session.assert_not_called()
 
 

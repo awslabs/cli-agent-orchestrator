@@ -108,9 +108,14 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
     failed reads stop the run, a 404 for an unreadable row or from a proxy included.
     """
     try:
+        # A refusal after a redirect says nothing about cao-server, so do not follow one.
         response = api_http.get(
-            f"{API_BASE_URL}/terminals/{terminal_id}", timeout=MCP_REQUEST_TIMEOUT
+            f"{API_BASE_URL}/terminals/{terminal_id}",
+            timeout=MCP_REQUEST_TIMEOUT,
+            allow_redirects=False,
         )
+        if 300 <= response.status_code < 400:
+            raise ValueError(f"the answer was a redirect (HTTP {response.status_code})")
         not_found = {"detail": f"Terminal '{terminal_id}' not found"}
         if response.status_code == 404 and response.json() == not_found:
             return False
