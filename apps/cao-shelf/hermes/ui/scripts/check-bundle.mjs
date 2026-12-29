@@ -2,7 +2,9 @@ import { readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const MAX = 120 * 1024
+// The bundle is not minified, so it can be read in review. The page holds every machine's
+// sections (#2040) and the Kiro Crew parity (#2048), about 151 KiB together; 192 KiB leaves room.
+const MAX = 192 * 1024
 const ALLOWED = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', '@hermes/plugin-sdk'])
 
 // Every static module specifier: `import ... from 'x'`, `import 'x'`, `export * [as n] from 'x'` and
