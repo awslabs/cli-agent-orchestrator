@@ -484,13 +484,14 @@ class DevinCliProvider(BaseProvider):
                     if not isinstance(doc, dict):
                         continue
                     owned_doc = doc.get("owned")
-                    if owned_doc is not None and not isinstance(owned_doc, dict):
-                        # Structurally corrupt: nothing usable here, but do not
-                        # consume what cannot be interpreted — skip it entirely
-                        # rather than crash the cleanup pass.
+                    if not isinstance(owned_doc, dict):
+                        # A well-formed sidecar always carries an object here
+                        # (possibly empty). Missing, null, or wrong-typed is
+                        # corrupt state: skip it entirely rather than crash
+                        # the pass or consume what cannot be interpreted.
                         continue
-                    owned_doc = owned_doc or {}
                     orphan_owned_docs.append(owned_doc)
+                    orphan_record_count += len(owned_doc)
                     if doc.get("file_preexisted") is False:
                         cao_born = True
                     merged = False
@@ -502,7 +503,6 @@ class DevinCliProvider(BaseProvider):
                         prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
                         combined[name] = (record["written"], prior)
                         merged = True
-                        orphan_record_count += 1
                     if merged or not owned_doc:
                         # Consume even a mergeless sidecar: its entries either
                         # matched another terminal's records already or it
