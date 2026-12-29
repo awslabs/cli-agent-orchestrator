@@ -1146,7 +1146,7 @@ class TestNoteLock:
 
     def test_loser_saved_before_its_lock_is_taken_is_kept(self, svc, audit_base, monkeypatch):
         issue = _older_and_newer(svc)
-        savers = _save_when_heal_calls(monkeypatch, svc, "_vault_keys", svc, "older")
+        savers = _save_when_heal_calls(monkeypatch, wiki_healer, "_note_path", svc, "older")
 
         [action] = _apply(svc, issue)
         _finish(savers)
@@ -1161,15 +1161,15 @@ class TestNoteLock:
         self, gone, svc, audit_base, monkeypatch
     ):
         issue = _older_and_newer(svc)
-        real = svc._vault_keys
+        real = wiki_healer._note_path
 
-        def drop_row(key):
+        def drop_row(*args):
             with svc._get_db_session() as db:
                 db.query(MemoryMetadataModel).filter_by(key=gone).delete()
                 db.commit()
-            return real(key)
+            return real(*args)
 
-        monkeypatch.setattr(svc, "_vault_keys", drop_row)
+        monkeypatch.setattr(wiki_healer, "_note_path", drop_row)
 
         [action] = _apply(svc, issue)
 
@@ -1177,8 +1177,13 @@ class TestNoteLock:
         assert action.description.startswith(f"{gone} ")
         assert svc.get_wiki_path("global", None, "older").exists()
 
-    def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base):
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base, indexed):
+        """The report and the audit name the index entry only if there was one."""
         _older_and_newer(svc)
+        index = svc.get_index_path("global", None)
+        if indexed:
+            index.write_text(index.read_text().replace("older", "___"))
         with svc._get_db_session() as db:
             db.query(MemoryMetadataModel).filter_by(key="older").update(
                 {"key": "___", "updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
@@ -1189,8 +1194,11 @@ class TestNoteLock:
         [action] = _apply(svc, issue)
 
         assert action.status == "applied"
-        assert "only its database row" in action.description
-        assert "only its database row" in _read_audit(audit_base)
+        what = "only its database row and index entry:" if indexed else "only its database row:"
+        assert what in action.description
+        assert what in _read_audit(audit_base)
+        assert action.fs_mutated is indexed
+        assert "[___]" not in index.read_text()
         assert _row(svc, "___") is None
         assert _row(svc, "newer") is not None
 
@@ -1342,6 +1350,39 @@ class TestHealTakesTheKeyAsStored:
         assert kept.read_text(encoding="utf-8") == kept_text
         text = note.read_text(encoding="utf-8")
         assert "Keep this." in text and "src/gone.py" not in text
+
+
+@pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+def test_a_stored_key_of_hyphens_is_healed(kind, svc, audit_base):
+    """``---`` is a valid stored key, although nothing is left of it when it is cleaned up."""
+    if kind == "orphan_page":
+        note = _make_orphan(svc, "---")
+        issue = _make_issue(issue_type="orphan_page", key="---")
+    else:
+        text = "Keep this.\n\nSee src/gone.py."
+        _run(
+            svc.store(
+                content=text, scope="global", memory_type="reference", key="---", _exact_key=True
+            )
+        )
+        note = svc.get_wiki_path("global", None, "---")
+        issue = _stale("---")
+    if kind == "contradiction":
+        _store(svc, "newer")
+        with svc._get_db_session() as db:
+            db.query(MemoryMetadataModel).filter_by(key="---").update(
+                {"updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
+            )
+            db.commit()
+        issue = _make_issue(issue_type="contradiction", key="---", related_key="newer")
+
+    [action] = _apply(svc, issue)
+
+    assert action.status == "applied"
+    if kind == "stale_claim":
+        assert "Keep this." in note.read_text() and "src/gone.py" not in note.read_text()
+    else:
+        assert not note.exists()
 
 
 @pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])

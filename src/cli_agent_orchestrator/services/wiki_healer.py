@@ -48,6 +48,7 @@ from cli_agent_orchestrator.services.memory_service import (
     MemoryService,
     _is_memory_enabled,
 )
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.wiki_lint import ISSUE_CAPS, LintIssue
 
 logger = logging.getLogger(__name__)
@@ -294,9 +295,9 @@ def _note_path(svc: MemoryService, scope: str, scope_id: Optional[str], key: str
     """The file of the note stored under exactly ``key``. ValueError if no note can have it.
 
     A finding names a stored key. Its cleaned-up form can name another note:
-    ``my-key`` for ``my--key``. The check is the one ``forget()`` uses.
+    ``my-key`` for ``my--key``.
     """
-    if key != svc._vault_keys(key)[0]:
+    if not is_cao_key(key):
         raise ValueError(f"not a stored key: {key!r}")
     return svc.get_wiki_path(scope, scope_id, key)
 
@@ -551,7 +552,7 @@ async def _heal_contradiction(
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
         _note_removed(db, loser_key)
-        svc._update_index(scope, scope_id, loser_key, "", "", "", _now_ts(), "remove")
+        had_entry = svc._update_index(scope, scope_id, loser_key, "", "", "", _now_ts(), "remove")
         _delete_row(db, loser_key, scope, scope_id)
     except Exception as e:
         logger.warning(
@@ -567,14 +568,15 @@ async def _heal_contradiction(
 
     done = f"kept {winner_key}, forgot {loser_key}"
     if loser_path is None:
-        done += " (only its database row and index entry: no note can have this key)"
+        what = "database row and index entry" if had_entry else "database row"
+        done += f" (only its {what}: no note can have this key)"
     return HealAction(
         "contradiction_resolved",
         winner_key,
         related_key=loser_key,
         status="applied",
         description=done,
-        fs_mutated=True,
+        fs_mutated=loser_path is not None or had_entry,
         audit=(
             "contradiction_resolved",
             done,

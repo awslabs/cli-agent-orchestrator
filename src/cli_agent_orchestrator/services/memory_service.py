@@ -330,9 +330,10 @@ def _index_line_names(line: str, scope: str, scope_id: Optional[str], key: str) 
     """Whether an index.md line is the note's entry.
 
     Only the start counts: a tag of another note's entry can link to this note.
+    A path that somebody wrote as ``./…`` is still the note's path.
     """
-    entry = f"- [{key}]({_index_relative_path(scope, scope_id, key)})"
-    return line.lstrip().startswith(entry)
+    path = re.escape(_index_relative_path(scope, scope_id, key))
+    return re.match(rf"\s*- \[{re.escape(key)}\]\((?:\./+)*{path}\)", line) is not None
 
 
 class MemoryNoteBusyError(RuntimeError):
@@ -3721,8 +3722,8 @@ class MemoryService:
         content: str,
         timestamp: str,
         action: str,
-    ) -> None:
-        """Update index.md with the memory entry.
+    ) -> bool:
+        """Update index.md with the memory entry. Returns whether the note had an entry before.
 
         Uses fcntl.flock() to prevent concurrent writes from corrupting the index.
         """
@@ -3774,6 +3775,7 @@ class MemoryService:
                 lines.append(section_header)
                 section_idx = len(lines) - 1
 
+            had_entry = any(_index_line_names(ln, scope, scope_id, key) for ln in lines)
             if action == "remove":
                 # Remove existing entry for this key
                 lines = [ln for ln in lines if not _index_line_names(ln, scope, scope_id, key)]
@@ -3799,6 +3801,7 @@ class MemoryService:
             tmp_path = index_path.parent / ".index.md.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(index_path))
+            return had_entry
 
         finally:
             try:

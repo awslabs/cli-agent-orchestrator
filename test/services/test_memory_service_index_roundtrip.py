@@ -453,3 +453,25 @@ def test_an_indented_entry_is_still_replaced(tmp_path: Path) -> None:
     _run(svc.forget("ports", scope="global"))
 
     assert "[ports]" not in index.read_text()
+
+
+@pytest.mark.parametrize("prefix", ["./", "././", ".//"])
+@pytest.mark.parametrize("change", ["save", "forget"])
+def test_an_entry_with_a_dot_path_is_still_replaced(
+    tmp_path: Path, change: str, prefix: str
+) -> None:
+    """``./global/ports.md`` is the same file, so the note must not stay listed or get two rows."""
+    svc = MemoryService(base_dir=tmp_path)
+    _run(svc.store(content="old", scope="global", memory_type="reference", key="ports"))
+    index = svc.get_index_path("global", None)
+    index.write_text(index.read_text().replace("(global/", f"({prefix}global/"))
+    assert [entry["key"] for entry in svc._parse_index(index)] == ["ports"]
+
+    if change == "save":
+        _run(svc.store(content="new", scope="global", memory_type="reference", key="ports"))
+    else:
+        _run(svc.forget("ports", scope="global"))
+
+    assert [entry["key"] for entry in svc._parse_index(index)] == (
+        ["ports"] if change == "save" else []
+    )
