@@ -1386,6 +1386,25 @@ def test_a_stored_key_of_hyphens_is_healed(kind, svc, audit_base):
 
 
 @pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+def test_a_note_whose_file_leads_outside_the_store_is_named_as_such(kind, svc, audit_base):
+    """Its key is valid, so the report must not blame the key. The outside file stays."""
+    note, issue = _note_and_issue(svc, kind, "linked")
+    outside = svc.base_dir.parent / "outside.md"
+    note.rename(outside)
+    note.symlink_to(outside)
+    text = outside.read_text(encoding="utf-8")
+
+    [action] = _apply(svc, issue)
+
+    assert action.status == ("applied" if kind == "contradiction" else "skipped")
+    assert "the path of its file is not allowed" in action.description
+    assert "no note can have this key" not in action.description
+    assert outside.read_text(encoding="utf-8") == text
+    if kind == "contradiction":
+        assert "the path of its file is not allowed" in _read_audit(audit_base)
+
+
+@pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
 def test_a_key_that_no_note_can_have_changes_no_other_note(kind, svc, audit_base):
     """The cleaned-up form of ``Old.Note`` is the key of a real note."""
     kept, issue = _note_and_issue(svc, kind, "oldnote")

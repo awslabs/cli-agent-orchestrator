@@ -292,14 +292,17 @@ def _now_ts() -> str:
 
 
 def _note_path(svc: MemoryService, scope: str, scope_id: Optional[str], key: str) -> Path:
-    """The file of the note stored under exactly ``key``. ValueError if no note can have it.
+    """The file of the note stored under exactly ``key``. ValueError, with the reason, if none.
 
     A finding names a stored key. Its cleaned-up form can name another note:
     ``my-key`` for ``my--key``.
     """
     if not is_cao_key(key):
-        raise ValueError(f"not a stored key: {key!r}")
-    return svc.get_wiki_path(scope, scope_id, key)
+        raise ValueError("no note can have this key")
+    try:
+        return svc.get_wiki_path(scope, scope_id, key)
+    except ValueError as e:  # for example a link that leads out of the memory store
+        raise ValueError("the path of its file is not allowed") from e
 
 
 def _row_exists(db: Any, key: str, scope: str, scope_id: Optional[str]) -> bool:
@@ -390,10 +393,8 @@ async def _heal_orphan(
     key = issue.key
     try:
         wiki_path = _note_path(svc, scope, scope_id, key)
-    except ValueError:
-        return HealAction(
-            "orphan_pruned", key, status="skipped", description="no note can have this key"
-        )
+    except ValueError as e:
+        return HealAction("orphan_pruned", key, status="skipped", description=str(e))
 
     if why := _lock_note(wiki_path, db):
         return HealAction("orphan_pruned", key, status="skipped", description=why)
@@ -531,8 +532,8 @@ async def _heal_contradiction(
     try:
         try:
             loser_path = _note_path(svc, scope, scope_id, loser_key)
-        except ValueError:
-            loser_path = None  # not a note's key: only its row and index line go
+        except ValueError as e:
+            loser_path, no_file = None, str(e)  # only its row and index line go
         if loser_path is not None:
             why = _lock_note(loser_path, db)
             if not why:
@@ -569,7 +570,7 @@ async def _heal_contradiction(
     done = f"kept {winner_key}, forgot {loser_key}"
     if loser_path is None:
         what = "database row and index entry" if had_entry else "database row"
-        done += f" (only its {what}: no note can have this key)"
+        done += f" (only its {what}: {no_file})"
     return HealAction(
         "contradiction_resolved",
         winner_key,
@@ -614,10 +615,8 @@ async def _heal_stale_claim(
     key = issue.key
     try:
         wiki_path = _note_path(svc, scope, scope_id, key)
-    except ValueError:
-        return HealAction(
-            "stale_claim_pruned", key, status="skipped", description="no note can have this key"
-        )
+    except ValueError as e:
+        return HealAction("stale_claim_pruned", key, status="skipped", description=str(e))
 
     if why := _lock_note(wiki_path, db):
         return HealAction("stale_claim_pruned", key, status="skipped", description=why)
