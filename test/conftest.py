@@ -179,6 +179,7 @@ if str(_MOCK_CLI_BIN_DIR) not in os.environ.get("PATH", "").split(os.pathsep):
 # owns the gate.
 pytest_plugins = (
     "test._must_run",
+    "test._test_parts",
     "test.fixtures.cao_server",
     "test.fixtures.jwt_factory",
     "test.fixtures.jwks_server",

@@ -19,14 +19,15 @@ so a slow CAO holds one worker thread, not the Hermes event loop.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import inspect
 import json
 import logging
 import os
 import re
 import sys
-import threading
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import APIRouter, Request
@@ -45,11 +46,13 @@ if not (_BACKEND / "cao_shelf" / "__init__.py").is_file():
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from cao_shelf import served  # noqa: E402
 from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
+from cao_shelf.options import HostOptions  # noqa: E402
 from cao_shelf.poller import Poller  # noqa: E402
 from cao_shelf.validation import check_name, check_terminal_id  # noqa: E402
 
@@ -58,12 +61,44 @@ log = logging.getLogger(__name__)
 
 MAX_BODY_BYTES = 64 * 1024
 
-_lock = threading.Lock()
-# One runtime per data directory. Hermes runs another profile's user plugins in that profile's own
-# plugin host (hermes_cli/web_server_plugin_profiles.py), so one process normally sees one
-# directory. Keying by it keeps a profile's config, history and CAO address its own even if a
-# request ever reaches this process scoped to another HERMES_HOME.
-_built: Dict[Path, tuple] = {}
+# What this host turns on beyond the shelf-core behaviour it shares with Kiro Crew's server, which
+# turns none of it on (cao_shelf/options.py). For the REST routes and the plugin RPC alike.
+OPTIONS = HostOptions(
+    result_unknown=True,
+    write_bounds=True,
+    loopback_numbers=True,
+)
+
+# One runtime per data directory, in one process. Hermes runs another profile's REST routes in that
+# profile's own plugin host (hermes_cli/web_server_plugin_profiles.py), but its plugin RPC in the
+# gateway when its plugins.isolation is in_process; plugin_rpc.py refuses those calls, so only the
+# process that runs a profile's REST routes builds its runtime. Keying by the directory keeps a
+# profile's config, history and CAO address its own. The table is in runtimes.py, beside this file,
+# loaded once per process under RUNTIMES_MODULE (_shared_runtimes), so the plugin package's RPC
+# methods, which load this file under another module name, share it: one poller per directory,
+# whichever door a call came through. Under that, one process per directory: the table takes the
+# directory's owner lock before it builds (runtimes.own), so a standalone hermes dashboard or
+# hermes serve beside the gateway refuses (runtime_elsewhere) while the gateway owns the directory,
+# and the other way round.
+RUNTIMES_MODULE = "cao_shelf_hermes_runtimes"
+
+
+def _shared_runtimes() -> ModuleType:
+    """``runtimes.py``, loaded once per process: the module every copy of this file reads. Two
+    copies that load it at once each run it; the first one published is kept (``setdefault``), so
+    both read that one."""
+    loaded = sys.modules.get(RUNTIMES_MODULE)
+    if loaded is not None:
+        return loaded
+    spec = importlib.util.spec_from_file_location(RUNTIMES_MODULE, _HERE.parent / "runtimes.py")
+    if spec is None or spec.loader is None:  # pragma: no cover - a .py file always has a spec
+        raise ImportError(f"CAO Shelf: cannot load {_HERE.parent / 'runtimes.py'}")
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    return sys.modules.setdefault(RUNTIMES_MODULE, fresh)
+
+
+_runtimes = _shared_runtimes()
 
 
 def _data_dir() -> Path:
@@ -75,40 +110,65 @@ def _data_dir() -> Path:
     return get_hermes_home() / "plugin-data" / "cao-shelf"
 
 
+def _writer(url: str, observer: Any) -> CaoWriter:
+    """A CAO writer whose checks of a deadline are on this host's deadline clock."""
+    writer = CaoWriter(url, observer=observer, loopback_numbers=OPTIONS.loopback_numbers)
+    writer.monotonic = served.monotonic
+    return writer
+
+
 def _build(data: Path) -> tuple:
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
-    config = ConfigStore(data / "config.json")
+    numbers = OPTIONS.loopback_numbers
+    config = ConfigStore(data / "config.json", once=numbers)
     ledger = Ledger(data / "ledger.json", enabled=bool(config.get()["persist_history"]))
     poller = Poller(
-        lambda url, obs: CaoClient(url, observer=obs),
+        lambda url, obs: CaoClient(url, observer=obs, loopback_numbers=numbers),
         config.get,
         ledger,
+        options=OPTIONS,
     )
-    actions = Actions(
-        poller,
-        config.get,
-        lambda url, obs: CaoWriter(url, observer=obs),
-    )
+    # a write's deadlines are on one clock that counts a system suspend, the one of its expiry
+    # (``served.monotonic``): the actions' checks, and the CAO writer's connect and send checks
+    actions = Actions(poller, config.get, _writer, monotonic=served.monotonic, options=OPTIONS)
     poller.start()
     return config, ledger, poller, actions
 
 
+# the Hermes sub-commands that serve this plugin, as the owner lock names them
+_PROCESS_WORDS = ("gateway", "dashboard", "serve")
+
+
+def _process_kind() -> str:
+    """This process as the owner lock names it: ``hermes gateway``, ``hermes dashboard`` or
+    ``hermes serve``; a plugin host says so. Only one of those words is taken from the command
+    line, wherever it stands, so an option before it (and its value) does not hide it; Hermes
+    already drops ``-p``/``--profile`` from ``sys.argv`` (``hermes_cli/main.py``
+    ``_apply_profile_override``). Anything else is ``Hermes``."""
+    try:
+        from hermes_cli.plugin_isolation import HOST_PROCESS_ENV
+
+        if os.environ.get(HOST_PROCESS_ENV) == "1":
+            return "Hermes plugin host"
+    except Exception:  # an older or newer Hermes: the command line still names it
+        pass
+    word = next((w for w in sys.argv[1:] if w in _PROCESS_WORDS), None)
+    return f"hermes {word}" if word else "Hermes"
+
+
 def runtime() -> tuple:
-    """``(config, ledger, poller, actions)`` for the data directory of this request's profile."""
-    key = _data_dir().resolve()
-    with _lock:
-        built = _built.get(key)
-        if built is None:
-            built = _built[key] = _build(key)
-        return built
+    """``(config, ledger, poller, actions)`` for the data directory of this request's profile;
+    ``runtime_elsewhere`` while another process owns that directory."""
+    return _runtimes.runtime_for(_data_dir().resolve(), _build, _process_kind)
 
 
 def reset_runtime_for_tests() -> None:
-    """Stop every cached poller and drop the runtimes."""
-    with _lock:
-        for built in _built.values():
-            built[2].stop()
-        _built.clear()
+    """Stop every cached poller, drop the runtimes and give up the directories' locks."""
+    with _runtimes.RUNTIMES_LOCK:
+        built = list(_runtimes.RUNTIMES.values())
+    for each in built:
+        each[2].stop()
+    _runtimes.release_for_tests()
 
 
 def _fail(err: ShelfError) -> JSONResponse:
@@ -146,10 +206,16 @@ def _guard(fn: Callable[..., Dict[str, Any]]) -> Callable[..., Any]:
 
 
 def _since(request: Request) -> Optional[int]:
-    raw = request.query_params.get("since")
+    return _parse_since(request.query_params.get("since"))
+
+
+def _parse_since(raw: Any) -> Optional[int]:
+    """``since`` from a query string, or (RPC) a JSON number; None or empty is a full read."""
     if raw is None or raw == "":
         return None
-    if re.fullmatch(r"[0-9]{1,12}", raw) is None:
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        raw = str(raw)
+    if not isinstance(raw, str) or re.fullmatch(r"[0-9]{1,12}", raw) is None:
         raise ShelfError("invalid_request", "since must be a revision number")
     return int(raw)
 
@@ -194,6 +260,11 @@ async def _body(request: Request) -> Dict[str, Any]:
         body = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise ShelfError("invalid_request", "the body is not valid JSON") from None
+    return _object(body)
+
+
+def _object(body: Any) -> Dict[str, Any]:
+    """The body of a write, which must be a JSON object (a route's or an RPC method's)."""
     if not isinstance(body, dict):
         raise ShelfError("invalid_request", "the body must be a JSON object")
     return body
@@ -213,7 +284,9 @@ async def _write(request: Request, fn: Callable[[Dict[str, Any]], Any]) -> Any:
 @router.get("/shelf")
 @_guard
 def shelf(request: Request) -> Dict[str, Any]:
-    return runtime()[2].shelf(_since(request))
+    # this backend's clock as it answers (served_at), as the RPC door names it: for the page's
+    # Start anyway mark only. REST writes take no expires_at (shelf-core/api-contract.md)
+    return served.stamped(runtime()[2].shelf(_since(request)))
 
 
 @router.get("/status")

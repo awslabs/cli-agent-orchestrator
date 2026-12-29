@@ -121,6 +121,9 @@ class _Pane:
     def supports_event_inbox(self):
         return False
 
+    def has_recent_client_input(self, *_args):
+        return False
+
 
 @pytest.fixture
 def rig(isolated_memory_db):

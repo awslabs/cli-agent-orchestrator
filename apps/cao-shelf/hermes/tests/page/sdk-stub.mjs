@@ -20,3 +20,6 @@ export const Textarea = props => jsx('textarea', props)
 export const StatusDot = ({ tone }) => jsx('i', { 'data-tone': tone })
 export const ROUTES_AREA = 'routes'
 export const SIDEBAR_NAV_AREA = 'nav'
+// The SDK's `host`. Empty, as on a Desktop without the multi-machine door: the page is the
+// one-machine page. machines.test.mjs fills it in (agents, profileRoutes, requestProfile, ...).
+export const host = {}
