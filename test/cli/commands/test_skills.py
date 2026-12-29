@@ -646,6 +646,51 @@ class TestSkillsAddCommand:
         assert not list(tmp_path.glob(".skill.*"))
         assert not list((tmp_path / ".cao-staging").iterdir())
 
+    def test_add_force_restores_a_mounted_store_on_ctrl_c_after_the_mkdir(
+        self, runner, tmp_path, monkeypatch, separate_store
+    ):
+        """The empty folder is from this run, so it is not a skill that somebody installed."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_mkdir = Path.mkdir
+
+        def interrupt_after_the_folder(self, *args, **kwargs):
+            real_mkdir(self, *args, **kwargs)
+            if self == separate_store:
+                monkeypatch.setattr(Path, "mkdir", real_mkdir)
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(Path, "mkdir", interrupt_after_the_folder)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "created in the meantime" not in result.output
+        assert "Installed description" in (separate_store / "SKILL.md").read_text()
+        assert (separate_store / "references" / "notes.md").read_text() == "installed notes"
+        assert not list(tmp_path.glob(".skill.*"))
+
+    def test_add_force_leaves_the_empty_folder_of_another_run(
+        self, runner, tmp_path, monkeypatch, separate_store
+    ):
+        """Another user of a shared store can be about to copy a skill into it."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_mkdir = Path.mkdir
+
+        def after_another_run(self, *args, **kwargs):
+            if self == separate_store:
+                real_mkdir(self)
+            real_mkdir(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "mkdir", after_another_run)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "created in the meantime" in result.output
+        assert list(separate_store.iterdir()) == []
+        [replaced] = tmp_path.glob(".skill.*.replaced/python-testing")
+        assert "Installed description" in (replaced / "SKILL.md").read_text()
+
     def test_add_force_names_the_old_skill_after_a_second_interrupt(
         self, runner, tmp_path, monkeypatch, separate_store
     ):
@@ -1150,6 +1195,63 @@ class TestSkillsRemoveCommand:
         assert (installed_dir / "SKILL.md").exists()
         assert result.exit_code != 0
         assert f"a mount in it: '{mount_point.resolve()}'" in result.output
+
+    @pytest.mark.parametrize("sticky", [".", "python-testing/references"])
+    def test_remove_refuses_a_skill_that_a_sticky_folder_protects(
+        self, runner, tmp_path, monkeypatch, sticky
+    ):
+        """The other files of the skill would be gone before the system refuses."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Pytest conventions")
+        (installed_dir / "references").mkdir()
+        (installed_dir / "references" / "notes.md").write_text("installed notes")
+        folder = skill_store / sticky
+        folder.chmod(0o1777)
+        protected = installed_dir if sticky == "." else folder / "notes.md"
+        # The files belong to the user who runs the test, so the command gets another user.
+        owner = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: owner + 1)
+        _refuse_removal(monkeypatch, protected, errno.EPERM)
+
+        result = runner.invoke(skills, ["remove", "python-testing"])
+
+        assert result.exit_code != 0
+        assert (installed_dir / "SKILL.md").exists(), result.output
+        assert (installed_dir / "references" / "notes.md").exists()
+        assert f"owns in a sticky folder: '{protected}'" in result.output
+
+    @pytest.mark.parametrize("user", ["root", "owner of the store", "owner of the skill"])
+    def test_remove_deletes_a_skill_that_a_sticky_store_lets_the_user_delete(
+        self, runner, tmp_path, monkeypatch, user
+    ):
+        """The sticky bit does not stop root, the owner of the folder or of the entry."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Pytest conventions")
+        skill_store.chmod(0o1777)
+        me = os.geteuid()
+        owners = {
+            str(skill_store): me if user == "owner of the store" else me + 1,
+            str(installed_dir): me if user == "owner of the skill" else me + 1,
+        }
+        for name in ("stat", "lstat"):
+
+            def with_owner(path, *args, _stat=getattr(os, name), **kwargs):
+                info = _stat(path, *args, **kwargs)
+                uid = owners.get(str(path), info.st_uid)
+                return os.stat_result((*info[:4], uid, *info[5:10]))
+
+            monkeypatch.setattr(os, name, with_owner)
+        if user == "root":
+            monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+        result = runner.invoke(skills, ["remove", "python-testing"])
+
+        assert result.exit_code == 0, result.output
+        assert not installed_dir.exists()
 
     def test_remove_rejects_path_traversal_name(self, runner, tmp_path, monkeypatch):
         """Traversal names should be rejected before touching the filesystem."""

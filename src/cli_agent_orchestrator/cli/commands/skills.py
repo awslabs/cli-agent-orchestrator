@@ -169,15 +169,20 @@ def _require_not_sticky(folder: str, names: list[str]) -> None:
                 )
 
 
+def _require_unprotected(path: Path, walked: list) -> None:
+    """Raise if a sticky folder keeps this user from removing a part of the skill at ``path``."""
+    _require_not_sticky(str(path.parent), [path.name])
+    for folder, subfolders, files in walked:
+        _require_not_sticky(folder, subfolders + files)
+
+
 def _prepare_removal(path: Path) -> None:
     """Make the folders of a skill writable. Raise if a part of the skill cannot be removed."""
     walked = [] if path.is_symlink() else list(os.walk(path))
     folders = [folder for folder, _, _ in walked]
     # The store and the skill's own folder come first, so a refusal there changes no mode.
     _require_writable(str(path.parent), *folders[:1])
-    _require_not_sticky(str(path.parent), [path.name])
-    for folder, subfolders, files in walked:
-        _require_not_sticky(folder, subfolders + files)
+    _require_unprotected(path, walked)
     for folder in folders:
         # A folder of another user refuses this, and can still be writable for the group.
         with contextlib.suppress(OSError):
@@ -313,6 +318,10 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             except BaseException as exc:  # Ctrl+C too: `replaced` is the only installed copy
                 if staged_dir.exists():
                     if os.path.lexists(replaced):
+                        if not touched and not isinstance(exc, FileExistsError):
+                            # Ctrl+C right after the `mkdir` leaves this run's empty folder.
+                            with contextlib.suppress(OSError):
+                                destination_dir.rmdir()
                         if not touched and os.path.lexists(destination_dir):
                             raise RuntimeError(
                                 f"Skill '{skill_name}' could not be replaced, because "
@@ -429,6 +438,7 @@ def remove(name: str) -> None:
                 raise ValueError(f"Skill path is not a directory: {skill_dir}")
             else:
                 _require_no_mount(skill_dir)
+                _require_unprotected(skill_dir, list(os.walk(skill_dir)))
                 shutil.rmtree(skill_dir)
 
         click.echo(f"Skill '{skill_name}' removed successfully")

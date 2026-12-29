@@ -89,7 +89,7 @@ Removes an installed skill from the skill store.
 cao skills remove python-testing
 ```
 
-The command refuses a skill that something is mounted on or below, because the removal would delete the mounted files. Unmount it first.
+The command refuses a skill that something is mounted on or below, because the removal would delete the mounted files. Unmount it first. It also refuses a skill if a sticky folder keeps you from removing a part of it.
 
 After removal, all providers pick up the change automatically — Copilot CLI agent files are refreshed immediately, and other providers pick up changes on the next terminal creation.
 
