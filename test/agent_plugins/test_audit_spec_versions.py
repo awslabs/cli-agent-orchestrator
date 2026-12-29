@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -107,3 +108,27 @@ def test_a_rejected_package_gets_no_hooks_advisory(tmp_path):
 
     assert audit.returncode == 1, audit.stdout
     assert "hooks.unsupported" not in audit.stdout
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "1.1.0"])
+@pytest.mark.parametrize("broken", ["schema", "pin"])
+def test_the_audit_refuses_to_run_on_a_pin_mismatch(tmp_path, version, broken):
+    skill = tmp_path / "skill"
+    shutil.copytree(AUDIT_SCRIPT.parents[1], skill)
+    if broken == "schema":
+        schema = next(skill.rglob(f"{version}/plugin.schema.json"))
+        schema.write_bytes(schema.read_bytes() + b"\n")
+    else:
+        pin = tmp_path / "schemas" / "agent_plugins" / version / "PIN.json"
+        pin.parent.mkdir(parents=True)
+        pin.write_text(json.dumps({"files": {"plugin.schema.json": {"sha256": "0" * 64}}}))
+    script = skill / "scripts" / AUDIT_SCRIPT.name
+    run = subprocess.run(
+        [sys.executable, str(script), str(CORPUS / CASES[0])],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        stdin=subprocess.DEVNULL,
+    )
+    assert run.returncode == 2, run.stdout + run.stderr
+    assert version in run.stdout + run.stderr

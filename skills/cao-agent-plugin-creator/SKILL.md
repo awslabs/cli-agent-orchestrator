@@ -5,12 +5,12 @@ description: Author a new Agent Plugins 1.0.0 package from an empty directory - 
 
 # Create an Agent Plugin
 
-CAO also accepts 1.1.0 packages; this skill writes 1.0.0.
-
 Take a contributor from an empty directory to an Agent Plugins 1.0.0 package that
 CAO's own validator reports as loadable. Every rule below is read from the schema
 bytes CAO vendors, or from CAO's validator code, and each one names its source so
 you can check it rather than trust it.
+
+This skill writes 1.0.0. CAO also accepts 1.1.0 packages.
 
 ## Two unrelated things share the word "plugin"
 
