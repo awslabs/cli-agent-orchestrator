@@ -423,6 +423,11 @@ also split the current text: the text after the last such line appears as
 current and the preceding text remains in history. Without such an edit, text
 with dated lines stays whole.
 
+The archive is the `cao-state-history` line in the note's file. If CAO can't read
+it, for example after a hand edit, a save that would replace the text is refused
+and the file stays as it is. Repair the line, or set `memory.state.replace` to
+`false`: the save then adds a new entry and keeps the line.
+
 Upgrade all writers before enabling replacement. An older CAO can damage the
 archive or append directly to the current entry. After such an append, the new
 CAO can show both bodies as current until the next save. Keep replacement enabled

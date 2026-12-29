@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from cli_agent_orchestrator.services.vault.fences import fence_transition
+
 _MARKER = "\n<!-- cao-state-history: "
 _HEADING = "\n## "
-_ANY_MARKER = re.compile(r"^[ \t]*<!--[ \t]*cao-state-history:", re.MULTILINE)
+_ANY_MARKER = re.compile(r"[ \t]*<!--[ \t]*cao-state-history:")
 _DATED_HEADING = re.compile(r"\n## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\r?(?=\n|$)")
 
 
@@ -66,7 +68,7 @@ def section_text(section: str) -> tuple[str, str]:
 
 
 def read_state_topic(text: str) -> StateTopic | None:
-    if _MARKER not in text:
+    if not has_state_archive(text):
         return None
     preamble, heading, rest = text.partition(_HEADING)
     header, marker, value = preamble.rpartition(_MARKER)
@@ -108,19 +110,45 @@ def current_wiki(text: str) -> str:
 
 
 def has_state_archive(text: str) -> bool:
-    """Detect the archive marker above the first dated entry, even if it is damaged."""
-    return _ANY_MARKER.search(_DATED_HEADING.split(text, 1)[0]) is not None
+    """The one rule for an archive: its marker on a line of its own, readable or damaged.
+
+    The line can be indented or below other entries, because a hand edit or an added
+    heading can put it there. A line in a code block is an example. In a block that is
+    never closed it still counts, because the block can have swallowed the real archive.
+    """
+    if "cao-state-history:" not in text:
+        return False
+    fence = None
+    in_open_block = False
+    for line in text.split("\n"):
+        fence, _ = fence_transition(line.removesuffix("\r"), fence)
+        if fence is None:
+            in_open_block = False
+        if _ANY_MARKER.match(line):
+            if fence is None:
+                return True
+            in_open_block = True
+    return in_open_block
+
+
+def is_unreadable_archive(text: str) -> bool:
+    """True when the topic has an archive, but its earlier texts can't be read."""
+    if not has_state_archive(text):
+        return False
+    state = read_state_topic(text)
+    if state is None:
+        return True
+    try:
+        state.archived()
+    except (ValueError, RecursionError):
+        return True
+    return False
 
 
 def holds_state_history(text: str) -> bool:
     """True when the topic archives earlier texts, or has an archive that can't be read."""
-    if not has_state_archive(text):
-        return False
     state = read_state_topic(text)
-    try:
-        return state is None or bool(state.archived())
-    except (ValueError, RecursionError):
-        return True
+    return bool(state and state.earlier) or is_unreadable_archive(text)
 
 
 def read_topic(path: Path) -> str:

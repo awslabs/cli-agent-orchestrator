@@ -249,6 +249,24 @@ def test_repair_rebuilds_a_state_note_with_an_edited_heading(service, heading, a
     assert [row["content"] for row in history(service)["history"]][1:] == ["Archived."]
 
 
+def test_repair_keeps_the_date_below_an_indented_archive_with_crlf(service):
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    store(service, "Archived.", kind="state", occurred_at=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    latest = datetime(2020, 1, 2, tzinfo=timezone.utc)
+    path = Path(store(service, "Current.", occurred_at=latest).file_path)
+    damage_marker(path, "indent")
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).delete()
+        db.commit()
+    MemoryReconciliationService(service.base_dir, service._db_engine).apply()
+    with service._get_db_session() as db:
+        [row] = db.query(MemoryMetadataModel).all()
+        assert row.updated_at.replace(tzinfo=timezone.utc) == latest
+
+
 @pytest.mark.parametrize("damage", ["space", "count", "indent", "heading"])
 def test_add_headings_leaves_a_damaged_archive_in_the_header(service, damage):
     from cli_agent_orchestrator.clients.database import MemoryMetadataModel

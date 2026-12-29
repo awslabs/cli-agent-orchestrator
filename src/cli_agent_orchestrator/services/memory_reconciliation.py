@@ -656,6 +656,8 @@ class MemoryReconciliationService:
             )
         state = read_state_topic(text)
         if state is None:
+            # A damaged archive keeps the line ends of the file; the dates still count.
+            text = text.replace("\r\n", "\n")
             timestamp_texts = _TIMESTAMP_RE.findall(text)
         else:
             # A hand edit can turn the current heading into plain text. It is no date then.

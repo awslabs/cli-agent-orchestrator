@@ -62,6 +62,7 @@ from cli_agent_orchestrator.services.memory_state import (
     StateTopic,
     current_wiki,
     has_state_archive,
+    is_unreadable_archive,
     read_state_topic,
     read_topic,
     section_text,
@@ -1473,11 +1474,13 @@ class MemoryService:
             created_at = now
             previous_kind: Optional[str] = None
             state_topic = None
+            unreadable_archive = False
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = read_topic(wiki_path)
                 state_topic = read_state_topic(existing_content)
+                unreadable_archive = is_unreadable_archive(existing_content)
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
@@ -1586,6 +1589,13 @@ class MemoryService:
             )
 
             replace_state = kind == "state" and is_memory_state_replace_enabled()
+            if replace_state and unreadable_archive:
+                raise ValueError(
+                    f"{key!r} was not changed: it has earlier texts that CAO can't read. "
+                    "Repair the cao-state-history line in the note's file. Or set "
+                    "memory.state.replace to false: the save then adds the text as a new "
+                    "entry and keeps that line."
+                )
             if state_topic is None and replace_state:
                 legacy = (
                     self._topic_sections(wiki_path.read_bytes().decode(), preserve=created_at)
@@ -1643,6 +1653,7 @@ class MemoryService:
                     and compile_mode == "append"
                     and is_memory_auto_supersede_enabled()
                     and state_topic.live
+                    and not unreadable_archive
                     and self._strip_existing_see_also(previous_body).strip()
                     != self._strip_existing_see_also(appended.entry_body).strip()
                 )
