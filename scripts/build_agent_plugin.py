@@ -12,7 +12,8 @@ CAO ships **four** packages, split by audience rather than cosmetically:
                                 Authoring a provider, authoring an event plugin,
                                 working on the repo itself.
 ``cao-agent-plugin-lifecycle``  **Package author** — someone authoring or
-                                auditing an Agent Plugins 1.0.0 package.
+                                auditing an Agent Plugins 1.0.0 or 1.1.0
+                                package.
 ``cao-ag-ui-builder``           **AG-UI client builder** — someone building a UI
                                 or client on CAO's AG-UI surface. Its name is
                                 provisional, like ``cao-contributor``'s.
