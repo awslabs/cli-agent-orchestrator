@@ -1205,30 +1205,6 @@ function PageOwner({ children }) {
     else next.delete(key);
     return next;
   }), []);
-  const moveScope = useCallback((from, to) => {
-    setPanels((prev) => {
-      const held = [...prev].filter((k) => k.startsWith(`${from}
-`));
-      if (!held.length) return prev;
-      const next = new Set(prev);
-      for (const k of held) {
-        next.delete(k);
-        next.add(`${to}${k.slice(from.length)}`);
-      }
-      return next;
-    });
-    setDrafts((prev) => {
-      if (![...prev.values()].some((d) => d.route === from)) return prev;
-      const next = new Map([...prev].filter(([, d]) => d.route !== from));
-      for (const [key, d] of prev) {
-        if (d.route !== from) continue;
-        const [, ...rest] = JSON.parse(key);
-        const moved = JSON.stringify([to, ...rest]);
-        if (!next.has(moved)) next.set(moved, { ...d, route: to });
-      }
-      return next;
-    });
-  }, []);
   const report = useCallback((key, reason) => {
     setReasons((prev) => {
       if (reason === void 0) {
@@ -1268,6 +1244,31 @@ function PageOwner({ children }) {
     return true;
   }, [setOp]);
   const closeStop = useCallback(() => setOp(null), [setOp]);
+  const moveScope = useCallback((from, to) => {
+    if (current2.current?.key === from) setOp({ ...current2.current, key: to });
+    setPanels((prev) => {
+      const held = [...prev].filter((k) => k.startsWith(`${from}
+`));
+      if (!held.length) return prev;
+      const next = new Set(prev);
+      for (const k of held) {
+        next.delete(k);
+        next.add(`${to}${k.slice(from.length)}`);
+      }
+      return next;
+    });
+    setDrafts((prev) => {
+      if (![...prev.values()].some((d) => d.route === from)) return prev;
+      const next = new Map([...prev].filter(([, d]) => d.route !== from));
+      for (const [key, d] of prev) {
+        if (d.route !== from) continue;
+        const [, ...rest] = JSON.parse(key);
+        const moved = JSON.stringify([to, ...rest]);
+        if (!next.has(moved)) next.set(moved, { ...d, route: to });
+      }
+      return next;
+    });
+  }, [setOp]);
   const value = useMemo(() => ({
     notice,
     announce: setNotice,
@@ -2504,9 +2505,9 @@ ${readProfile ?? ""}
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt);
   const cardsOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null;
-  const stopKey = readRoute ?? ONE_PAGE;
   const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null;
   const panelScope = readRoute ?? pendingScope ?? "";
+  const stopKey = readRoute ?? pendingScope ?? ONE_PAGE;
   useLayoutEffect(() => {
     if (readRoute && pendingScope) moveScope(pendingScope, readRoute);
   }, [readRoute, pendingScope, moveScope]);
