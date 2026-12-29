@@ -122,6 +122,12 @@ With the [backlog](backlog.md) on, the Tasks page shows what waits for you, what
 on, what can start, what waits for something else, and what was done lately. It only reads. See
 [The Tasks page](backlog.md#the-tasks-page).
 
+| Desktop | Phone |
+|---|---|
+| ![The Tasks page on a desktop: five tasks that wait for the user, each with its question and the command to run](media/web-tasks-desktop.png) | ![The Tasks page on a phone: a summary of the work, then the first tasks that wait for the user](media/web-tasks-phone.png) |
+
+The tasks in these pictures are made up.
+
 ### Workflows
 
 The Workflows tab lists the stored workflows. Pick one to validate it, run it,
