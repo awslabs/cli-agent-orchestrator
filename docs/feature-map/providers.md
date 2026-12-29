@@ -313,6 +313,20 @@ including when the terminal omits the column (for example, `ESC [ H`).
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
 
+## cursor_cli
+
+- **Inbox recovery can press Enter again for a message left in Cursor's input box.**
+  CAO never pastes the message a second time. An empty box, a running turn, a
+  picker or an unfamiliar layout leaves Cursor untouched. See
+  [Cursor inbox recovery](../cursor-cli.md#recovering-an-unsubmitted-inbox-message).
+- **The box can hide part of a draft.** Cursor shows only the last six rows and does
+  not mark the cut. A bare `→` without the placeholder is a draft that ends in blank
+  lines, not an empty box.
+- **`ctrl+c to stop` disappears when there is a draft in the box.** During a turn, only
+  the spinner row above the box then shows that Cursor is working.
+- Replay the captures with
+  `uv run pytest test/providers/test_cursor_cli_unit.py -k current_composer`.
+
 ## vibe
 
 - **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**

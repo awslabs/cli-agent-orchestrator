@@ -3325,7 +3325,6 @@ class TestInboxRecoveryCoverageByProvider:
     # or stale.
     NO_RECOVERY = {
         "copilot_cli",
-        "cursor_cli",
         "grok_cli",
         "hermes",
         "mock_cli",

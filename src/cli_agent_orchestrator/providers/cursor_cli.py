@@ -75,7 +75,11 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import BaseProvider, OutputExtractionRejected
+from cli_agent_orchestrator.providers.base import (
+    BaseProvider,
+    ComposerPasteToken,
+    OutputExtractionRejected,
+)
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
 from cli_agent_orchestrator.utils.mcp_resolution import (
@@ -917,6 +921,70 @@ class CursorCliProvider(BaseProvider):
     def get_idle_pattern_for_log(self) -> str:
         """Return Cursor CLI IDLE prompt pattern for log files."""
         return IDLE_PROMPT_PATTERN_LOG
+
+    def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
+        """Read the unsubmitted draft from Cursor's input box, if it is on screen.
+
+        Measured on 2026.12.23 (fixtures/COMPOSER_FIXTURES.md). The capture has
+        no colours, so the box is known only by its rows, from the bottom up:
+        the folder (it can wrap), the ``Run Everything`` row, two blank rows,
+        and the draft: ``  → `` on its first row, four spaces on the others.
+
+        Cursor shows only the last six rows of a longer draft, with ``→`` on
+        the first visible one and no sign that rows are hidden. So the result
+        can be the end of a draft, and a blank box without the placeholder is
+        not known to be empty.
+
+        Returns None for any other layout, and while a turn runs: the box
+        stays on screen then, but a draft in it hides ``ctrl+c to stop``.
+        """
+        rows = [row.rstrip() for row in rendered_pane.rstrip().splitlines()]
+        footer = len(rows)
+        while footer > 0 and rows[footer - 1]:
+            footer -= 1
+        mode, *folder = rows[footer:] or [""]
+        if not (
+            re.match(r"  \S", mode)
+            and mode.endswith("  Run Everything")
+            and folder
+            and re.match(r"  [~/]", folder[0])
+            and all(re.match(r"  \S", row) for row in folder)
+        ):
+            return None
+
+        # The box's own bottom padding and the gap below it.
+        end = footer - 2
+        if end < 1 or any(rows[end:footer]):
+            return None
+        top = end - 1
+        while top >= 0 and (not rows[top] or rows[top].startswith("    ")):
+            top -= 1
+        # The same two blank rows separate the box from the transcript.
+        if top < 2 or any(rows[top - 2 : top]) or not re.match(r"  →(?: |$)", rows[top]):
+            return None
+
+        above = "\n".join(rows[:top])
+        # Answers have a two-space gutter; only Cursor's spinner row has one.
+        if re.search(r"^ [\u2800-\u28ff]+ \S", above, re.MULTILINE):
+            return None
+        # An approval can sit above a box that is still visible, and CAO's
+        # dialog guard is not enabled for Cursor. Enter could answer it.
+        if re.search(PERMISSION_PROMPT_PATTERN, above, re.IGNORECASE) or re.search(
+            WAITING_USER_ANSWER_PATTERN, above
+        ):
+            return None
+
+        draft = [row[4:] for row in rows[top:end]]
+        placeholder = re.match(TUI_PLACEHOLDER_PATTERN, draft[0], re.IGNORECASE)
+        if placeholder and re.search(TUI_PROCESSING_INDICATOR_PATTERN, "\n".join(draft)):
+            return None
+        if len(draft) == 1:
+            if placeholder and placeholder.end() == len(draft[0]):
+                return ""
+            token = re.fullmatch(r"\[Pasted text #\d+ \+(\d+) lines\]", draft[0])
+            if token:
+                return ComposerPasteToken(draft[0], int(token.group(1)), "lines")
+        return "\n".join(draft).rstrip() or None
 
     def extract_last_message_from_script(self, script_output: str) -> str:
         """Extract the last assistant response from the terminal output.
