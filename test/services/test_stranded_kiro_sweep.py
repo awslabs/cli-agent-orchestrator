@@ -13,9 +13,11 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from test.api.test_server_lock_lifespan import _patch_startup_side_effects
 from test.services.test_kiro_agent_identity_launch import (  # noqa: F401 — fixtures
     _HEALTHY_SCREEN,
@@ -33,6 +35,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import cli_agent_orchestrator
 from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome, TerminalCleanupResult
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import terminal_service
@@ -40,6 +43,9 @@ from cli_agent_orchestrator.utils import init_lock
 from cli_agent_orchestrator.utils.init_lock import InitLockState
 
 pytestmark = pytest.mark.usefixtures("isolated_memory_db")
+
+# Absolute, so the peer imports the code under test from any working directory.
+_SRC = str(Path(cli_agent_orchestrator.__file__).resolve().parents[1])
 
 _PEER = r"""
 import json, subprocess, sys, time
@@ -68,6 +74,14 @@ def claim_all(start, tids):
         pass
     return [t for t in tids if database.claim_stranded_kiro_terminal(t, {"kind": "peer"})]
 
+def old_mark(tid):
+    # The record as e40a70b9 wrote it: unconditional.
+    with database.SessionLocal() as db:
+        row = db.query(database.TerminalModel).filter_by(id=tid).first()
+        row.identity_verified = True
+        db.commit()
+    return True
+
 def create_and_verify(tids):
     lost = []
     for tid in tids:
@@ -79,7 +93,7 @@ def create_and_verify(tids):
     return lost
 
 calls = {"create": create, "spawn": spawn, "claim_all": claim_all,
-         "create_and_verify": create_and_verify,
+         "create_and_verify": create_and_verify, "old_mark": old_mark,
          "mark": database.mark_terminal_identity_verified}
 print("ready", flush=True)
 for line in sys.stdin:
@@ -103,7 +117,7 @@ class _Peer:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
-            env=dict(os.environ, CAO_HOME_DIR=str(tmp_path / "peer-home")),
+            env=dict(os.environ, CAO_HOME_DIR=str(tmp_path / "peer-home"), PYTHONPATH=_SRC),
         )
         assert self.proc.stdout.readline() == "ready\n"
 
@@ -174,6 +188,10 @@ def _reclaimed(pane, terminal_id=_TID):  # noqa: F811
     pane.backend.kill_window.assert_not_called()
 
 
+def _age(terminal_id=_TID):
+    _set_last_active(terminal_id, datetime.now(timezone.utc) - timedelta(days=30))
+
+
 def _set_last_active(terminal_id, when):
     with database.SessionLocal() as db:
         db.query(database.TerminalModel).filter_by(id=terminal_id).update({"last_active": when})
@@ -199,6 +217,29 @@ class TestTheOutcome:
 
         assert _meta() == before
         _reclaimed(pane)
+
+    def test_a_reclaimed_row_is_never_looked_at_again(self, pane):  # noqa: F811
+        """Its lock file is gone, so once it is old only the listing keeps it out."""
+        _stranded()
+        _sweep()
+        pane.backend.cleanup_terminal_exact.reset_mock()
+        _age()
+
+        assert _sweep() is True
+
+        assert database.list_unverified_kiro_terminal_ids() == []
+        pane.backend.cleanup_terminal_exact.assert_not_called()
+
+    def test_a_failure_that_condemned_nothing_is_not_resumed(self, pane):  # noqa: F811
+        _stranded()
+        failure = {"phase": "deferred_init", "kind": "init_failed"}
+        database.update_terminal_deferred_init_failure(_TID, failure)
+
+        assert _sweep() is True
+
+        assert _failure(_TID) == failure
+        assert _meta()["deferred_init_runtime_reclaimed"] is False
+        pane.backend.cleanup_terminal_exact.assert_not_called()
 
     def test_a_delivery_settled_without_a_failure_is_covered(self, pane):  # noqa: F811
         """The server died inside the initial-delivery sweep, between its two writes."""
@@ -278,7 +319,7 @@ class TestAnotherProcessIsTheCreator:
     def test_an_old_row_with_a_live_creator_is_still_left_alone(self, pane, peer):  # noqa: F811
         """The lock decides, not the age: a suspended CLI can be arbitrarily slow."""
         peer.call("create", _TID)
-        _set_last_active(_TID, datetime.now(timezone.utc) - timedelta(days=30))
+        _age()
         _sweep()
         _untouched(pane)
 
@@ -303,6 +344,17 @@ class TestAnotherProcessIsTheCreator:
         assert peer.call("mark", _TID) is False
 
         _reclaimed(pane)
+        _refused(_TID)
+
+    def test_an_older_creators_late_verify_does_not_open_the_input(self, pane, peer):  # noqa: F811
+        """It took no lock, outlived the age rule, and its record is unconditional."""
+        _row(identity_verified=False, external_owner=False)
+        _set_last_active(_TID, datetime.now(timezone.utc) - timedelta(minutes=61))
+        _sweep()
+
+        assert peer.call("old_mark", _TID) is True
+
+        assert _meta()["identity_verified"] is True
         _refused(_TID)
 
     def test_a_verify_between_the_look_and_the_claim_wins(self, pane, peer):  # noqa: F811
@@ -366,11 +418,47 @@ class TestNoProofNoClaim:
         _stranded()
         _lock_file().unlink()
         _lock_file().mkdir()
-        _set_last_active(_TID, datetime.now(timezone.utc) - timedelta(days=30))
+        _age()
         caplog.set_level("INFO")
         _sweep()
         _untouched(pane)
         assert "init lock is unknown" in caplog.text
+
+    def test_a_flock_that_does_not_exclude_reclaims_nothing(
+        self, pane, peer, monkeypatch, caplog  # noqa: F811
+    ):
+        peer.call("create", _TID)
+        _row("aaaaaaaa", identity_verified=False, external_owner=False)  # no lock file
+        _age("aaaaaaaa")
+        monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
+        caplog.set_level("WARNING")
+
+        assert _sweep() is True
+
+        _untouched(pane)
+        _untouched(pane, "aaaaaaaa")
+        [warning] = [r.getMessage() for r in caplog.records if "init lock" in r.getMessage()]
+        assert "Left 2 unverified Kiro terminal(s) alone" in warning
+
+    @pytest.mark.parametrize("folder", ["file", "symlink", "uncreatable"])
+    def test_an_unusable_lock_folder_reclaims_not_even_an_old_row(
+        self, pane, folder, tmp_path, monkeypatch, caplog  # noqa: F811
+    ):
+        _row(identity_verified=False, external_owner=False)
+        _age()
+        if folder == "file":
+            init_lock.INIT_LOCK_DIR.write_text("")
+        elif folder == "symlink":
+            (tmp_path / "elsewhere").mkdir()
+            init_lock.INIT_LOCK_DIR.symlink_to(tmp_path / "elsewhere")
+        else:
+            (tmp_path / "blocker").write_text("")
+            monkeypatch.setattr(init_lock, "INIT_LOCK_DIR", tmp_path / "blocker" / "init-locks")
+
+        assert _sweep() is True
+
+        _untouched(pane)
+        assert "init locks do not work here" in caplog.text
 
     @pytest.mark.parametrize(
         ("age", "claimed"),
@@ -550,6 +638,132 @@ class TestTheCreateHoldsTheLock:
             asyncio.run(kiro_create.create())
         pane.backend.create_session.assert_not_called()
         assert _meta() is None
+
+    def test_a_lock_that_does_not_exclude_fails_the_create_before_any_window(
+        self, kiro_create, pane, monkeypatch  # noqa: F811
+    ):
+        monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
+        with pytest.raises(init_lock.InitLockUnprovenError):
+            asyncio.run(kiro_create.create())
+        pane.backend.create_session.assert_not_called()
+        assert _meta() is None
+
+    def test_a_sweep_during_a_rollback_cannot_claim(self, kiro_create, pane):  # noqa: F811
+        """The pane shows the fallback agent, so the create fails and is undone."""
+        seen = []
+
+        def _sweep_first(wrapped):
+            def _call(*args, **kwargs):
+                assert not terminal_service._is_identity_check_in_flight(_TID)
+                terminal_service._recover_stranded_kiro_identity_check(_TID)
+                seen.append((init_lock.probe(_TID), _failure(_TID)))
+                return wrapped(*args, **kwargs)
+
+            return _call
+
+        with (
+            patch.object(
+                terminal_service.fifo_manager, "stop_reader", _sweep_first(lambda _: True)
+            ),
+            patch.object(
+                terminal_service,
+                "db_delete_terminal",
+                _sweep_first(terminal_service.db_delete_terminal),
+            ),
+            pytest.raises(terminal_service.KiroAgentIdentityError),
+        ):
+            asyncio.run(kiro_create.create())
+
+        assert seen == [(InitLockState.HELD, None)] * 2
+        assert _meta() is None
+        assert os.listdir(init_lock.INIT_LOCK_DIR) == []
+
+    @pytest.mark.parametrize("worker", ["succeeds", "fails-at-the-window", "fails-at-the-row"])
+    @pytest.mark.asyncio
+    async def test_a_create_cancelled_while_it_builds_leaves_no_file(
+        self, kiro_create, pane, worker  # noqa: F811
+    ):
+        building, go_on = threading.Event(), threading.Event()
+
+        def _create_session(*args, **kwargs):
+            building.set()
+            assert go_on.wait(10)
+            if worker == "fails-at-the-window":
+                raise RuntimeError("no tmux")
+
+        pane.backend.create_session.side_effect = _create_session
+        with ExitStack() as stack:
+            if worker == "fails-at-the-row":
+                stack.enter_context(
+                    patch.object(terminal_service, "db_create_terminal", side_effect=RuntimeError)
+                )
+            create = asyncio.ensure_future(kiro_create.create())
+            await _until(building.is_set)
+            create.cancel()
+            await asyncio.sleep(0.05)
+            assert init_lock.probe(_TID) is InitLockState.HELD, "the worker is still building"
+            go_on.set()
+            with pytest.raises(asyncio.CancelledError):
+                await create
+
+        assert _meta() is None
+        assert not init_lock.is_held_here(_TID)
+        assert os.listdir(init_lock.INIT_LOCK_DIR) == []
+
+    @pytest.mark.asyncio
+    async def test_a_deferred_create_holds_it_until_its_task_ends(
+        self, kiro_create, pane  # noqa: F811
+    ):
+        reached, release = _blocking_header_read(pane.backend)
+        try:
+            await kiro_create.create(defer_init=True)
+            await _until(reached.is_set)
+            assert init_lock.probe(_TID) is InitLockState.HELD
+        finally:
+            release.set()
+        await _until(lambda: _meta()["identity_verified"] is True)
+        await _until(lambda: not init_lock.is_held_here(_TID))
+        assert os.listdir(init_lock.INIT_LOCK_DIR) == []
+
+
+class TestReattachLeavesALiveCreatorsPipe:
+    @pytest.fixture
+    def attach(self, pane):  # noqa: F811
+        pane.backend.cleanup_terminal_exact.return_value = TerminalCleanupResult(
+            TerminalCleanupOutcome.STILL_PRESENT, "the window is there"
+        )
+        with (
+            patch.object(terminal_service, "attach_output_pipeline") as attach,
+            patch.object(terminal_service.status_monitor, "seed_from_viewport"),
+        ):
+            yield attach
+
+    def test_a_held_lock_skips_the_row_and_a_free_one_does_not(self, attach, peer):
+        peer.call("create", _TID)
+        assert terminal_service.reattach_surviving_terminals() == 0
+        attach.assert_not_called()
+        with pytest.raises(terminal_service.TerminalReattachError, match="init lock is held"):
+            terminal_service.reattach_terminal(_TID)
+
+        peer.kill()
+        assert terminal_service.reattach_surviving_terminals() == 1
+        attach.assert_called_once()
+        assert _lock_file().exists(), "looking must not remove the evidence"
+
+    def test_an_unreadable_lock_skips_the_row(self, attach):
+        _stranded()
+        _lock_file().unlink()
+        _lock_file().mkdir()
+        assert terminal_service.reattach_surviving_terminals() == 0
+        attach.assert_not_called()
+
+    def test_a_verified_row_is_attached_whatever_its_lock(self, attach):
+        init_lock.acquire(_TID)
+        _row(identity_verified=True, external_owner=False)
+        try:
+            assert terminal_service.reattach_surviving_terminals() == 1
+        finally:
+            init_lock.release(_TID)
 
 
 def test_prune_judges_files_by_their_row(pane):  # noqa: F811

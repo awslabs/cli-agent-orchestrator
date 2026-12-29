@@ -276,6 +276,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   (`recover_stranded_kiro_identity_checks`). It leaves the terminal alone while another
   process, such as `cao schedule run`, holds its lock in `init-locks/`
   (`utils/init_lock.py`). Until that next start, the terminal stays refused with no reason.
+  With no lock file, only an old terminal is closed; if locks don't work in the CAO home,
+  none is, and a Kiro create fails.
 - **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
   versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
   opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with

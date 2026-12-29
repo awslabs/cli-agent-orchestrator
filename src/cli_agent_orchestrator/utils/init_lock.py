@@ -16,6 +16,11 @@ close-on-exec descriptor is not inherited by a spawned tmux server or provider.
 So a held lock proves a live creator, and a lock that can be taken proves there
 is none.
 
+That holds only where ``flock`` really excludes. Some mounts accept the call and
+lock nothing, so every lock taken here is tested: a second descriptor on the same
+file must be refused. This cannot see a mount that several hosts share while each
+keeps its locks to itself, so the CAO home must be on a local file system.
+
 A missing file proves nothing (the creator may run a CAO version without this
 module), so :func:`try_take` reports it apart from a free lock. For the same
 reason a creator that stops without a verdict leaves its file behind. The file is
@@ -52,6 +57,10 @@ INIT_LOCK_DIR: Path = CAO_HOME_DIR / "init-locks"
 PRUNE_MIN_AGE_SECONDS = 24 * 60 * 60
 
 _SUFFIX = ".lock"
+# The dot keeps it apart from every terminal's file.
+_SELF_TEST_NAME = ".self-test"
+# O_NONBLOCK: a FIFO planted at the path must not hang the open.
+_FILE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 # CAO's own ids are 8 hex characters. This accepts any plain token, and nothing
 # that could name another directory: no separator, no dot.
 _SAFE_TERMINAL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -62,8 +71,12 @@ class InitLockState(Enum):
 
     TAKEN = "taken"  # the lock was free, so no creator is alive; the caller holds it now
     HELD = "held"  # a live process holds it
-    MISSING = "missing"  # there is no lock file, which proves nothing
+    MISSING = "missing"  # the folder is good and has no such file, which proves nothing
     UNKNOWN = "unknown"  # it could not be read or locked, which proves nothing
+
+
+class InitLockUnprovenError(OSError):
+    """``flock`` succeeded here but did not keep a second descriptor out."""
 
 
 class InitLock:
@@ -80,7 +93,7 @@ class InitLock:
             return
         try:
             if remove:
-                _unlink(self.terminal_id)
+                _unlink(_file_name(self.terminal_id))
         finally:
             os.close(fd)
 
@@ -110,65 +123,109 @@ def _open_dir() -> int:
     return fd
 
 
-def _open_and_lock(terminal_id: str, *, create: bool) -> int:
-    """Return a locked descriptor. ``BlockingIOError`` means another holder."""
-    name = _file_name(terminal_id)
-    # O_NONBLOCK: a FIFO planted at the path must not hang the open.
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    dir_fd = _open_dir()
+def _require_exclusion(name: str, dir_fd: int) -> None:
+    """Raise unless the lock this process holds on ``name`` keeps a second opener out."""
     try:
-        fd = os.open(name, flags | (os.O_CREAT if create else 0), 0o600, dir_fd=dir_fd)
+        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError as exc:
+        raise InitLockUnprovenError(f"init lock {name} was removed while it was taken") from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    finally:
+        os.close(fd)
+    raise InitLockUnprovenError(
+        f"flock does not exclude a second process in {INIT_LOCK_DIR}. "
+        "CAO_HOME_DIR must be on a local file system that supports flock."
+    )
+
+
+def _open_and_lock(name: str, *, create: bool) -> int:
+    """Return a locked descriptor. ``BlockingIOError`` means another holder.
+
+    ``FileNotFoundError`` means only that the folder is good and the file absent.
+    """
+    try:
+        dir_fd = _open_dir()
+    except FileNotFoundError as exc:
+        raise OSError(f"{INIT_LOCK_DIR} does not exist") from exc
+    try:
+        fd = os.open(name, _FILE_FLAGS | (os.O_CREAT if create else 0), 0o600, dir_fd=dir_fd)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                raise PermissionError(f"init lock {name} is not a regular file of this user")
+            if create:
+                # Whatever the umask left: a file the owner cannot open again
+                # would read as UNKNOWN for good.
+                os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(fd).st_nlink != 1:
+                # Removed between the open and the lock: this inode guards nothing.
+                raise OSError(f"init lock {name} was removed or linked while it was opened")
+            _require_exclusion(name, dir_fd)
+        except BaseException:
+            os.close(fd)
+            raise
     finally:
         os.close(dir_fd)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-            raise PermissionError(f"init lock {name} is not a regular file of this user")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if os.fstat(fd).st_nlink != 1:
-            # Removed between the open and the lock: this inode guards nothing.
-            raise OSError(f"init lock {name} was removed or linked while it was opened")
-    except BaseException:
-        os.close(fd)
-        raise
     return fd
 
 
-def _unlink(terminal_id: str) -> None:
+def _unlink(name: str) -> None:
     """Best effort: a file left behind is harmless, and ``prune`` retries it."""
     try:
         dir_fd = _open_dir()
         try:
-            os.unlink(_file_name(terminal_id), dir_fd=dir_fd)
+            os.unlink(name, dir_fd=dir_fd)
         finally:
             os.close(dir_fd)
     except FileNotFoundError:
         pass
     except OSError as exc:
-        logger.warning("Could not remove the init lock of terminal %s: %s", terminal_id, exc)
+        logger.warning("Could not remove the init lock %s: %s", name, exc)
+
+
+def prepare() -> None:
+    """Create the lock folder and prove that a lock in it excludes, or raise ``OSError``.
+
+    A sweep calls this first. If it raises, no lock state means anything, not even
+    a missing file.
+    """
+    INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = _open_and_lock(_SELF_TEST_NAME, create=True)
+    try:
+        _unlink(_SELF_TEST_NAME)
+    finally:
+        os.close(fd)
 
 
 def acquire(terminal_id: str) -> None:
     """Hold this terminal's init lock until :func:`release`, or until this process dies.
 
     Any ``OSError`` propagates: a create that cannot announce itself must not
-    write a row that a sweep would then judge without evidence.
+    write a row that a sweep would then judge without evidence. That includes a
+    lock that does not exclude (:class:`InitLockUnprovenError`).
     """
-    _file_name(terminal_id)
+    name = _file_name(terminal_id)
     INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = InitLock(terminal_id, _open_and_lock(terminal_id, create=True))
+    lock = InitLock(terminal_id, _open_and_lock(name, create=True))
     with _held_guard:
-        previous = _held.get(terminal_id)
         _held[terminal_id] = lock
-    if previous is not None:
-        previous.release()
+
+
+def is_held_here(terminal_id: str) -> bool:
+    """Whether this process took the lock with :func:`acquire` and still holds it."""
+    with _held_guard:
+        return terminal_id in _held
 
 
 def release(terminal_id: str, *, remove: bool = False) -> None:
     """Release the lock :func:`acquire` took here. A no-op when there is none.
 
-    Pass ``remove`` only when the init reached a verdict. Otherwise the file must
-    stay: it is what tells the next sweep that the creator is gone.
+    Pass ``remove`` only when the init reached a verdict or left no row. Otherwise
+    the file must stay: it is what tells the next sweep that the creator is gone.
     """
     with _held_guard:
         lock = _held.pop(terminal_id, None)
@@ -182,7 +239,9 @@ def try_take(terminal_id: str) -> Tuple[InitLockState, Optional[InitLock]]:
     The second item is the held lock for ``TAKEN`` and ``None`` otherwise.
     """
     try:
-        return InitLockState.TAKEN, InitLock(terminal_id, _open_and_lock(terminal_id, create=False))
+        return InitLockState.TAKEN, InitLock(
+            terminal_id, _open_and_lock(_file_name(terminal_id), create=False)
+        )
     except BlockingIOError:
         return InitLockState.HELD, None
     except FileNotFoundError:
@@ -192,11 +251,12 @@ def try_take(terminal_id: str) -> Tuple[InitLockState, Optional[InitLock]]:
         return InitLockState.UNKNOWN, None
 
 
-def discard(terminal_id: str) -> None:
-    """Remove the file of a terminal whose row is gone, unless a process holds it."""
-    _, lock = try_take(terminal_id)
+def probe(terminal_id: str) -> InitLockState:
+    """:func:`try_take` for a caller that only looks. Keeps neither lock nor removes the file."""
+    state, lock = try_take(terminal_id)
     if lock is not None:
-        lock.release(remove=True)
+        lock.release()
+    return state
 
 
 def prune(is_settled: Callable[[str], bool]) -> int:

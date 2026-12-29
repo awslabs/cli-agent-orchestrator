@@ -981,9 +981,23 @@ def _mark_identity_check_in_flight(terminal_id: str) -> None:
 def _clear_identity_check_in_flight(terminal_id: str) -> None:
     with _identity_check_in_flight_lock:
         _identity_check_in_flight_ids.discard(terminal_id)
-    # The same fact for other processes (#1133). The lock file stays, so a row
-    # that this init left unverified is known to have no creator any more.
-    init_lock.release(terminal_id)
+
+
+def _settle_init_lock(terminal_id: str) -> None:
+    """Give up this process's init lock on a terminal, if it holds one (#1133).
+
+    The last step of every way an init can end, after any rollback, so a server
+    that starts meanwhile never sees a free lock beside a half-undone create. The
+    file goes with the row. When a row stays, so does its file: it tells the next
+    sweep that nobody is starting that terminal any more. Blocking DB I/O.
+    """
+    if not init_lock.is_held_here(terminal_id):
+        return
+    try:
+        row_gone = get_terminal_metadata(terminal_id) is None
+    except Exception:  # noqa: BLE001 — an unread row may exist, so its file stays
+        row_gone = False
+    init_lock.release(terminal_id, remove=row_gone)
 
 
 def _is_identity_check_in_flight(terminal_id: str) -> bool:
@@ -1664,14 +1678,21 @@ async def _finish_and_roll_back_cancelled_create(
     try:
         window_name, session_created, _ = await create_worker
     except BaseException:
+        # Not when this await was itself cancelled: the worker's thread may still
+        # be building, so its init lock stays held (#1133).
+        if create_worker.done() and not create_worker.cancelled():
+            await asyncio.to_thread(_settle_init_lock, terminal_id)
         return
-    await asyncio.to_thread(
-        _roll_back_cancelled_create,
-        session_name,
-        terminal_id,
-        window_name,
-        created_session=session_created,
-    )
+
+    def _roll_back() -> None:
+        try:
+            _roll_back_cancelled_create(
+                session_name, terminal_id, window_name, created_session=session_created
+            )
+        finally:
+            _settle_init_lock(terminal_id)
+
+    await asyncio.to_thread(_roll_back)
 
 
 def _roll_back_failed_create(
@@ -1761,7 +1782,6 @@ def _roll_back_failed_create(
         try:
             if terminal_id is not None:
                 db_delete_terminal(terminal_id, end_reason="launch_failed")
-                init_lock.discard(terminal_id)
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
@@ -1769,6 +1789,8 @@ def _roll_back_failed_create(
             "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
             terminal_id,
         )
+    if terminal_id is not None:
+        _settle_init_lock(terminal_id)
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
@@ -2994,6 +3016,8 @@ async def _create_terminal_unguarded(
     # whether there is a worktree to roll back too. Still None if Step 1b never
     # ran (use_worktree=False) or itself failed before create_worktree returned.
     worktree_repo_root: Optional[str] = None
+    # Whether a compensator or a deferred init gives up this create's init lock.
+    init_lock_handed_over = False
     try:
         # Resolve profile policy and Kiro engine BEFORE allocating any backend
         # resource. A v3 request must probe then fail closed with no window,
@@ -3996,6 +4020,7 @@ async def _create_terminal_unguarded(
                 raise registration_error
         except asyncio.CancelledError:
             if not create_worker.cancelled():
+                init_lock_handed_over = True  # The compensator settles it.
                 compensator = asyncio.ensure_future(
                     _finish_and_roll_back_cancelled_create(create_worker, session_name, terminal_id)
                 )
@@ -4073,7 +4098,9 @@ async def _create_terminal_unguarded(
             # with a non-Task mock. Production always returns an asyncio.Task;
             # if the seam replaced it, release the pre-insert fences here so one
             # test cannot leak process-local recovery state into another.
-            if not isinstance(deferred_task, asyncio.Task):
+            if isinstance(deferred_task, asyncio.Task):
+                init_lock_handed_over = True  # Its done callback settles it.
+            else:
                 _clear_identity_check_in_flight(terminal_id)
                 if deferred_delete_on_failure is False:
                     _clear_deferred_init_external_owner_active(terminal_id)
@@ -4310,6 +4337,8 @@ async def _create_terminal_unguarded(
             discard_briefing_block(terminal_id)
         raise
     finally:
+        if terminal_id is not None and not init_lock_handed_over:
+            _settle_init_lock(terminal_id)
         # Every exit, including cancellation, settles the waiter so no replay
         # can wait forever on a create that is no longer running.
         if sync_init_waiter is not None and terminal_id is not None:
@@ -5408,7 +5437,8 @@ async def recover_stranded_kiro_identity_checks() -> bool:
 
     The creator can be another process (``cao schedule run``), so a row is
     claimed only with its init lock in hand, and with a conditional write. When
-    either fails, the row is left as it is.
+    either fails, the row is left as it is. When the lock folder is unusable, or
+    ``flock`` does not exclude there, every row is left as it is, whatever its age.
 
     Runs once, at startup. Returns False when the listing or any row raised.
     """
@@ -5417,6 +5447,15 @@ async def recover_stranded_kiro_identity_checks() -> bool:
     except Exception as exc:  # noqa: BLE001 — startup remains resilient
         logger.warning("Could not list unverified Kiro terminals: %s", exc)
         return False
+    try:
+        await asyncio.to_thread(init_lock.prepare)
+    except Exception as exc:  # noqa: BLE001 — without working locks nothing is proven
+        logger.warning(
+            "Left %d unverified Kiro terminal(s) alone: init locks do not work here: %s",
+            len(terminal_ids),
+            exc,
+        )
+        return True
 
     complete = True
     for terminal_id in terminal_ids:
@@ -5506,6 +5545,11 @@ def _reattach_skip_reason(terminal_id: str, row: Dict[str, Any]) -> Optional[str
         return "it is a kept child retained for inspection"
     if row.get("ephemeral") and not ephemeral_service.is_live_ephemeral_terminal(terminal_id):
         return "it is ephemeral residue"
+    if row.get("provider") == ProviderType.KIRO_CLI.value and row.get("identity_verified") is False:
+        # Its creator reads the pane through the pipe a re-attach would replace (#1133).
+        state = init_lock.probe(terminal_id)
+        if state in (init_lock.InitLockState.HELD, init_lock.InitLockState.UNKNOWN):
+            return f"its init lock is {state.value}, so its creator may still be starting it"
     return None
 
 
@@ -7337,6 +7381,7 @@ def _schedule_deferred_init(
         _clear_deferred_init_external_owner_active(terminal_id)
         # A task cancelled before its first step never reaches _run's finally.
         _clear_identity_check_in_flight(terminal_id)
+        _settle_init_lock(terminal_id)
 
     task.add_done_callback(_on_done)
     return task

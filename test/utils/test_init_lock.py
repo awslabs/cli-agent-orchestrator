@@ -40,6 +40,8 @@ def _state(terminal_id: str = TID) -> InitLockState:
 
 
 def test_the_states_follow_the_creator(lock_dir):
+    assert _state() is InitLockState.UNKNOWN, "no folder: nothing is known about any file"
+    init_lock.prepare()
     assert _state() is InitLockState.MISSING
     init_lock.acquire(TID)
     assert _state() is InitLockState.HELD
@@ -75,6 +77,45 @@ def test_owner_only_permissions_whatever_the_umask(lock_dir):
     assert stat.S_IMODE((lock_dir / f"{TID}.lock").stat().st_mode) == 0o600
 
 
+def test_a_restrictive_umask_leaves_a_file_that_can_be_judged_later(lock_dir):
+    init_lock.prepare()
+    old = os.umask(0o277)
+    try:
+        init_lock.acquire(TID)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE((lock_dir / f"{TID}.lock").stat().st_mode) == 0o600
+    init_lock.release(TID)
+    assert _state() is InitLockState.TAKEN
+
+
+def test_a_lock_that_does_not_exclude_is_never_trusted(lock_dir, monkeypatch):
+    init_lock.acquire(TID)
+    monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
+    assert _state() is InitLockState.UNKNOWN, "held by a live creator, on a no-op flock"
+    with pytest.raises(init_lock.InitLockUnprovenError, match="local file system"):
+        init_lock.acquire("ffff0000")
+    assert not init_lock.is_held_here("ffff0000")
+    with pytest.raises(init_lock.InitLockUnprovenError):
+        init_lock.prepare()
+
+
+def test_prepare_leaves_an_empty_folder(lock_dir):
+    init_lock.prepare()
+    init_lock.prepare()
+    assert os.listdir(lock_dir) == []
+    assert stat.S_IMODE(lock_dir.stat().st_mode) == 0o700
+
+
+def test_probe_leaves_the_lock_free_and_the_file_in_place(lock_dir):
+    init_lock.acquire(TID)
+    assert init_lock.probe(TID) is InitLockState.HELD
+    init_lock.release(TID)
+    assert init_lock.probe(TID) is InitLockState.TAKEN
+    assert init_lock.probe(TID) is InitLockState.TAKEN
+    assert os.listdir(lock_dir) == [f"{TID}.lock"]
+
+
 def test_a_wide_directory_is_narrowed(lock_dir):
     lock_dir.mkdir()
     lock_dir.chmod(0o755)
@@ -91,7 +132,6 @@ def test_an_id_that_is_not_a_plain_token_never_becomes_a_path(lock_dir, terminal
         init_lock.acquire(terminal_id)
     assert not lock_dir.exists()
     assert _state(terminal_id) is InitLockState.UNKNOWN
-    init_lock.discard(terminal_id)
 
 
 def test_a_symlinked_file_is_not_followed(lock_dir, tmp_path):
