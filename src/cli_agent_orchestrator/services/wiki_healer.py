@@ -290,6 +290,17 @@ def _now_ts() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _note_path(svc: MemoryService, scope: str, scope_id: Optional[str], key: str) -> Path:
+    """The file of the note stored under exactly ``key``. ValueError if no note can have it.
+
+    A finding names a stored key. Its cleaned-up form can name another note:
+    ``my-key`` for ``my--key``. The check is the one ``forget()`` uses.
+    """
+    if key != svc._vault_keys(key)[0]:
+        raise ValueError(f"not a stored key: {key!r}")
+    return svc.get_wiki_path(scope, scope_id, key)
+
+
 def _row_exists(db: Any, key: str, scope: str, scope_id: Optional[str]) -> bool:
     """True iff a metadata row exists for (key, scope, scope_id) on ``db``."""
     from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -375,17 +386,12 @@ async def _heal_orphan(
     The SQLite row delete runs on the SHARED ``db`` session (no per-issue
     commit); the batch transaction is committed once by the caller.
     """
+    key = issue.key
     try:
-        key = svc._sanitize_key(issue.key)
+        wiki_path = _note_path(svc, scope, scope_id, key)
     except ValueError:
         return HealAction(
-            "orphan_pruned", issue.key, status="skipped", description="key failed sanitisation"
-        )
-    try:
-        wiki_path = svc.get_wiki_path(scope, scope_id, key)
-    except ValueError:
-        return HealAction(
-            "orphan_pruned", key, status="skipped", description="path traversal guard rejected key"
+            "orphan_pruned", key, status="skipped", description="no note can have this key"
         )
 
     if why := _lock_note(wiki_path, db):
@@ -550,10 +556,9 @@ async def _heal_contradiction(
         )
     try:
         try:
-            loser_key_s = svc._sanitize_key(loser_key)
-            loser_path = svc.get_wiki_path(scope, scope_id, loser_key_s)
+            loser_path = _note_path(svc, scope, scope_id, loser_key)
         except ValueError:
-            loser_key_s, loser_path = loser_key, None
+            loser_path = None  # not a note's key: only its row and index line go
         if loser_path is not None:
             why = _lock_note(loser_path, db)
             if not why:
@@ -572,9 +577,9 @@ async def _heal_contradiction(
                 )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
-        _note_removed(db, loser_key_s)
-        svc._update_index(scope, scope_id, loser_key_s, "", "", "", _now_ts(), "remove")
-        _delete_row(db, loser_key_s, scope, scope_id)
+        _note_removed(db, loser_key)
+        svc._update_index(scope, scope_id, loser_key, "", "", "", _now_ts(), "remove")
+        _delete_row(db, loser_key, scope, scope_id)
     except Exception as e:
         logger.warning(
             "contradiction_resolved forget failed key=%s: %s", loser_key, type(e).__name__
@@ -628,15 +633,12 @@ async def _heal_stale_claim(
             description="description format unrecognised; no strip",
         )
 
+    key = issue.key
     try:
-        key = svc._sanitize_key(issue.key)
-        wiki_path = svc.get_wiki_path(scope, scope_id, key)
+        wiki_path = _note_path(svc, scope, scope_id, key)
     except ValueError:
         return HealAction(
-            "stale_claim_pruned",
-            issue.key,
-            status="skipped",
-            description="key failed sanitisation / traversal guard",
+            "stale_claim_pruned", key, status="skipped", description="no note can have this key"
         )
 
     if why := _lock_note(wiki_path, db):
