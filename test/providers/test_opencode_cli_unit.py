@@ -434,6 +434,21 @@ class TestExtractLastMessage:
         result = make_provider().extract_last_message_from_script("\n".join(screen))
         assert result == f"Result:\n\n{row}"
 
+    @pytest.mark.parametrize(
+        "row, answer",
+        [
+            ("size\x07  12", "size  12"),  # a control character has no width
+            ("  ╹▀▀▀  a small bar  of its own", "╹▀▀▀  a small bar  of its own"),
+        ],
+        ids=["control-character", "bar-in-the-answer"],
+    )
+    def test_sidebar_is_cut_beside_unusual_rows(self, row, answer):
+        # Only the bar under the input box says where the answer column ends.
+        screen = load_fixture("opencode_cli_completed.txt").split("\n")
+        screen[8] = ("     " + row).ljust(142 + row.count("\x07")) + "$0.00 spent"
+        result = make_provider().extract_last_message_from_script("\n".join(screen))
+        assert result == answer
+
     def test_keeps_the_layout_of_a_code_answer(self):
         # Synthetic pane. Line breaks, blank lines, indentation and tabs are part
         # of the answer; other control characters and trailing spaces are not.

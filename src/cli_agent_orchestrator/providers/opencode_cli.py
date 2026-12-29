@@ -696,7 +696,9 @@ class OpenCodeCliProvider(BaseProvider):
             for gap in re.finditer(r" {2,}", row):
                 # Four blank columns come before the sidebar, so its gap ends past the bar.
                 # Measured as a whole: one emoji can be several characters in two columns.
-                if wcswidth(row[: gap.end()]) >= len(bar.group()) + 2:
+                # Without control characters, for which wcswidth gives -1.
+                drawn = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", row[: gap.end()])
+                if wcswidth(drawn) >= len(bar.group()) + 2:
                     row = row[: gap.start()]
                     break
             rows.append(row)
