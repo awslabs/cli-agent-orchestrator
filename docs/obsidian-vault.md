@@ -344,11 +344,12 @@ vault access counts reset by design.
 durable receipt. The retained native copy becomes dormant, and only typed
 relationships actually copied into `cao.links` are marked superseded. Text above
 the first dated entry moves too, for example an entry whose date heading somebody
-edited. A linked file is not moved, and neither is a note in a linked folder inside the
-memory folder; they are listed under `errors`. A memory folder that is itself a link
-still works. A note file without a database row, for example one you made by hand, is
-not moved either; it is listed under `source_kept` with what you can do. So are the
-notes in an old folder of a project whose ID changed, each with its path.
+edited. A note file that is a symbolic link is not moved, and neither is a note in a
+symbolically linked folder inside the memory folder; they are listed under `errors`. A
+memory folder that is itself a symbolic link still works. A note file without a database
+row, for example one you made by hand, is not moved either; it is listed under
+`source_kept` with what you can do. So are the notes in an old folder of a project whose
+ID changed, each with its path.
 Migration is a dry-run unless `--apply` is present.
 `--delete-source` additionally requires both `--apply` and
 `--confirm-delete-source`; without both flags, the command refuses before
@@ -394,12 +395,17 @@ If the retained native copy must serve again after rollback, also change the
 configuration so that the receipt's exact scope is no longer mapped: repoint or
 remove the mapping for that scope, or disable the vault. Archiving or excluding
 the note, or setting its mapping to `index: false`, does not release the scope
-binding and therefore keeps the native copy hidden. If the note was moved with
-`--delete-source`, rename its `<key>.md.moved-<UTC time>` file back to `<key>.md`, but
-never over an existing `<key>.md`; compare the two files if there is one. Then run
-`cao memory repair --apply`. Note the receipt ID before you rename:
-`cao memory vault status` lists it with the reason `native_source_missing`, which is
-normal for a note that was set aside. After that, run:
+binding and therefore keeps the native copy hidden.
+
+If the note was moved with `--delete-source`, first bring its original back:
+
+1. Run `cao memory vault status` and write down the receipt ID. It is listed with the
+   reason `native_source_missing`, which is normal for a note that was set aside.
+2. Rename its `<key>.md.moved-<UTC time>` file back to `<key>.md`, but never over an
+   existing `<key>.md`; compare the two files if there is one.
+3. Run `cao memory repair --apply`.
+
+Then run:
 
 ```text
 cao memory vault reconcile --apply

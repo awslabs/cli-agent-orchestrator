@@ -174,6 +174,26 @@ def test_several_version_lines_of_cao_do_not_move(tmp_path, svc):  # noqa: F811
     assert "memory-version" not in (fixture.root / "CAO" / "note.md").read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("intro", ["An introduction.\n", "# My heading\nAn introduction.\n"])
+def test_a_version_line_that_a_save_puts_near_own_text_does_not_move(
+    tmp_path, svc, monkeypatch, intro  # noqa: F811
+):
+    monkeypatch.setenv("CAO_MEMORY_SUPERSEDE_AUTO", "true")
+    monkeypatch.setenv("CAO_MEMORY_COMPILE_MODE", "append")
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "First text.")
+    source = path_of(svc, "note")
+    source.write_text(source.read_text().replace("\n## ", f"\n{intro}\n## ", 1))
+    _store(svc, "note", "Second text.")
+    assert "-->\n\n" in source.read_text() and "<!-- memory-version: " in source.read_text()
+
+    assert _migrate(svc, fixture, **DELETE).migrated == 1
+
+    body = (fixture.root / "CAO" / "note.md").read_text(encoding="utf-8").split("---\n", 2)[2]
+    assert body.startswith(f"{intro}\n## ") and "<!--" not in body
+    assert "First text." in body and "Second text." in body
+
+
 @pytest.mark.parametrize("dated", [True, False])
 def test_a_dry_run_names_a_note_that_is_too_long(tmp_path, svc, dated):  # noqa: F811
     fixture = build_vault_fixture(tmp_path)
@@ -220,7 +240,7 @@ def test_a_linked_file_is_not_moved(tmp_path, svc, linked, apply):  # noqa: F811
 
     report = _migrate(svc, fixture, **kwargs)
 
-    assert "a linked file is not moved" in report.errors["note"]
+    assert "a symbolic link is not moved" in report.errors["note"]
     assert link.is_symlink() and "Some text." in source.read_text(encoding="utf-8")
     assert not (fixture.root / "CAO" / "note.md").exists()
 
@@ -317,7 +337,7 @@ def test_an_unchanged_note_with_crlf_or_a_bom_moves_completely(tmp_path, svc, fo
     assert b"Small text." in (fixture.root / "CAO" / "note.md").read_bytes()
 
 
-@pytest.mark.parametrize("swap", ["link", "too long"])
+@pytest.mark.parametrize("swap", ["link", "too long", "deleted", "not text"])
 def test_a_vault_note_that_the_vault_would_not_read_keeps_the_original(
     tmp_path, svc, monkeypatch, swap  # noqa: F811
 ):
@@ -328,6 +348,10 @@ def test_a_vault_note_that_the_vault_would_not_read_keeps_the_original(
     async def forget_after_a_swap(*args, **kwargs):
         if swap == "link":
             vault_note.symlink_to(vault_note.rename(tmp_path / "elsewhere.md"))
+        elif swap == "deleted":
+            vault_note.unlink()
+        elif swap == "not text":
+            vault_note.write_bytes(vault_note.read_bytes() + b"\xff")
         else:
             vault_note.write_bytes(vault_note.read_bytes() + b"x" * 2**20)
         return await real(*args, **kwargs)

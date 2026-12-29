@@ -41,6 +41,7 @@ from cli_agent_orchestrator.services.memory_service import (
     MemoryNoteChangedError,
     MemoryService,
     _index_relative_path,
+    _strip_version_preamble,
 )
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
@@ -430,6 +431,7 @@ def _text_above_history(text: str, key: str) -> str:
 
 def _native_history(text: str, *, key: str, max_body_bytes: int) -> tuple[str, int]:
     """Return native append-only history, reporting complete sections that do not fit."""
+    text = _strip_version_preamble(text)  # a save can put these lines between a person's lines
     starts = [match.start() for match in _HISTORY_HEADING.finditer(text)]
     if not starts:
         return text, 0

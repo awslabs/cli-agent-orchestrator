@@ -1182,7 +1182,7 @@ class MemoryService:
             )
         )
         if refuse_links and path != Path(os.path.realpath(self.base_dir), *components):
-            raise ValueError("a linked file is not moved; replace the link with the file itself")
+            raise ValueError("a symbolic link is not moved; replace the link with the file itself")
         return path
 
     def get_index_path(self, scope: str, scope_id: Optional[str]) -> Path:
