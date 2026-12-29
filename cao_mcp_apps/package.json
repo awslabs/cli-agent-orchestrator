@@ -55,7 +55,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "^5.1.2",
-    "fast-check": "^4.11.0",
+    "fast-check": "^5.0.1",
     "happy-dom": "^21.0.4",
     "husky": "^9.1.6",
     "lint-staged": "^17.6.3",
