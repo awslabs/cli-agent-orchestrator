@@ -395,6 +395,11 @@ def test_an_emoji_mark_is_not_a_word():
     assert _tokens("🚀\ufe0f Ship ✅\ufe0f") == {"ship"}
 
 
+def test_words_are_not_cut_at_their_vowel_signs():
+    # The Tamil and Hindi signs here are spacing marks (Mc), the Thai one is not (Mn)
+    assert _tokens("செய் काम ที่") == {"செய்", "काम", "ที่"}
+
+
 def test_bounds_and_index(svc, source):
     note(source, "MEMORY", "An index, not a note")
     (source / "huge.md").write_bytes(b"x" * (128 * 1024 + 1))

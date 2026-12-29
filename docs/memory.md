@@ -1418,8 +1418,9 @@ notes. Check the per-file actions and reasons before committing a large import.
 - **Conflicts and dry runs:** Same-key and highly similar notes are skipped.
   Two notes are similar when at least 85% of their words, in any script, are the
   same, and at least 85% of their runs of the letters a-z and digits are too.
-  Near copies with none of those are both imported, and so are many in Chinese,
-  Japanese and Thai, which put no spaces between words.
+  A note with no letter a-z or digit is never similar to another note, so even
+  exact copies of it are both imported. Many near copies in Chinese, Japanese and
+  Thai are imported too, because these scripts put no spaces between words.
   Existing indexed notes are scanned for similarity, so larger stores take
   longer, even in dry-run mode. `--dry-run` writes no note files or note metadata
   rows; project-scope resolution may record one project alias row.
