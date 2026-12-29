@@ -117,7 +117,7 @@ cao schedule run daily-standup
 cao schedule remove daily-standup
 ```
 
-On tmux, `cao schedule run` asks a running `cao-server` for that status, with `CAO_AUTH_LOCAL_TOKEN` from your shell if the server needs a token, and it exits with code 1 and keeps the session if the answer is not usable. On Herdr, it reads the native status and does not ask the server.
+`cao schedule run` asks a running `cao-server` for that status, with `CAO_AUTH_LOCAL_TOKEN` from your shell if the server needs a token. It exits with code 1 and keeps the session if it has no complete, usable answer after 30 seconds, or if the session has no terminal record, because another run may be starting it. On Herdr, the server still reports `processing` for 10 seconds after it first sees that the agent is done, so a run in that time is skipped.
 
 ## Manage flows over the API
 

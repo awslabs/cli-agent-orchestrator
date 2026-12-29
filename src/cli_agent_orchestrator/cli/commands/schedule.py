@@ -1,7 +1,9 @@
 """Schedule commands for CLI Agent Orchestrator (scheduled agent flows)."""
 
 import asyncio
-from typing import Callable
+import threading
+from concurrent.futures import Future
+from typing import Callable, Optional
 
 import click
 from urllib3.exceptions import MaxRetryError, NewConnectionError
@@ -100,20 +102,46 @@ def enable(name):
         raise click.ClickException(str(e))
 
 
+def _end_session_hint(flow_name: str) -> str:
+    """How to end the flow's session when cao-server can't do it."""
+    return (
+        f"\"tmux kill-session -t '=cao-flow-{flow_name}'\", or close the workspace "
+        f"cao-flow-{flow_name} on Herdr"
+    )
+
+
+def _get_within(url: str, seconds: float) -> api_http.Response:
+    """GET ``url`` and raise ``Timeout`` if the whole answer takes longer than ``seconds``.
+
+    The timeout of Requests limits only the wait for the next piece of an answer. The thread
+    is a daemon, so an unfinished request ends with the command.
+    """
+    answer: Future[api_http.Response] = Future()
+
+    def ask() -> None:
+        try:
+            # A refusal after a redirect says nothing about cao-server, so do not follow one.
+            answer.set_result(api_http.get(url, timeout=seconds, allow_redirects=False))
+        except Exception as e:
+            answer.set_exception(e)
+
+    threading.Thread(target=ask, daemon=True).start()
+    try:
+        return answer.result(timeout=seconds)
+    except TimeoutError as e:
+        raise api_http.exceptions.Timeout(f"no complete answer in {seconds} seconds") from e
+
+
 def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
     """Ask cao-server if the agent in ``terminal_id`` is working.
 
-    This process never watched that terminal, so its own status monitor reads ``unknown``.
+    This process never watched that terminal. On tmux its own status monitor reads
+    ``unknown``, and on Herdr it can't know that the server still waits for the last output.
     A refused connection or the server's own not-found reply permits a local run. Other
     failed reads stop the run, a 404 for an unreadable row or from a proxy included.
     """
     try:
-        # A refusal after a redirect says nothing about cao-server, so do not follow one.
-        response = api_http.get(
-            f"{API_BASE_URL}/terminals/{terminal_id}",
-            timeout=MCP_REQUEST_TIMEOUT,
-            allow_redirects=False,
-        )
+        response = _get_within(f"{API_BASE_URL}/terminals/{terminal_id}", MCP_REQUEST_TIMEOUT)
         if 300 <= response.status_code < 400:
             raise ValueError(f"the answer was a redirect (HTTP {response.status_code})")
         not_found = {"detail": f"Terminal '{terminal_id}' not found"}
@@ -133,11 +161,13 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
         raise click.ClickException(
             f"Could not ask cao-server if the flow's last agent (terminal {terminal_id}) is still "
             f"working: {e}. Its session was not replaced. Try again when cao-server answers, or end "
-            f"that session without it: \"tmux kill-session -t '=cao-flow-{flow_name}'\"."
+            f"that session without it: {_end_session_hint(flow_name)}."
         ) from e
 
 
-async def _run_flow_with_pipeline(name: str, is_busy_elsewhere: Callable[[str], bool]) -> bool:
+async def _run_flow_with_pipeline(
+    name: str, is_busy_elsewhere: Callable[[Optional[str]], bool]
+) -> bool:
     """Run a flow with the in-process event pipeline bootstrapped.
 
     ``execute_flow`` -> ``create_terminal`` -> ``provider.initialize`` relies on
@@ -173,8 +203,15 @@ def run(name: str) -> None:
     busy = False
     session_name = f"cao-flow-{name}"
 
-    def session_is_busy(terminal_id: str) -> bool:
+    def session_is_busy(terminal_id: Optional[str]) -> bool:
         nonlocal busy
+        if terminal_id is None:
+            # A session is created before its terminal row, so another run can be starting it.
+            raise click.ClickException(
+                f"Session {session_name} has no terminal record, so another run may be starting "
+                f"it. It was not replaced. Try again, or if it stays like this, end that "
+                f"session: {_end_session_hint(name)}."
+            )
         busy = _server_reports_busy(name, terminal_id)
         if not busy:
             current = list_current_session_terminals(session_name)

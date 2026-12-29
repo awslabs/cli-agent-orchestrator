@@ -2,13 +2,14 @@
 
 import errno
 import re
+import threading
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import requests
 from click.testing import CliRunner
-from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError, ProxyError
 
 from cli_agent_orchestrator.cli.commands.schedule import schedule
 from cli_agent_orchestrator.cli.main import cli
@@ -277,9 +278,11 @@ class TestFlowRunCommand:
         assert result.exit_code != 0
 
 
-def _connection_refused():
+def _connection_refused(link="__cause__", proxy=False):
     reason = NewConnectionError(None, "connection refused")
-    reason.__cause__ = ConnectionRefusedError(errno.ECONNREFUSED, "connection refused")
+    setattr(reason, link, ConnectionRefusedError(errno.ECONNREFUSED, "connection refused"))
+    if proxy:
+        reason = ProxyError("Unable to connect to proxy", reason)
     return requests.exceptions.ConnectionError(MaxRetryError(None, "/terminals/ab12cd34", reason))
 
 
@@ -374,19 +377,67 @@ class TestFlowRunAsksServer:
         previous_run.kill_session.assert_not_called()
         flow_service.fifo_manager.stop_reader.assert_not_called()
 
-    def test_run_uses_native_status_without_asking_server(self, previous_run, monkeypatch):
+    @pytest.mark.parametrize(
+        "native", [TerminalStatus.IDLE, TerminalStatus.COMPLETED], ids=["idle", "done"]
+    )
+    def test_run_keeps_a_herdr_session_that_only_the_server_knows_is_busy(
+        self, previous_run, monkeypatch, native
+    ):
+        """The server reports ``processing`` until the last output had time to arrive."""
+        previous_run.supports_event_inbox.return_value = True
+        monkeypatch.setattr(flow_service.status_monitor, "get_status", lambda _: native)
+        self._answer(monkeypatch, body=b'{"status": "processing"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "skipped (session cao-flow-nightly is busy)" in result.output
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_does_not_ask_the_server_when_herdr_reports_busy(self, previous_run, monkeypatch):
         previous_run.supports_event_inbox.return_value = True
         monkeypatch.setattr(
-            flow_service.status_monitor, "get_status", lambda _: TerminalStatus.COMPLETED
+            flow_service.status_monitor, "get_status", lambda _: TerminalStatus.PROCESSING
         )
         get = self._answer(monkeypatch, status_code=500)
 
         result = CliRunner().invoke(schedule, ["run", "nightly"])
 
         assert result.exit_code == 0, result.output
-        assert "executed successfully" in result.output
         get.assert_not_called()
-        previous_run.kill_session.assert_called_once_with("cao-flow-nightly")
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_keeps_a_session_without_a_terminal_row(self, previous_run, monkeypatch):
+        """cao-server creates the session first, so it can be starting this very run."""
+        flow_service.list_current_session_terminals.return_value = []
+        self._answer(monkeypatch, body=b'{"status": "completed"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 1
+        assert "Session cao-flow-nightly has no terminal record" in result.output
+        assert "tmux kill-session -t '=cao-flow-nightly'" in result.output
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_stops_when_the_whole_answer_takes_too_long(self, previous_run, monkeypatch):
+        """Requests never times out while small pieces of the answer keep arriving."""
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.schedule.MCP_REQUEST_TIMEOUT", 0.1)
+        get = self._answer(monkeypatch, body=b'{"status": "completed"}')
+        release = threading.Event()
+
+        def drip(*args, **kwargs):
+            release.wait(10)
+            return get.return_value
+
+        get.side_effect = drip
+        try:
+            result = CliRunner().invoke(schedule, ["run", "nightly"])
+        finally:
+            release.set()
+
+        assert result.exit_code == 1
+        assert "no complete answer in 0.1 seconds" in result.output
+        previous_run.kill_session.assert_not_called()
 
     @pytest.mark.parametrize(
         "answer",
@@ -395,8 +446,9 @@ class TestFlowRunAsksServer:
             {"body": b'{"status": "unknown"}'},
             {"status_code": 404, "body": b'{"detail": "Terminal \'ab12cd34\' not found"}'},
             {"error": _connection_refused()},
+            {"error": _connection_refused(link="__context__")},
         ],
-        ids=["finished", "not-watched", "not-known", "no-server"],
+        ids=["finished", "not-watched", "not-known", "no-server", "no-server-urllib3-1.26"],
     )
     def test_run_replaces_a_session_nobody_reports_as_busy(self, previous_run, monkeypatch, answer):
         """These cases preserve the CLI's existing session replacement behavior."""
@@ -424,6 +476,7 @@ class TestFlowRunAsksServer:
                     ProtocolError("connection aborted", ConnectionResetError("reset"))
                 )
             },
+            {"error": _connection_refused(proxy=True)},
             {"body": b'{"status": null}'},
             {"body": b'{"status": "other"}'},
         ],
@@ -437,6 +490,7 @@ class TestFlowRunAsksServer:
             "read-timeout",
             "connect-timeout",
             "connection-reset",
+            "proxy-refused",
             "null-status",
             "unknown-status",
         ],

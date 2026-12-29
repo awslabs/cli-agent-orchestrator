@@ -560,15 +560,15 @@ def _stop_recycled_pipelines(terminals: List[Dict[str, Any]]) -> List[str]:
 
 
 async def execute_flow(
-    name: str, *, is_busy_elsewhere: Optional[Callable[[str], bool]] = None
+    name: str, *, is_busy_elsewhere: Optional[Callable[[Optional[str]], bool]] = None
 ) -> bool:
     """Execute flow: run script, render prompt, launch session.
 
     Args:
         name: The flow to execute.
         is_busy_elsewhere: Checks another process and confirms the same terminal still holds
-            the session before recycling it. Used off the event loop by callers outside
-            cao-server on backends that track status through terminal output.
+            the session before recycling it. Gets ``None`` for a live session without a
+            terminal row. Used off the event loop by callers outside cao-server.
 
     Returns:
         False when the run was skipped, True when the prompt was sent to a new session.
@@ -665,12 +665,10 @@ async def execute_flow(
             # Off the loop: get_status() can fork a tmux capture-pane for a
             # PROCESSING terminal (status_monitor.py's stale-PROCESSING
             # fallback), and execute_flow runs on the shared event loop.
-            if conductor and (
-                await asyncio.to_thread(_is_terminal_busy, conductor["id"])
-                or (
-                    is_busy_elsewhere is not None
-                    and not backend.supports_event_inbox()
-                    and await asyncio.to_thread(is_busy_elsewhere, conductor["id"])
+            if (conductor and await asyncio.to_thread(_is_terminal_busy, conductor["id"])) or (
+                is_busy_elsewhere is not None
+                and await asyncio.to_thread(
+                    is_busy_elsewhere, conductor["id"] if conductor else None
                 )
             ):
                 logger.info(f"Flow {name}: session {session_name} is busy, skipping")
