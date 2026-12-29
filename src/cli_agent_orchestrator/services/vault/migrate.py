@@ -36,18 +36,22 @@ from cli_agent_orchestrator.services.memory_relationship_service import (
     MemoryRelationshipService,
     RelationshipDTO,
 )
-from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.memory_service import MemoryNoteChangedError, MemoryService
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
 from cli_agent_orchestrator.services.vault.reconcile import reconcile
 from cli_agent_orchestrator.services.vault.vault_lock import vault_projection_lock
-from cli_agent_orchestrator.services.vault.writer import write_managed_note
+from cli_agent_orchestrator.services.vault.writer import check_new_note, write_managed_note
 
-_HISTORY_HEADING = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n")
-# The lines that CAO writes above the first entry of a native note, below ``# <key>``.
+_HISTORY_HEADING = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\r?\n")
+# The lines that CAO writes directly below ``# <key>``. Only ``version`` can repeat.
 _HEADER_LINE = re.compile(
-    r"<!-- (?:id|cao-kind|cao-compiled|memory-version|source-provider): (?:(?!-->).)* -->"
+    r"(?P<id><!-- id: \S+ \| scope: [^|]+ \| type: (?:(?!-->).)* -->)"
+    r"|(?P<kind><!-- cao-kind: \w+ -->)"
+    r"|(?P<compiled><!-- cao-compiled: \S+ entries=\d+ -->)"
+    r"|(?P<version><!-- memory-version: \{(?:(?!-->).)*\} -->)"
+    r"|(?P<provider><!-- source-provider: \w+ -->)"
 )
 _LOSSY_FIELDS = (
     "access_count",
@@ -60,6 +64,11 @@ _LOSSY_FIELDS = (
 _HISTORY_LOSS = "append_only_section_history"
 _LINKS_LOSS = "cao.links"
 _KIND_LOSS = "kind"
+_SKIPPED_SOURCE_STAYS = (
+    "not moved by this run ({reason}), the original stays. CAO does not compare the two texts "
+    "now, so check yourself that the vault note has all you need. CAO does not show the "
+    "original while the scope is mapped to the vault."
+)
 
 
 class StateNoteMigrationError(ValueError):
@@ -90,8 +99,10 @@ class MigrationReport:
     errors: dict[str, str] = field(default_factory=dict)
     lossy_fields: dict[str, dict[str, int]] = field(default_factory=dict)
     skipped_vault_authoritative: dict[str, str] = field(default_factory=dict)
-    # Notes that --delete-source doesn't move, because their only copy would lose something.
+    # Why --delete-source leaves an original where it is.
     source_kept: dict[str, str] = field(default_factory=dict)
+    # The new file names of the originals that --delete-source took out of the store.
+    set_aside: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -175,18 +186,16 @@ def migrate_scope(
             receipt = _receipt_for(memory_service, receipt_id)
             if receipt is not None:
                 if receipt.status != "active":
-                    report.skipped_vault_authoritative[row_key] = "receipt_not_active"
-                    continue
-                if native.sha256 != receipt.native_snapshot_sha256:
-                    report.skipped_vault_authoritative[row_key] = "native_source_drift"
-                    continue
-                if not _target_matches_migration_baseline(
-                    memory_service,
-                    receipt,
-                ):
-                    report.skipped_vault_authoritative[row_key] = "target_content_drift"
-                    continue
-                report.skipped_vault_authoritative[row_key] = "already_migrated"
+                    skipped = "receipt_not_active"
+                elif native.sha256 != receipt.native_snapshot_sha256:
+                    skipped = "native_source_drift"
+                elif not _target_matches_migration_baseline(memory_service, receipt):
+                    skipped = "target_content_drift"
+                else:
+                    skipped = "already_migrated"
+                report.skipped_vault_authoritative[row_key] = skipped
+                if delete_source or not apply:
+                    report.source_kept[row_key] = _SKIPPED_SOURCE_STAYS.format(reason=skipped)
                 continue
 
             try:
@@ -213,7 +222,14 @@ def migrate_scope(
                 report.source_kept[row_key] = why
                 if delete_source:  # a receipt now would block the move once the note fits
                     continue
+            cao = {"type": row.memory_type, "links": links}
+            frontmatter = {"tags": _tags(row.tags), "created": row.created_at}
             if not apply:
+                try:
+                    check_new_note(vault, row_key, body, cao, frontmatter)
+                except ValueError as exc:
+                    report.failed += 1
+                    report.errors[row_key] = str(exc)
                 continue
 
             try:
@@ -222,8 +238,8 @@ def migrate_scope(
                     binding=binding,
                     key=row.key,
                     body=body,
-                    cao={"type": row.memory_type, "links": links},
-                    frontmatter={"tags": _tags(row.tags), "created": row.created_at},
+                    cao=cao,
+                    frontmatter=frontmatter,
                     expected_content_sha256=None,
                     refresh=refresh_note,
                 )
@@ -244,24 +260,34 @@ def migrate_scope(
 
             report.migrated += 1
             if delete_source:
+                published = _receipt_for(memory_service, receipt_id)
+                if published is None or not _target_matches_migration_baseline(
+                    memory_service, published
+                ):
+                    report.source_kept[row_key] = (
+                        "moved, but the original stays: the vault note changed during the move. "
+                        "Compare the two files."
+                    )
+                    continue
                 try:
-                    if _read_native_snapshot(memory_service, row).sha256 != native.sha256:
-                        raise RuntimeError(
-                            "the original changed during the move, so it stays; "
-                            "copy what is new into the vault note"
-                        )
                     forgotten = asyncio.run(
                         memory_service.forget(
                             row.key,
                             scope=scope,
                             scope_id=scope_id,
                             target="native",
+                            set_aside_sha256=native.sha256,
                         )
                     )
                     if forgotten.source_kind != "native":
                         raise RuntimeError("migration delete-source did not target native memory")
-                    if forgotten:
-                        report.deleted_source += 1
+                    report.deleted_source += 1
+                    report.set_aside[row_key] = forgotten.paths[0]
+                except MemoryNoteChangedError:
+                    report.source_kept[row_key] = (
+                        "moved, but the original stays: it changed during the move. "
+                        "Copy what is new into the vault note."
+                    )
                 except Exception as exc:  # Durable note remains observable as an item failure.
                     report.failed += 1
                     report.errors[row.key] = str(exc)
@@ -295,7 +321,9 @@ def _read_native_snapshot(
     row: MemoryMetadataModel,
 ) -> _NativeSnapshot:
     source = Path(
-        os.path.realpath(str(memory_service.get_wiki_path(row.scope, row.scope_id, row.key)))
+        os.path.realpath(
+            memory_service.get_wiki_path(row.scope, row.scope_id, row.key, refuse_links=True)
+        )
     )
     memory_base = Path(os.path.realpath(str(MEMORY_BASE_DIR)))
     if not source.is_relative_to(memory_base):
@@ -326,15 +354,27 @@ def native_snapshot_inconsistency_reason(
 
 
 def _text_above_history(text: str, key: str) -> str:
-    """The text above the first dated entry, without the header lines of CAO.
+    """The text above the first dated entry, without the header that CAO writes.
 
     A person can write there, or edit the heading of an entry so that it is no date any more.
+    The header ends at the first line that isn't CAO's, so a similar line below is content.
     """
     lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
-        if line.strip() not in ("", f"# {key}") and not _HEADER_LINE.fullmatch(line.strip()):
-            return "".join(lines[index:])
-    return ""
+    seen: set[str] = set()
+    while lines:
+        line = lines[0].strip()
+        if line:
+            match = _HEADER_LINE.fullmatch(line)
+            kind = "title" if line == f"# {key}" else match.lastgroup if match else None
+            if kind is None or (kind in seen and kind != "version"):
+                break
+            seen.add(kind)
+        elif "id" in seen:
+            break
+        lines.pop(0)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "".join(lines)
 
 
 def _native_history(text: str, *, key: str, max_body_bytes: int) -> tuple[str, int]:

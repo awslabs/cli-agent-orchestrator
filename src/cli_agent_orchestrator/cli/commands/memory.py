@@ -1162,8 +1162,9 @@ def vault_rebuild(do_apply):
     is_flag=True,
     default=False,
     help=(
-        "Delete each native source after a complete migration; requires both confirmation flags. "
-        "A note that would lose content is not moved."
+        "Take each native source out of the store after a complete migration: its file gets a "
+        "new name (<key>.md.moved-<time>) and is not destroyed. A note that would lose content "
+        "is not moved. Requires both confirmation flags."
     ),
 )
 @click.option(
@@ -1207,6 +1208,11 @@ def vault_migrate(scope, scope_id, do_apply, delete_source, confirm_delete_sourc
     except StateNoteMigrationError as error:
         raise click.ClickException(str(error)) from error
     _render_vault_payload(report, "table")
+    if report.set_aside:
+        click.echo(
+            f"{len(report.set_aside)} original(s) set aside under the names above. CAO does not "
+            "read them any more. Delete them yourself if you do not need them."
+        )
     if (delete_source or not do_apply) and (report.source_kept or report.failed):
         result = (
             f"{len(report.source_kept)} note(s) under source_kept, {report.failed} under errors. "

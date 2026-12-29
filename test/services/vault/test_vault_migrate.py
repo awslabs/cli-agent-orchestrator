@@ -623,11 +623,13 @@ def test_delete_source_keeps_an_original_it_has_not_read_completely(tmp_path, sv
         svc, fixture, apply=True, delete_source=True, confirm_delete_source=True, **kwargs
     )
 
-    assert (report.deleted_source, report.failed) == (0, 1)
+    assert report.deleted_source == 0
     assert source.exists()
     if when == "changed":
         assert "Added meanwhile." in source.read_text(encoding="utf-8")
-        assert "it stays" in report.errors["note"]
+        assert "it changed during the move" in report.source_kept["note"]
+    else:
+        assert list(report.errors) == ["note"]
 
 
 def test_native_source_guard_raises_its_own_error(tmp_path, svc, monkeypatch) -> None:

@@ -1,0 +1,290 @@
+"""``vault migrate --delete-source`` takes originals out of the store without destroying them."""
+
+import asyncio
+import hashlib
+from datetime import datetime
+from pathlib import Path
+from test.fixtures.vault_factory import build_vault_fixture
+from test.services.vault import test_vault_migration_lifecycle as lifecycle
+from test.services.vault.test_vault_migrate import _migrate, _store, svc  # noqa: F401
+
+import pytest
+
+from cli_agent_orchestrator.cli.commands.memory import _fixture_findings
+from cli_agent_orchestrator.clients.database import (
+    MemoryMetadataModel,
+    MemoryRelationshipModel,
+    VaultMigrationReceiptModel,
+)
+from cli_agent_orchestrator.services import memory_doctor, memory_service
+from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
+from cli_agent_orchestrator.services.memory_service import _topic_lock
+from cli_agent_orchestrator.services.vault import reconcile
+from cli_agent_orchestrator.services.vault.config import VaultConfig
+
+DELETE = {"apply": True, "delete_source": True, "confirm_delete_source": True}
+ALL = {"scope": "global", "scan_all": True}
+LATER = "\n## 2026-01-01T00:00:00Z\nAdded later.\n"
+
+
+def path_of(svc, key, scope="global"):  # noqa: F811
+    return svc.get_wiki_path(scope, None, key)
+
+
+def set_aside(svc, key):  # noqa: F811
+    digest = hashlib.sha256(path_of(svc, key).read_bytes()).hexdigest()
+    result = asyncio.run(svc.forget(key, scope="global", target="native", set_aside_sha256=digest))
+    return Path(result.paths[0])
+
+
+def readers(svc, key):  # noqa: F811
+    """Who still finds this note, by name."""
+    MemoryReconciliationService(svc.base_dir, svc._db_engine).apply()
+    names = {
+        mode: [note.key for note in asyncio.run(svc.recall("zebraword", search_mode=mode, **ALL))]
+        for mode in ("metadata", "bm25", "hybrid")
+    }
+    names["index"] = [key] if key in svc.get_index_path("global", None).read_text() else []
+    names["doctor"] = [path.stem for _, path in memory_doctor._topic_files(svc.base_dir)]
+    return {name for name, found in names.items() if key in found}
+
+
+def test_nothing_reads_a_note_that_is_set_aside(svc):  # noqa: F811
+    longest = "k" * 60
+    _store(svc, longest, "zebraword")
+    before = path_of(svc, longest).read_bytes()
+    assert readers(svc, longest) == {"metadata", "bm25", "hybrid", "index", "doctor"}
+
+    aside = set_aside(svc, longest)
+
+    assert readers(svc, longest) == set()
+    assert _fixture_findings(svc.base_dir) == []
+    assert aside.name.startswith(f"{longest}.md.moved-") and aside.read_bytes() == before
+
+
+def test_the_move_names_the_new_file(tmp_path, svc):  # noqa: F811
+    _store(svc, "note", "Some text.")
+    before = path_of(svc, "note").read_bytes()
+    report = _migrate(svc, build_vault_fixture(tmp_path), **DELETE)
+    aside = Path(report.set_aside["note"])
+    assert aside.parent == path_of(svc, "note").parent and aside.read_bytes() == before
+    assert report.deleted_source == 1 and not path_of(svc, "note").exists()
+
+
+def test_a_note_set_aside_twice_leaves_two_files(tmp_path, svc, monkeypatch):  # noqa: F811
+    class SameSecond(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 1, 1, tzinfo=tz)
+
+    files = []
+    for text in ("First life.", "Second life."):
+        _store(svc, "note", text)
+        with monkeypatch.context() as clock:
+            clock.setattr(memory_service, "datetime", SameSecond)
+            files.append(set_aside(svc, "note"))
+    assert [path.name for path in files] == [
+        "note.md.moved-20260101T000000Z",
+        "note.md.moved-20260101T000000Z-2",
+    ]
+    assert "First life." in files[0].read_text() and "Second life." in files[1].read_text()
+
+
+def test_later_saves_under_the_same_key_do_not_touch_the_file(tmp_path, svc):  # noqa: F811
+    _store(svc, "note", "Old zebraword.")
+    aside = set_aside(svc, "note")
+    before = aside.read_bytes()
+
+    for scope in ("global", "federated"):
+        for text in ("New zebraword.", "Newer zebraword."):
+            asyncio.run(svc.store(text, scope=scope, key="note"))
+        [note] = asyncio.run(svc.recall("zebraword", scope=scope))
+        assert "Newer" in note.content and "Old" not in path_of(svc, "note", scope).read_text()
+        asyncio.run(svc.forget("note", scope=scope))
+        assert not path_of(svc, "note", scope).exists()
+    assert aside.read_bytes() == before
+
+
+def test_a_save_just_before_the_lock_keeps_the_note_active(
+    tmp_path, svc, monkeypatch  # noqa: F811
+):
+    _store(svc, "note", "Original.")
+    source, real = path_of(svc, "note"), svc.forget
+
+    async def forget_after_a_save(*args, **kwargs):
+        with _topic_lock(source), source.open("a", encoding="utf-8") as note:
+            note.write(LATER)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "forget", forget_after_a_save)
+    report = _migrate(svc, build_vault_fixture(tmp_path), **DELETE)
+
+    assert "it changed during the move" in report.source_kept["note"]
+    assert (report.deleted_source, report.set_aside, report.failed) == (0, {}, 0)
+    assert source.read_text(encoding="utf-8").endswith("Added later.\n")
+
+
+def test_an_edit_of_the_vault_note_during_the_move_keeps_the_original(tmp_path, svc):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Only copy.")
+
+    def edit_then_refresh(path):
+        Path(path).write_text(Path(path).read_text().replace("Only copy.", "Edited."))
+        reconcile.reconcile(fixture.vault, apply=True)
+
+    report = _migrate(svc, fixture, refresh=edit_then_refresh, **DELETE)
+
+    assert "the vault note changed during the move" in report.source_kept["note"]
+    assert "Only copy." in path_of(svc, "note").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "<!-- id: A note about the incident timeline -->",
+        "<!-- cao-kind: fact -->",
+        "<!-- source-provider: claude_code -->",
+        "# note",
+    ],
+)
+def test_a_line_that_only_looks_like_the_header_moves(tmp_path, svc, line):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Dated text.")
+    source = path_of(svc, "note")
+    source.write_text(source.read_text().replace("\n## ", f"\n{line}\n\n## ", 1))
+
+    assert _migrate(svc, fixture, **DELETE).migrated == 1
+
+    body = (fixture.root / "CAO" / "note.md").read_text(encoding="utf-8").split("---\n", 2)[2]
+    assert body.startswith(f"{line}\n\n## ") and "| scope: global |" not in body
+
+
+def test_several_version_lines_of_cao_do_not_move(tmp_path, svc):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Dated text.")
+    source = path_of(svc, "note")
+    version = '<!-- memory-version: {"version":"v","type":"reference","tags":""} -->\n'
+    source.write_text(source.read_text().replace("-->\n", "-->\n" + version * 2, 1))
+    assert _migrate(svc, fixture, apply=True).migrated == 1
+    assert "memory-version" not in (fixture.root / "CAO" / "note.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_a_dry_run_names_a_note_that_is_too_long(tmp_path, svc, dated):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Dated text.")
+    source = path_of(svc, "note")
+    text = source.read_text() + LATER + "a" * fixture.vault.max_note_bytes
+    if not dated:
+        text = text.replace("\n## ", "\n## On ")
+    source.write_bytes(text.replace("\n", "\r\n").encode())
+    before = source.read_bytes()
+
+    planned = _migrate(svc, fixture)
+    applied = _migrate(svc, fixture, **DELETE)
+
+    assert (planned.source_kept, planned.errors) == (applied.source_kept, applied.errors)
+    assert "note" in (planned.source_kept if dated else planned.errors)
+    assert source.read_bytes() == before
+
+
+def test_a_rerun_with_delete_source_says_that_the_original_stays(tmp_path, svc):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Some text.")
+    assert _migrate(svc, fixture, apply=True).source_kept == {}
+
+    report = _migrate(svc, fixture, **DELETE)
+    assert "already_migrated" in report.source_kept["note"]
+    assert _migrate(svc, fixture).source_kept == report.source_kept
+    assert _migrate(svc, fixture, apply=True).source_kept == {}
+
+    assert path_of(svc, "note").exists()
+
+
+@pytest.mark.parametrize("apply", [False, True])
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_a_linked_file_is_not_moved(tmp_path, svc, linked, apply):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Some text.")
+    source = path_of(svc, "note")
+    link = source if linked == "file" else source.parent
+    target = link.with_name("elsewhere" + link.suffix)
+    link.rename(target)
+    link.symlink_to(target)
+    kwargs = DELETE if apply else {}
+
+    report = _migrate(svc, fixture, **kwargs)
+
+    assert "a linked file is not moved" in report.errors["note"]
+    assert link.is_symlink() and "Some text." in source.read_text(encoding="utf-8")
+    assert not (fixture.root / "CAO" / "note.md").exists()
+
+
+def test_a_link_to_an_earlier_note_moves_with_its_own_note(tmp_path, svc):  # noqa: F811
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "a-target", "First.")
+    _store(svc, "z-source", "Second.")
+    relationships = MemoryRelationshipService()
+    relationships.create("global", None, "z-source", "a-target", "relates_to", "human")
+
+    report = _migrate(svc, fixture, relationship_service=relationships, **DELETE)
+
+    assert (report.deleted_source, report.failed) == (2, 0)
+    assert "to: a-target" in (fixture.root / "CAO" / "z-source.md").read_text(encoding="utf-8")
+
+
+def test_a_failed_index_update_puts_the_original_back(tmp_path, svc, monkeypatch):  # noqa: F811
+    _store(svc, "note", "Some text.")
+    source = path_of(svc, "note")
+    before = source.read_bytes()
+
+    def disk_full(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(svc, "_update_index", disk_full)
+    report = _migrate(svc, build_vault_fixture(tmp_path), **DELETE)
+
+    assert (report.deleted_source, report.set_aside) == (0, {})
+    assert report.errors == {"note": "disk full"}
+    assert source.read_bytes() == before and not list(source.parent.glob("*.moved-*"))
+    with svc._get_db_session() as db:
+        assert db.query(MemoryMetadataModel).filter_by(key="note", source_kind="native").count()
+
+
+def test_a_move_can_be_rolled_back_after_the_file_is_renamed_back(tmp_path, monkeypatch):
+    state = lifecycle._lifecycle(tmp_path, monkeypatch)
+    lifecycle._store(state, "retained native bytes")
+    lifecycle._store(state, "target bytes", key="target")
+    edge = MemoryRelationshipService().create(
+        "global", None, "migrated", "target", "relates_to", "human"
+    )
+    state.config["value"] = VaultConfig(enabled=True, vaults=[state.vault])
+    report = lifecycle.migrate.migrate_scope(
+        state.service, state.vault, state.binding, scope="global", scope_id=None, **DELETE
+    )
+    assert report.deleted_source == 2, report
+    with state.session() as db:
+        assert db.get(MemoryRelationshipModel, edge.id).status == "superseded"
+        receipt_id = (
+            db.query(VaultMigrationReceiptModel).filter_by(cao_key="migrated").one().receipt_id
+        )
+    repair = MemoryReconciliationService(state.service.base_dir, state.service._db_engine)
+    assert repair.reconcile(receipt_id=receipt_id).records[0].status == "skipped"
+
+    aside = Path(report.set_aside["migrated"])
+    aside.rename(aside.with_name("migrated.md"))
+    assert not repair.apply().has_unresolved
+    [record] = repair.reconcile(apply=True, receipt_id=receipt_id).records
+
+    assert record.status == "repaired", record
+    with state.session() as db:
+        assert db.get(MemoryRelationshipModel, edge.id).status == "active"
+        assert db.get(VaultMigrationReceiptModel, receipt_id).status == "rolled_back"
+        assert (
+            db.query(MemoryMetadataModel).filter_by(key="migrated", source_kind="native").count()
+            == 1
+        )
+    state.config["value"] = VaultConfig(enabled=False)
+    [note] = asyncio.run(state.service.recall("retained", scope="global"))
+    assert note.key == "migrated" and note.source_kind == "native"
