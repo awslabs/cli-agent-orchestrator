@@ -89,7 +89,7 @@ export const MACHINE_TEXT = {
     'not call another profile in its place',
   otherProfile:
     "The desktop app sends this page's calls on this connection to the profile its gateway runs as, " +
-    'not to this profile, so the page does not call it here. Focus an agent of its default profile, ' +
+    'not to this profile, so the page does not call it here. Focus an agent of this profile, ' +
     "or make this connection the window's own.",
   servedOther:
     "This machine's backend runs this page's calls as another profile than this one, so the page " +

@@ -2756,6 +2756,8 @@ test('5063902716: the one-machine page shows the other machines\' status lines, 
   assert.ok(String(other('ssh-1')?.textContent).includes('Not connected. Connect to this machine'))
   assert.ok(String(other('vm-2')?.textContent).includes('This machine is not reachable: connection timed out.'))
   assert.ok(String(other('vm-n')?.textContent).includes('sends this page\'s calls on this connection to the profile its gateway runs as'))
+  // vm-n lists no default route, so the advice names the route's own profile (pr-review F1 at 52f42053)
+  assert.ok(String(other('vm-n')?.textContent).includes('Focus an agent of this profile,'), 'the advice names a profile vm-n lists')
   for (const id of ['ssh-1', 'vm-2', 'vm-n']) {
     assert.equal(other(id)?.querySelectorAll('button, input').length, 0, `${id} has actions`)
   }
