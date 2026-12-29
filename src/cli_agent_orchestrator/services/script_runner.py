@@ -88,7 +88,9 @@ logger = logging.getLogger(__name__)
 # The stdout sentinel prefix a script prints to return a run-level output value
 # (ADR-4, BR-7). Last-match-wins on exit 0 (A6).
 _SENTINEL_PREFIX = "CAO_WORKFLOW_OUTPUT:"
-_SENTINEL_LINE = re.compile(rb"(?:\A|[\r\n])" + _SENTINEL_PREFIX.encode())
+_SENTINEL_BYTES = _SENTINEL_PREFIX.encode()
+# Every line boundary of ``str.splitlines``, which ``_scan_sentinel`` uses.
+_LINE_BREAKS = tuple(c.encode() for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 # Terminal step states — a step in one of these is NOT in-flight and its terminal
 # has already been released, so the orphan sweep skips it (A5, BR-14).
@@ -266,17 +268,30 @@ class _RingBuffer:
     credential: the rest of it would no longer match a pattern. The buffer holds
     ``_RING_OVERLAP`` bytes more than ``cap`` for ``_safe_tail`` to see what the
     cut would separate.
+
+    ``sentinel_seen`` latches when a line of the stream starts with the sentinel
+    prefix, so that a result line dropped later is still known.
     """
 
-    __slots__ = ("_buf", "_cap", "truncated")
+    __slots__ = ("_buf", "_cap", "sentinel_seen", "truncated")
 
     def __init__(self, cap: int) -> None:
         self._buf = bytearray()
         self._cap = cap
+        self.sentinel_seen = False
         self.truncated = False
 
     def append(self, chunk: bytes) -> None:
+        # Start early enough to find a prefix that began in an earlier chunk.
+        search_from = max(0, len(self._buf) - len(_SENTINEL_BYTES) + 1)
         self._buf.extend(chunk)
+        while not self.sentinel_seen:
+            at = self._buf.find(_SENTINEL_BYTES, search_from)
+            if at < 0:
+                break
+            # 0 is the start of the stream: the buffer never shrinks below the overlap.
+            self.sentinel_seen = at == 0 or self._buf.endswith(_LINE_BREAKS, 0, at)
+            search_from = at + 1
         if len(self._buf) > self._cap:
             self.truncated = True
             # Drop the oldest bytes, keep the last ``cap`` plus the overlap (tail).
@@ -372,12 +387,13 @@ def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
     """``_scan_sentinel`` over the captured stdout, with a warning if the cut lost the result."""
     text = stdout_ring.text()
     output, warnings = _scan_sentinel(text)
-    if stdout_ring.truncated and _SENTINEL_PREFIX not in text:
-        if _NOTHING_KEPT in text or _SENTINEL_LINE.search(stdout_ring._buf):
-            warnings.append(
-                f"stdout exceeded {WORKFLOW_SCRIPT_LOG_CAP} bytes and its start was dropped, "
-                f"which may include a {_SENTINEL_PREFIX} line; output recorded as null"
-            )
+    if stdout_ring.sentinel_seen and not any(
+        line.startswith(_SENTINEL_PREFIX) for line in text.splitlines()
+    ):
+        warnings.append(
+            f"the {_SENTINEL_PREFIX} line was dropped, because stdout exceeded "
+            f"{WORKFLOW_SCRIPT_LOG_CAP} bytes and only its end is kept; output recorded as null"
+        )
     return output, warnings
 
 

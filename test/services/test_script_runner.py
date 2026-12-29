@@ -835,12 +835,56 @@ async def test_result_line_dropped_with_the_cut_is_a_warning(
         assert result.output == "x" * size and result.warnings == []
 
 
-@pytest.mark.asyncio
-async def test_long_stdout_without_a_result_line_is_not_a_warning(monkeypatch: pytest.MonkeyPatch):
-    stdout = _filler(300_000).encode()
-    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=stdout))
-    result = await run_script_workflow(_FakeScriptSpec(), {}, "run-long-stdout")
-    assert result.output is None and result.warnings == []
+_RESULT_LINE = script_runner._SENTINEL_PREFIX + '{"n": 1}\n'
+
+
+@pytest.mark.parametrize(
+    "stdout,output,warned",
+    [
+        pytest.param(_RESULT_LINE + _filler(300_000), None, True, id="result-then-log"),
+        pytest.param("a\n" + _RESULT_LINE + _filler(900_000), None, True, id="long-gone"),
+        pytest.param("a\r" + _RESULT_LINE + _filler(300_000), None, True, id="after-cr"),
+        pytest.param("a\u2028" + _RESULT_LINE + _filler(300_000), None, True, id="after-u2028"),
+        pytest.param(
+            _RESULT_LINE + _filler(300_000) + "saw " + _RESULT_LINE, None, True, id="then-mentioned"
+        ),
+        pytest.param(
+            script_runner._SENTINEL_PREFIX + '"' + "x" * 300_000 + '"\n', None, True, id="too-long"
+        ),
+        pytest.param(_filler(300_000) + _RESULT_LINE, {"n": 1}, False, id="log-then-result"),
+        pytest.param(
+            _RESULT_LINE + _filler(300_000) + _RESULT_LINE, {"n": 1}, False, id="first-of-two"
+        ),
+        pytest.param(
+            _filler(300_000) + script_runner._SENTINEL_PREFIX + "null\n", None, False, id="null"
+        ),
+        pytest.param(_filler(300_000), None, False, id="no-result"),
+        pytest.param("x" * 300_000 + "\n", None, False, id="no-result-one-long-line"),
+        pytest.param("saw " + _RESULT_LINE + _filler(300_000), None, False, id="only-mentioned"),
+    ],
+)
+def test_only_a_dropped_result_line_is_a_warning(stdout: str, output, warned: bool):
+    ring = _RingBuffer(script_runner.WORKFLOW_SCRIPT_LOG_CAP)
+    data = stdout.encode()
+    for i in range(0, len(data), _CHUNK):
+        ring.append(data[i : i + _CHUNK])
+    got, warnings = script_runner._read_output(ring)
+    assert got == output
+    assert [script_runner._SENTINEL_PREFIX in w for w in warnings] == [True] * warned
+
+
+@pytest.mark.parametrize("start,warned", [("", True), ("log\n", True), ("saw ", False)])
+def test_dropped_result_line_split_across_reads(start: str, warned: bool):
+    head = (start + _RESULT_LINE).encode()
+    for split in range(1, len(head)):
+        ring = _RingBuffer(1_000)
+        for chunk in (head[:split], head[split:], _filler(9_000).encode()):
+            ring.append(chunk)
+        assert bool(script_runner._read_output(ring)[1]) is warned
+    ring = _RingBuffer(1_000)
+    for byte in head + _filler(9_000).encode():
+        ring.append(bytes([byte]))
+    assert bool(script_runner._read_output(ring)[1]) is warned
 
 
 def test_ring_marker_says_why_nothing_is_shown():

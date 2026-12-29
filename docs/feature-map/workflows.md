@@ -120,9 +120,10 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   may still be on their way ([api.md](../api.md#workflows)).
   **Fix:** read the final run result instead of retrying the cancel.
 - **Symptom:** a failed script's error says `output truncated: exceeded 262144 bytes; nothing
-  shown`, or a completed run has no `output` and warns that a `CAO_WORKFLOW_OUTPUT:` line may
-  have been dropped.
+  shown`, or a completed run has no `output` and its response warns that the
+  `CAO_WORKFLOW_OUTPUT:` line was dropped.
   **Cause:** only the last 256 KiB of stdout and of stderr are kept, from a line start where
   the cut exposes no part of a credential (`_RingBuffer._safe_tail` in
   `services/script_runner.py`). A last line longer than that is dropped whole.
-  **Fix:** write shorter lines. Put a large result in a file and print its path.
+  **Fix:** print the result line last, and keep lines short. Put a large result in a file and
+  print its path.
