@@ -10,7 +10,7 @@ import { ShelfContext } from '../context'
 import { type HostMachine, getHost, retainRoute } from '../machines'
 import { useShelfNow } from '../clock'
 import { useNeedsNotice } from '../needs'
-import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useOwner, usePanel } from '../owner'
+import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useKeepDrafts, useOwner, usePanel } from '../owner'
 import { toRpcShelfError } from '../rpc'
 import { StartHold } from './StartHold'
 import { AllHistory } from './AllHistory'
@@ -92,6 +92,8 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
 
   const cards = shelf && view.showSessions ? shelf : null
   const now = useShelfNow(cards ? cards.generated_at : undefined, receivedAt)
+  // the drafts of this route's cards (`useDraft`) end with their session in a read that shows them
+  useKeepDrafts(routeKey, cards)
   const announce = useCallback((msg: string) => onNotice(machineNotice(label, msg)), [label, onNotice])
   const ctx = useMemo(() => (api ? {
     api,

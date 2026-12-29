@@ -3470,3 +3470,130 @@ test('5066536935: the chosen machine comes back on the same route: Start is off 
   assert.equal(starts, 1)
   assert.equal(rpc.find(c => c.machine === 'vm-1' && c.method === `${RPC}start`).params.body.agent_profile, 'ops-b')
 })
+
+// ------------------------------------------------- drafts and a pending Ask across a page switch
+const ASK_BOX = 'input[placeholder="Ask the conductor"]'
+const ANSWER_BOX = 'input[placeholder="Answer"]'
+const QUESTION_CHANGED = 'The question changed. Your typed answer was cleared.'
+const waitingPay = version => shelf(up(version), [session('pay', { helpers: [waiter] })])
+const payCard = (el = document) => el && el.querySelector('[data-session="pay"]')
+
+test('drafts: a second machine becomes ready while an Ask and an Answer are typed: both stay on the same card, and on the way back', async () => {
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => waitingPay('2.a'), prompt: promptOf(['Deploy? [y/n]']) } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: { 'GET /shelf': () => waitingPay('2.a'), 'GET /terminals/w1/prompt': promptOf(['Deploy? [y/n]']) }
+  })
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await type(payCard().querySelector(ANSWER_BOX), 'n, not yet')
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'the machines page')
+  const card = () => payCard(section('local'))
+  assert.equal(card().querySelector(ASK_BOX).value, 'status?', 'the Ask draft was lost at the switch')
+  assert.equal(card().querySelector(ANSWER_BOX).value, 'n, not yet', 'the Answer draft was lost at the switch')
+  assert.equal(payCard(section('vm-1')).querySelector(ASK_BOX).value, '', 'another machine\'s card of the same session got the draft')
+  // edited on the machines page, then the second machine goes away: the one-machine page keeps both
+  await type(card().querySelector(ASK_BOX), 'status now?')
+  delete machines['vm-1']
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page again')
+  assert.equal(payCard().querySelector(ASK_BOX).value, 'status now?', 'the Ask draft was lost on the way back')
+  assert.equal(payCard().querySelector(ANSWER_BOX).value, 'n, not yet', 'the Answer draft was lost on the way back')
+  assert.equal(rpc.some(c => c.method === `${RPC}ask` || c.method === `${RPC}answer`), false, 'a draft was sent')
+  assert.equal(rest.some(r => r.method === 'POST'), false, 'a draft was sent')
+})
+
+test('drafts: an Answer draft belongs to its prompt; a draft whose session goes away is not kept', async () => {
+  let token = `1:${'a'.repeat(32)}`
+  let sessions = () => waitingPay('2.a')
+  const prompt = () => ({ ...promptOf(['Deploy? [y/n]'])(), prompt_token: token })
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => sessions(), prompt } } }
+  await mount({ machines, focused: LOCAL, restRoutes: { 'GET /shelf': () => sessions(), 'GET /terminals/w1/prompt': prompt } })
+  await type(payCard().querySelector(ANSWER_BOX), 'y')
+  // CAO asks something new while the page switches: the new card reads the new prompt first
+  token = `2:${'b'.repeat(32)}`
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  const card = () => payCard(section('local'))
+  assert.ok(card(), 'the machines page shows pay')
+  assert.equal(card().querySelector(ANSWER_BOX).value, '', 'the old prompt\'s draft is offered for the new prompt')
+  assert.ok(text().includes(QUESTION_CHANGED), text())
+  // a draft whose session leaves the read is gone when it comes back
+  await type(card().querySelector(ASK_BOX), 'status?')
+  sessions = () => shelf(up('2.a'), [])
+  await polls()
+  assert.equal(payCard(section('local')) === null, true, 'pay left the read')
+  sessions = () => waitingPay('2.a')
+  await polls()
+  assert.equal(card().querySelector(ASK_BOX).value, '', 'the draft of a session that went away came back')
+})
+
+test('a slow Ask: a second machine becomes ready while it is on its way: the new card shows it pending, offers no second Ask, and its outcome shows', async () => {
+  const asked = deferred()
+  const sends = []
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), [session('pay')]) } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay')]),
+      'POST /sessions/pay/ask': body => { sends.push(body); return asked.promise }
+    }
+  })
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await click(buttonIn(payCard(), 'Ask'))
+  assert.equal(sends.length, 1)
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  const card = () => payCard(section('local'))
+  assert.ok(card(), 'the machines page shows pay')
+  // what a user who sees no pending Ask does: press Ask (typing the message again if it is gone)
+  const kept = card().querySelector(ASK_BOX).value
+  if (kept !== 'status?') await type(card().querySelector(ASK_BOX), 'status?')
+  assert.equal(buttonIn(card(), 'Ask').disabled, true, 'Ask is offered again while the first is on its way')
+  assert.equal(buttonIn(card(), 'Stop…').disabled, true, 'Stop is on while the Ask runs, unlike on the card that sent it')
+  await click(buttonIn(card(), 'Ask'))
+  assert.equal(sends.length + actionsOn('local').length, 1, 'the message was sent twice')
+  assert.equal(kept, 'status?', 'the text on its way was lost')
+  await act(async () => asked.resolve({ delivery: 'delivered' }))
+  await flush()
+  assert.ok(text().includes('Message delivered to the conductor of pay.'), text())
+  assert.equal(card().querySelector(ASK_BOX).value, '', 'the sent text stays after it was delivered')
+  await type(card().querySelector(ASK_BOX), 'and now?')
+  assert.equal(buttonIn(card(), 'Ask').disabled, false, 'Ask stays off after the first one settled')
+  assert.equal(sends.length + actionsOn('local').length, 1)
+})
+
+test('a slow Ask on the machines page whose answer does not come: after a switch to one machine it stays pending, then is not known, with no blind resend', async () => {
+  const asked = deferred()
+  let asks = 0
+  const machines = twoMachines({ ask: () => { asks++; return asked.promise } })
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay'), session('docs')]),
+      'POST /sessions/pay/ask': () => { asks++; return { delivery: 'delivered' } }
+    }
+  })
+  await type(payCard(section('local')).querySelector(ASK_BOX), 'status?')
+  await click(buttonIn(payCard(section('local')), 'Ask'))
+  assert.equal(asks, 1)
+  delete machines['vm-1']
+  await tick(30000)
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  const kept = payCard().querySelector(ASK_BOX).value
+  if (kept !== 'status?') await type(payCard().querySelector(ASK_BOX), 'status?')
+  assert.equal(buttonIn(payCard(), 'Ask').disabled, true, 'Ask is offered again while the first is on its way')
+  await click(buttonIn(payCard(), 'Ask'))
+  assert.equal(asks, 1, 'the message was sent twice')
+  assert.equal(kept, 'status?', 'the text on its way was lost')
+  await act(async () => asked.reject(new Error('Request timed out')))
+  await flush()
+  assert.ok(text().includes('not known whether the message was sent'), text())
+  assert.equal(payCard().querySelector(ASK_BOX).value, '', 'the text that may have been sent is offered again')
+  assert.equal(asks, 1)
+})

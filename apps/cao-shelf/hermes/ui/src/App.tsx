@@ -8,7 +8,7 @@ import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useOwner, usePageOwner, usePanel } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restStillAt, restTarget } from './machines'
 import { restOnly } from './rpc'
@@ -161,6 +161,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         : null
 
   const groups = visible.length > 0 ? groupByTier(visible) : null
+  // what is typed in the cards is held under the same route (`useDraft`): a read that shows the
+  // cards ends the drafts of the sessions it no longer has
+  useKeepDrafts(readRoute, shelf && !noSnapshot ? shelf : null)
   // A Start on this machine that is not resolved yet, from either page kind and any profile
   // (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
   const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null }

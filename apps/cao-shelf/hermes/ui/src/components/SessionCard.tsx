@@ -7,8 +7,9 @@ import { MAX_CHIPS } from 'shelf-core-ui/logic/shelf'
 import type { Session, Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
-import { StopScopeContext, usePageOwner, usePanel } from '../owner'
+import { StopScopeContext, askKey, askSlot, useDraft, usePageOwner, usePanel } from '../owner'
 import { resultUnknown } from '../rpc'
+import { machineOf } from '../starts'
 import { AnswerBox } from './AnswerBox'
 import { HistoryDrawer } from './HistoryDrawer'
 import { StopDialog } from './StopDialog'
@@ -36,24 +37,34 @@ export function SessionCard({ session, onNotice }: {
   const held = scope && owner ? { scope, owner } : null
   const busyStop = held?.owner.stopping
   const stopOff = disabledReason || (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
-  const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<Record<string, unknown> | null>(null)
   // held by the page owner, so a poll that moves this card to another tier keeps it open
   const [hist, toggleHist] = usePanel(`history\n${session.name}`)
   const conductor = session.conductor
+  // the Ask draft, held by the page owner under a known route (`useDraft`), so a switch between one
+  // machine and several keeps it; and an Ask on its way, held by the owner for the card's machine
+  // (`askKey`), so the card of the other page kind offers no second Ask until it settles. Without
+  // either: the card's own state, as on main.
+  const [text, setText] = useDraft(session.name, askSlot(conductor?.id ?? ''), 'ask')
+  const machine = machineOf(api)
+  const setAsking = owner?.setAsking
+  const pendingKey = setAsking && machine !== undefined && conductor ? askKey(machine, session.name, conductor.id) : null
+  const asking = pendingKey !== null && owner!.asking.has(pendingKey)
   const stale = session.tier === 'stale'
   const waiting = [conductor as Terminal | null, ...(session.helpers || [])].filter(
     (t): t is Terminal => t != null && t.status === 'waiting_user_answer'
   )
 
   const ask = () => {
-    if (!conductor || !text.trim()) return
+    if (!conductor || !text.trim() || asking) return
     // the box stays editable while the ask runs: only the text that was sent is cleared, never a
     // newer draft typed meanwhile
     const sent = text
     const clearSent = () => setText(now => (now === sent ? '' : now))
-    setBusy(true)
+    const key = pendingKey
+    const pending = (on: boolean) => (key && setAsking ? setAsking(key, on) : setBusy(on))
+    pending(true)
     api.ask(session.name, { message: sent.trim(), conductor_id: conductor.id })
       .then(res => {
         onNotice(deliveryText(res.delivery ?? '', session.name))
@@ -63,7 +74,7 @@ export function SessionCard({ session, onNotice }: {
         onNotice(messageOf(err))
         if (resultUnknown(err)) clearSent() // it may have been sent: no blind resend
       })
-      .finally(() => setBusy(false))
+      .finally(() => pending(false))
   }
 
   const stop = () => {
@@ -105,7 +116,7 @@ export function SessionCard({ session, onNotice }: {
           <Button
             variant="destructiveOutline"
             size="xs"
-            disabled={busy || Boolean(stopOff)}
+            disabled={busy || asking || Boolean(stopOff)}
             title={stopOff || undefined}
             onClick={stop}
           >
@@ -143,7 +154,7 @@ export function SessionCard({ session, onNotice }: {
           />
           <Button
             size="sm"
-            disabled={busy || !text.trim() || Boolean(disabledReason)}
+            disabled={busy || asking || !text.trim() || Boolean(disabledReason)}
             title={disabledReason || undefined}
             onClick={ask}
           >
@@ -153,7 +164,7 @@ export function SessionCard({ session, onNotice }: {
       ) : null}
       {hist ? <HistoryDrawer session={session.name} /> : null}
       {waiting.map(t => (
-        <AnswerBox key={t.id} terminal={t} onNotice={onNotice} />
+        <AnswerBox key={t.id} session={session.name} terminal={t} onNotice={onNotice} />
       ))}
       {plan ? (
         <StopDialog session={session} plan={plan} onClose={() => setPlan(null)} onNotice={onNotice} />

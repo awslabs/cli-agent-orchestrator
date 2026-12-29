@@ -4,7 +4,7 @@ import type { Terminal } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
 import { ctxSetInterval } from '../ctx'
-import { SectionContext } from '../owner'
+import { SectionContext, answerSlot, useDraft } from '../owner'
 import { resultUnknown } from '../rpc'
 import { MACHINE_TEXT } from '../shared/machines'
 import { answerHeld } from '../starts'
@@ -17,7 +17,8 @@ interface PromptData {
   prompt_token: string | null
 }
 
-export function AnswerBox({ terminal, onNotice }: {
+export function AnswerBox({ session, terminal, onNotice }: {
+  session: string
   terminal: Terminal
   onNotice: (msg: string) => void
 }) {
@@ -25,10 +26,15 @@ export function AnswerBox({ terminal, onNotice }: {
   const [prompt, setPrompt] = useState<PromptData | null>(null)
   const [readError, setReadError] = useState('')
   const [changed, setChanged] = useState(false)
-  const [answer, setAnswer] = useState('')
+  // the draft and the prompt it was written for (the last prompt read), held by the page owner under
+  // a known route (`useDraft`), so a switch between one machine and several keeps them: the box of
+  // the other page kind clears the draft when it reads a new prompt, as this one does
+  const [answer, setAnswer] = useDraft(session, answerSlot(terminal.id), 'answer')
+  const [shownToken, setShown] = useDraft(session, answerSlot(terminal.id), 'prompt')
   const [busy, setBusy] = useState(false)
   const [reads, setReads] = useState(0)
   const shown = useRef('')
+  shown.current = shownToken
   const typed = useRef('')
   typed.current = answer
   // in a machine section the question is read only while the machine's view is available: a
@@ -51,7 +57,10 @@ export function AnswerBox({ terminal, onNotice }: {
             setAnswer('')
             setChanged(true)
           }
-          if (seen) shown.current = seen
+          if (seen && seen !== shown.current) {
+            shown.current = seen
+            setShown(seen)
+          }
           setPrompt(d)
           setReadError('')
         })
@@ -67,7 +76,7 @@ export function AnswerBox({ terminal, onNotice }: {
       gone = true
       stop()
     }
-  }, [api, terminal.id, terminal.last_active, reads, paused])
+  }, [api, terminal.id, terminal.last_active, reads, paused, setAnswer, setShown])
 
   const token = (prompt && typeof prompt.prompt_token === 'string' && prompt.prompt_token) || ''
   // an earlier Answer to this terminal that is pending, or whose call got no reply, may still be

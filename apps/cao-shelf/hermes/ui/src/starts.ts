@@ -133,10 +133,15 @@ function answerOn<B extends object, T>(connection: string, terminal: string, bod
 /** The machine of each adapter `onMachine` made. */
 const MACHINE_OF = new WeakMap<ShelfApi, string>()
 
+/** The machine of `api`, an adapter `onMachine` made; undefined for any other. */
+export function machineOf(api: ShelfApi): string | undefined {
+  return MACHINE_OF.get(api)
+}
+
 /** True while an Answer sent through `api` (an adapter `onMachine` made) to `terminal` may still
  *  run: no other answer is offered there (`MACHINE_TEXT.answerHeld`). */
 export function answerHeld(api: ShelfApi, terminal: string): boolean {
-  const connection = MACHINE_OF.get(api)
+  const connection = machineOf(api)
   return connection !== undefined && answerHeldOn(connection, terminal)
 }
 

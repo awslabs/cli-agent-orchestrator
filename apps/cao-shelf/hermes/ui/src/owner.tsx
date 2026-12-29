@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT, machineNotice } from './shared/machines'
 import { loadTiers, TIER_KEY, type TierKey, type TierVisibility } from 'shelf-core-ui/logic/shelf'
-import type { Session } from 'shelf-core-ui/types'
+import type { Session, ShelfResponse } from 'shelf-core-ui/types'
 import { messageOf } from './api'
 import { ShelfContext } from './context'
 import { routeKey } from './machines'
@@ -67,6 +67,27 @@ export interface PageOwnerValue {
    *  (a Stop whose plan comes after a switch) keeps working on an unchanged route, and nothing is
    *  called once the whole page is closed. */
   onRoster: (key: string) => boolean
+  /** What is typed in the cards (an Ask, an Answer and the prompt it was written for), by route,
+   *  CAO address, session and slot: see `useDraft`. */
+  drafts: ReadonlyMap<string, Draft>
+  setDraft: (key: string, at: Omit<Draft, 'value'>, update: (prev: string) => string) => void
+  /** A read of route `route` at CAO address `base` shows the session slots `live`: the drafts of
+   *  that route it does not show, or of another address, end (`useKeepDrafts`). */
+  keepDrafts: (route: string, base: string, live: ReadonlySet<string>) => void
+  /** The Asks on their way, by machine, session and conductor (`askKey`): a card that mounts again
+   *  while one is (the other page kind) offers no second Ask. Each ends when its call settles. */
+  asking: ReadonlySet<string>
+  setAsking: (key: string, on: boolean) => void
+}
+
+/** A value typed in a card that the page owner holds (`useDraft`): the route and CAO address of
+ *  its card, its session, and what in the card it is for (`askSlot`, `answerSlot`). */
+interface Draft {
+  route: string
+  base: string
+  session: string
+  slot: string
+  value: string
 }
 
 const PageOwnerContext = createContext<PageOwnerValue | null>(null)
@@ -119,7 +140,13 @@ export const PanelScopeContext = createContext('')
  *  with the old card, as it was before the owner held it. Under no known route it stays ''. */
 export function CaoScope({ base, children }: { base: string; children: ReactNode }) {
   const outer = useContext(PanelScopeContext)
-  return <PanelScopeContext.Provider value={outer ? `${outer}\n${base}` : ''}>{children}</PanelScopeContext.Provider>
+  // and of what is typed in them (`useDraft`): the drafts of another address are not shown here
+  const drafts = useMemo(() => (outer ? { route: outer, base } : null), [outer, base])
+  return (
+    <PanelScopeContext.Provider value={outer ? `${outer}\n${base}` : ''}>
+      <DraftScopeContext.Provider value={drafts}>{children}</DraftScopeContext.Provider>
+    </PanelScopeContext.Provider>
+  )
 }
 
 /** Whether a drawer or panel (`id`, for example `history\npay`) is open, and its toggle. Under a
@@ -144,6 +171,62 @@ export function usePanel(id: string, at?: string): [boolean, () => void] {
   return [open, toggle]
 }
 
+/** Where the cards below keep what is typed in them: the route and CAO address of `CaoScope`; null
+ *  under no known route. */
+const DraftScopeContext = createContext<{ route: string; base: string } | null>(null)
+
+/** The slot of a card's Ask box (its conductor) and of an Answer box (its waiting terminal). */
+export const askSlot = (conductor: string) => JSON.stringify(['ask', conductor])
+export const answerSlot = (terminal: string) => JSON.stringify(['answer', terminal])
+const liveKey = (session: string, slot: string) => JSON.stringify([session, slot])
+
+/** A text typed in a card (`name`) for `slot` of `session`, and its setter (a text or an update).
+ *  Under a known route it is held by the page owner, as a drawer is (`usePanel`): the card of the
+ *  same route, CAO address and session shows it after a switch between one machine and several. It
+ *  ends when it is set back to '', or when a read of its route no longer shows its session
+ *  with that slot (`useKeepDrafts`): a session that went away, an Answer box whose terminal no
+ *  longer waits. Under no known route (a Desktop without the multi-machine door, or no focused
+ *  agent): the component's own state, as before the owner. */
+export function useDraft(session: string, slot: string, name: string): [string, (update: string | ((prev: string) => string)) => void] {
+  const owner = useContext(PageOwnerContext)
+  const scope = useContext(DraftScopeContext)
+  const [own, setOwn] = useState('')
+  const setDraft = scope ? owner?.setDraft : undefined
+  const route = scope?.route ?? ''
+  const base = scope?.base ?? ''
+  const key = JSON.stringify([route, base, session, slot, name])
+  const set = useCallback((update: string | ((prev: string) => string)) => {
+    if (!setDraft) {
+      setOwn(update)
+      return
+    }
+    setDraft(key, { route, base, session, slot }, prev => (typeof update === 'function' ? update(prev) : update))
+  }, [setDraft, key, route, base, session, slot])
+  return [setDraft ? (owner!.drafts.get(key)?.value ?? '') : own, set]
+}
+
+/** Call where a read of route `route` shows its cards (`shelf`; null: it shows none now, and nothing
+ *  ends): the drafts of that route the read does not show end, as a card's own state did when the
+ *  card went away. A session in a hidden tier is still shown by the read. */
+export function useKeepDrafts(route: string | null, shelf: ShelfResponse | null): void {
+  const keep = useContext(PageOwnerContext)?.keepDrafts
+  useEffect(() => {
+    if (!keep || !route || !shelf) return
+    const live = new Set<string>()
+    for (const s of shelf.sessions || []) {
+      if (s.conductor) live.add(liveKey(s.name, askSlot(s.conductor.id)))
+      for (const t of [s.conductor, ...(s.helpers || [])]) {
+        if (t && t.status === 'waiting_user_answer') live.add(liveKey(s.name, answerSlot(t.id)))
+      }
+    }
+    keep(route, shelf.cao?.base_url ?? '', live)
+  }, [keep, route, shelf])
+}
+
+/** The key of an Ask on its way: the machine of the card's adapter (`machineOf`), its session and
+ *  conductor. */
+export const askKey = (machine: string, session: string, conductor: string) => JSON.stringify([machine, session, conductor])
+
 /** Why a route's actions are off now, from the owner's reasons; a route not on the page is off
  *  (`gone`, by default: not reachable). */
 export function reasonOf(reasons: Readonly<Record<string, string | null>>, key: string, gone?: string): string | null {
@@ -160,6 +243,8 @@ export function PageOwner({ children }: { children: ReactNode }) {
   const ops = useRef(0)
   const [tiers, setTiers] = useState<TierVisibility>(loadTiers)
   const [panels, setPanels] = useState<ReadonlySet<string>>(() => new Set())
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(() => new Map())
+  const [pendingAsks, setPendingAsks] = useState<ReadonlySet<string>>(() => new Set())
   const machines = useRef<Machines>(undefined)
   const roster = useCallback(() => machines.current, [])
   const setRoster = useCallback((m: Machines) => { machines.current = m }, [])
@@ -187,6 +272,37 @@ export function PageOwner({ children }: { children: ReactNode }) {
       if (prev.has(key) === open) return prev
       const next = new Set(prev)
       if (open) next.add(key)
+      else next.delete(key)
+      return next
+    }), [])
+
+  const setDraft = useCallback((key: string, at: Omit<Draft, 'value'>, update: (prev: string) => string) =>
+    setDrafts(prev => {
+      const was = prev.get(key)?.value ?? ''
+      const value = update(was)
+      if (value === was) return prev
+      const next = new Map(prev)
+      if (value === '') next.delete(key)
+      else next.set(key, { ...at, value })
+      return next
+    }), [])
+
+  const keepDrafts = useCallback((route: string, base: string, live: ReadonlySet<string>) =>
+    setDrafts(prev => {
+      let next: Map<string, Draft> | null = null
+      for (const [key, d] of prev) {
+        if (d.route !== route || (d.base === base && live.has(liveKey(d.session, d.slot)))) continue
+        next ??= new Map(prev)
+        next.delete(key)
+      }
+      return next ?? prev
+    }), [])
+
+  const setAsking = useCallback((key: string, on: boolean) =>
+    setPendingAsks(prev => {
+      if (prev.has(key) === on) return prev
+      const next = new Set(prev)
+      if (on) next.add(key)
       else next.delete(key)
       return next
     }), [])
@@ -252,7 +368,12 @@ export function PageOwner({ children }: { children: ReactNode }) {
     roster,
     setRoster,
     onRoster,
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster])
+    drafts,
+    setDraft,
+    keepDrafts,
+    asking: pendingAsks,
+    setAsking,
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)
