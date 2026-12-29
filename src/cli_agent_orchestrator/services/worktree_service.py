@@ -171,7 +171,7 @@ def _ensure_worktree_subdir_gitignored(worktrees_dir: str) -> None:
         logger.warning("worktree setup: failed to write %s: %s", gitignore_path, e)
 
 
-def remove_worktree(repo_root: str, terminal_id: str) -> None:
+def remove_worktree(repo_root: str, terminal_id: str, caller_id: str | None = None) -> None:
     """Best-effort teardown: ``git worktree remove --force`` (agents commonly
     leave modified/untracked files behind, so a plain ``remove`` would
     refuse) followed by a SAFE branch delete (``git branch -d``, not
@@ -187,6 +187,10 @@ def remove_worktree(repo_root: str, terminal_id: str) -> None:
     Phase 3's ``cao worktrees clean`` to sweep up later, not silent data
     loss. Only the (uncommitted/untracked) working-tree contents of the
     worktree itself are ever force-discarded.
+
+    ``caller_id`` is the terminal that started this worker. If it has a
+    worktree of its own, work that is merged there counts as merged too: that
+    is where a worker merges what its own workers did.
 
     Never raises -- called from terminal-teardown paths (``delete_terminal``,
     and the failure-cleanup path in ``create_terminal``) that must not fail
@@ -207,6 +211,12 @@ def remove_worktree(repo_root: str, terminal_id: str) -> None:
             result.stderr.strip(),
         )
     result = _run_git(["branch", "-d", branch], cwd=repo_root)
+    if result.returncode != 0 and caller_id:
+        caller_checkout = worktree_path_for(repo_root, caller_id)
+        # Fails if the caller has no worktree, or has a detached HEAD: then no
+        # branch would hold the commits once the caller's worktree is removed.
+        if _run_git(["symbolic-ref", "-q", "HEAD"], cwd=caller_checkout).returncode == 0:
+            result = _run_git(["branch", "-d", branch], cwd=caller_checkout)
     if result.returncode != 0:
         logger.warning(
             "worktree cleanup: 'git branch -d %s' failed (left in place -- likely has "

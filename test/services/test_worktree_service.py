@@ -331,6 +331,46 @@ class TestWorktreeRequestedFromAWorktree:
         assert not Path(nested).exists()
         assert Path(parent).exists()
 
+    def test_branch_that_the_caller_has_merged_is_deleted(self, repo: Path) -> None:
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        child_head = self._commit(child, "from_child.txt")
+        subprocess.run(["git", "merge", "-q", child_head], cwd=parent, check=True)
+
+        remove_worktree(*parse_worktree_path(child), "term_a")
+
+        assert self._cao_branches(repo) == {branch_for("term_a"): child_head}
+
+    def test_branch_without_commits_of_its_own_is_deleted(self, repo: Path) -> None:
+        # The branch starts at the caller's commit, which the main branch lacks.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        parent_head = self._commit(parent, "from_parent.txt")
+        child = create_worktree(find_repo_root(parent), "term_b")
+
+        remove_worktree(*parse_worktree_path(child), "term_a")
+
+        assert self._cao_branches(repo) == {branch_for("term_a"): parent_head}
+
+    def test_branch_that_nobody_merged_is_kept(self, repo: Path) -> None:
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        child_head = self._commit(child, "from_child.txt")
+
+        remove_worktree(*parse_worktree_path(child), "term_a")
+
+        assert self._cao_branches(repo)[branch_for("term_b")] == child_head
+
+    def test_branch_merged_only_into_a_detached_head_is_kept(self, repo: Path) -> None:
+        # Ending the caller drops its detached HEAD, and the merge with it.
+        parent = create_worktree(find_repo_root(str(repo)), "term_a")
+        child = create_worktree(find_repo_root(parent), "term_b")
+        child_head = self._commit(child, "from_child.txt")
+        subprocess.run(["git", "checkout", "-q", "--detach", child_head], cwd=parent, check=True)
+
+        remove_worktree(*parse_worktree_path(child), "term_a")
+
+        assert self._cao_branches(repo)[branch_for("term_b")] == child_head
+
     def test_child_of_a_worktree_that_the_parent_made_survives(self, repo: Path) -> None:
         # The parent ran `git worktree add` itself, below its own checkout.
         parent = create_worktree(find_repo_root(str(repo)), "term_a")

@@ -8785,7 +8785,9 @@ def dismantle_terminal_runtime(
         if parsed is not None:
             worktree_repo_root, worktree_terminal_id = parsed
             if worktree_terminal_id == terminal_id:
-                worktree_service.remove_worktree(worktree_repo_root, worktree_terminal_id)
+                worktree_service.remove_worktree(
+                    worktree_repo_root, worktree_terminal_id, metadata.get("caller_id")
+                )
 
     # Grok cleanup can be deferred when a private-home owner cannot yet be
     # inspected/stopped.  Keep both the provider mapping and DB metadata so
