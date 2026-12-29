@@ -26,7 +26,7 @@ import shlex
 import time
 from typing import List, Optional
 
-from wcwidth import wcwidth
+from wcwidth import wcswidth
 
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_FILE
@@ -693,15 +693,12 @@ class OpenCodeCliProvider(BaseProvider):
             return clean
         rows = []
         for row in clean.split("\n"):
-            columns = 0
-            for index, char in enumerate(row):
-                if columns >= len(bar.group()):
-                    # Four blank columns come before the sidebar. Emoji can measure wider
-                    # than the terminal drew them, so cut at blanks, never inside a word.
-                    gap = row.find("  ", index)
-                    row = row if gap < 0 else row[:gap]
+            for gap in re.finditer(r" {2,}", row):
+                # Four blank columns come before the sidebar, so its gap ends past the bar.
+                # Measured as a whole: one emoji can be several characters in two columns.
+                if wcswidth(row[: gap.end()]) >= len(bar.group()) + 2:
+                    row = row[: gap.start()]
                     break
-                columns += max(wcwidth(char), 0)
             rows.append(row)
         return "\n".join(rows)
 
