@@ -1115,10 +1115,11 @@ function useDraft(session, slot, name) {
   const key = JSON.stringify([route, base, session, slot, name]);
   const set = useCallback((update) => {
     if (!setDraft) {
-      setOwn(update);
+      setOwn((prev) => typeof update === "function" ? update(prev) : update);
       return;
     }
-    setDraft(key, { route, base, session, slot }, (prev) => typeof update === "function" ? update(prev) : update);
+    const peer = (all) => (other) => all.get(JSON.stringify([route, base, session, slot, other]))?.value ?? "";
+    setDraft(key, { route, base, session, slot }, (prev, all) => typeof update === "function" ? update(prev, peer(all)) : update);
   }, [setDraft, key, route, base, session, slot]);
   return [setDraft ? owner.drafts.get(key)?.value ?? "" : own, set];
 }
@@ -1181,7 +1182,7 @@ function PageOwner({ children }) {
   }), []);
   const setDraft = useCallback((key, at, update) => setDrafts((prev) => {
     const was = prev.get(key)?.value ?? "";
-    const value2 = update(was);
+    const value2 = update(was, prev);
     if (value2 === was) return prev;
     const next = new Map(prev);
     if (value2 === "") next.delete(key);
@@ -1204,6 +1205,30 @@ function PageOwner({ children }) {
     else next.delete(key);
     return next;
   }), []);
+  const moveScope = useCallback((from, to) => {
+    setPanels((prev) => {
+      const held = [...prev].filter((k) => k.startsWith(`${from}
+`));
+      if (!held.length) return prev;
+      const next = new Set(prev);
+      for (const k of held) {
+        next.delete(k);
+        next.add(`${to}${k.slice(from.length)}`);
+      }
+      return next;
+    });
+    setDrafts((prev) => {
+      if (![...prev.values()].some((d) => d.route === from)) return prev;
+      const next = new Map([...prev].filter(([, d]) => d.route !== from));
+      for (const [key, d] of prev) {
+        if (d.route !== from) continue;
+        const [, ...rest] = JSON.parse(key);
+        const moved = JSON.stringify([to, ...rest]);
+        if (!next.has(moved)) next.set(moved, { ...d, route: to });
+      }
+      return next;
+    });
+  }, []);
   const report = useCallback((key, reason) => {
     setReasons((prev) => {
       if (reason === void 0) {
@@ -1263,8 +1288,9 @@ function PageOwner({ children }) {
     setDraft,
     keepDrafts,
     asking: pendingAsks,
-    setAsking
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking]);
+    setAsking,
+    moveScope
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking, moveScope]);
   const stopApi = stop?.api ?? null;
   const stopCtx = useMemo(() => stopApi ? {
     api: stopApi,
@@ -1560,25 +1586,26 @@ function AnswerBox({ session, terminal, onNotice }) {
     const value = (text || "").trim();
     if (!value || busy || disabledReason || !token || held) return;
     setBusy(true);
+    const clearSent = () => setAnswer((now, peer) => now.trim() === value && (peer ? peer("prompt") : shown.current) === token ? "" : now);
     api.answer(terminal.id, { answer: value, expect_status: "waiting_user_answer", prompt_token: token }).then(() => {
       onNotice(`${terminal.label || terminal.id}: answered`);
-      setAnswer("");
+      clearSent();
       setChanged(false);
       setReads((n) => n + 1);
     }).catch((err) => {
       const e = err;
       const code = e?.error?.code;
       if (code === "prompt_changed") {
-        setAnswer("");
+        clearSent();
         setChanged(true);
         setReads((n) => n + 1);
         onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`);
       } else if (resultUnknown(err)) {
-        setAnswer((now) => now.trim() === value ? "" : now);
+        clearSent();
         setReads((n) => n + 1);
         onNotice(messageOf(err));
       } else if (code === "already_answered") {
-        setAnswer("");
+        clearSent();
         setReads((n) => n + 1);
         onNotice(`${terminal.label || terminal.id} was answered moments ago. Nothing was sent.`);
       } else {
@@ -2433,9 +2460,10 @@ const hostTimer = {
 const ONE_PAGE = "\none-machine page";
 const LOCAL = "\nthe page's machine";
 const READ_AT = /* @__PURE__ */ new WeakMap();
+const restScope = (at) => JSON.stringify(["rest", at.connectionId, at.profile]);
 const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
 function ShelfPage({ door, machines, others = [] }) {
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner();
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, moveScope } = useOwner();
   useStarts();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
@@ -2477,7 +2505,11 @@ ${readProfile ?? ""}
   const cardsOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null;
   const stopKey = readRoute ?? ONE_PAGE;
-  const panelScope = readRoute ?? "";
+  const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null;
+  const panelScope = readRoute ?? pendingScope ?? "";
+  useLayoutEffect(() => {
+    if (readRoute && pendingScope) moveScope(pendingScope, readRoute);
+  }, [readRoute, pendingScope, moveScope]);
   const [historyOpen, toggleHistory] = usePanel("all-history", panelScope);
   const stopScope = useMemo(() => door ? { key: stopKey, label: "", gone: MACHINE_TEXT.routeMoved } : null, [door, stopKey]);
   const loadError = error ? error.message : "";
@@ -2491,7 +2523,7 @@ ${readProfile ?? ""}
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = off ? MACHINE_TEXT.notConnected : loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
-  useKeepDrafts(readRoute, shelf && !noSnapshot ? shelf : null);
+  useKeepDrafts(panelScope || null, shelf && !noSnapshot ? shelf : null);
   const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL };
   const startOff = heldReason(startAt.connectionId);
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
