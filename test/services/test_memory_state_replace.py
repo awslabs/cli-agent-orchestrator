@@ -320,7 +320,7 @@ def export(service, monkeypatch, out, *flags, exit_code=0):
     return result.output
 
 
-UNSURE = (
+INCOMPLETE_NOTE = (
     "looks like earlier texts that CAO can't read, so the history may be incomplete{}. "
     "If the line is only an example, put it inside a sentence and export again.\n"
 )
@@ -350,13 +350,13 @@ def test_history_export_names_a_note_with_an_unreadable_archive(
     assert "okf_export_unreadable_state_history" not in caplog.text
     output = export(service, monkeypatch, tmp_path / f"new-{target}", "--include-history")
     named = f"  'status.md': line {number} "
-    assert "  history may be incomplete: 1\n" + named + UNSURE.format("") in output
+    assert "  history may be incomplete: 1\n" + named + INCOMPLETE_NOTE.format("") in output
     assert "'other.md'" not in output
     assert "okf_export_unreadable_state_history key=status" in caplog.text
 
     if target == "bundle":
         output = export(service, monkeypatch, out, "--include-history")
-        assert named + UNSURE.format(KEPT) in output
+        assert named + INCOMPLETE_NOTE.format(KEPT) in output
         assert "Archived." in (out / "history" / "status.md").read_text()
     else:
         before = out.read_bytes()
@@ -364,7 +364,7 @@ def test_history_export_names_a_note_with_an_unreadable_archive(
         assert out.read_bytes() == before
         assert "already exists and was not replaced" in output
         assert "Choose another file name." in output
-        assert named + UNSURE.format("") in output and "Exported scope" not in output
+        assert named + INCOMPLETE_NOTE.format("") in output and "Exported scope" not in output
 
 
 def test_an_example_line_in_an_ordinary_note_gets_the_same_true_message(
@@ -376,7 +376,7 @@ def test_an_example_line_in_an_ordinary_note_gets_the_same_true_message(
     export(service, monkeypatch, out, "--include-history")
     path = Path(store(service, "```\n<!-- cao-state-history: example -->\n```").file_path)
     output = export(service, monkeypatch, out, "--include-history")
-    assert UNSURE.format(KEPT) in output
+    assert INCOMPLETE_NOTE.format(KEPT) in output
 
     path.write_text(path.read_text().replace("\n<!-- cao", "\nWrite <!-- cao"))
     output = export(service, monkeypatch, out, "--include-history")
