@@ -227,7 +227,7 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | read its composer holding anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
-Special keys, including every bare Enter above, are refused when the pane is back at its launch shell; the refused recovery is logged and the message stays `DELIVERED`. Only codex, kiro_cli, omp, opencode_cli and vibe_cli record their launch shell, so other providers have no such check.
+Special keys, including every bare Enter above, are refused when the pane is back at its launch shell; the refused recovery is logged and the message stays `DELIVERED`. Only codex, kiro_cli, omp, opencode_cli and vibe record their launch shell, so other providers have no such check.
 
 A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
 
