@@ -696,11 +696,13 @@ apply to its kind is `null`:
     but no launch, because the parent had no open launch when the child was
     created. The walk up stops there.
 
-A launch with no edge of its own has `has_edge` `false`: its edge was pruned
-after `data_foundation.spawn_edges.retention_days`, or it was recorded before
-`spawn_edges` existed. It is still a `launch` node with the same `id` from
-every starting point, but its own parent is not known, so the walk up stops at
-it.
+A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
+after `data_foundation.spawn_edges.retention_days`, it was recorded before
+`spawn_edges` existed, or its edge insert failed (the launch is still
+recorded). It is still a `launch` node with the same `id` from every starting
+point, but its own parent is not known, so the walk up stops at it. Retention
+keeps an ended launch's edge while a kept edge names it as the parent, so a
+walk down still reaches a live descendant of an ended launch.
 
 Nodes are keyed on the launch, never on the terminal id, because a later agent
 can reuse a terminal id. A child is matched on its parent's launch. `alive` is
@@ -712,6 +714,11 @@ node may belong to a newer agent now.
 that exists. A client that acts on a whole branch should refuse a truncated
 result rather than act on part of it. In-process callers use
 `lineage_service.walk_lineage`, which returns the same JSON.
+
+The walk reads one level at a time, so it is not one snapshot. A launch that
+starts or ends during the call may or may not be in the result. A client that
+acts on a whole branch should walk again after it acts, to catch a launch that
+started in the meantime.
 
 #### Terminal descriptions
 

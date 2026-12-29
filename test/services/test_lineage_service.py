@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import pytest
@@ -21,7 +22,7 @@ from cli_agent_orchestrator.clients.database import (
     SpawnEdgeInput,
     SpawnEdgeModel,
 )
-from cli_agent_orchestrator.services import lineage_service
+from cli_agent_orchestrator.services import data_foundation, lineage_service
 from cli_agent_orchestrator.services.lineage_service import (
     NODE_KEYS,
     LineageNotFound,
@@ -303,7 +304,8 @@ class TestUnresolvedParents:
 class TestLaunchesWithNoEdge:
     """A launch whose own edge is gone is still that launch, with ``has_edge`` false."""
 
-    def test_a_parent_whose_edge_was_pruned_is_still_that_launch_and_the_walk_stops(self, team):
+    def test_a_parent_whose_edge_is_gone_is_still_that_launch_and_the_walk_stops(self, team):
+        """An edge pruned before retention kept parents, or one whose insert failed."""
         top, _ = team.launch()
         parent, parent_launch = team.launch(parent=top)
         child, child_launch = team.launch(parent=parent)
@@ -362,6 +364,45 @@ class TestLaunchesWithNoEdge:
             False,
             None,
         )
+
+
+class TestRetention:
+    def test_a_walk_down_after_a_prune_still_reaches_a_live_grandchild(self, team):
+        """The review case on #2145: an ended middle launch past retention, a live leaf."""
+        sup, sup_launch = team.launch()
+        middle, middle_launch = team.launch(parent=sup)
+        _, leaf_launch = team.launch(parent=middle)
+        team.end(middle)
+        old = datetime.now(timezone.utc) - timedelta(days=120)
+        with database.SessionLocal() as db:
+            db.query(SpawnEdgeModel).update({"created_at": old})
+            db.commit()
+
+        assert data_foundation.prune_expired_spawn_edges() == 0
+        result = walk_lineage(sup, up=False)
+
+        assert _shape(result) == [
+            (f"launch:{sup_launch}", None, 0),
+            (f"launch:{middle_launch}", f"launch:{sup_launch}", 1),
+            (f"launch:{leaf_launch}", f"launch:{middle_launch}", 2),
+        ]
+        assert [node["alive"] for node in result["nodes"]] == [True, False, True]
+        assert result["truncated"] is False
+
+
+class TestChunkedReads:
+    def test_reads_split_into_small_chunks_give_the_same_walk(self, team, monkeypatch):
+        """``IN`` lists are split for old SQLite builds; the walk must not change."""
+        sup, _ = team.launch()
+        children = [team.launch(parent=sup)[0] for _ in range(5)]
+        for child in children[:2]:
+            team.launch(parent=child)
+        whole = walk_lineage(sup)
+
+        monkeypatch.setattr(database, "_IN_CHUNK", 2)
+
+        assert walk_lineage(sup) == whole
+        assert len(whole["nodes"]) == 8
 
 
 class TestRunNodes:

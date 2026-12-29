@@ -806,17 +806,28 @@ def _spawn_edge_dict(row: SpawnEdgeModel) -> Dict[str, Any]:
     return {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
 
 
+#: The most values one ``IN (...)`` list of the lineage reads holds. SQLite before
+#: 3.32 allows 999 bound variables in one statement, and a pair filter uses two lists.
+_IN_CHUNK = 400
+
+
+def _in_chunks(values: Collection[Any]) -> List[List[Any]]:
+    items = sorted(set(values))
+    return [items[start : start + _IN_CHUNK] for start in range(0, len(items), _IN_CHUNK)]
+
+
 def get_spawn_edges_for_launches(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
     """The edges of these launches, keyed on ``launch_id``. May raise.
 
-    A launch with no edge (pruned, or recorded before ``spawn_edges`` existed) is
-    absent from the result.
+    A launch with no edge (pruned, recorded before ``spawn_edges`` existed, or
+    whose edge insert failed) is absent from the result.
     """
-    if not launch_ids:
-        return {}
+    result: Dict[int, Dict[str, Any]] = {}
     with SessionLocal() as db:
-        rows = db.query(SpawnEdgeModel).filter(SpawnEdgeModel.launch_id.in_(launch_ids)).all()
-        return {int(row.launch_id): _spawn_edge_dict(row) for row in rows}
+        for chunk in _in_chunks(launch_ids):
+            for row in db.query(SpawnEdgeModel).filter(SpawnEdgeModel.launch_id.in_(chunk)):
+                result[int(row.launch_id)] = _spawn_edge_dict(row)
+    return result
 
 
 def list_spawn_edge_children(parents: Collection[Tuple[str, int]]) -> List[Dict[str, Any]]:
@@ -827,33 +838,28 @@ def list_spawn_edge_children(parents: Collection[Tuple[str, int]]) -> List[Dict[
     ``parent_terminal_id`` as well lets SQLite use that column's index. Oldest
     first.
     """
-    if not parents:
-        return []
     wanted = set(parents)
+    found: Dict[int, Dict[str, Any]] = {}
     with SessionLocal() as db:
-        rows = (
-            db.query(SpawnEdgeModel)
-            .filter(
-                SpawnEdgeModel.parent_terminal_id.in_({terminal_id for terminal_id, _ in wanted}),
-                SpawnEdgeModel.parent_launch_id.in_({launch_id for _, launch_id in wanted}),
+        for chunk in _in_chunks(wanted):
+            rows = db.query(SpawnEdgeModel).filter(
+                SpawnEdgeModel.parent_terminal_id.in_({terminal_id for terminal_id, _ in chunk}),
+                SpawnEdgeModel.parent_launch_id.in_({launch_id for _, launch_id in chunk}),
             )
-            .order_by(SpawnEdgeModel.id.asc())
-            .all()
-        )
-        return [
-            _spawn_edge_dict(row)
-            for row in rows
-            if (row.parent_terminal_id, row.parent_launch_id) in wanted
-        ]
+            for row in rows:
+                if (row.parent_terminal_id, row.parent_launch_id) in wanted:
+                    found[int(row.id)] = _spawn_edge_dict(row)
+    return [found[edge_id] for edge_id in sorted(found)]
 
 
 def get_launch_records_by_ids(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
     """These launch records, keyed on ``id``. May raise."""
-    if not launch_ids:
-        return {}
+    result: Dict[int, Dict[str, Any]] = {}
     with SessionLocal() as db:
-        rows = db.query(LaunchRecordModel).filter(LaunchRecordModel.id.in_(launch_ids)).all()
-        return {int(row.id): _launch_record_dict(row) for row in rows}
+        for chunk in _in_chunks(launch_ids):
+            for row in db.query(LaunchRecordModel).filter(LaunchRecordModel.id.in_(chunk)):
+                result[int(row.id)] = _launch_record_dict(row)
+    return result
 
 
 def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
@@ -861,19 +867,20 @@ def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
 
     A terminal id with no open launch is absent from the result.
     """
-    if not terminal_ids:
-        return {}
+    result: Dict[str, int] = {}
     with SessionLocal() as db:
-        rows = (
-            db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
-            .filter(
-                LaunchRecordModel.terminal_id.in_(terminal_ids),
-                LaunchRecordModel.ended_at.is_(None),
+        for chunk in _in_chunks(terminal_ids):
+            rows = (
+                db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
+                .filter(
+                    LaunchRecordModel.terminal_id.in_(chunk),
+                    LaunchRecordModel.ended_at.is_(None),
+                )
+                .group_by(LaunchRecordModel.terminal_id)
             )
-            .group_by(LaunchRecordModel.terminal_id)
-            .all()
-        )
-        return {str(terminal_id): int(launch_id) for terminal_id, launch_id in rows}
+            for terminal_id, launch_id in rows:
+                result[str(terminal_id)] = int(launch_id)
+    return result
 
 
 def prune_spawn_edges(cutoff: datetime) -> int:
@@ -882,21 +889,36 @@ def prune_spawn_edges(cutoff: datetime) -> int:
     An edge whose launch is still open (``launch_records.ended_at IS NULL``) is
     kept whatever its age, so a long-lived supervisor keeps its link. An edge
     whose launch row is missing counts as ended.
+
+    An edge is also kept while another edge names its launch as
+    ``parent_launch_id`` (#1667). Then the chain from any kept edge up to its root
+    stays whole, and a walk down from an ancestor still reaches a live
+    descendant of an ended launch. Edges go leaves first, repeated until no more
+    can go, so an ended chain with nothing kept below it goes in one call.
     """
+    deleted_total = 0
     with SessionLocal() as db:
-        open_launch_ids = db.query(LaunchRecordModel.id).filter(
-            LaunchRecordModel.ended_at.is_(None)
-        )
-        deleted = (
-            db.query(SpawnEdgeModel)
-            .filter(
-                SpawnEdgeModel.created_at < cutoff,
-                SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+        while True:
+            open_launch_ids = db.query(LaunchRecordModel.id).filter(
+                LaunchRecordModel.ended_at.is_(None)
             )
-            .delete(synchronize_session=False)
-        )
+            parent_launch_ids = db.query(SpawnEdgeModel.parent_launch_id).filter(
+                SpawnEdgeModel.parent_launch_id.isnot(None)
+            )
+            deleted = (
+                db.query(SpawnEdgeModel)
+                .filter(
+                    SpawnEdgeModel.created_at < cutoff,
+                    SpawnEdgeModel.launch_id.notin_(open_launch_ids),
+                    SpawnEdgeModel.launch_id.notin_(parent_launch_ids),
+                )
+                .delete(synchronize_session=False)
+            )
+            if not deleted:
+                break
+            deleted_total += int(deleted)
         db.commit()
-        return int(deleted or 0)
+    return deleted_total
 
 
 def create_launch_record(
