@@ -275,15 +275,15 @@ rather than executed live here.
   (`cli/commands/skills.py:188`, `agent_plugins/projection.py:118`), so the user copy
   survives later `cao plugin remove` and rebuilds. **Fix:** check `cao plugin list` to
   confirm the released skill appears under `not projected:`.
-- **Symptom:** `cao skills add <folder> --force` aborts with
-  `Refusing to replace the skill: ... Nothing was changed; retry when the agent-plugin
-  operation finishes.` **Cause:** `_lifecycle_guard()` waits up to
+- **Symptom:** `cao skills add <folder>` or `cao skills remove <name>` aborts with
+  `Refusing to change the skill store: another plugin or skill operation is in progress.
+  Nothing was changed; retry when it finishes.` **Cause:** `_lifecycle_guard()` waits up to
   `_LIFECYCLE_LOCK_TIMEOUT_SECONDS` (60 s) on `.lifecycle.lock` via
   `installer._lifecycle()` (`cli/commands/skills.py:31-69`,
   `agent_plugins/installer.py:83-96`). Note that `store.PluginBusyError` and
   `installer.PluginBusyError` are sibling classes (`agent_plugins/store.py:55`,
   `agent_plugins/installer.py:71`), so routing through `installer._lifecycle()` is
-  required for the retry message. **Fix:** wait for the concurrent plugin operation to
+  required for the retry message. **Fix:** wait for the concurrent operation to
   finish and retry.
 - **Symptom:** `cao skills add` / `remove` succeeds, or prints
   `Warning: failed to refresh installed agent prompts: ...`, yet an existing Copilot

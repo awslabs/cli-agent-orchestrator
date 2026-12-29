@@ -24,6 +24,10 @@ def isolated_home(tmp_path, monkeypatch):
     store.mkdir(parents=True)
     monkeypatch.setattr("cli_agent_orchestrator.utils.skills.SKILLS_DIR", store)
     monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", store)
+    # `cao skills add` and `remove` take the lock of the plugin store.
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.agent_plugins.store.AGENT_PLUGINS_DIR", home / "agent-plugins"
+    )
     monkeypatch.setattr(
         "cli_agent_orchestrator.services.settings_service.get_extra_skill_dirs", lambda: []
     )

@@ -28,7 +28,7 @@ from cli_agent_orchestrator.utils.skills import (
     validate_skill_name,
 )
 
-#: How long an operator waits behind an in-flight plugin operation before being
+#: How long an operator waits behind an in-flight plugin or skill operation before being
 #: told to retry. Named rather than inlined so the timeout the guard uses is the
 #: one thing a test can shorten without replacing the real ``flock``.
 _LIFECYCLE_LOCK_TIMEOUT_SECONDS = 60.0
@@ -59,15 +59,15 @@ def _lifecycle_guard():
             yield
     except installer.PluginBusyError as exc:
         # Only a failure to ACQUIRE means nothing was changed. Once the guard is
-        # held the body has begun replacing bytes, so re-labelling a busy error
+        # held the body has begun changing bytes, so re-labelling a busy error
         # raised in there as "Nothing was changed" would be a false claim -- and now
         # that the copy runs inside the guard, a half-written destination is exactly
         # what it would be lying about.
         if acquired:
             raise
         raise RuntimeError(
-            f"Refusing to replace the skill: {exc}. Nothing was changed; retry when "
-            f"the agent-plugin operation finishes."
+            "Refusing to change the skill store: another plugin or skill operation is in "
+            "progress. Nothing was changed; retry when it finishes."
         ) from exc
 
 
@@ -222,28 +222,26 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
     metadata = validate_skill_folder(source_dir)
     skill_name = validate_skill_name(metadata.name)
 
-    SKILLS_DIR.mkdir(parents=True, exist_ok=True)
     destination_dir = SKILLS_DIR / skill_name
 
-    # The copy is made under the guard exactly when there is something
-    # to replace. Previously the copy sat outside the `with` block, so the bytes
-    # landed with no lock held (the round-5 residual, R6.3) -- a concurrent
-    # `cao plugin remove` of the claiming plugin could sweep the name mid-copy.
-    with contextlib.ExitStack() as stack:
+    # Every install takes the guard, and takes it before it looks at the name. A first
+    # install without it could land while a replacement has the old skill out of the
+    # store, and a concurrent `cao plugin remove` could sweep the name mid-copy.
+    with _lifecycle_guard(), contextlib.ExitStack() as stack:
+        SKILLS_DIR.mkdir(parents=True, exist_ok=True)
         if destination_dir.exists() or destination_dir.is_symlink():
             if not force:
                 raise FileExistsError(
                     f"Skill '{skill_name}' already exists. Use --force to overwrite it."
                 )
 
-            # Serialized against install/uninstall (review 4 item 1 on #584). This
-            # span reads which plugin claims the name, rewrites that record, then
+            # The guard serializes this against install/uninstall (review 4 item 1 on #584).
+            # This span reads which plugin claims the name, rewrites that record, then
             # replaces the projection on disk -- the same read-then-write shape
             # whose staleness the reviewer's interleaving exploits. A concurrent
             # `cao plugin remove` of the claiming plugin between the release and
             # the swap would otherwise sweep the name while the user's own
             # bytes were landing on it.
-            stack.enter_context(_lifecycle_guard())
             _require_no_mount(destination_dir)
 
             # Copied before anything is released or removed: `source_dir` can be the
@@ -294,7 +292,7 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
             # A rename moves a symlink-mode projection as the link it is, like a real folder.
             # Where a rename is impossible, a copy takes its place, and nothing is removed
             # before its copy is complete.
-            touched = False  # True once this run may have left a part of a skill in the store
+            touched = False  # True while this run may have left a part of a skill in the store
             try:
                 if not _renamed(destination_dir, replaced):
                     # `replaced` must never be half a skill, so it gets its name last.
@@ -305,15 +303,24 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                     touched = True
                     copied_dir.rename(replaced)
                     _remove_installed(destination_dir)
+                    touched = False
                 if not _renamed(staged_dir, destination_dir):
+                    # Fails if somebody has made the folder since the removal. The guard is
+                    # one lock per CAO home, and users with their own homes can share a store.
+                    destination_dir.mkdir()
                     touched = True
-                    _copy_installed(staged_dir, destination_dir)
-            except BaseException:  # Ctrl+C too: `replaced` is the only installed copy
+                    shutil.copytree(staged_dir, destination_dir, symlinks=True, dirs_exist_ok=True)
+            except BaseException as exc:  # Ctrl+C too: `replaced` is the only installed copy
                 if staged_dir.exists():
                     if os.path.lexists(replaced):
+                        if not touched and os.path.lexists(destination_dir):
+                            raise RuntimeError(
+                                f"Skill '{skill_name}' could not be replaced, because "
+                                f"{destination_dir} was created in the meantime. That folder was "
+                                f"not changed. The version from before is intact at {replaced}."
+                            ) from exc
                         try:
-                            # What a copy or a removal that stopped halfway left there. If this
-                            # run did neither, a skill there is a new install of another run.
+                            # What a copy or a removal that stopped halfway left there.
                             if touched:
                                 _remove_installed(destination_dir)
                             if not _renamed(replaced, destination_dir):
@@ -388,39 +395,41 @@ def remove(name: str) -> None:
         skill_name = validate_skill_name(name)
         skill_dir = SKILLS_DIR / skill_name
 
-        # `exists()` follows symlinks, so a projection whose target is gone read as
-        # absent and the operator was told the skill did not exist while the link
-        # sat right there. `is_symlink()` is the lstat question, and it has to come
-        # first for the same reason it does below.
-        if not skill_dir.is_symlink() and not skill_dir.exists():
-            raise FileNotFoundError(f"Skill '{skill_name}' does not exist.")
+        # Not between the steps of an install, which can have the skill out of the store.
+        with _lifecycle_guard():
+            # `exists()` follows symlinks, so a projection whose target is gone read as
+            # absent and the operator was told the skill did not exist while the link
+            # sat right there. `is_symlink()` is the lstat question, and it has to come
+            # first for the same reason it does below.
+            if not skill_dir.is_symlink() and not skill_dir.exists():
+                raise FileNotFoundError(f"Skill '{skill_name}' does not exist.")
 
-        # Refuse rather than unlink (design.md §3.2). The skill belongs to a plugin,
-        # so deleting it here is the category confusion the projection-ownership
-        # work exists to prevent: in symlink mode it silently drops content the
-        # plugin still claims, and in copy mode the next `rebuild_projection` puts
-        # it straight back, which is a removal the operator was told succeeded and
-        # which then quietly undid itself.
-        owner = projection_owner(skill_name, skills_dir=SKILLS_DIR)
-        if owner is not None:
-            raise RuntimeError(
-                f"Skill '{skill_name}' is provided by agent plugin '{owner}', so it is not "
-                f"yours to remove. Nothing was changed. Run `cao plugin remove {owner}` to "
-                f"uninstall the plugin, or `cao skills add <folder> --force` to replace the "
-                f"skill with your own copy and take ownership of the name."
-            )
+            # Refuse rather than unlink (design.md §3.2). The skill belongs to a plugin,
+            # so deleting it here is the category confusion the projection-ownership
+            # work exists to prevent: in symlink mode it silently drops content the
+            # plugin still claims, and in copy mode the next `rebuild_projection` puts
+            # it straight back, which is a removal the operator was told succeeded and
+            # which then quietly undid itself.
+            owner = projection_owner(skill_name, skills_dir=SKILLS_DIR)
+            if owner is not None:
+                raise RuntimeError(
+                    f"Skill '{skill_name}' is provided by agent plugin '{owner}', so it is not "
+                    f"yours to remove. Nothing was changed. Run `cao plugin remove {owner}` to "
+                    f"uninstall the plugin, or `cao skills add <folder> --force` to replace the "
+                    f"skill with your own copy and take ownership of the name."
+                )
 
-        # `is_symlink()` before `is_dir()`, because `is_dir()` follows the link and
-        # reports True for a projection -- which then reached `shutil.rmtree`, whose
-        # refusal to act on a symbolic link surfaced as a bare
-        # `[Errno None] None: <path>` with the explanation stripped off.
-        if skill_dir.is_symlink():
-            skill_dir.unlink()
-        elif not skill_dir.is_dir():
-            raise ValueError(f"Skill path is not a directory: {skill_dir}")
-        else:
-            _require_no_mount(skill_dir)
-            shutil.rmtree(skill_dir)
+            # `is_symlink()` before `is_dir()`, because `is_dir()` follows the link and
+            # reports True for a projection -- which then reached `shutil.rmtree`, whose
+            # refusal to act on a symbolic link surfaced as a bare
+            # `[Errno None] None: <path>` with the explanation stripped off.
+            if skill_dir.is_symlink():
+                skill_dir.unlink()
+            elif not skill_dir.is_dir():
+                raise ValueError(f"Skill path is not a directory: {skill_dir}")
+            else:
+                _require_no_mount(skill_dir)
+                shutil.rmtree(skill_dir)
 
         click.echo(f"Skill '{skill_name}' removed successfully")
         _refresh_installed_agents()

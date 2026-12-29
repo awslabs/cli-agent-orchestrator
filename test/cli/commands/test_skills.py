@@ -479,7 +479,7 @@ class TestSkillsAddCommand:
     def test_add_force_keeps_a_skill_that_another_run_installs_during_the_swap(
         self, runner, tmp_path, monkeypatch
     ):
-        """A first install takes no lock, so it can use the name while the old skill is away."""
+        """Another user of a shared store has another lock, so the name can be taken meanwhile."""
         skill_store = tmp_path / "skill-store"
         monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
 
@@ -524,6 +524,33 @@ class TestSkillsAddCommand:
 
         monkeypatch.setattr(Path, "rename", refuse_another_disk)
         return installed_dir
+
+    @pytest.mark.parametrize("store", ["a mount", "an image layer"])
+    def test_add_force_keeps_a_skill_that_another_run_installs_after_the_removal(
+        self, runner, tmp_path, monkeypatch, separate_store, store
+    ):
+        """The same where the old skill is copied and removed: a new one is not a half copy."""
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_rename = Path.rename
+
+        def install_another_skill(self, target):
+            if target == separate_store and self.name == "new":
+                _create_skill(separate_store, "python-testing", "Other description")
+            if target == separate_store and store == "an image layer":
+                return os.rename(self, target)  # Only the old folder comes from the image.
+            return real_rename(self, target)
+
+        monkeypatch.setattr(Path, "rename", install_another_skill)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert result.exit_code != 0
+        assert "Other description" in (separate_store / "SKILL.md").read_text()
+        [replaced] = tmp_path.glob(".skill.*.replaced/python-testing")
+        assert str(replaced) in result.output
+        assert "delete" not in result.output
+        assert "Installed description" in (replaced / "SKILL.md").read_text()
+        assert (replaced / "references" / "notes.md").read_text() == "installed notes"
 
     @pytest.mark.parametrize("source", ["another folder", "the installed skill"])
     def test_add_force_replaces_a_skill_in_a_mounted_store(
