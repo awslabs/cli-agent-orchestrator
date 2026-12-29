@@ -802,6 +802,80 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
         ]
 
 
+def _spawn_edge_dict(row: SpawnEdgeModel) -> Dict[str, Any]:
+    return {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+
+
+def get_spawn_edges_for_launches(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
+    """The edges of these launches, keyed on ``launch_id``. May raise.
+
+    A launch with no edge (pruned, or recorded before ``spawn_edges`` existed) is
+    absent from the result.
+    """
+    if not launch_ids:
+        return {}
+    with SessionLocal() as db:
+        rows = db.query(SpawnEdgeModel).filter(SpawnEdgeModel.launch_id.in_(launch_ids)).all()
+        return {int(row.launch_id): _spawn_edge_dict(row) for row in rows}
+
+
+def list_spawn_edge_children(parents: Collection[Tuple[str, int]]) -> List[Dict[str, Any]]:
+    """The edges whose parent is one of these ``(terminal_id, launch_id)`` launches. May raise.
+
+    Matched on the parent's launch, never on its terminal id alone, so a child of
+    an older launch under a reused terminal id is not returned. Filtering on
+    ``parent_terminal_id`` as well lets SQLite use that column's index. Oldest
+    first.
+    """
+    if not parents:
+        return []
+    wanted = set(parents)
+    with SessionLocal() as db:
+        rows = (
+            db.query(SpawnEdgeModel)
+            .filter(
+                SpawnEdgeModel.parent_terminal_id.in_({terminal_id for terminal_id, _ in wanted}),
+                SpawnEdgeModel.parent_launch_id.in_({launch_id for _, launch_id in wanted}),
+            )
+            .order_by(SpawnEdgeModel.id.asc())
+            .all()
+        )
+        return [
+            _spawn_edge_dict(row)
+            for row in rows
+            if (row.parent_terminal_id, row.parent_launch_id) in wanted
+        ]
+
+
+def get_launch_records_by_ids(launch_ids: Collection[int]) -> Dict[int, Dict[str, Any]]:
+    """These launch records, keyed on ``id``. May raise."""
+    if not launch_ids:
+        return {}
+    with SessionLocal() as db:
+        rows = db.query(LaunchRecordModel).filter(LaunchRecordModel.id.in_(launch_ids)).all()
+        return {int(row.id): _launch_record_dict(row) for row in rows}
+
+
+def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
+    """Each terminal id's newest launch that has not ended. May raise.
+
+    A terminal id with no open launch is absent from the result.
+    """
+    if not terminal_ids:
+        return {}
+    with SessionLocal() as db:
+        rows = (
+            db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
+            .filter(
+                LaunchRecordModel.terminal_id.in_(terminal_ids),
+                LaunchRecordModel.ended_at.is_(None),
+            )
+            .group_by(LaunchRecordModel.terminal_id)
+            .all()
+        )
+        return {str(terminal_id): int(launch_id) for terminal_id, launch_id in rows}
+
+
 def prune_spawn_edges(cutoff: datetime) -> int:
     """Delete edges created before ``cutoff`` whose launch has ended. May raise.
 

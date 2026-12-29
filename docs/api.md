@@ -655,6 +655,58 @@ security boundary on top of them.
 Terminal identifiers used in these routes are eight-character hexadecimal
 strings. See [Control Planes](control-planes.md) for operator-facing choices.
 
+#### Terminal lineage
+
+`GET /terminals/{terminal_id}/lineage` returns who started an agent and whom
+it started. It reads the `spawn_edges` lineage that every launch records (see
+[Data Foundation P0](design/data-foundation-p0.md)). Read scope, like
+`GET /journal`. Content-free: ids, labels and times only.
+
+| Query | Default | Meaning |
+|---|---|---|
+| `up` | `true` | Include the launch that started this one, its parent, and so on. |
+| `down` | `true` | Include the launches this one started, their children, and so on. |
+| `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
+
+The root is the terminal id's newest open launch, or its newest launch when
+none is open, so an agent that has ended still shows its team. A terminal id
+with no launch record is a `404`.
+
+The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
+`id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
+are never included. Every node has the same keys, and a key that does not
+apply to its kind is `null`:
+
+- `id` and `parent_id`. `parent_id` names a node in the same response, or is
+  `null`.
+- `level`: `0` at the root, `1` for its children and `-1` for its parent.
+- `kind`, one of:
+  - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
+    `primitive` (a value of `SPAWN_PRIMITIVES`), `parent_source`,
+    `session_name`, `target_name`, `provider`, `started_at`, `ended_at`,
+    `end_reason`, `alive` and `has_edge`. `has_edge` is `false` for a launch
+    recorded before `spawn_edges` existed, whose own parent is not known.
+  - `run`: the workflow run that a step hangs under when no terminal started
+    it, with `run_id`.
+  - `unresolved`: a parent that cannot be resolved, with whichever of
+    `terminal_id` and `launch_id` is known. `reason` is `unknown` when the
+    child's edge names a parent terminal but no parent launch: the parent had
+    no open launch when the child was created. It is `missing` when the edge
+    names a parent launch whose own edge is gone: pruned after
+    `data_foundation.spawn_edges.retention_days`, or recorded before
+    `spawn_edges` existed. The walk up stops there.
+
+Nodes are keyed on the launch, never on the terminal id, because a later agent
+can reuse a terminal id. A child is matched on its parent's launch. `alive` is
+`true` only for a launch that has not ended, whose terminal row exists, and
+that is the newest open launch of its terminal id. The terminal id of an ended
+node may belong to a newer agent now.
+
+`truncated` is `true` when `depth`, or the cap of 1000 nodes, left out a node
+that exists. A client that acts on a whole branch should refuse a truncated
+result rather than act on part of it. In-process callers use
+`lineage_service.walk_lineage`, which returns the same JSON.
+
 #### Terminal descriptions
 
 Terminal responses include a persistent `description: string | null`, independent
