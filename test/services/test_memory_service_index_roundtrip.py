@@ -374,3 +374,82 @@ def test_roundtrip_parses_index_lines_linearly(
 
     assert any(e["key"].startswith("perf-") for e in parsed)
     assert parse_calls <= parseable_line_count
+
+
+# ---------------------------------------------------------------------------
+# A tag that links to another note
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("change", ["save", "forget", "forget-again"])
+@pytest.mark.parametrize("key,linking", [("ports", "deploy"), ("my--key", "my-key")])
+def test_a_change_keeps_the_entry_of_a_note_that_links_to_it(
+    tmp_path: Path, key: str, linking: str, change: str
+) -> None:
+    """The linking note stays in the index, so it can still be listed and read by its key."""
+    svc = MemoryService(base_dir=tmp_path)
+
+    def save(name: str, content: str, tags: str = "") -> None:
+        _run(
+            svc.store(
+                content=content,
+                scope="global",
+                memory_type="reference",
+                key=name,
+                tags=tags,
+                _exact_key=True,
+            )
+        )
+
+    index = svc.get_index_path("global", None)
+    save(key, "old text")
+    save(linking, "keep me", f"see [{key}](global/{key}.md)")
+    entry = next(ln for ln in index.read_text().splitlines() if ln.startswith(f"- [{linking}]"))
+
+    if change == "save":
+        save(key, "new text")
+    else:
+        _run(svc.forget(key, scope="global"))
+        if change == "forget-again":  # the clean-up for a note whose file is gone
+            save(linking, "keep me too", f"see [{key}](global/{key}.md)")
+            entry = next(
+                ln for ln in index.read_text().splitlines() if ln.startswith(f"- [{linking}]")
+            )
+            assert _run(svc.forget(key, scope="global")).action == "absent"
+
+    assert entry in index.read_text().splitlines()
+    keys = [parsed["key"] for parsed in svc._parse_index(index)]
+    assert sorted(keys) == sorted([key, linking] if change == "save" else [linking])
+    assert _run(svc.read_exact_key(linking, scope="global")) is not None
+
+
+def test_a_link_in_a_tag_does_not_make_a_missing_note_known(tmp_path: Path) -> None:
+    """Forget takes the note's lock, which creates its folder, only for a note that is named."""
+    svc = MemoryService(base_dir=tmp_path)
+    missing = svc.get_wiki_path("session", "s-1", "never-was")
+    _run(
+        svc.store(
+            content="body",
+            scope="global",
+            memory_type="reference",
+            key="linking",
+            tags="see [never-was](session/s-1/never-was.md)",
+        )
+    )
+
+    result = _run(svc.forget("never-was", "session", scope_id="s-1"))
+
+    assert result.action == "absent"
+    assert not missing.parent.exists()
+
+
+def test_an_indented_entry_is_still_replaced(tmp_path: Path) -> None:
+    """A person can indent a line of index.md. This pins that a delete still removes it."""
+    svc = MemoryService(base_dir=tmp_path)
+    _run(svc.store(content="body", scope="global", memory_type="reference", key="ports"))
+    index = svc.get_index_path("global", None)
+    index.write_text(index.read_text().replace("- [ports]", "  - [ports]"))
+
+    _run(svc.forget("ports", scope="global"))
+
+    assert "[ports]" not in index.read_text()

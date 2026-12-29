@@ -327,8 +327,12 @@ def _index_relative_path(scope: str, scope_id: Optional[str], key: str) -> str:
 
 
 def _index_line_names(line: str, scope: str, scope_id: Optional[str], key: str) -> bool:
-    """Whether an index.md line is the note's entry."""
-    return f"[{key}](" in line and _index_relative_path(scope, scope_id, key) in line
+    """Whether an index.md line is the note's entry.
+
+    Only the start counts: a tag of another note's entry can link to this note.
+    """
+    entry = f"- [{key}]({_index_relative_path(scope, scope_id, key)})"
+    return line.lstrip().startswith(entry)
 
 
 class MemoryNoteBusyError(RuntimeError):
