@@ -10,13 +10,15 @@ providers over a mocked pane. The old turn's end is fed from inside ``send_keys`
 pre-write hook took the dispatch boundary. A fake clock stands for the submit delay and the
 settle window, and ``_Loop`` runs the timers on it where nobody polls.
 
-A held end must never be lost: whatever happens during the hold, the terminal leaves PROCESSING
-within a bounded time, unless a new turn was seen and has not ended.
+Two rules. While no new turn was seen, a held end is applied within a bounded time, whatever happens
+during the hold. Once PROCESSING was read after the Enter, the held end is history: only a read that
+shows ready can end the new turn.
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
 import time as real_time
 from pathlib import Path
 from typing import Any, Callable, List, NamedTuple
@@ -33,9 +35,6 @@ from cli_agent_orchestrator.providers.vibe_cli import VibeCliProvider
 from cli_agent_orchestrator.services import status_monitor as sm_module
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.status_monitor import (
-    TURN_END_GIVE_UP_S,
-    TURN_END_QUIET_S,
-    TURN_END_RETRY_LIMIT_S,
     TURN_END_SETTLE_S,
     StatusMonitor,
 )
@@ -47,7 +46,7 @@ COMPLETED = TerminalStatus.COMPLETED
 IDLE = TerminalStatus.IDLE
 UNKNOWN = TerminalStatus.UNKNOWN
 # When a held end is applied at the latest, counted from the end or the Enter.
-SETTLED = TURN_END_SETTLE_S + TURN_END_RETRY_LIMIT_S + 1.0
+SETTLED = 4.5  # the window, 1 s of retries, and the Enter 1 s after the pane write
 
 
 class _Clock:
@@ -478,7 +477,7 @@ def test_a_turn_end_found_in_the_pane_is_held_too():
         with patch.object(bench.monitor, "_fresh_capture_pane_status", return_value=COMPLETED):
             bench.monitor._running_turn[TID].submit_at = bench.clock.now
             assert bench.status() == PROCESSING
-        bench.clock.now += TURN_END_SETTLE_S + 0.1
+        bench.clock.now += SETTLED
         assert bench.status() == COMPLETED
 
 
@@ -516,7 +515,8 @@ def test_forgetting_a_terminal_drops_the_hold_and_a_re_attach_keeps_it():
 
 
 # ---------------------------------------------------------------------------
-# A held end is applied late rather than never. No test in this part polls, unless it says so.
+# No new turn was seen: the held end is applied late rather than never. No test in this part polls,
+# unless it says so.
 # ---------------------------------------------------------------------------
 
 
@@ -539,8 +539,8 @@ def test_a_send_that_draws_nothing_does_not_lose_the_held_end(turns):
         assert bench.feed(case.work)[-1] == PROCESSING
 
 
-def test_a_provider_that_calls_an_empty_buffer_busy_does_not_lose_the_end():
-    """It waits for the message it was told of. Nothing was printed, so no new turn was seen."""
+def test_a_processing_read_never_applies_the_held_end():
+    """Also when no output is newer than the held end: the provider waits for the message."""
 
     class Waits(_WordProvider):
         def get_status(self, buffer: str) -> TerminalStatus:
@@ -548,22 +548,44 @@ def test_a_provider_that_calls_an_empty_buffer_busy_does_not_lose_the_end():
 
     with _busy_bench(Waits(), timers=True) as bench:
         _start_turn(bench)
-        bench.published.clear()
         bench.send("second message", lambda: bench.feed(["completed "]))
-        bench.send("third message")
-        bench.loop.run_for(SETTLED)
-        assert bench.published == ["completed"]
+        boundary = bench.send("third message")
+        bench.published.clear()
+        bench.loop.run_for(600.0)
+        assert bench.published == [] and bench.loop.live() == []
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
+        assert bench.published == ["completed"] and bench.stamp() > boundary
 
 
-def test_a_redraw_after_a_further_send_is_no_answer_to_it():
+def test_a_new_turn_that_starts_and_ends_in_one_burst_is_reported_with_its_own_stamp():
+    """No PROCESSING was detected, and the held end is older than the third message."""
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
         bench.send("second message", lambda: bench.feed(["completed "]))
         boundary = bench.send("third message")
-        bench.monitor._process_chunk(TID, "completed ")
+        bench.published.clear()
+        with patch.object(bench.monitor, "_schedule_raw_detection"):  # it is one burst
+            bench.monitor._process_chunk(TID, "processing ")
+            bench.monitor._process_chunk(TID, "idle ")
         bench.loop.run_for(SETTLED)
-        assert bench.monitor.cached_status(TID) == COMPLETED
-        assert bench.stamp() <= boundary
+        assert bench.published == ["idle"], "the fresh reading, not the held one"
+        assert bench.stamp() == bench.monitor.output_generation(TID) > boundary
+
+
+def test_the_latest_reading_of_an_end_is_the_one_that_is_held():
+    """The same burst, read by the quiet timer, and nothing readable when the window ends."""
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message", lambda: bench.feed(["idle "]))
+        boundary = bench.send("third message")
+        bench.published.clear()
+        bench.monitor._process_chunk(TID, "completed ")
+        stamp = bench.monitor.output_generation(TID)
+        bench.monitor._process_chunk(TID, "unknown ")
+        bench.loop.run_for(SETTLED)
+        assert bench.published == ["completed"]
+        assert bench.stamp() == stamp > boundary
 
 
 @pytest.mark.parametrize("fails", [False, True])
@@ -589,69 +611,276 @@ def test_an_end_wiped_by_the_buffer_clear_is_not_lost(fails):
         assert bench.published == ["completed"]
 
 
-@pytest.mark.parametrize("new_turn", [False, True])
-def test_a_key_press_does_not_lose_the_held_end(new_turn):
-    """``send_special_key`` and the Enter that is pressed again report no busy terminal."""
+def test_a_key_press_does_not_lose_the_held_end():
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
         bench.send("second message")
         bench.published.clear()
         bench.monitor._process_chunk(TID, "completed ")
-        if new_turn:
-            bench.loop.run_for(0.5)
-            bench.monitor._process_chunk(TID, "processing ")
+        bench.loop.run_for(1.5)
+        bench.monitor.notify_input_sent(TID)  # as ``send_special_key`` does
+        bench.loop.run_for(1.5)
+        assert bench.published == [], "the key can start the new turn, so the window starts again"
+        bench.loop.run_for(SETTLED)
+        assert bench.published == ["completed"]
+
+
+def test_a_key_press_while_the_old_turn_runs_keeps_the_wait_for_its_end():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
         bench.monitor.notify_input_sent(TID)
-        bench.monitor.clear_rolling_buffer(TID)
-        bench.loop.run_for(TURN_END_QUIET_S + 1.0 if new_turn else SETTLED)
-        assert bench.published == ["completed"]
-
-
-def test_a_processing_frame_with_nothing_after_it_does_not_lose_the_end():
-    """A late frame of the old turn looks like the new turn, and then nothing follows."""
-    with _busy_bench(timers=True) as bench:
-        _start_turn(bench)
-        bench.send("second message")
         bench.published.clear()
-        bench.feed(["completed ", "processing ", "unknown "])
-        bench.loop.run_for(TURN_END_QUIET_S - 0.5)
-        assert bench.published == [], "a new turn can be silent for a while"
-        bench.loop.run_for(1.0)
-        assert bench.published == ["completed"]
-        # If it was a silent turn after all, its next frame still counts.
-        bench.monitor._process_chunk(TID, "processing ")
-        assert bench.monitor.cached_status(TID) == PROCESSING
-
-
-def test_a_terminal_that_never_stops_printing_does_not_lose_the_end():
-    with _busy_bench(timers=True) as bench:
-        _start_turn(bench)
-        bench.send("second message")
-        bench.published.clear()
-        bench.feed(["completed ", "processing "])
-        for _ in range(int(TURN_END_GIVE_UP_S) - 5):
-            bench.monitor._process_chunk(TID, "unknown ")
-            bench.loop.run_for(1.0)
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
         assert bench.published == []
-        for _ in range(10):
-            bench.monitor._process_chunk(TID, "unknown ")
-            bench.loop.run_for(1.0)
+        bench.monitor._process_chunk(TID, "processing ")
+        bench.loop.run_for(60.0)
+        assert bench.published == []
+        before = bench.monitor.output_generation(TID)
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
+        assert bench.published == ["completed"] and bench.stamp() > before
+
+
+# ---------------------------------------------------------------------------
+# A new turn was seen: nothing but a read that shows ready ends it.
+# ---------------------------------------------------------------------------
+
+
+@ALL
+@pytest.mark.parametrize("message", [False, True], ids=["key", "message"])
+def test_input_during_the_new_turn_does_not_bring_the_old_end_back(turns, message):
+    """The new turn then sits on a static busy screen, as during a long tool call."""
+    case = turns()
+    with _Bench(case.provider, timers=True) as bench:
+        bench.send("first message", lambda: bench.feed(case.busy))
+        bench.send("second message", lambda: bench.feed(case.old_end))
+        bench.feed(case.work)
+        bench.loop.run_for(0.5)
+        bench.published.clear()
+        if message:
+            boundary = bench.send("third message")
+        else:
+            bench.monitor.notify_input_sent(TID)
+            boundary = bench.monitor.output_generation(TID)
+        for _ in range(60):
+            bench.loop.run_for(10.0)
+            assert bench.status() == PROCESSING
+        assert bench.published == []
+        bench.feed(case.work)
+        bench.feed(case.end)
+        bench.loop.run_for(SETTLED)
         assert bench.published == ["completed"]
+        assert bench.stamp() > boundary
 
 
-def test_a_new_turn_that_shows_work_is_never_given_up_on():
+@pytest.mark.parametrize("prints", [False, True])
+def test_a_new_turn_that_shows_no_status_for_two_minutes_is_not_over(prints):
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
-        bench.send("second message")
+        boundary = bench.send("second message")
         bench.published.clear()
         bench.feed(["completed ", "processing "])
-        bench.loop.run_for(600.0)
-        assert bench.published == [], "silent, but its screen says that it works"
-        assert len(bench.loop.live()) == 1
+        bench.monitor._process_chunk(TID, "unknown ")
+        for _ in range(120):
+            bench.loop.run_for(1.0)
+            assert bench.status() == PROCESSING
+            if prints:
+                bench.monitor._process_chunk(TID, "unknown ")
+        assert bench.published == []
+        bench.loop.run_for(1.0)
         bench.monitor._process_chunk(TID, "completed ")
         bench.loop.run_for(0.5)
         assert bench.published == ["completed"]
+        assert bench.stamp() == bench.monitor.output_generation(TID) > boundary
+
+
+def test_a_new_turn_that_only_a_poll_sees_is_seen():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.published.clear()
+        bench.monitor._process_chunk(TID, "completed ")
+        with patch.object(bench.monitor, "_schedule_raw_detection"):  # mid-burst
+            bench.monitor._process_chunk(TID, "processing ")
+            assert bench.status() == PROCESSING
+            bench.monitor._process_chunk(TID, "unknown ")
+        bench.loop.run_for(60.0)
+        assert bench.published == []
+
+
+def test_a_poll_that_read_before_the_end_does_not_discard_it():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.monitor._process_chunk(TID, "processing ")
+        bench.published.clear()
+        redetect = bench.monitor._redetect
+
+        def late(*args):
+            verdict = redetect(*args)
+            bench.monitor._apply_detection(TID, COMPLETED)
+            return verdict
+
+        with patch.object(bench.monitor, "_redetect", late):
+            assert bench.status() == PROCESSING
+        turn = bench.monitor._running_turn[TID]
+        assert turn.ended_at is not None and not turn.new_turn
+
+
+@pytest.mark.parametrize("reader", ["timer", "poll"])
+def test_the_new_turns_end_read_during_a_busy_read_is_not_discarded(reader):
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.published.clear()
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(1.0)
+        with patch.object(bench.monitor, "_schedule_raw_detection"):
+            bench.monitor._process_chunk(TID, "processing ")
+
+        def end() -> None:
+            bench.monitor._process_chunk(TID, "completed ")
+
+        if reader == "timer":
+            with _during_the_read(bench, end):
+                bench.loop.run_for(1.2)
+        else:
+            redetect = bench.monitor._redetect
+
+            def late(*args):
+                verdict = redetect(*args)
+                end()
+                return verdict
+
+            with patch.object(bench.monitor, "_redetect", late):
+                bench.status()
+        assert bench.published == ["completed"]
         assert bench.stamp() == bench.monitor.output_generation(TID)
-        assert bench.loop.live() == [], "nothing is left to check"
+        bench.loop.run_for(60.0)
+        assert bench.published == ["completed"]
+
+
+def test_a_key_press_during_the_new_turn_does_not_delay_its_end():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.feed(["completed ", "processing "])
+        bench.published.clear()
+        bench.monitor.notify_input_sent(TID)
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
+        assert bench.published == ["completed"]
+
+
+def test_a_message_during_the_new_turn_can_race_that_turns_end_too():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.feed(["completed ", "processing "])
+        bench.published.clear()
+        bench.send("third message", lambda: bench.feed(["completed "]))
+        bench.loop.run_for(1.0)
+        bench.monitor._process_chunk(TID, "processing ")
+        bench.loop.run_for(60.0)
+        assert bench.published == []
+
+
+def test_a_new_turn_read_from_older_output_is_seen():
+    """Newer output with no status lands during the read that shows the new turn."""
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.published.clear()
+        bench.monitor._process_chunk(TID, "completed ")
+
+        def output() -> None:
+            bench.monitor._process_chunk(TID, "unknown ")
+
+        with (
+            _during_the_read(bench, output),
+            patch.object(bench.monitor, "_schedule_raw_detection"),
+        ):
+            bench.monitor._process_chunk(TID, "processing ")
+            bench.loop.run_for(60.0)
+        assert bench.published == []
+
+
+def test_a_new_turn_seen_just_before_the_held_end_is_applied_wins():
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.published.clear()
+        bench.feed(["completed ", "unknown "])
+        apply = bench.monitor._apply_detection
+        raced: List[int] = []
+
+        def race(*args, **kwargs) -> bool:
+            if kwargs.get("no_signal") and not raced:
+                raced.append(1)
+                bench.monitor._process_chunk(TID, "processing ")
+            return apply(*args, **kwargs)
+
+        with patch.object(bench.monitor, "_apply_detection", race):
+            bench.loop.run_for(60.0)
+        assert raced and bench.published == []
+
+
+def test_after_a_stray_busy_frame_only_the_pane_capture_is_left():
+    """As on ``main`` for any stale PROCESSING. No timer of the hold goes on."""
+
+    class Capture(_ScreenProvider):
+        session_name = window_name = "x"
+
+    with (
+        patch.object(sm_module, "CAO_PYTE_STATUS", True),
+        _busy_bench(Capture(), timers=True) as bench,
+    ):
+        _start_turn(bench)
+        bench.send("second message")
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
+        bench.monitor._process_chunk(TID, "processing ")
+        bench.loop.run_for(0.5)
+        bench.published.clear()
+        assert bench.loop.live() == []
+        bench.loop.run_for(600.0)
+        assert bench.published == []
+        bench.backend.get_history.return_value = "completed"
+        assert bench.status() == PROCESSING, "one capture is not trusted"
+        bench.loop.run_for(3.1)
+        assert bench.status() == COMPLETED and bench.published == ["completed"]
+        assert bench.loop.live() == []
+
+
+# ---------------------------------------------------------------------------
+# The read at the end of the window: failures, races, other callers.
+# ---------------------------------------------------------------------------
+
+
+def test_a_poll_on_an_event_loop_does_not_read_there():
+    with _busy_bench() as bench:
+        _start_turn(bench)
+        bench.send("second message", lambda: bench.monitor._process_chunk(TID, "completed "))
+        bench.send("third message")
+        bench.clock.now += SETTLED
+        threads: List[int] = []
+        read = bench.monitor._read_status
+
+        def reading(*args) -> TerminalStatus:
+            threads.append(threading.get_ident())
+            return read(*args)
+
+        async def poll() -> None:
+            bench.status()
+            while bench.monitor._detect_tasks:
+                await asyncio.sleep(0.001)
+
+        with patch.object(bench.monitor, "_read_status", reading):
+            asyncio.run(poll())
+        assert threads and threading.get_ident() not in threads
+        assert bench.monitor.cached_status(TID) == COMPLETED
 
 
 def test_without_a_running_loop_a_poll_releases_the_end():
@@ -715,7 +944,7 @@ def test_an_unreadable_screen_is_read_again_before_the_end_is_applied():
         bench.loop.run_for(TURN_END_SETTLE_S + 0.2)
         assert bench.published == []
         bench.monitor._process_chunk(TID, "processing ")
-        bench.loop.run_for(TURN_END_QUIET_S * 3)
+        bench.loop.run_for(60.0)
         assert bench.published == []
 
 
@@ -820,7 +1049,8 @@ def test_a_read_from_before_a_further_send_is_not_applied_after_it():
         bench.monitor._running_turn[TID].check_at = bench.clock.now + SETTLED
 
         def send() -> None:  # ``dispatch_input`` read the status before the check did
-            bench.monitor.notify_input_sent(TID, busy_submit_delay=1.0)
+            bench.monitor.notify_input_sent(TID, busy=True)
+            bench.monitor.expect_submit(TID, 1.0)
             bench.monitor.clear_rolling_buffer(TID)
 
         with _during_the_read(bench, send):
@@ -875,14 +1105,6 @@ def test_a_send_after_an_error_or_a_prompt_is_not_held(status):
         assert bench.published == ["completed"]
 
 
-def test_a_key_press_with_no_end_held_stops_the_wait_for_one():
-    with _busy_bench() as bench:
-        _start_turn(bench)
-        bench.send("second message")
-        bench.monitor.notify_input_sent(TID)  # such as C-c
-        assert bench.feed(["completed "]) == [COMPLETED]
-
-
 def test_an_applied_end_leaves_nothing_behind():
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
@@ -934,25 +1156,30 @@ def test_a_re_attach_during_the_hold_does_not_lose_the_end(replayed):
         assert bench.stamp() > boundary, "read before the replay, so it is the message's"
 
 
-def test_an_end_first_seen_in_a_replay_is_no_answer_to_the_message():
+@pytest.mark.parametrize("then", ["", "unknown "])
+def test_an_end_first_seen_in_a_replay_is_no_answer_to_the_message(then):
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
         boundary = bench.send("second message")
         bench.monitor.reset_buffer(TID, keep_turn_tracking=True)
         bench.monitor.replay_viewport(TID, "completed ")
+        if then:
+            bench.monitor._process_chunk(TID, then)
         bench.loop.run_for(SETTLED)
         assert bench.status() == COMPLETED
         assert bench.stamp() <= boundary
 
 
 def test_the_wait_starts_at_the_last_enter_however_slow_the_send_is():
-    """The preparation before the pane write takes 3 s, and the Enter is pressed twice."""
-    with _busy_bench() as bench:
+    """The preparation before the pane write takes 10 s, and the Enter is pressed twice."""
+    with _busy_bench(timers=True) as bench:
         bench.provider.paste_enter_count = 2
         _start_turn(bench)
+        bench.published.clear()
 
         def slow(_message: str) -> None:
-            bench.clock.now += 3.0
+            bench.feed(["completed ", "processing ", "completed "])
+            bench.loop.run_for(10.0)
 
         def old_turn() -> None:
             bench.clock.now += 1.2  # after the first Enter, before the second
@@ -961,8 +1188,52 @@ def test_the_wait_starts_at_the_last_enter_however_slow_the_send_is():
 
         with patch.object(bench.provider, "record_dispatched_message", slow):
             bench.send("second message", old_turn)
-        assert bench.status() == PROCESSING
-        assert bench.feed(["processing ", "completed "]) == [PROCESSING, COMPLETED]
+        bench.loop.run_for(1.0)
+        assert bench.published == []
+        bench.monitor._process_chunk(TID, "processing ")
+        bench.loop.run_for(0.5)
+        bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(0.5)
+        assert bench.published == ["completed"]
+
+
+@pytest.mark.parametrize("re_attached", [False, True])
+def test_a_further_send_keeps_the_hold_open_until_its_enter(re_attached):
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.monitor._process_chunk(TID, "completed ")
+        if re_attached:
+            bench.monitor.reset_buffer(TID, keep_turn_tracking=True)
+            assert bench.status() == UNKNOWN, "premise"
+        bench.published.clear()
+        with patch.object(
+            bench.provider, "record_dispatched_message", lambda _message: bench.loop.run_for(10.0)
+        ):
+            bench.send("third message")
+        assert bench.published == []
+        bench.loop.run_for(SETTLED)
+        assert bench.published == ["completed"]
+
+
+@pytest.mark.parametrize("failure", ["preparation", "no hook"])
+def test_a_send_without_a_pane_write_does_not_keep_the_hold_open(failure):
+    with _busy_bench(timers=True) as bench:
+        _start_turn(bench)
+        bench.send("second message")
+        bench.published.clear()
+        bench.monitor._process_chunk(TID, "completed ")
+        if failure == "preparation":
+            error = patch.object(
+                bench.provider, "record_dispatched_message", side_effect=RuntimeError("x")
+            )
+            with error, pytest.raises(Exception):
+                bench.send("third message")
+        else:
+            bench.backend.send_keys.side_effect = None
+            terminal_service.dispatch_input(TID, "third message")
+        bench.loop.run_for(SETTLED)
+        assert bench.published == ["completed"]
 
 
 def test_a_flickering_turn_keeps_one_timer():
@@ -976,21 +1247,11 @@ def test_a_flickering_turn_keeps_one_timer():
                 bench.loop.run_for(0.3)
                 bench.feed(["processing "])
                 bench.loop.run_for(0.3)
+            bench.feed(["completed "])
 
         bench.send("second message", flicker)
         due = bench.monitor._on_turn_end_due
         assert len([t for t in bench.loop.live() if t.callback == due]) == 1
-
-
-def test_a_held_completed_is_not_lost_to_a_later_idle():
-    """The latch keeps COMPLETED when the response marker scrolls away; so does the hold."""
-    with _busy_bench(timers=True) as bench:
-        _start_turn(bench)
-        bench.send("second message")
-        bench.published.clear()
-        bench.feed(["completed ", "idle "])
-        bench.loop.run_for(SETTLED)
-        assert bench.published == ["completed"]
 
 
 def test_a_poll_with_no_message_to_a_busy_terminal_returns_what_it_read():
@@ -1044,6 +1305,9 @@ def _timed(new_turn: bool) -> List[str]:
                 _run_until(loop, lambda: not bench.monitor._quiesce_handle)
                 if new_turn:
                     bench.monitor._process_chunk(TID, "processing ")
+                    loop.run_until_complete(asyncio.sleep(0.6))
+                    assert checks == [] and TID not in bench.monitor._turn_end_timer
+                    return bench.published
                 _run_until(loop, lambda: bool(checks) and not bench.monitor._detect_tasks)
             assert len(checks) == 1, "one timer for one held end"
             return bench.published

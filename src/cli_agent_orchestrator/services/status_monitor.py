@@ -6,6 +6,7 @@ Publisher: terminal.{id}.status
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -201,67 +202,50 @@ STALE_PROCESSING_CONFIRM_TTL_S = 2 * STALE_PROCESSING_CAPTURE_INTERVAL_S
 # the 8 s that submit confirmation waits.
 TURN_END_SETTLE_S = 2.0
 
-# A held end is never dropped for good: it is applied late rather than never. When the read at
-# the end of the window shows no status, or newer output outdates it, it is repeated every
-# TURN_END_RETRY_S. After TURN_END_RETRY_LIMIT_S the held end is applied anyway.
+# When the read at the end of the window shows no status, or newer output outdates it, it is
+# repeated every TURN_END_RETRY_S. If no new turn was seen after TURN_END_RETRY_LIMIT_S either, the
+# held end is applied as it was read. Once a new turn was seen, no elapsed time makes the terminal
+# ready: only a read that shows ready does.
 TURN_END_RETRY_S = 0.25
 TURN_END_RETRY_LIMIT_S = 1.0
-
-# PROCESSING read after the Enter ends a hold: it is the new turn. It can also be a late frame of
-# the old one, with no end to follow. So the terminal is read again when PROCESSING was not read
-# for TURN_END_QUIET_S. If it then shows no status and printed nothing for that long, the held end
-# is applied. A working agent redraws its spinner about every second, so ten seconds of silence
-# without one is no working turn. A terminal that never stops printing gets
-# TURN_END_GIVE_UP_S instead, because streamed text can hide the spinner for longer.
-TURN_END_QUIET_S = 10.0
-TURN_END_GIVE_UP_S = 60.0
 
 
 class _RunningTurn:
     """A turn that was running when a message was sent, until its end is told apart (#2140).
 
-    Every send makes a new object, so a read that began before a send is recognized by identity.
+    It waits for a turn end, then holds that end, and is dropped when a status other than
+    PROCESSING is applied. PROCESSING read while the end is held means that the new turn runs:
+    the held end is then discarded for good, and the next end is the new turn's own.
+    Every input makes a new object, so a read that began before one is recognized by identity.
     """
 
     def __init__(self, submit_at: float) -> None:
-        self.submit_at = submit_at  # when the message's last Enter is due (monotonic)
-        self.ended_at: Optional[float] = None  # output time of the turn end being held
-        self.new_turn = False  # PROCESSING was read after the Enter: the next end is its own
-        # The held end: status, the generation it was earned at, and the raw output generation it
-        # was last read from. Kept after the hold ends, until some status is applied.
+        self.submit_at = submit_at  # when the last Enter is due (monotonic); inf until known
+        self.new_turn = False  # PROCESSING was read after the held end and the Enter
+        # The held end: the time of its output, the status, and the generation it was earned at.
+        self.ended_at: Optional[float] = None
         self.verdict: Optional[TerminalStatus] = None
         self.stamp = 0
-        self.read_at = 0
-        self.superseded = False  # PROCESSING was read since: the next end is another one
-        self.processing_at = submit_at  # when that was last read
-        self.busy_read_at: Optional[int] = None  # raw generation a check last read PROCESSING from
-        self.check_at = 0.0  # when a check is due, if later than the window
-        self.no_signal = False  # the checks gave up: apply the held end as it is
+        self.check_at = 0.0  # when the next read is due, if later than the window
+        self.no_signal = False  # the reads showed no status: apply the held end as it is
 
     def settles_at(self) -> float:
         ended_at = self.submit_at if self.ended_at is None else self.ended_at
         return max(self.submit_at, ended_at) + TURN_END_SETTLE_S
 
     def due_at(self) -> Optional[float]:
-        """When the terminal must be read again, or None while no end was held."""
-        if self.ended_at is not None:
-            return max(self.settles_at(), self.check_at)
-        return None if self.verdict is None else self.check_at
+        """When the terminal must be read again, or None while no end is held."""
+        return None if self.ended_at is None else max(self.settles_at(), self.check_at)
 
-    def remember(self, verdict: TerminalStatus, stamp: int, read_at: int) -> None:
-        """Keep the first reading of an end, as the latch does: a redraw does not renew it."""
-        better = verdict == TerminalStatus.COMPLETED and self.verdict == TerminalStatus.IDLE
-        if self.verdict is None or self.superseded or better:
-            self.verdict, self.stamp, self.superseded = verdict, stamp, False
-        self.read_at = read_at
+    def after_input(self, submit_at: float, *, message: bool) -> "_RunningTurn":
+        """The state after a further input, which must not lose a held end or the turn.
 
-    def carried_to(self, submit_at: float, read_at: int, *, new_turn: bool) -> "_RunningTurn":
-        """The held end after a further send, which must not lose it."""
+        A message sent to the new turn can race that turn's end just as well, so it starts over.
+        A key press asks for no turn of its own and leaves the new turn as it is.
+        """
         turn = _RunningTurn(submit_at)
+        turn.new_turn = self.new_turn and not message
         turn.ended_at, turn.verdict, turn.stamp = self.ended_at, self.verdict, self.stamp
-        turn.superseded, turn.new_turn = self.superseded, new_turn
-        turn.read_at = read_at  # the send clears the buffer: older output says nothing now
-        turn.check_at = submit_at + TURN_END_QUIET_S if self.ended_at is None else 0.0
         return turn
 
 
@@ -759,7 +743,8 @@ class StatusMonitor:
         is not applied; the return value is False. Otherwise it is True.
         ``running_turn`` refuses the verdict in the same way when that turn is no longer the
         current one: a message was sent, a status applied or the terminal deleted since.
-        ``no_signal`` applies that turn's held end although the terminal shows no status.
+        ``no_signal`` applies that turn's held end although the terminal shows no status, unless
+        a new turn was seen meanwhile.
 
         Stickiness: once a ready status is latched, refuse downgrades unless
         notify_input_sent() armed a revert. Two kinds of downgrade are blocked:
@@ -786,6 +771,8 @@ class StatusMonitor:
             if running_turn is not None and self._running_turn.get(terminal_id) is not running_turn:
                 return False
             if running_turn is not None and no_signal:
+                if running_turn.ended_at is None:
+                    return False
                 running_turn.no_signal = True
             # Refresh even if PROCESSING is already cached: after a new input
             # generation, seeing real PROCESSING again is what makes a later
@@ -887,12 +874,14 @@ class StatusMonitor:
             return False
         held: Optional[_RunningTurn] = None
         if detected in _STICKY_READY_STATUSES:
-            turn = self._running_turn.get(terminal_id)
-            if turn is not None and detected in (TerminalStatus.IDLE, TerminalStatus.COMPLETED):
-                if self._hold_turn_end_locked(terminal_id, turn, detected):
-                    return False
-                if turn.verdict is not None and (turn.no_signal or not turn.new_turn):
-                    held, detected = turn, turn.verdict
+            if detected in (TerminalStatus.IDLE, TerminalStatus.COMPLETED):
+                turn = self._running_turn.get(terminal_id)
+                if turn is not None and not turn.new_turn:
+                    if self._hold_turn_end_locked(terminal_id, turn, detected):
+                        return False
+                    held = turn
+            # The turn is over, or it stopped at an error or a prompt. Those are never held: after
+            # one, the next end belongs to whatever the user or the agent does then.
             self._drop_running_turn_locked(terminal_id)
 
         self._last_status[terminal_id] = detected
@@ -942,8 +931,8 @@ class StatusMonitor:
         if held is not None:
             self._status_generation[terminal_id] = held.stamp
             # An end from before the last send leaves that send's arm alone, as it does when it is
-            # applied before the send. So does one applied without seeing a ready terminal: a turn
-            # that shows up later must still be able to read PROCESSING.
+            # applied before the send. So does one applied without seeing a ready terminal: a new
+            # turn that shows up later must still be able to read PROCESSING.
             sent_at = self._dispatch_output_generation.get(terminal_id, 0)
             if held.no_signal or held.stamp <= sent_at:
                 self._allow_processing_revert[terminal_id] = True
@@ -960,14 +949,11 @@ class StatusMonitor:
         message's result until the next send. The status stays as it is instead, and the
         terminal is read again when the end has settled (``_settle_turn_end``).
         """
-        if turn.no_signal or turn.new_turn:
+        if turn.no_signal:
             return False
         now = time.monotonic()
-        turn.remember(
-            detected,
-            self._earned_generation_locked(terminal_id),
-            self._output_generation.get(terminal_id, 0),
-        )
+        # The latest reading counts: the new turn can start and end in one burst.
+        turn.verdict, turn.stamp = detected, self._earned_generation_locked(terminal_id)
         if turn.ended_at is None:
             # The end is on the screen since the last output, not since this read of it.
             changed_at = self._buffer_changed_at.get(terminal_id)
@@ -977,30 +963,25 @@ class StatusMonitor:
         return now < turn.settles_at()
 
     def _note_processing_after_turn_end_locked(self, terminal_id: str) -> None:
-        """PROCESSING was read after a turn end was held: that end was not the message's.
+        """PROCESSING was read while a turn end is held: that end was not the message's.
 
         After the Enter it is the new turn, whose own end counts at once. Before the Enter no
         new turn can have started, so the old one still runs and its real end is yet to come.
-        Either way the held end is remembered, in case no other end follows. PROCESSING from
-        output no newer than the held end is no new turn.
+        Either way the held end is history: only a later read that shows ready can end the turn.
         """
         turn = self._running_turn.get(terminal_id)
-        if turn is None or turn.verdict is None:
+        if turn is None or turn.ended_at is None:
             return
-        if self._output_generation.get(terminal_id, 0) <= turn.read_at:
-            return
-        now = time.monotonic()
-        turn.superseded = True
-        turn.processing_at = now
-        turn.check_at = now + TURN_END_QUIET_S
-        if turn.ended_at is not None:
-            turn.ended_at = None
-            turn.new_turn = now >= turn.submit_at
-            self._schedule_turn_end_check(terminal_id, turn)
+        turn.new_turn = time.monotonic() >= turn.submit_at
+        turn.ended_at = turn.verdict = None
+        self._cancel_turn_end_timer_locked(terminal_id)
 
     def _drop_running_turn_locked(self, terminal_id: str) -> None:
         """Forget the running turn and its timer. Caller holds the lock."""
         self._running_turn.pop(terminal_id, None)
+        self._cancel_turn_end_timer_locked(terminal_id)
+
+    def _cancel_turn_end_timer_locked(self, terminal_id: str) -> None:
         timer = self._turn_end_timer.pop(terminal_id, None)
         if timer is not None:
             self._cancel_quiesce_handle(timer[0])
@@ -1009,7 +990,8 @@ class StatusMonitor:
         """Have the terminal read again when ``turn`` is due, from any thread.
 
         Event consumers (the inbox, callbacks) need the status published without a poll. There
-        is one timer per terminal: a later due time waits for it, an earlier one replaces it.
+        is one timer per terminal, and only while an end is held. When the due time moves later
+        (``expect_submit``), the timer fires early, finds nothing due and is armed again.
         Without a running loop (unit tests, offline replay) the next ``get_status`` does it.
         """
         loop = self._loop or self._running_loop()
@@ -1019,7 +1001,9 @@ class StatusMonitor:
         def arm() -> None:
             with self._lock:
                 due_at = turn.due_at()
-                if self._running_turn.get(terminal_id) is not turn or due_at is None:
+                if self._running_turn.get(terminal_id) is not turn:
+                    return
+                if due_at is None or due_at == math.inf:
                     return
                 timer = self._turn_end_timer.get(terminal_id)
                 if timer is not None:
@@ -1055,7 +1039,7 @@ class StatusMonitor:
         try:
             self._settle_turn_end_once(terminal_id, turn)
         except Exception:
-            # Not lost: the check below is scheduled again, and gives up in the end.
+            # Not lost: the check below is scheduled again.
             logger.exception("Reading the turn end of %s failed", terminal_id)
         self._schedule_turn_end_check(terminal_id, turn)
 
@@ -1065,54 +1049,45 @@ class StatusMonitor:
             due_at = turn.due_at()
             if self._running_turn.get(terminal_id) is not turn or due_at is None or now < due_at:
                 return
-            ended_at = turn.ended_at
-            output = self._output_generation.get(terminal_id, 0)
-            if ended_at is None and turn.busy_read_at == output:
-                turn.check_at = now + TURN_END_QUIET_S  # still the same busy screen
-                return
             turn.check_at = now + TURN_END_RETRY_S
+            last_try = now >= turn.settles_at() + TURN_END_RETRY_LIMIT_S
             buffer = self._buffers.get(terminal_id, "")
-            capture_generation: Optional[int] = self._capture_generation.get(terminal_id, 0)
-            changed_at = self._buffer_changed_at.get(terminal_id)
-            if ended_at is not None:
-                # With no output since the end was read, there is nothing to wait for.
-                last_try = now >= turn.settles_at() + TURN_END_RETRY_LIMIT_S
-                no_more_to_come = last_try or output <= turn.read_at
-            else:
-                last_try = now >= turn.processing_at + TURN_END_GIVE_UP_S
-                quiet_at = turn.check_at if changed_at is None else changed_at + TURN_END_QUIET_S
-                no_more_to_come = last_try or changed_at is None or now >= quiet_at
+            capture_generation = self._capture_generation.get(terminal_id, 0)
+            stamp = self._earned_generation_locked(terminal_id)
         detected = self._read_status(terminal_id, buffer)
-        if detected == TerminalStatus.PROCESSING and output > turn.read_at:
-            with self._lock:
-                turn.busy_read_at = output
+        if detected == TerminalStatus.PROCESSING:
+            self._apply_new_turn(terminal_id, turn, stamp)
+            return
+        if detected != TerminalStatus.UNKNOWN and self._apply_detection(
+            terminal_id, detected, capture_generation=capture_generation, running_turn=turn
+        ):
+            return
+        if not last_try:
+            return
+        if detected in (TerminalStatus.ERROR, TerminalStatus.WAITING_USER_ANSWER):
             self._apply_detection(terminal_id, detected, running_turn=turn)
             return
-        if detected not in (TerminalStatus.PROCESSING, TerminalStatus.UNKNOWN):
-            self._apply_detection(
-                terminal_id,
-                detected,
-                capture_generation=None if last_try else capture_generation,
-                running_turn=turn,
-            )
-            return
         with self._lock:
-            if turn.ended_at != ended_at or turn.verdict is None:
-                return  # another read changed the state meanwhile
-            if not no_more_to_come:
-                if ended_at is None:
-                    turn.check_at = min(
-                        max(quiet_at, turn.check_at), turn.processing_at + TURN_END_GIVE_UP_S
-                    )
-                return
+            if turn.ended_at is None or turn.verdict is None:
+                return  # a new turn was seen meanwhile
+            if detected != TerminalStatus.UNKNOWN:
+                turn.verdict, turn.stamp = detected, stamp
             verdict = turn.verdict
-        self._apply_detection(
-            terminal_id,
-            verdict,
-            capture_generation=None if last_try else capture_generation,
-            running_turn=turn,
-            no_signal=True,
-        )
+        self._apply_detection(terminal_id, verdict, running_turn=turn, no_signal=True)
+
+    def _apply_new_turn(self, terminal_id: str, turn: _RunningTurn, read_at: int) -> None:
+        """Apply a PROCESSING that was read, at generation ``read_at``, after an end was held.
+
+        An end read from newer output than that is not the held one but the new turn's own.
+        """
+        with self._lock:
+            own_end = turn.verdict if turn.stamp > read_at else None
+            capture_generation = self._capture_generation.get(terminal_id, 0)
+        self._apply_detection(terminal_id, TerminalStatus.PROCESSING, running_turn=turn)
+        if own_end is not None:
+            self._apply_detection(
+                terminal_id, own_end, capture_generation=capture_generation, running_turn=turn
+            )
 
     def _read_status(self, terminal_id: str, buffer: str) -> TerminalStatus:
         """Detect from what this provider's output path reads; UNKNOWN when that fails."""
@@ -1938,7 +1913,7 @@ class StatusMonitor:
         terminal_id: str,
         *,
         assume_processing: bool = False,
-        busy_submit_delay: Optional[float] = None,
+        busy: bool = False,
     ) -> None:
         """Arm the next PROCESSING transition.
 
@@ -1947,27 +1922,23 @@ class StatusMonitor:
         and CLI-launch keystrokes). Without this, a previously-latched
         IDLE/COMPLETED would block the genuine PROCESSING transition.
 
-        ``busy_submit_delay`` is given for a message sent to a terminal that reads PROCESSING:
-        the seconds until its last Enter is pressed. If a turn was observed running, that turn's
-        end can be read after this call, and is then held (see ``_hold_turn_end_locked``). A
-        PROCESSING only assumed at an earlier dispatch is no running turn, so a resend to an
-        agent that never started does not delay its reply. A turn end that is already held is
-        carried over any further input, so that an input that is lost cannot lose it too.
+        ``busy`` marks a message sent to a terminal that does not read ready. If a turn was observed
+        running, that turn's end can be read after this call, and is then held (see
+        ``_hold_turn_end_locked``). The caller must then report the Enter with ``expect_submit``;
+        the hold stays open until it does. A PROCESSING only assumed at an earlier dispatch is no
+        running turn, so a resend to an agent that never started does not delay its reply. Any
+        further input, such as a key press, keeps the running turn and an end that is held.
         """
         with self._lock:
             turn = self._running_turn.get(terminal_id)
-            running = turn is not None or self._processing_observed_this_turn_locked(terminal_id)
+            observed = self._processing_observed_this_turn_locked(terminal_id)
             self._drop_running_turn_locked(terminal_id)
-            submit_at = time.monotonic() + (busy_submit_delay or 0.0)
-            if turn is not None and turn.verdict is not None:
-                turn = self._running_turn[terminal_id] = turn.carried_to(
-                    submit_at,
-                    self._output_generation.get(terminal_id, 0),
-                    new_turn=turn.new_turn and busy_submit_delay is None,
-                )
+            if turn is not None:
+                submit_at = math.inf if busy else max(turn.submit_at, time.monotonic())
+                turn = self._running_turn[terminal_id] = turn.after_input(submit_at, message=busy)
                 self._schedule_turn_end_check(terminal_id, turn)
-            elif busy_submit_delay is not None and running:
-                self._running_turn[terminal_id] = _RunningTurn(submit_at)
+            elif busy and observed:
+                self._running_turn[terminal_id] = _RunningTurn(math.inf)
             self._allow_processing_revert[terminal_id] = True
             # A new turn is starting: whatever ready state a stale-PROCESSING capture saw
             # before this input no longer describes the terminal. Left armed, that candidate
@@ -2014,15 +1985,16 @@ class StatusMonitor:
             )
 
     def expect_submit(self, terminal_id: str, submit_delay: float) -> None:
-        """Correct when the last Enter of the message being typed is due (#2140).
+        """Say when the last Enter of the message being typed is due (#2140).
 
-        Called right before the pane write. ``notify_input_sent`` runs before the preparation of
-        the write, which takes a few subprocess calls, so its own estimate is early.
+        Called right before the pane write, or when the send is over without one. Until then a
+        held end stays held, however long the preparation of the write takes.
         """
         with self._lock:
             turn = self._running_turn.get(terminal_id)
             if turn is not None:
                 turn.submit_at = time.monotonic() + submit_delay
+                self._schedule_turn_end_check(terminal_id, turn)
 
     def clear_rolling_buffer(self, terminal_id: str, provider=None) -> None:
         """Clear ONLY the rolling byte buffer for a terminal — preserves
@@ -2226,7 +2198,13 @@ class StatusMonitor:
             due_at = None if turn is None else turn.due_at()
         if turn is not None and due_at is not None and time.monotonic() >= due_at:
             # The timer normally does this; it cannot without a running loop.
-            self._settle_turn_end(terminal_id, turn)
+            caller_loop = self._running_loop()
+            if caller_loop is None:
+                self._settle_turn_end(terminal_id, turn)
+            else:
+                # The read can block, so it does not run on an event loop.
+                check = asyncio.to_thread(self._settle_turn_end, terminal_id, turn)
+                self._spawn_tracked(caller_loop, check)
 
         revoked_ready = False
         revoke_write: Optional[Future] = None
@@ -2250,6 +2228,8 @@ class StatusMonitor:
             # timer from ever firing. Do a fresh detection from the current
             # buffer so poll-based callers (wait_until_status) catch the
             # PROCESSING→ready transition without waiting for stream silence.
+            end_held = turn is not None and turn.ended_at is not None
+            read_at = self._earned_generation_locked(terminal_id)
             if cached == TerminalStatus.PROCESSING:
                 buffer = self._buffers.get(terminal_id, "")
             else:
@@ -2284,6 +2264,8 @@ class StatusMonitor:
                         # Not always ``fresh``: it can be a turn end that is held (#2140).
                         return self._last_status.get(terminal_id, TerminalStatus.UNKNOWN)
                 return fresh
+            if fresh == TerminalStatus.PROCESSING and turn is not None and end_held:
+                self._apply_new_turn(terminal_id, turn, read_at)  # only this read may show it
 
         if cached in (TerminalStatus.PROCESSING, TerminalStatus.WAITING_USER_ANSWER):
             # Waiting recovery requires a provider opt-in and a confirmed pane capture.

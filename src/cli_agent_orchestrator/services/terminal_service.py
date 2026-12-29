@@ -7771,6 +7771,7 @@ def dispatch_input(
     """
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
+    submit_pending = False  # the monitor waits to be told of the Enter (#2140)
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -7916,13 +7917,16 @@ def dispatch_input(
         # wait for this message's turn, not read the last turn's answer as COMPLETED.
         #
         # A terminal that is still PROCESSING can end that turn while this message is typed.
-        # The monitor is told when the last Enter is due, so that it does not take the old turn's
-        # end for this message's (#2140). The backends press further Enters 0.5 s apart.
+        # The monitor is told about it here, and when the last Enter is due before the pane write,
+        # so that it does not take the old turn's end for this message's (#2140). A status can
+        # read UNKNOWN there after a re-attach; with no running turn that changes nothing.
         busy: dict[str, Any] = {}
-        submit_due_s = 0.0
-        if provider is not None and current_status == TerminalStatus.PROCESSING:
-            submit_due_s = provider.paste_submit_delay + 0.5 * (enter_count - 1)
-            busy = {"busy_submit_delay": submit_due_s}
+        if provider is not None and current_status in (
+            TerminalStatus.PROCESSING,
+            TerminalStatus.UNKNOWN,
+        ):
+            busy = {"busy": True}
+            submit_pending = True
         mark_first = False
         if provider is not None and provider.assume_processing_on_dispatch is True:
             mark_first = True
@@ -7999,13 +8003,17 @@ def dispatch_input(
             # Never raises: the backend calls it between its preparation and
             # the write, and a failed sample must cost only the later boundary,
             # not the send. The earlier sample then stands.
-            nonlocal dispatch_boundary
+            nonlocal dispatch_boundary, submit_pending
             try:
                 dispatch_boundary = status_monitor.output_generation(terminal_id)
                 if boundary_samples is not None:
                     boundary_samples.before_write = dispatch_boundary
                 if busy:
-                    status_monitor.expect_submit(terminal_id, submit_due_s)
+                    # The backends press further Enters 0.5 s apart.
+                    status_monitor.expect_submit(
+                        terminal_id, submit_delay + 0.5 * (enter_count - 1)
+                    )
+                    submit_pending = False
             except Exception as exc:  # noqa: BLE001 - see above
                 logger.warning(
                     "Could not re-sample the dispatch boundary for %s before the pane "
@@ -8026,6 +8034,9 @@ def dispatch_input(
             submit_delay=submit_delay,
             pre_write_hook=_resample_dispatch_boundary,
         )
+        if submit_pending:  # a backend that did not call the hook
+            submit_pending = False
+            status_monitor.expect_submit(terminal_id, 0.0)
 
         update_last_active(terminal_id)
         logger.info(f"Sent input to terminal: {terminal_id}")
@@ -8061,6 +8072,8 @@ def dispatch_input(
         return dispatch_boundary
 
     except Exception as e:
+        if submit_pending:  # failed before the pane write: there will be no Enter
+            status_monitor.expect_submit(terminal_id, 0.0)
         # ERROR, except for a pane-check hold whose episode was already logged
         # at ERROR once (#896): the inbox retries it for as long as the dialog
         # stays open.
