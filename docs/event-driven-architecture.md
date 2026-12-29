@@ -142,6 +142,12 @@ lands (`_redetect`). Everyone else keeps the raw re-check. A provider whose `get
 not read the buffer sets `status_recheck_on_empty_buffer` (Vibe today), so the re-check also runs
 while the buffer is empty, as it is right after `dispatch_input` clears it.
 
+Three terms for the rules below. The *output generation* is a counter that goes up with new output. The
+*stamp* of a status is the output generation at which the terminal earned it: a caller takes a status as
+the answer to its message only if the stamp is above the generation at the send (`status_observation`).
+The *PROCESSING arm* (`_allow_processing_revert`) is set by each input and lets the next PROCESSING
+replace a ready status, which is otherwise sticky.
+
 A message sent while a turn runs can meet that turn's end: the agent wrote it before the paste
 arrived, and the monitor reads it after `notify_input_sent`. Taken as the message's result, it would
 use up the PROCESSING arm and read COMPLETED for the whole next turn. So after `dispatch_input` sends
@@ -157,19 +163,22 @@ presses to a ready terminal behave as without this rule.
 
 IDLE or COMPLETED is applied in two ways only:
 
-- **From a read that shows it**, with the generation of that read.
+- **From a read that shows it**, with the output generation of that read.
 - **From the held end, while no new turn was seen.** This happens when the read after the window shows no
   status, fails, or is outdated by newer output, for 1 s of retries.
 
-The status is the latest reading, but the stamp is the generation of the first one, as long as no
-PROCESSING was read in between. A repaint of the old end after another message is therefore no answer
+The status is the latest reading, but the stamp comes from the first one, as long as no PROCESSING was
+read in between. A repaint of the old end after another message is therefore no answer
 to that message. A new turn whose work and end arrive in one burst keeps the first stamp too.
 
 Once the new turn was seen, neither elapsed time nor a screen without a status ends it. Any frame that
 reads busy inside the window looks like a new turn, so if nothing follows it, the terminal stays
-PROCESSING. The existing pane capture for a stale PROCESSING (`_fresh_capture_pane_status`) corrects
-it for Claude Code and Codex when something polls. For OMP it did not in a test. Kiro, Vibe, Cursor
-and Hermes have no such capture and wait for the next output that reads ready.
+PROCESSING. When something polls, the existing pane capture for a stale PROCESSING
+(`_fresh_capture_pane_status`) corrects it for each provider that sets `supports_screen_detection`,
+`supports_direct_status_probe` or `supports_stale_processing_capture`. OMP is an exception while its
+last OSC 7501 report is `working`: that report outranks the screen, and a capture does not contain it
+(`test_a_pane_capture_corrects_a_stray_busy_frame_unless_omp_reported_working`). Every other provider
+waits for the next output that reads ready.
 
 What else can happen during the hold:
 
