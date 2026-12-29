@@ -410,6 +410,41 @@ def test_extract_last_message_ignores_empty_bottom_composer_on_second_turn():
     )
 
 
+@pytest.mark.parametrize("indent", ["", " "])
+def test_extract_last_message_keeps_answer_lines_that_look_like_screen_rows(indent: str):
+    answer = """\
+The project:
+
+app
+├── main.py
+│   └── run()
+└── test.py
+
+╭──────┬─────╮
+│ file │ ok  │
+╰──────┴─────╯
+
+Called the API twice.
+/tmp/out | grep ok
+Done."""
+    first, *rest = answer.split("\n")
+    screen = [
+        "› Show the tree.",
+        "└ • Thought for 5.9s",
+        "Called cao_mcp_server.send_message",
+        "├ Tool returned successfully",
+        f"● {first}",
+        *(f"  {line}" if line else "" for line in rest),
+        # Rows of the screen itself, outside the answer's margin.
+        "Called cao_mcp_server.send_message",
+        "├ Tool returned successfully",
+        "└ Completed in 4s · ⚡ 12.1 tok/s",
+        "Message · Enter send · Shift+Enter newline",
+    ]
+    output = "\n".join(indent + line for line in screen)
+    assert make_provider(agent_profile=None).extract_last_message_from_script(output) == answer
+
+
 @pytest.mark.parametrize("output", ["Message · Enter send", "●   \n└ Completed in 1s"])
 def test_extract_last_message_rejects_missing_or_empty_response(output: str):
     with pytest.raises(ValueError, match="No MiniMax Code final response found"):

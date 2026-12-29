@@ -635,22 +635,20 @@ class MiniMaxCodeProvider(BaseProvider):
         assistant_match = _ASSISTANT_LINE_PATTERN.match(lines[start])
         if assistant_match is None:
             raise ValueError("No MiniMax Code final response found")
-        presentation_indent = len(assistant_match.group("indent")) + 2
+        margin = " " * (len(assistant_match.group("indent")) + 2)
         response = [assistant_match.group("text").rstrip()]
         for line in lines[start + 1 : completion]:
             stripped = line.strip()
             if not stripped:
                 response.append("")
                 continue
-            if _EXTRACTION_SKIP_PATTERN.match(stripped):
+            if line.startswith(margin):
+                # The answer's own text, also when it looks like a tool row or a box.
+                response.append(line[len(margin) :].rstrip())
                 continue
-            if _BOX_CHROME_PATTERN.match(stripped):
+            if _EXTRACTION_SKIP_PATTERN.match(stripped) or _BOX_CHROME_PATTERN.match(stripped):
                 continue
-            presentation_prefix = " " * presentation_indent
-            content = (
-                line[len(presentation_prefix) :] if line.startswith(presentation_prefix) else line
-            )
-            response.append(content.rstrip())
+            response.append(line.rstrip())
 
         answer = "\n".join(response).strip("\n")
         if not answer.strip():
