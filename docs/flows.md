@@ -144,12 +144,12 @@ print(json.dumps({"execute": bool(output), "output": output}))
 Publish items in order (`1.txt`, `2.txt`, and so on). Rename each finished
 file into place and keep it unchanged. An item stays due until the cursor records it.
 
-On a tick with news, CAO can close the previous flow session, including its
+On a run with news, CAO can close the previous flow session, including its
 workers. It skips the launch if the first terminal reports `processing`. An
 idle supervisor with active workers or an agent waiting for your answer can
 still be closed. Use this flow for work one agent can finish in one turn.
 
-If the agent stops before writing the cursor, another tick can start a new
+If the agent stops before writing the cursor, a later run can start a new
 billable agent for the same item. Check `cao schedule list` and the reports.
 To stop a flow that keeps retrying, run `cao schedule disable report-news`.
 
@@ -258,7 +258,7 @@ small constant number of comments rather than one per run forever.
 Save `wake-agent.py` beside `check-news.py` and run `chmod +x wake-agent.py`.
 Use `cao session list` to find the session name and its first terminal ID.
 With `cao` on the timer's `PATH`, run `./wake-agent.py "$session" "$terminal_id"`
-with those values. Use one timer for the queue and keep its ticks from overlapping.
+with those values. Use one timer for the queue and keep its runs from overlapping.
 Disable `report-news` if it is registered for the same queue.
 
 The script sends only when there is news and the terminal reports `idle` or

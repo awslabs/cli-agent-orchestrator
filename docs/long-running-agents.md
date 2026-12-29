@@ -37,8 +37,17 @@ Check for changes before each scheduled launch or input to an existing terminal.
 1. Pause the timer and other senders. Let the current turn finish and all
    expected worker replies arrive. Keep senders paused until the handover is
    loaded into the fresh conversation.
-2. Set `session` and `terminal_id` from `cao session list`. Check the inbox
-   before saving the handover. Use a bearer header if your server requires one. [API authentication](configuration.md#auth-auth--env-var-only)
+2. Find the session name and its first terminal ID with `cao session list`.
+   Replace these example values with yours.
+
+   ```bash
+   session='cao-example'
+   terminal_id='abcdef12'
+   ```
+
+   For a worker's terminal ID, run `cao session status "$session" --workers --json`.
+   Check the inbox before saving the handover. Use a bearer header if your server
+   requires one. [API authentication](configuration.md#auth-auth--env-var-only)
 
    ```bash
    api_url="http://${CAO_API_HOST:-127.0.0.1}:${CAO_API_PORT:-9889}"
@@ -52,6 +61,7 @@ Check for changes before each scheduled launch or input to an existing terminal.
 3. Ask for a handover through CAO, then read the file yourself. CAO can prepend
    memory notes to its first send to a terminal, including after a restart.
    Send the handover request before any slash command so the notes go with the request.
+   Replace `/absolute/path/handover.md` with your own absolute path.
 
    ```bash
    cao session send "$session" "Save the goal, open work, blockers, and next action to /absolute/path/handover.md" --terminal "$terminal_id"
