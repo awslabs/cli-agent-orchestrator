@@ -15,8 +15,8 @@ drops: a plain number, boolean or null that GitHub reads as another value, such 
 
 The copies do not cover:
 
-- the scripts the steps run. ``scripts/with_deploy_key.sh``, ``scripts/release_commit.py`` and
-  ``scripts/verify_release_bundle.py`` have tests of their own;
+- the scripts the steps run. ``scripts/with_deploy_key.sh``, ``scripts/release_commit.py``,
+  ``scripts/push_repin.py`` and ``scripts/verify_release_bundle.py`` have tests of their own;
 - the code behind a pinned action;
 - the jobs without the key in release.yml and repin-agent-plugin.yml. They decide whether the
   key job runs, and make the bundle it checks. What a bad one can still get pushed is in
@@ -383,9 +383,8 @@ JOB_PINS: Dict[Tuple[str, str], Dict[str, Any]] = {
                     "COMMIT": "${{ steps.verify.outputs.commit }}",
                 },
                 "run": (
-                    "bash scripts/with_deploy_key.sh git push --atomic "
-                    '--force-with-lease="refs/heads/main:${GITHUB_SHA:?}" "$REMOTE" '
-                    '"${COMMIT:?}:refs/heads/main"'
+                    "bash scripts/with_deploy_key.sh python3 scripts/push_repin.py "
+                    '--commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"'
                 ),
             },
         ],

@@ -212,7 +212,8 @@ jobs:
     # the workflow: GitHub keeps one pending entry per group and cancels it when a newer one
     # queues, so at workflow level a run that publishes nothing (a TestPyPI dispatch) could
     # replace the pending repin of a real publish (review on #1460, F2). Here only runs that
-    # have a repin to push queue, and a newer one repins the same or a later version.
+    # have a repin to push queue, and a newer one repins the same or a later version. A run
+    # that waited for one with the same repin ends green and pushes nothing (push_repin.py).
     concurrency:
       group: repin-agent-plugin
       cancel-in-progress: false
@@ -249,10 +250,11 @@ jobs:
       # The deploy key rather than the default GITHUB_TOKEN: a push made with the workflow
       # token does not trigger downstream workflows, and this pushes to `main`.
       #
-      # `--force-with-lease` refuses the push if `main` is no longer at GITHUB_SHA, whether it
-      # moved forward or back. While `main` is there, the push is a fast-forward: the check
-      # above accepts only a commit whose parent is GITHUB_SHA. `:?` because a push with
-      # nothing before the colon would delete `main`.
+      # push_repin.py pushes with `--force-with-lease`, which refuses the push if `main` is no
+      # longer at GITHUB_SHA, whether it moved forward or back. While `main` is there, the push
+      # is a fast-forward: the check above accepts only a commit whose parent is GITHUB_SHA.
+      # If the push fails, the step still ends green when `main` already holds an equal repin,
+      # as after an overlapping run.
       - name: Push the repin commit
         env:
           DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
@@ -260,5 +262,5 @@ jobs:
           COMMIT: ${{ steps.verify.outputs.commit }}
         run: >-
           bash scripts/with_deploy_key.sh
-          git push --atomic --force-with-lease="refs/heads/main:${GITHUB_SHA:?}"
-          "$REMOTE" "${COMMIT:?}:refs/heads/main"
+          python3 scripts/push_repin.py
+          --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"

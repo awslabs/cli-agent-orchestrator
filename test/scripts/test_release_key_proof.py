@@ -66,8 +66,8 @@ KEY_COMMANDS = {
     THE_PUSH,
     f"{WITH_KEY}python3 scripts/release_commit.py push "
     '--version "$VERSION" --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"',
-    f'{WITH_KEY}git push --atomic --force-with-lease="refs/heads/main:${{GITHUB_SHA:?}}" '
-    '"$REMOTE" "${COMMIT:?}:refs/heads/main"',
+    f"{WITH_KEY}python3 scripts/push_repin.py "
+    '--commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"',
 }
 CHECK = "python3 scripts/verify_release_bundle.py "
 # Every other command that a job with the key may run.

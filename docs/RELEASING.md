@@ -164,7 +164,7 @@ In GitHub: **Settings → Environments**.
   | Key job | Command that runs with the key |
   |---|---|
   | `push-release` | `scripts/release_commit.py push` (`git push --atomic --force-with-lease`, the commit and the tag) |
-  | `push-repin` | `git push --atomic --force-with-lease`, the commit |
+  | `push-repin` | `scripts/push_repin.py` (`git push --atomic --force-with-lease`, the commit; if that fails, `git fetch` of `main`) |
   | `proof` | `git push --dry-run` |
 
   `with_deploy_key.sh` writes the key to a 0600 file under `$RUNNER_TEMP`, pushes over SSH
@@ -174,6 +174,9 @@ In GitHub: **Settings → Environments**.
   someone reset it to an older commit. Nothing lands: start a new run. Re-running the failed one
   keeps the old commit, so it fails again. `--force-with-lease` would also replace `main` with a
   commit that is not on top of it, but the bundle check refuses such a commit before the push.
+  One case ends green with nothing pushed: `push-repin` finds that `main` is on top of the
+  commit that the run started from and already has the same files under `REPIN_PATHS` as the
+  repin. That is what an overlapping repin run leaves behind.
   The bundle is kept for one day, so re-running only the key job after that fails at the
   download: start a new run.
 - **What the bundle check guarantees:** what is pushed is one commit on top of the
@@ -306,8 +309,9 @@ A green strict run means that the environment holds a key that can push to this 
 that the host key GitHub answered with is one of the pinned ones, and that a good bundle passes
 the check. It does not show that the rulesets on `main` and on `v*` tags let the key through,
 because a dry run stops before GitHub applies them. It also does not run the check for a repin
-(`verify_release_bundle.py repin`) or the push of a release (`release_commit.py push`, which
-sends the commit and the tag together). Only the tests cover those two before a real run. A red
+(`verify_release_bundle.py repin`), the push of a repin (`push_repin.py`) or the push of a
+release (`release_commit.py push`, which sends the commit and the tag together). Only the tests
+cover those three before a real run. A red
 one says which job failed:
 
 - **Is the key visible outside the environment** (`source`): a repository or organization secret named `RELEASE_DEPLOY_KEY`
@@ -477,7 +481,8 @@ again without the odd entry. A branch made before the entry landed can keep it w
 
 **The push fails because `main` moved or was reset:**
 A commit landed on `main` after the run started, or someone reset `main` to another commit.
-Git then says `stale info`. Nothing was pushed. Start **Release** or
+Git then says `stale info`. Nothing was pushed. If "Push the repin commit" is green all the
+same, `main` already holds an equal repin and there is nothing to do. Otherwise start **Release** or
 **Repin agent-plugin packages** again as a new run. Do not re-run the failed one.
 
 **"pending publisher" error on first publish:**

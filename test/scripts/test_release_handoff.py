@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from test._support.workflow_secrets import load_workflow
 from test.scripts.test_release_commit import rc as release_commit
+from test.scripts.test_release_preflight import rp as release_preflight
 from test.scripts.test_with_deploy_key import FAKE_SSH
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -30,6 +31,7 @@ SCRIPTS = (
     "bump_version.py",
     "release_commit.py",
     "release_preflight.py",
+    "push_repin.py",
     "verify_release_bundle.py",
     "with_deploy_key.sh",
     "github_known_hosts",
@@ -384,6 +386,7 @@ REPIN_STAND_INS = {
     "Assert the committed packages now pin the current version exactly": "true",
 }
 REGENERATE = "regenerate-agent-plugin"
+REPIN_AUTHOR = release_preflight.REPIN_AUTHOR
 
 
 def test_a_repin_lands_one_commit(github):
@@ -408,6 +411,79 @@ def test_a_repin_does_not_land_if_main_moved(github, moved):
     with pytest.raises(StepFailed, match=r"rejected\] .*-> main \(stale info\)"):
         github.run_job("repin-agent-plugin.yml", "push-repin", {REGENERATE: outputs})
     assert github.refs() == {"refs/heads/main": now}
+
+
+def _overlapping_repin(github: GitHub) -> Dict[str, Dict[str, str]]:
+    """Build a repin, then land the one of another run that started from the same commit."""
+    outputs = github.run_job("repin-agent-plugin.yml", REGENERATE, {}, REPIN_STAND_INS)
+    build = github.tmp / "runners" / REGENERATE / "workspace"
+    who = ("-c", f"user.name={REPIN_AUTHOR[0]}", "-c", f"user.email={REPIN_AUTHOR[1]}")
+    message = github.git("log", "-1", "--format=%B", cwd=build)
+    # Another date, so another commit with the same tree.
+    commit = ("commit-tree", "HEAD^{tree}", "-p", github.sha, "-m", message)
+    dated = {**github.env, "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z"}
+    github.env, before = dated, github.env
+    other = github.git(*who, *commit, cwd=build)
+    github.env = before
+    assert other != github.git("rev-parse", "HEAD", cwd=build)
+    github.git("push", "-q", str(github.origin), f"{other}:refs/heads/main", cwd=build)
+    github.git("pull", "-q", "--ff-only", str(github.origin), "main", cwd=github.seed)
+    return {REGENERATE: outputs}
+
+
+@pytest.mark.parametrize("then", ["nothing", "an unrelated commit"])
+def test_a_repin_that_main_already_holds_is_green_and_pushes_nothing(github, then):
+    needs = _overlapping_repin(github)
+    if then != "nothing":
+        (github.seed / "README.md").write_text("later\n", encoding="utf-8")
+        github.commit_to_main("docs: landed after the repin")
+    landed = github.refs()
+    github.run_job("repin-agent-plugin.yml", "push-repin", needs)
+    assert github.refs() == landed
+
+
+@pytest.mark.parametrize(
+    "path", ["agent-plugin/cao/mcp.json", ".agents/plugins/marketplace.json", "agent-plugin/new"]
+)
+def test_a_repin_fails_if_main_holds_another_one(github, path):
+    needs = _overlapping_repin(github)
+    (github.seed / path).write_text("1.0.1\n", encoding="utf-8")
+    github.commit_to_main("chore(agent-plugin): repin packages to v1.0.1")
+    landed = github.refs()
+    with pytest.raises(StepFailed, match="main does not hold an equal repin"):
+        github.run_job("repin-agent-plugin.yml", "push-repin", needs)
+    assert github.refs() == landed
+
+
+def test_an_equal_repin_on_a_main_that_dropped_the_base_fails(github):
+    """Someone reset ``main`` to before the base and repinned there."""
+    before = github.start_from_a_later_commit()
+    needs = _overlapping_repin(github)
+    build = github.tmp / "runners" / REGENERATE / "workspace"
+    who = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid")
+    commit = github.git(*who, "commit-tree", "HEAD^{tree}", "-p", before, "-m", "repin", cwd=build)
+    github.git("push", "-qf", str(github.origin), f"{commit}:refs/heads/main", cwd=build)
+    with pytest.raises(StepFailed, match="main does not hold an equal repin"):
+        github.run_job("repin-agent-plugin.yml", "push-repin", needs)
+    assert github.refs() == {"refs/heads/main": commit}
+
+
+def test_a_repin_that_github_rejects_fails(github):
+    """Not a lease failure: ``main`` is still at the base, so it does not hold the repin."""
+    outputs = github.run_job("repin-agent-plugin.yml", REGENERATE, {}, REPIN_STAND_INS)
+    github.reject("refs/heads/main")
+    with pytest.raises(StepFailed, match="main does not hold an equal repin"):
+        github.run_job("repin-agent-plugin.yml", "push-repin", {REGENERATE: outputs})
+    assert github.refs() == {"refs/heads/main": github.sha}
+
+
+def test_a_repin_fails_if_main_cannot_be_read(github):
+    needs = _overlapping_repin(github)
+    landed = github.refs()
+    github.env["FAKE_SSH"] = "refuse"
+    with pytest.raises(StepFailed, match="main does not hold an equal repin"):
+        github.run_job("repin-agent-plugin.yml", "push-repin", needs)
+    assert github.refs() == landed
 
 
 def test_a_repin_with_nothing_to_commit_hands_nothing_over(github):

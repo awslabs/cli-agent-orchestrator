@@ -662,12 +662,11 @@ class TestTheRepinRunsFromMain:
             (name, step["run"])
             for name, job in jobs.items()
             for step in job["steps"]
-            if "git push" in str(step.get("run", ""))
+            if re.search(r"git push|push_repin|with_deploy_key", str(step.get("run", "")))
         ]
         push = (
-            "bash scripts/with_deploy_key.sh git push --atomic "
-            '--force-with-lease="refs/heads/main:${GITHUB_SHA:?}" '
-            '"$REMOTE" "${COMMIT:?}:refs/heads/main"'
+            "bash scripts/with_deploy_key.sh python3 scripts/push_repin.py "
+            '--commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"'
         )
         assert pushes == [("push-repin", push)]
 
@@ -986,6 +985,7 @@ RELEASE_PATH_TEXTS = (
     "scripts/assert_release_version.py",
     "scripts/bump_version.py",
     "scripts/release_commit.py",
+    "scripts/push_repin.py",
 )
 
 
