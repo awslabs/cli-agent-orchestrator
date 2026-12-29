@@ -21,7 +21,7 @@ from cli_agent_orchestrator.services import memory_doctor, memory_service, setti
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
 from cli_agent_orchestrator.services.memory_service import _topic_lock
-from cli_agent_orchestrator.services.vault import reconcile
+from cli_agent_orchestrator.services.vault import reconcile, scan
 from cli_agent_orchestrator.services.vault.config import VaultConfig
 
 DELETE = {"apply": True, "delete_source": True, "confirm_delete_source": True}
@@ -337,9 +337,10 @@ def test_a_vault_note_that_the_vault_would_not_read_keeps_the_original(
     assert path_of(svc, "note").exists() and report.set_aside == {}
 
 
+@pytest.mark.parametrize("opened", [False, True])
 @pytest.mark.parametrize("allowed", [False, True])
 def test_the_move_checks_the_file_the_same_way_as_the_scan(
-    tmp_path, svc, monkeypatch, allowed  # noqa: F811
+    tmp_path, svc, monkeypatch, allowed, opened  # noqa: F811
 ):
     fixture = build_vault_fixture(tmp_path)
     for mapping in fixture.vault.mappings:
@@ -347,8 +348,17 @@ def test_the_move_checks_the_file_the_same_way_as_the_scan(
     _store(svc, "note", "Only copy.")
     vault_note, real = fixture.root / "CAO" / "note.md", svc.forget
 
-    async def forget_after_a_change(*args, **kwargs):
+    read = scan._read_stable_utf8
+
+    def read_after_a_change(*args, **kwargs):
         os.link(vault_note, tmp_path / "elsewhere.md")
+        return read(*args, **kwargs)
+
+    async def forget_after_a_change(*args, **kwargs):
+        if opened:  # the first look at the file is already over
+            monkeypatch.setattr(scan, "_read_stable_utf8", read_after_a_change)
+        else:
+            os.link(vault_note, tmp_path / "elsewhere.md")
         return await real(*args, **kwargs)
 
     monkeypatch.setattr(svc, "forget", forget_after_a_change)
