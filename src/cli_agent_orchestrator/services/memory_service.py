@@ -7412,7 +7412,11 @@ class MemoryService:
                         # share index.md with global, so the scope_id must match the
                         # caller's. Project entries already live in a per-project
                         # directory and global has no scope_id by design.
-                        if scope_val in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):  # subset-ok: only session and agent scopes embed scope_id in shared index.md
+                        # subset-ok: only session and agent scopes embed scope_id in shared index.md
+                        if scope_val in (
+                            MemoryScope.SESSION.value,
+                            MemoryScope.AGENT.value,
+                        ):
                             if entry.get("scope_id") != scope_id:
                                 continue
                         scope_entries.append((native_wiki_dir, wiki_resolved, entry))

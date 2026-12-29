@@ -423,6 +423,43 @@ def test_symlinked_hand_made_note_file_is_not_opened_or_forgotten(tmp_path):
     assert outside.exists()
 
 
+def test_symlinked_session_folder_is_not_opened_or_forgotten(tmp_path):
+    svc = MemoryService(base_dir=tmp_path / "memory")
+    own = {"session_name": "s1"}
+    asyncio.run(
+        svc.store(
+            content="s1 text",
+            scope="session",
+            memory_type="reference",
+            key="oldnote",
+            terminal_context=own,
+        )
+    )
+    session_dir = svc.base_dir / "global" / "wiki" / "session" / "s1"
+    _hand_copy(session_dir, "oldnote.md", "Old_Note.md", "s1 text", "outside hand note")
+    (session_dir / "oldnote.md").unlink()
+    outside = tmp_path / "outside"
+    session_dir.rename(outside)
+    session_dir.symlink_to(outside, target_is_directory=True)
+    outside_note = outside / "Old_Note.md"
+    outside_content = outside_note.read_text(encoding="utf-8")
+
+    for scope in ("session", None):
+        try:
+            result = asyncio.run(svc.get_memory("Old_Note", scope=scope, terminal_context=own))
+        except (MemoryNotFoundError, ValueError):
+            continue
+        assert result["key"] != "Old_Note"
+        assert "outside hand note" not in result["content"]
+
+    try:
+        asyncio.run(svc.forget("Old_Note", scope="session", terminal_context=own))
+    except (MemoryNotFoundError, ValueError):
+        pass
+    assert session_dir.is_symlink()
+    assert outside_note.read_text(encoding="utf-8") == outside_content
+
+
 def test_vault_bound_forget_refuses_approved_ruling_on_sanitised_key_without_deindexing(
     tmp_path, monkeypatch
 ):
