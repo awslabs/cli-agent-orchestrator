@@ -79,6 +79,9 @@ export interface PageOwnerValue {
    *  while one is (the other page kind) offers no second Ask. Each ends when its call settles. */
   asking: ReadonlySet<string>
   setAsking: (key: string, on: boolean) => void
+  /** The drafts and the open drawers and panels held under route `from` are held under `to` now,
+   *  once (the one-machine page learns the key of the route its cards were read from: `restScope`). */
+  moveScope: (from: string, to: string) => void
 }
 
 /** A value typed in a card that the page owner holds (`useDraft`): the route and CAO address of
@@ -133,7 +136,9 @@ export const StopScopeContext = createContext<StopScope | null>(null)
 
 /** The route the drawers and panels below it read from: a machine section's route key, or, on the
  *  one-machine page, the key of the route its shelf read went to (`readKey`; Copilot 5065031496),
- *  as its Stop and its cards' calls are ('' when the page does not know it). */
+ *  as its Stop and its cards' calls are; until the roster names that route, the read's own
+ *  connection and profile (`restScope` in App.tsx), moved to the key when it is known ('' when the
+ *  page does not know where the read went). */
 export const PanelScopeContext = createContext('')
 
 /** The scope of the cards of one CAO address below the current one: a session's History drawer is
@@ -315,6 +320,31 @@ export function PageOwner({ children }: { children: ReactNode }) {
       return next
     }), [])
 
+  const moveScope = useCallback((from: string, to: string) => {
+    setPanels(prev => {
+      const held = [...prev].filter(k => k.startsWith(`${from}\n`))
+      if (!held.length) return prev
+      const next = new Set(prev)
+      for (const k of held) {
+        next.delete(k)
+        next.add(`${to}${k.slice(from.length)}`)
+      }
+      return next
+    })
+    setDrafts(prev => {
+      if (![...prev.values()].some(d => d.route === from)) return prev
+      // what is already held under `to` stays: a move never writes over a newer text
+      const next = new Map<string, Draft>([...prev].filter(([, d]) => d.route !== from))
+      for (const [key, d] of prev) {
+        if (d.route !== from) continue
+        const [, ...rest] = JSON.parse(key) as unknown[]
+        const moved = JSON.stringify([to, ...rest])
+        if (!next.has(moved)) next.set(moved, { ...d, route: to })
+      }
+      return next
+    })
+  }, [])
+
   const report = useCallback((key: string, reason: string | null | undefined) => {
     setReasons(prev => {
       if (reason === undefined) {
@@ -381,7 +411,8 @@ export function PageOwner({ children }: { children: ReactNode }) {
     keepDrafts,
     asking: pendingAsks,
     setAsking,
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking])
+    moveScope,
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking, moveScope])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)

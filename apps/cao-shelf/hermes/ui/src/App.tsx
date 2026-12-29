@@ -55,6 +55,11 @@ const LOCAL = '\nthe page\'s machine'
  *  else. */
 const READ_AT = new WeakMap<object, RestTarget>()
 
+/** Where the page owner holds what the one-machine page's cards hold (drafts, drawers) while the
+ *  roster does not name the route of their read yet (its routes are slow to read): that read's
+ *  connection and profile. Once the route's key is known, it is moved there (`moveScope`). */
+const restScope = (at: RestTarget) => JSON.stringify(['rest', at.connectionId, at.profile])
+
 /** Why a call pinned to `at` is refused now: the page cannot tell where REST goes (then or now),
  *  or it goes elsewhere. */
 const pinRefusal = (at: RestTarget) => () =>
@@ -67,7 +72,7 @@ const pinRefusal = (at: RestTarget) => () =>
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, moveScope } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
@@ -135,9 +140,16 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null
   const stopKey = readRoute ?? ONE_PAGE
   // the drawers and panels (a card's History, All history) are held under the same route, so they
-  // belong to the route the cards were read from, also before the roster names it (Copilot
-  // 5065031496): the same route's section shows them open after a switch to several machines
-  const panelScope = readRoute ?? ''
+  // belong to the route the cards were read from (Copilot 5065031496): the same route's section
+  // shows them open after a switch to several machines. Until
+  // the roster names that route (its routes are slow to read), under the read's own connection and
+  // profile, moved to the route's key when it is known: from the same read target only, so nothing
+  // typed for one connection or profile shows on another's cards
+  const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null
+  const panelScope = readRoute ?? pendingScope ?? ''
+  useLayoutEffect(() => {
+    if (readRoute && pendingScope) moveScope(pendingScope, readRoute)
+  }, [readRoute, pendingScope, moveScope])
   const [historyOpen, toggleHistory] = usePanel('all-history', panelScope)
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
   const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
@@ -163,7 +175,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const groups = visible.length > 0 ? groupByTier(visible) : null
   // what is typed in the cards is held under the same route (`useDraft`): a read that shows the
   // cards ends the drafts of the sessions it no longer has
-  useKeepDrafts(readRoute, shelf && !noSnapshot ? shelf : null)
+  useKeepDrafts(panelScope || null, shelf && !noSnapshot ? shelf : null)
   // A Start on this machine that is not resolved yet, from either page kind and any profile
   // (`starts.ts`), holds Start here too; without the door, a Start of this page (`LOCAL`)
   const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL, profile: null }

@@ -67,10 +67,11 @@ async function flush() {
  *  `active` the window's own connection. `restRoutes` answer pluginCtx.rest, which goes to the
  *  focused agent's machine; its shelf answers name the backend's clock as this branch's REST route
  *  does (`served_at`), or, with `restClock: false`, do not (`main`'s backend). `retain: false`
- *  mounts a Desktop without retainProfileSocket. `hang`: the roster never answers. */
+ *  mounts a Desktop without retainProfileSocket. `hang`: the roster never answers. `routesWait`: a
+ *  promise each read of a machine's routes waits for (routes that are slow to read). */
 async function mount(args) {
   lastMount = args
-  const { machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false, restClock = true } = args
+  const { machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false, restClock = true, routesWait = null } = args
   ticks = []
   rest = []
   rpc = []
@@ -91,6 +92,7 @@ async function mount(args) {
   })
   host.profileRoutes = async connectionId => {
     routeReads.push(connectionId)
+    if (routesWait) await routesWait
     const all = Object.entries(machines).flatMap(([id, m]) => m.routes || [route(id)])
     return connectionId === undefined ? all : all.filter(r => r.connectionId === connectionId)
   }
@@ -3634,7 +3636,7 @@ test('a slow Ask with no focused agent: the window\'s own machine is known, and 
   assert.equal(sends.length, 1)
 })
 
-// ------------------------------------------------- a late reply keeps what is typed since
+// ------------------------------------------- a late reply, or a late route, keeps what is typed since
 const ANSWERED = 'helper-a: answered'
 const answerAcross = async (answer, prompt = promptOf(['Deploy? [y/n]'])) => {
   const machines = { local: { label: 'MacBook', backend: { shelf: () => waitingPay('2.a'), prompt } } }
@@ -3692,4 +3694,77 @@ test('a slow Answer across the switch: the same text typed for a new question st
   await act(async () => replied.resolve({ error: { code: 'prompt_changed', message: 'changed' } }))
   await flush()
   assert.equal(card().querySelector(ANSWER_BOX).value, 'y', 'the old question\'s reply erased the answer to the new one')
+})
+
+const ROUTES_WAIT_MS = 3000
+const routesLate = () => act(() => new Promise(resolve => setTimeout(resolve, ROUTES_WAIT_MS + 100)))
+const historyPay = () => ({ ...waitingPay('2.a'), history_total: 1, sessions: waitingPay('2.a').sessions.map(s => ({ ...s, history_count: 1 })) })
+
+test('the route of the one-machine page is read after its cards show: the drafts, their prompt and the open drawers stay', async () => {
+  const routes = deferred()
+  let token = `1:${'a'.repeat(32)}`
+  const prompt = () => ({ ...promptOf(['Deploy? [y/n]'])(), prompt_token: token })
+  await mount({
+    machines: { local: { label: 'MacBook', backend: { shelf: historyPay, prompt } } },
+    focused: LOCAL,
+    routesWait: routes.promise,
+    restRoutes: {
+      'GET /shelf': historyPay,
+      'GET /terminals/w1/prompt': prompt,
+      'GET /sessions/pay/history': () => HIST('0a0a0a0a'),
+      'GET /history': () => ({ closed: [], complete: true })
+    }
+  })
+  await routesLate()
+  await flush()
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  assert.ok(payCard(), 'the cards show before the route is known')
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await type(payCard().querySelector(ANSWER_BOX), 'n, not yet')
+  await click(button('History (1)'))
+  await click(button('All history (1 closed helpers)'))
+  await act(async () => routes.resolve())
+  await flush()
+  assert.equal(payCard().querySelector(ASK_BOX).value, 'status?', 'the Ask draft was lost when the route came')
+  assert.equal(payCard().querySelector(ANSWER_BOX).value, 'n, not yet', 'the Answer draft was lost when the route came')
+  assert.ok(regionIn(document, 'History of pay'), 'the History drawer closed when the route came')
+  assert.ok(regionIn(document, 'All history'), 'All history closed when the route came')
+  // the prompt the draft was written for came too: a new question clears it
+  token = `2:${'b'.repeat(32)}`
+  await tick(10000)
+  assert.equal(payCard().querySelector(ANSWER_BOX).value, '', 'the old question\'s draft is offered for the new one')
+  assert.ok(text().includes(QUESTION_CHANGED), text())
+})
+
+test('the route that comes late is of another target: nothing typed for the first one is carried to it', async () => {
+  const routes = deferred()
+  const dev = { ...route('local'), profile: 'dev', targetProfile: 'dev' }
+  await mount({
+    machines: { local: { label: 'MacBook', routes: [route('local'), dev], backend: { shelf: historyPay, prompt: promptOf(['Deploy? [y/n]']) } } },
+    focused: LOCAL,
+    routesWait: routes.promise,
+    restRoutes: {
+      'GET /shelf': historyPay,
+      'GET /terminals/w1/prompt': promptOf(['Deploy? [y/n]']),
+      'GET /sessions/pay/history': () => HIST('0a0a0a0a'),
+      'GET /history': () => ({ closed: [], complete: true })
+    }
+  })
+  await routesLate()
+  await flush()
+  assert.ok(payCard(), 'the cards show before the route is known')
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await type(payCard().querySelector(ANSWER_BOX), 'n, not yet')
+  await click(button('History (1)'))
+  await click(button('All history (1 closed helpers)'))
+  // the focus moves to another profile of the machine: its read shows a session of the same name
+  setFocus({ connectionId: 'local', profile: 'dev' })
+  await polls()
+  await act(async () => routes.resolve())
+  await flush()
+  assert.ok(payCard(), 'the other profile\'s pay shows')
+  assert.equal(payCard().querySelector(ASK_BOX).value, '', 'the Ask draft went to another profile\'s session')
+  assert.equal(payCard().querySelector(ANSWER_BOX).value, '', 'the Answer draft went to another profile\'s session')
+  assert.equal(regionIn(document, 'History of pay'), null, 'the History drawer opened on another profile\'s session')
+  assert.equal(regionIn(document, 'All history'), null, 'All history opened on another profile')
 })
