@@ -530,9 +530,10 @@ def _read_stable_utf8(
 def note_sha256(vault: VaultSpec, mapping: FolderMapping, path: str) -> Optional[str]:
     """Hash one note file as the scan does, or return None if it can't be read that way."""
     root = os.path.realpath(vault.root)
-    if os.path.realpath(path) != path:
+    metadata = os.lstat(path)
+    if os.path.realpath(path) != path or (metadata.st_nlink > 1 and not mapping.allow_hardlinks):
         return None
-    candidate = _Candidate(path, _relpath(path, root), mapping, os.lstat(path))
+    candidate = _Candidate(path, _relpath(path, root), mapping, metadata)
     content, _, _ = _read_stable_utf8(candidate, root, vault.max_note_bytes)
     if content is None:
         return None

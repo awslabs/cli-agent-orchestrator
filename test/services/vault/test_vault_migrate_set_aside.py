@@ -336,6 +336,27 @@ def test_a_vault_note_that_the_vault_would_not_read_keeps_the_original(
     assert path_of(svc, "note").exists() and report.set_aside == {}
 
 
+@pytest.mark.parametrize("allowed", [False, True])
+def test_the_move_checks_the_file_the_same_way_as_the_scan(
+    tmp_path, svc, monkeypatch, allowed  # noqa: F811
+):
+    fixture = build_vault_fixture(tmp_path)
+    for mapping in fixture.vault.mappings:
+        mapping.allow_hardlinks = allowed
+    _store(svc, "note", "Only copy.")
+    vault_note, real = fixture.root / "CAO" / "note.md", svc.forget
+
+    async def forget_after_a_change(*args, **kwargs):
+        os.link(vault_note, tmp_path / "elsewhere.md")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "forget", forget_after_a_change)
+    report = _migrate(svc, fixture, **DELETE)
+
+    assert (report.deleted_source, "note" in report.source_kept) == (int(allowed), not allowed)
+    assert path_of(svc, "note").exists() is not allowed
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monkeypatch, exists):
     state = lifecycle._lifecycle(tmp_path, monkeypatch)
