@@ -1,6 +1,7 @@
 # Proposal: Hermes parity with the Kiro Crew CAO Shelf App
 
-Status: design. Phases 0a, 0b, 1a, 1b, 1c and 2a are done; 2b is in review. Code changed so far:
+Status: design. Phases 0a, 0b, 1a, 1b, 1c, 2a and 2b are done. Phase M: PR #2040, issue #2035. Code
+changed so far:
 
 - **0a-0b.** `ChatGateway` ABC extracted from `GatewayClient` (change A, §2.4),
   `Relays.__init__` takes `ChatGateway` (change D), `START` takes an optional
@@ -12,13 +13,17 @@ Status: design. Phases 0a, 0b, 1a, 1b, 1c and 2a are done; 2b is in review. Code
   of change E), with a live test against real Claude Code.
 - **2a.** Hermes desktop plugin.js built from TSX sources in
   `hermes/ui/`, with Vite library build, page tests, CI gates and drift check.
-- **2b (in review).** Hermes `GET /history` and `GET /sessions/{name}/history/{id}/rows`
+- **2b.** Hermes `GET /history` and `GET /sessions/{name}/history/{id}/rows`
   routes; the page gains the history drawer, All history, Settings, tier toggles, the
   terminal status line, stale dimming, a live region and the NEEDS YOU count in the header.
+- **M.** Several machines on the Hermes page (PR #2040, issue #2035): plugin RPC methods beside
+  the REST routes, a section per machine and a Machine field in Start, one owner per data
+  directory, profile checks, a write expiry and one record of Starts (§7.1).
 
 `model_honored` flows from CAO through `Actions.start()` and the relay Start
 path to the dialog, which warns when CAO did not apply the requested model.
-Every Hermes claim cites a file and line, or the command that confirmed it.
+Every Hermes claim cites a file and line, or the command that confirmed it. A file of this repository
+that changes often is cited by function name instead, so the citation does not go stale.
 
 **Targets.** Hermes Agent v1.0.3 (confirmed: `hermes --version` → `v1.0.3+158.g851cb2d`).
 CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core/`).
@@ -43,30 +48,30 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | # | Feature | Kiro Crew file:line | Hermes file:line | Gap |
 |---|---------|---------------------|------------------|-----|
-| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx:43-207` | Parity since phase 2b, except the nav badge (row 10). |
-| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx:38-48` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py:285-314`). |
-| 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx:1-170` | Parity. Both call `Actions.answer` (`actions.py:443-491`). |
-| 4 | Start session | `ui/src/components/StartDialog.tsx:1-172` | `ui/src/components/StartDialog.tsx:1-142` | Parity. No relay option on Hermes. |
-| 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-156` | `ui/src/components/StopDialog.tsx:1-90` | Parity. |
-| 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-86` | `ui/src/components/HistoryDrawer.tsx:1-114`; routes `plugin_api.py:258-271`. | Parity (phase 2b). |
-| 7 | All history | `ui/src/components/AllHistory.tsx:1-47` | `ui/src/components/AllHistory.tsx:1-60`; route `plugin_api.py:252-255`. | Parity (phase 2b). |
-| 8 | Settings panel | `ui/src/components/Settings.tsx:1-86` | `ui/src/components/Settings.tsx:1-104`; routes `plugin_api.py:227-243`. | Parity (phase 2b). |
-| 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx:1-46`. | Parity (phase 2b). |
-| 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered at `ui/src/App.tsx:220-224`, no badge; the count is in the page header (`ui/src/App.tsx:121-124`). | `SidebarNavContribution` has no badge field (see §4.5). |
+| 1 | Shelf page (tiers, cards, counts) | `ui/src/App.tsx:67-296` | `ui/src/App.tsx` `ShelfPage()` (one machine); `MachinesPage.tsx`, `MachineSection.tsx` (several, phase M) | Parity since phase 2b, except the nav badge (row 10). |
+| 2 | Ask conductor | `ui/src/components/AskForm.tsx:1-82` | `ui/src/components/SessionCard.tsx` `ask()` | Parity. Both call `Actions.ask` (`cao_shelf/actions.py`). |
+| 3 | Answer terminal | `ui/src/components/AnswerBox.tsx:1-200` | `ui/src/components/AnswerBox.tsx` | Parity. Both call `Actions.answer` (`actions.py`). |
+| 4 | Start session | `ui/src/components/StartDialog.tsx:1-172` | `ui/src/components/StartDialog.tsx` | Parity. No relay option on Hermes. |
+| 5 | Stop / cleanup | `ui/src/components/StopDialog.tsx:1-156` | `ui/src/components/StopDialog.tsx` | Parity. |
+| 6 | History drawer | `ui/src/components/HistoryDrawer.tsx:1-86` | `ui/src/components/HistoryDrawer.tsx`; routes `history()` and `history_rows()` in `plugin_api.py`. | Parity (phase 2b). |
+| 7 | All history | `ui/src/components/AllHistory.tsx:1-47` | `ui/src/components/AllHistory.tsx`; route `history_all()` in `plugin_api.py`. | Parity (phase 2b). |
+| 8 | Settings panel | `ui/src/components/Settings.tsx:1-86` | `ui/src/components/Settings.tsx`; routes `config_get()` and `config_put()` in `plugin_api.py`. | Parity (phase 2b). |
+| 9 | Tier toggles | `ui/src/components/TierToggles.tsx:1-52` | `ui/src/components/TierToggles.tsx`. | Parity (phase 2b). |
+| 10 | Nav badge | `App.tsx:245-248`, `useNavBadge()` | Registered in `register()` of `ui/src/App.tsx`, no badge; the count is in the page header (`needs-you-count` in `ShelfPage()` and `MachinesPage()`). | `SidebarNavContribution` has no badge field (see §4.5). |
 | 11 | Stale dimming | `App.tsx:117-134` | `ui/src/components/SessionCard.tsx` (`opacity-60` on a stale card). | Parity (phase 2b). |
-| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. `plugin_api.py:48-54` imports neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
+| 12 | Remote control | `agents/cao-remote-control.json`, `Relays` class, `ChatGateway`/`GatewayClient`, `http.py` relay routes | Missing entirely. The `cao_shelf` imports at the top of `plugin_api.py` take neither `relays` nor `gateway`. | Largest gap. Dashboard WebSocket transport (§3.2 Option W), not api_server REST. |
 | 13 | Remote-control agent | `agents/cao-remote-control.json:6-11` (5 tools, bash/fs deny) | No agent. | A locked-down profile replaces it (§3.3). |
 | 14 | Relay risk disclosure | `RISK`/`RISK_DETAIL` in `relays.py` | Missing. | Host-specific text: Kiro Crew keeps its `RISK`/`RISK_DETAIL`; Hermes gets its own `HERMES_RISK`/`HERMES_RISK_DETAIL` (§3.7). |
 | 15 | Relay state machine | `Relays` class in `relays.py` | Missing. | shelf-core owns the machine. See §2.4. |
-| 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (`plugin_api.py:1-17` docstring). | No gap: host-provided auth. |
-| 17 | Body checks | `http.py:283-319` | `plugin_api.py:157-199` | Parity. Same 64 KiB limit. |
+| 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (the `plugin_api.py` module docstring). | No gap: host-provided auth. |
+| 17 | Body checks | `http.py:283-319` | `plugin_api.py` `_read_capped()`, `_body()`, `_object()` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
 | 19 | Installer | `install.sh` (531 lines) | Missing. Manual symlinks only. | See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | Manual. | See §5. |
-| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (3 Python files; page tests in `hermes/tests/page/`) | Missing relay tests. |
+| 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (5 Python files, the RPC methods in `test_hermes_rpc.py`, the owner lock in `test_hermes_owner_lock.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
-| 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json` | `relays.json` follows relay work. |
-| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx:149-152`. | Parity (phase 2b). |
+| 23 | Data files | `data/{config,ledger,relays}.json` | `plugin-data/cao-shelf/{config,ledger}.json`, `plugin-data/cao-shelf/owner.lock` | `relays.json` follows relay work. `owner.lock` (Hermes only): the one process that runs the CAO Shelf (#2035). |
+| 24 | Live region | `App.tsx:239-244` | `ui/src/App.tsx` `ShelfPage()` and `ui/src/components/MachinesPage.tsx` `MachinesPage()` (`live-region`). | Parity (phase 2b). |
 
 ---
 
@@ -76,20 +81,20 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 | Hermes route | shelf-core call | Hermes proof |
 |---|---|---|
-| GET `/shelf` | `Poller.shelf(since)` | `plugin_api.py:213-216` |
-| GET `/status` | `Poller.status()` | `plugin_api.py:219-224` |
-| GET `/config` | `ConfigStore.get()` | `plugin_api.py:227-230` |
-| PUT `/config` | `ConfigStore.update(body)` | `plugin_api.py:233-243` |
-| GET `/profiles` | `Actions.profiles()` | `plugin_api.py:246-249` |
-| GET `/history` | `Poller.history_all()` | `plugin_api.py:252-255` (phase 2b) |
-| GET `/sessions/{name}/history` | `Poller.history(name)` | `plugin_api.py:258-263` |
-| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows(name, tid)` | `plugin_api.py:266-271` (phase 2b) |
-| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `plugin_api.py:274-277` |
-| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `plugin_api.py:280-282` |
-| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `plugin_api.py:285-287` |
-| POST `/sessions` | `Actions.start(body)` | `plugin_api.py:290-292` |
-| POST `/stop/plan` | `Actions.stop_plan(body)` | `plugin_api.py:295-297` |
-| POST `/stop/execute` | `Actions.stop_execute(body)` | `plugin_api.py:300-302` |
+| GET `/shelf` | `Poller.shelf(since)` | `plugin_api.py` `shelf()` |
+| GET `/status` | `Poller.status()` | `plugin_api.py` `status()` |
+| GET `/config` | `ConfigStore.get()` | `plugin_api.py` `config_get()` |
+| PUT `/config` | `ConfigStore.update(body)` | `plugin_api.py` `config_put()`, `_config_update()` |
+| GET `/profiles` | `Actions.profiles()` | `plugin_api.py` `profiles()` |
+| GET `/history` | `Poller.history_all()` | `plugin_api.py` `history_all()` (phase 2b) |
+| GET `/sessions/{name}/history` | `Poller.history(name)` | `plugin_api.py` `history()` |
+| GET `/sessions/{name}/history/{id}/rows` | `Poller.history_rows(name, tid)` | `plugin_api.py` `history_rows()` (phase 2b) |
+| GET `/terminals/{id}/prompt` | `Actions.prompt(tid)` | `plugin_api.py` `prompt()` |
+| POST `/sessions/{name}/ask` | `Actions.ask(name, body)` | `plugin_api.py` `ask()` |
+| POST `/terminals/{id}/answer` | `Actions.answer(tid, body)` | `plugin_api.py` `answer()` |
+| POST `/sessions` | `Actions.start(body)` | `plugin_api.py` `start()` |
+| POST `/stop/plan` | `Actions.stop_plan(body)` | `plugin_api.py` `stop_plan()` |
+| POST `/stop/execute` | `Actions.stop_execute(body)` | `plugin_api.py` `stop_execute()` |
 
 ### 2.2 Routes to add
 
@@ -104,9 +109,9 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 
 ### 2.3 Duplicated logic in `plugin_api.py`
 
-The only candidate for extraction is the config-update sequence (`plugin_api.py:233-238` vs.
+The only candidate for extraction is the config-update sequence (`_config_update()` in `plugin_api.py` vs.
 `http.py:123-127`): update config, set ledger flag, wake poller. Three lines. The body checks
-differ because FastAPI is async (`plugin_api.py:161-199`) and the shelf-core HTTP server is
+differ because FastAPI is async (`_read_capped()` and `_body()` in `plugin_api.py`) and the shelf-core HTTP server is
 sync (`http.py:314-319`).
 
 ### 2.4 shelf-core changes
@@ -117,16 +122,17 @@ sync (`http.py:314-319`).
 | **B. `ops_target` already accepts a plain string.** `Relays.__init__` takes `ops_target: Optional[str]`. The Kiro Crew `app.json` read is in `ops_target_from_manifest()`, called from `http.py` — outside `Relays`. Hermes passes the ops server address directly. `test_cao_shelf_relays.py` already tests this. No shelf-core change needed. | On Hermes the MCP server address comes from the profile's `config.yaml:mcp_servers`, not from an agent manifest. | Existing test covers it; no new test needed. |
 | **C. Text constants stay in shelf-core.** `RISK` / `RISK_DETAIL` are the Kiro Crew text. Hermes gets its own `HERMES_RISK` / `HERMES_RISK_DETAIL` written from Hermes facts (§3.7, phase 5). `HANDSHAKE`, templates, `CHOICE_REPLIES` are shared. | Each host shows its own risk text; protocol texts are shared. | `test_cao_shelf_agent_prompt.py` checks the shared texts word for word. |
 | **D. `Relays.__init__` accepts `ChatGateway`, not `GatewayClient`.** | Hermes passes `HermesGateway`. | Type-compatible; same test objects. |
-| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to `actions.py:203-211` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py:139-162`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`src/cli_agent_orchestrator/models/terminal.py:139`). The UI part is done in phase 1c: `modelProblem()` and `startModel()` in `shelf-core/ui/logic/shelf.ts`, the Kiro Crew `StartDialog.tsx` sends `model` in both Start paths, and a schema-drift test keeps `MODEL_RE`/`MODEL_MAX` in sync with the JSON schema. | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog unit tests and the live Claude Code e2e in phase 1c (done). |
+| **E. `START` gains optional `model`.** Add `"model": Field("str", nullable=True, max_len=128, pattern=MODEL_ID_PATTERN)` to the `START` field table in `actions.py` and to `schemas/actions.schema.json:158-197`. `CaoWriter.create_session()` (`actions.py`) passes `model` as a query parameter to `POST /sessions`. CAO validates it with `_validate_model_id()` (`api/main.py:632-650`, regex `MODEL_ID_RE` at `constants.py:1282`) and records it on the terminal (`src/cli_agent_orchestrator/models/terminal.py:139`). The UI part is done in phase 1c: `modelProblem()` and `startModel()` in `shelf-core/ui/logic/shelf.ts`, the Kiro Crew `StartDialog.tsx` sends `model` in both Start paths, and a schema-drift test keeps `MODEL_RE`/`MODEL_MAX` in sync with the JSON schema. | The Start dialog (shared UI, both hosts) exposes the field. The Hermes relay reads the conductor's model from CAO at attach time (§3.10). Kiro Crew's relay model is unchanged (§3.10.7). | New unit test. Kiro Crew Start dialog unit tests and the live Claude Code e2e in phase 1c (done). |
 | **F. `startup()` and live rollback retry failed cleanup.** `Relays.startup()` currently drops every `attaching` record unconditionally, even when `delete_slot` fails. The live attach rollback in `Relays._attach` does the same: when `delete_slot` fails during `_attach`, it logs a warning and removes the record. In both cases, if the gateway is down, the stored Hermes session becomes untracked. Fix: move the half-made record to a new `cleanup_pending` state instead of removing it. Both `startup()` and the live rollback call `delete_slot`; on success, the record is removed. On failure (`ShelfError`), the record stays in `cleanup_pending` and is retried on the next `check()` pass (alongside the existing slot and CAO checks). The watch thread picks it up and retries the delete until the gateway answers. `list()` hides `cleanup_pending` records (like it hides `attaching`). `_save()` keeps `cleanup_pending` records with the `attaching` and `active` ones, outside the `MAX_INACTIVE_KEPT` history limit, so pruning never drops a pending delete. The live rollback still re-raises the original exception so the caller sees the attach failure. This is a shared shelf-core change — it also changes Kiro Crew's behaviour: a failed chat delete during attach or startup is kept and retried instead of silently forgotten. | On Hermes a half-made relay is a live gateway session that continues to consume resources if not deleted. On Kiro Crew it is a dangling chat. Both should be cleaned up. | Tests that must change: `test_start_up_pass_drops_half_made_relays_and_their_chats` (`test_cao_shelf_relays.py`) — Kiro Crew startup test via `RelayRig`; `test_startup_drops_record_when_delete_fails_today` (`test_cao_shelf_chat_gateway.py`) — characterisation test of today's drop-on-failure behaviour via `FakeChatGateway`. Both must assert the record stays in `cleanup_pending` when `delete_slot` fails and is retried on the next pass. New test: live attach rollback with failed delete → record stays `cleanup_pending` → restart → successful retry → no record. New test: startup with a gateway-down fake, verify record survives in `cleanup_pending`, then gateway-up, verify `check()` removes it. New test: more than `MAX_INACTIVE_KEPT` ended records plus one `cleanup_pending` record → after `_save()` the pending record is still stored. Phase 5 (the phase that changes `Relays`). |
 | **G. No caller holds `_op_lock` during the setup wait.** `_op_lock` is an `RLock` (`relays.py`, `Relays.__init__`), and `_start_and_attach` and `takeover` already hold it when they call `_attach`. A release inside `_attach` alone drops only one level, so the wait would still block. Change G narrows all three entry paths (`create`, `_start_and_attach`, `takeover`): each holds `_op_lock` to validate and to write the `attaching` record, releases it fully before the receipt wait, and takes it again for activation or rollback. A take over keeps `replaces` on the new record and ends the old relay only at activation. The conflict check in `_attach` changes too: today `_active_for` returns only the first `attaching` or `active` record for the session, which is the old relay during a take over, and `_attach` accepts it because it is `replaces`. Change G checks every `attaching` or `active` record for the session and refuses with `relay_exists` if any record other than `replaces` matches. During a take over wait the old relay stays `active`, so End or the watch thread can end it. At activation, `_attach` checks `replaces` again: if it is no longer `active`, the new record is rolled back (session deleted, or `cleanup_pending` per Change F) and the caller gets `conflict_changed`. During the wait the `attaching` record is protected by its state: `_get` and `list` skip it, so `end()` and `takeover()` cannot reach it, and `_active_for` still matches it, so a second attach to the same session is refused. | Without it, a setup wait of up to 120 s (§3.10) blocks `end()`, `takeover()`, `create()` and the watch thread's `flush()`. | Kiro Crew gets the same lock rule. Phase 5 adds `test_cao_shelf_relays.py` cases for a wait entered through each of `create`, Start and attach, and Take over: End of another relay and `flush()` complete during the wait; a second attach during the wait is refused, and two overlapping Take overs of the same relay leave exactly one replacement (the second gets `relay_exists`); End of the old relay during a take over wait → the take over returns `conflict_changed` and leaves no new record. |
 
 ### 2.5 Do not mount `cao_shelf.http` in FastAPI
 
 The two HTTP layers differ fundamentally: `http.py` is a synchronous `BaseHTTPRequestHandler`
-with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugin_api.py`,
-302 lines) already delegates every business call to shelf-core. The relay routes add about
-20 lines of route handlers.
+with its own signature verification; FastAPI is ASGI. The Hermes adapter (`plugin_api.py`: the
+FastAPI routes, its host options, the request body limit, and the one runtime per data
+directory that takes that directory's owner lock) already delegates every business call to
+shelf-core. The relay routes add about 20 lines of route handlers.
 
 ---
 
@@ -450,7 +456,7 @@ possible without a real Kiro Crew but is not added in phase 1a.
 and returns `null` for all others.
 
 A nav badge is not possible today. Show the NEEDS YOU count in the page header instead (the
-Hermes page already has a header area at `hermes/ui/src/App.tsx:117-142`; phase 2b shows the count there).
+Hermes page already has a header area in `ShelfPage()` of `hermes/ui/src/App.tsx`; phase 2b shows the count there).
 
 ### 4.6 Bundle loading
 
@@ -792,11 +798,239 @@ sub-journeys), J11 network isolation.
 | 1b | shelf-core: shared logic + neutral useShelf (done) | Move `logic/*` helpers, `api.ts`, `chat.ts`, `context.ts` and `hooks/useShelf.ts` into `shelf-core/ui/`. Kiro Crew components import from `shelf-core-ui`; deleted moved code. Unit tests in `test/shared/` cover every text mapping and error code. | Kiro Crew bundle-drift. |
 | 1c | Start dialog model selector + model_honored + test gaps + live e2e (done) | Kiro Crew Start dialog gains the model selector (shared `modelProblem`/`startModel`/`modelNotApplied` in `logic/shelf.ts`). `model_honored` response field: `Actions.start()` passes CAO's `model_honored` through; `model_honored_of()` compares the terminal's model with the requested one and guards against a `cao_url` mismatch on a same-key retry. The dialog warns when CAO did not apply the model. Close the test gaps left by phase 0b: assert the refusal reason for a bad `model` (not only `invalid_request`); compare CAO's `MODEL_ID_RE` with the anchored `MODEL_ID_PATTERN` directly; add a relay Start and attach test that sends `start.model` and checks the CAO query. Additional test-gap closes: shared-imports and no-host-words guard against empty file lists; `useShelfCore` enabled toggle tests; `useShelf` SDK error propagation test. The UI part of change E is done. **Live test:** `test/e2e/test_cao_shelf_claude_code.py` drives shelf-core `Actions` (wired as `cao_shelf/http.py` does) against a real cao-server, the real Claude Code CLI and `FakeAnthropicServer`. (1) A model chosen at Start is recorded by CAO as honoured and is the `model` of Claude Code's request to the model API; the Shelf Ask reaches the agent and its reply comes back. (2) With no model, Claude Code sends its own default. (3) A model that CAO does not apply (`mock_cli`) returns `model_honored: false`. (4) Stop (plan, then execute) ends the session. The shared fixtures are in `test/e2e/conftest.py` and `test/e2e/claude_fake.py`; CI runs this file in the Claude Code e2e job. | Kiro Crew unit tests; live Claude Code e2e. |
 | 2a | Hermes page build pipeline (done) | `hermes/ui/` TSX sources built by Vite into `hermes/desktop/plugin.js`, the same features as the hand-written page. Shared modules imported from `shelf-core/ui/`: the `ShelfApi` adapter over `pluginCtx.rest()` with the shared context; `useShelfCore` polls through the host's `ctx.setInterval` (new optional `timer` in `UseShelfOpts`; Kiro Crew does not pass it); `deliveryText()`, `tierItems()`, `groupByTier()`, `MAX_CHIPS`, `helperName()`, `newStartKey()`, `OUTCOME`. The Ask notice now uses the shared delivery sentences. Model field with `modelProblem`/`startModel`/`modelNotApplied`. The Kiro Crew `inputs_hash.py` takes `--stamp PATH` (which needs `UI_DIR`), and the Hermes page uses it for `desktop/.inputs-sha256`. Build pipeline: Vite library build, `inputs_hash.py` drift check, `check-bundle.mjs` guard, `bundled-packages` security record. CI: type check, lint, unit tests (vitest), build, bundle guard, drift check, page tests (30 jsdom). Dependency security gate: policy.json entry, CODEOWNERS, changed-paths. | Hermes README, DEVELOPMENT.md. |
-| 2b | Hermes backend: non-relay routes + remaining UI (in review) | Add `/history`, history rows routes to `plugin_api.py`; both check the session name and terminal id (`check_name`, `check_terminal_id`) before the runtime, as `http.py` does. History drawer, All history, Settings, Tier toggles, stale dimming, live region, the NEEDS YOU count in the page header (§4.5). Import shared modules from `shelf-core/ui/` (`loadTiers`, `TIER_KEY`, `tierItems`, `helperName`, `fmtAge`, `ageSince`). The tier buttons replace the Show stale button and the count line; Settings and All history stay on while CAO is not reachable. | New route tests. Page tests (jsdom). |
+| 2b | Hermes backend: non-relay routes + remaining UI (done, #2036) | Add `/history`, history rows routes to `plugin_api.py`; both check the session name and terminal id (`check_name`, `check_terminal_id`) before the runtime, as `http.py` does. History drawer, All history, Settings, Tier toggles, stale dimming, live region, the NEEDS YOU count in the page header (§4.5). Import shared modules from `shelf-core/ui/` (`loadTiers`, `TIER_KEY`, `tierItems`, `helperName`, `fmtAge`, `ageSince`). The tier buttons replace the Show stale button and the count line; Settings and All history stay on while CAO is not reachable. | New route tests. Page tests (jsdom). |
 | 3 | Isolated e2e rig + installer without relay | Desktop rig-based isolation (§6.5). `install.sh` without `--accept-relay-risk`: find hermes, link plugin, enable. No relay profile yet. | `shellcheck`. Install test using desktop rig isolation. |
 | 4 | Relay profile lockdown + wait tool + PROOF as required test | Create relay profile with full lockdown (§5.1 steps 4-6). Register `wait` tool (relay profile only). **PROOF** (§3.3): enumerate every tool the model sees and assert exactly five. Confirm: `plugins.disabled` exact-match behaviour, `memory.provider: none` effect on memory tools, bundled in-process plugins, default catalog plugins. | Phase's own docs. |
 | 5 | Relay routes + gateway + remote control UI + Hermes risk text + relay prompt template + startup cleanup fix | Add relay routes to `plugin_api.py`. Change F (§2.4): `startup()` retries failed cleanup (`cleanup_pending` state). Create `hermes_gateway_adapter.py` — one module that owns every Hermes internal import (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`); startup checks: (a) `app.state.session_relay` or `app.state.session_authority` must be set, so `/api/ws` serves the canonical contract (§3.2 prerequisite 1; `sessions_mode()` alone is not enough); (b) `HERMES_PLUGIN_HOST_PROCESS` must not be `1`, so the backend runs in the dashboard process (§3.2 prerequisite 2; `isolation_mode()` is not used because it reports in-process inside a plugin host); (c) every internal name (`internal_ws_credential`, `consume_internal_credential`, `_ws_auth_reason`) must resolve (§3.2 coupling risk); any failure raises `relay_host_unsupported`. Contract test: import the adapter, assert names resolve; source grep: credential variable never appears in log/write/response paths. Wire `HermesGateway` with dashboard WebSocket transport (§3.2 Option W). Wire `Relays`. Create `shelf-core/relay_prompt_template.py` with named host parts (§5.1 step 6); Kiro Crew render must be byte-for-byte identical to `cao-remote-control.json` `prompt`; Hermes render uses `mcp__cao_ops__<tool>` names and plugin `wait`. Profile-integrity check at attach: refuse with `relay_profile_changed` when `display.personality` is set, `agent.system_prompt` differs from the expected render, or the effective fallback chain (`get_fallback_chain`) is not empty. Relay attach reads conductor's `model` from CAO and passes it to `session.create` (§3.10). `relay_model_missing`, `relay_model_unavailable`, and `relay_setup_failed` errors. First-turn-failure cleanup (§3.10.3). `/model` switch detection via `session.info` model read (§3.10.4), restore via `session.mutate`, notice and card text; restore failure ends relay (§3.10.4). Re-attach reads new conductor's model (§3.10.5). Remote control dialog with relay chat open (§3.9). Write `HERMES_RISK` and `HERMES_RISK_DETAIL` from Hermes facts (§3.7). Installer gains `--accept-relay-risk`. Tests: relay attach with model, attach without model (`relay_model_missing`), attach with unavailable model (`relay_model_unavailable`), non-model first-turn failure (`relay_setup_failed`), `/model` switch detection (restore succeeds: model back, notice posted, no loop on second cycle), `/model` restore failure (relay ends with `relay_model_restore_failed`), re-attach with new model, re-attach with no model, relay prompt template byte-for-byte test, profile-integrity tests (`relay_profile_changed`). | New route + gateway tests. E2E journeys H1-H9. |
 | 6 | Docs | Update README to match Kiro Crew depth. Update feature-map. Each earlier phase updated its own docs. | Review. |
+| M | Several machines on the Hermes page (PR #2040, issue #2035) | Plugin RPC methods beside the REST routes, so the page reads each machine through its own gateway; a section per machine and a Machine field in Start; one owner per data directory; profile checks on every call; a write expiry; one record of Starts. The rules: §7.1. | Hermes README (full guide and app). RPC tests, page tests with two fake machines. |
+
+### 7.1 Phase M: several machines on the Hermes page
+
+Phase M is PR #2040 (issue #2035). Each rule below is the one the code keeps; the
+Hermes README has the user's view of it.
+
+#### The RPC door
+
+- `__init__.py` registers `plugin.cao-shelf.<name>` RPC methods (`dashboard/plugin_rpc.py`) that
+  make the same `cao_shelf` calls as the REST routes. The Hermes gateway runs a plugin method only
+  for a connection with the `session:control` capability. Config has no RPC method.
+- Who can call them: Hermes gives `session:control` only to operator connections (an
+  `interactive` ticket from the machine's own control socket, the dashboard's relay included,
+  and every socket the dashboard's `/api/ws` gate admits), the same clients the dashboard's auth
+  lets reach the REST routes. A launched worker's `worker-adoption` ticket carries only
+  `worker:adopt`. The page names no chat, so no session's owner check runs, and Hermes gives the
+  handler no caller identity; the reach is the REST routes' reach. Read at NousResearch/hermes-agent
+  `4f19896848`, with the lines at `ac461e61` where they differ:
+  `gateway/session_plugin_rpc.py:43-51` `call_plugin_rpc` (a sessionless call checks
+  `require_serving` and `session:control`; the handler gets `params` and `session_id` only);
+  `gateway/session_controls.py:266-281` `AuthorityConnection.__init__` (`session:operator` only
+  when `operator=True`; `:303-315` at `ac461e61`); `gateway/run_api.py:671-679` (a redeemed
+  `interactive` ticket is an operator, a `worker-adoption` one is not; `:683-691`);
+  `gateway/runtime_bootstrap.py:19` (`worker-adoption` carries only `worker:adopt`);
+  `hermes_cli/web_routers/chat_ws.py:739` (every `/api/ws` socket runs with `operator=True`;
+  `:749`); `hermes_cli/plugin_rpc.py:35-42` `register_rpc` (a name and a handler only).
+- The runtime table moves to `dashboard/runtimes.py`, which `plugin_api.py` loads once per process
+  under one fixed module name, so the plugin package and the dashboard API file share one poller
+  per data directory. It is not in shelf-core: only the Hermes host uses it.
+- Each backend still talks only to its own loopback CAO. Hermes only: Kiro Crew has no
+  multi-machine API.
+
+#### Kiro Crew does not change
+
+- What this phase changes in shelf-core's backend is a host option (`cao_shelf/options.py`,
+  `HostOptions`), off by default, or a Hermes-only module (`served.py`). The Hermes
+  host turns every option on in one place (`dashboard/plugin_api.py`, `OPTIONS`), for its REST
+  routes and its RPC door. Kiro Crew's server (`http.App`) turns none on, so each of its answers,
+  codes, texts, timeouts and connects is as on `main`.
+- Kiro Crew's page, bundle, inputs stamp, README and tests are as on `main`, and so are the shared
+  page sources (`shelf-core/ui`) and the schemas its page types are generated from. The Hermes
+  additions to the contract are in api-contract.md, "Hermes only".
+- The check: `main`'s own shelf-core tests pass against this package, the filesystem guard too (the
+  owner lock is in the Hermes host, `dashboard/runtimes.py`).
+
+#### The page
+
+- The page reads `host.agents()` and `host.profileRoutes()`. With two or more machines it can
+  read, or one that is not the machine its REST calls go to (`pageKindOf`: a machine that is not
+  connected, not reachable or run as another profile does not count), it shows a section per
+  machine. Each section is polled through `host.requestProfile` on that machine's route, and Start
+  has a Machine field. Start takes a machine's adapter only while its route is the one
+  `pickRoute` gives with the focus of now (`routeCurrent`); else the dialog reads the machines
+  again first, calls nothing on the old route, and Start stays off until the new route's profiles
+  are read.
+- One page owner (`ui/src/owner.tsx`) that never unmounts holds the notice, each route's view, the
+  dialog holds (Start, Stop and Settings), the open Stop, the tier choice and the open History and
+  All history drawers by machine and profile. It also holds the cards' Ask and Answer drafts by
+  machine and profile, CAO address, session and terminal (an Answer draft with the prompt it was written for), and each Ask
+  on its way by machine, session and conductor, so a card mounted again by a switch between one
+  machine and several keeps the text and offers no second Ask until the first settles. A read of a
+  route that no longer shows a draft's session (or waiting terminal) ends that draft. With no
+  focused agent the one-machine page's route is not known (the window's own profile is not told),
+  so its drafts stay with its cards and do not follow a switch; a pending Ask is still held, by the
+  window's own machine. A reply of an Ask or Answer clears the draft only if it is still the text
+  that was sent (an Answer: for the same prompt), so a reply that comes after a switch keeps what
+  was typed since. The key is the machine and profile (`placeKey`): Hermes lists one route per
+  connection and profile, a machine section knows them from its route, and the one-machine page
+  from the connection and profile its read went to, before the roster names that route. So nothing
+  is moved when the route becomes known (a machine's routes are slow to read, also in the check in
+  which a second machine connects) or the page switches kind, and a reply or a Stop plan that
+  comes later finds its draft and its Stop where they were. The one-machine page's Stop uses that
+  key; a section's Stop keeps its route key, as its adapter is that route's. Each view tells its
+  reason under both keys it knows, so either Stop stays on across a switch on the same route.
+- After the rebase on phase 2b, each section has that machine's tier buttons (one choice for the
+  page), terminal status line, stale dimming, History and All history through its own adapter.
+  The page has one NEEDS YOU count and one live region for every machine. Settings stays on the
+  one-machine page.
+- Forms on the one-machine page are pinned to the REST target they opened on: the window's own
+  connection when no agent is focused. Every call of a card there (Ask, Answer and its question,
+  History, Stop) and All history goes through one adapter pinned to the route of the read the
+  cards came from, with that read's Stop key. It is refused after the focus moves, until a read of
+  the new route replaces the cards. When that REST target is not connected, the one-machine page
+  reads and sends nothing.
+- The page's machine rules and text, and the Hermes backend's own error codes and stop outcome,
+  are in `ui/src/shared/`, inside the Hermes page's inputs stamp. `shelf-core/ui` is as on `main`.
+
+#### One owner per data directory
+
+- Each profile's CAO Shelf data has one runtime. The RPC door refuses with `runtime_elsewhere` in
+  a process that does not own it (a secondary profile with `plugins.isolation: in_process`), and
+  with the runtime-unknown text when the Hermes version cannot tell.
+- Under that, one process per data directory: the shared runtime table takes an exclusive OS lock
+  on `plugin-data/cao-shelf/owner.lock` before it builds a runtime, and keeps it for the life of
+  the process (`dashboard/runtimes.py` `own`, `runtime_for`). A standalone `hermes dashboard` or
+  `hermes serve` beside the gateway (two processes, one directory) has one owner: whichever serves
+  a call first. The other refuses every call with `runtime_elsewhere` and the owner's pid, and
+  serves once the owner has exited (the OS drops the lock; `flock` may not hold on a network file
+  system).
+- A lock that fails for another reason (`ENOLCK`, `EOPNOTSUPP`) is refused the same way, with a
+  text that names the OS error (fail closed), and keeps no descriptor. The acquisition is
+  fork-safe: its own small lock is held across a fork, and a child closes every lock file it
+  inherited.
+- The lock is Hermes only: Kiro Crew's server (`http.App`) builds its own runtime and takes no
+  lock, so two Kiro Crew servers on one data folder are not refused (#2075).
+
+#### Profiles
+
+- `other_profile`: on a URL connection that is not the window's own, a named profile other than
+  the focused agent's gets no call, because a gateway call there runs as the gateway's own
+  profile. The focused one is read over REST only.
+- Every RPC answer names the profile it was served in (`served_profile`), and every RPC write
+  names the profile it is for (`expect_profile`; `wrong_profile` when they differ). So a gateway
+  launched as a named profile gets no write meant for another.
+
+#### REST fallback, one door at a time
+
+- A route whose gateway has none of the methods, or that refuses, is read over `pluginCtx.rest`
+  only while that call goes to the route (the focused agent's machine and profile).
+- On a route whose gateway refused RPC, writes stay on REST until a shelf read of the gateway
+  answers.
+- No call goes to the gateway while a REST call of the route runs, and none goes to REST while a
+  gateway call runs. A call that can go to neither is not sent, and says so (`restBusy`).
+- A write whose RPC refusal comes after its deadline, on the RPC adapter's clock, is not sent
+  over REST: Hermes starts a call's deadline once its socket is open, and the page has stopped
+  holding that write. It ends as a write with no reply, "not known"; a stop plan gets the
+  refusal.
+- Hermes Desktop throws a REST answer of 400 or more as an `Error` of `"<status>: <body>"`. The
+  REST adapter reads a body that is the backend's envelope back with its status, so every code
+  (`result_unknown` too) means on REST what it means on RPC. Any other body stays a plain failure,
+  but for a Start: a REST Start that fails without the envelope (Desktop's 30 s deadline, a
+  transport error, a proxy's 5xx) is `result_unknown`, so the record of Starts holds (pr-review
+  F2). A plain 4xx stays a known failure: Hermes refused it before the plugin ran.
+
+#### Unknown outcomes
+
+- A write CAO got but did not answer is `result_unknown` on both Hermes doors (the
+  `result_unknown` host option). A Hermes refusal before
+  the handler ran, or a call that never left, keeps its own reason.
+- A pending Start keeps its body, key and route. An unknown Start closes its dialog with the
+  shelf-core text to check the shelf, and is not sent again with its key (CAO does not keep the
+  key once that session is deleted).
+- The page owner holds one Stop operation at a time from the moment Stop is pressed, and shows its
+  plan read with Cancel.
+- With the `write_bounds` host option, shelf-core bounds the stop lock wait and runs the ask
+  budget on a monotonic clock, and each read
+  before the ask's post ends within the time left. An RPC answer's wait for the terminal's answer
+  lock and its checks end within 24 s, inside the page's deadline, or nothing is typed.
+
+#### The write expiry
+
+- Every RPC answer carries the backend's wall clock (`served_at`, ms). The page keeps each route's
+  offset to its monotonic clock and the round trip. Every RPC write carries `expires_at` in that
+  backend clock, no later than when the page gives up (less half the round trip and 1 s). A write
+  before the page read that clock is not sent.
+- `served.expiry_of` refuses a past one before any CAO call (`request_expired`). `Actions` makes
+  each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so a queued
+  write sends nothing to CAO after the page gave up, with two limits: a jump of the backend's wall
+  clock moves that time, and a suspend or pause between the last check and the send lets that
+  send go out late (CAO takes no deadline, so the check and the send stay two steps).
+- The deadline and its checks run on one clock that counts a system suspend (`served.monotonic`:
+  `CLOCK_BOOTTIME` on Linux, `CLOCK_MONOTONIC` on macOS, else `time.monotonic`; Python's
+  `time.monotonic` stops while the machine sleeps). The Hermes host gives it to `Actions` and to
+  its CAO writers, so a deadline that passed in a suspend refuses the send after the resume. Kiro
+  Crew keeps `time.monotonic`. A socket's own waits do not count a suspend: a request already on
+  the wire when the machine sleeps is not known, as any request CAO does not answer in time.
+- A stop or a stop plan with no room for its first CAO call is refused (`409 request_expired`,
+  no results), also when its wait for another stop used up that room. Only a stop that has
+  started marks the sessions it has not stopped yet `not stopped`.
+- The backend checks the expiry again after the connect and before each send of a call (the
+  headers, then each part of the body; the writer is built first, and the absolute deadline goes
+  with the call). Past it before any byte went out, nothing is sent (`request_expired`); past it
+  after the headers went out, the rest is not sent and the write is not known
+  (`result_unknown`). Each send waits at most the time left; one that runs out of time is not
+  known too. It reads its monotonic clock before its wall clock. No call with a
+  deadline resolves a name: `localhost` is resolved once per process (the settings reads too),
+  and each call connects to its loopback number, with the same `Host` (the `loopback_numbers`
+  host option).
+- A request CAO got in time can still take effect later (an accepted answer is typed, a stored
+  inbox message is delivered), so the not-known texts name no time.
+- REST writes take no `expires_at`.
+
+#### The record of Starts
+
+- One record of the page's Starts (`ui/src/starts.ts`): module state of the page bundle, so it
+  outlives navigation, reopening and a change of page kind.
+- A Start is recorded with its machine (connection). Start is off on that whole machine, every
+  profile, while a Start there is in flight or not known. A known outcome resolves it at once.
+- No read ends a held Start: CAO cannot say that a Start is over, and the page cannot tell which
+  CAO a profile's backend sent it to (its `cao_url` can change in Settings, and `localhost` and
+  `127.0.0.1` can be one CAO).
+- A Start pressed on a held machine is refused with the held text, and nothing is sent or
+  recorded (the focus can move there after the page last drew its Start button).
+- Once the start's time ran out (its expiry), the page waits for a list read after it, on the
+  machine's own clock (an answer after the expiry can carry a snapshot read before it). A read's
+  time is when it was sent. The first answer to a read of that machine (any route) sent after
+  the expiry gives a mark: its `served_at`, the backend's wall clock as it answered. An answer of
+  that machine that reached CAO with `last_good_at` (when the poller's last good read of CAO
+  began) at or after the mark makes the machine offer **Start anyway**, with the text that says
+  to check the shelf first and that the start may still have made a session. The click ends the
+  holds on that machine. The routes of one machine share its clock, and the page's clock is never
+  compared with it, so skew does not matter. `generated_at` is not the answer's time: a good
+  snapshot has `generated_at == last_good_at`, and the poller serves that copy unchanged.
+- Only a shelf answer the page shows counts: the Hermes poll hook (`ui/src/shared/useShelf.ts`)
+  passes on each answer the shared hook took (`shelfShown`). A poll that a newer read replaced is
+  dropped there, so its answer marks nothing.
+- The REST shelf route sends `served_at` too (`served.stamped`), so the mark comes over either
+  door (the one-machine page, the REST fallback). The page reads a REST answer's `served_at` for
+  this mark only: it sets no write clock, ends no gateway refusal, picks no door, and REST writes
+  take no `expires_at`. A backend without it (`main`'s) gives no mark: the machine says its
+  answers carry no clock, and the way out is a new load of the plugin (**Reload desktop
+  plugins**, or a restart), which starts with no Starts.
+- On a Hermes Desktop without `host.agents`, the one-machine page keeps its Starts in the same
+  record, under one local key.
+- The same record holds an Answer by machine and terminal from its send: an RPC Answer whose
+  call got no reply may still wait in the gateway and run until its `expires_at`, after the
+  backend's 30 s `already_answered` guard of a second answer has ended. No other answer to that
+  terminal is offered or sent, on any card or page kind, until its reply comes (any reply, the
+  backend's own `result_unknown` too: its handler is done), or else, for a call that went out
+  over RPC with an `expires_at`, until the page's deadline of that call (51 s from the send),
+  which comes after that `expires_at`. A REST answer (the one-machine page, the REST fallback)
+  carries no `expires_at` and its handler has no expiry, so it is held until its call settles,
+  with no deadline of the page's; Hermes Desktop ends a REST call after 30 s.
+- Limit: CAO cannot tell a caller that a Start is over. Its creation worker can run after the
+  page's deadline, and its request key lives only with the session it made. And CAO answers a
+  listing that failed inside as `200 []`. So the shelf the user checks before **Start anyway** is
+  evidence, not proof (#2075).
 
 ---
 

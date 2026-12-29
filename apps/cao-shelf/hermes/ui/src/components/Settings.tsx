@@ -3,12 +3,16 @@ import { useEffect, useId, useState } from 'react'
 import type { Config } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { useHoldPage } from '../owner'
 
 const REMEMBER = 'Remember closed helpers (ids and times only, no text)'
 
 /** The backend's config: the CAO address, the poll period, the tier thresholds and the ledger. */
 export function Settings({ onClose }: { onClose: () => void }) {
   const { api, announce, refresh } = useShelfCtx()
+  // a form with edits and maybe a pending save: while it is open the page keeps its kind, as a
+  // dialog does (Settings is on the one-machine page only)
+  useHoldPage()
   const id = useId()
   const [cfg, setCfg] = useState<Config | null>(null)
   const [error, setError] = useState('')

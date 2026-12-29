@@ -24,6 +24,7 @@ from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     TerminalInputBlockedError,
+    TerminalInputBlockedReason,
     TerminalStatus,
 )
 from cli_agent_orchestrator.providers.manager import ProviderManager
@@ -357,7 +358,7 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
     The confirm loop re-sends when no PROCESSING follows the first paste. If the
     provider has stopped by then, the resubmit is refused by the same guards and
     lands in the same ``except`` as a refused first send -- but the task went into
-    the pane once already, into the provider or into the shell. Saying "nothing
+    the pane at least once, into the provider or into the shell. Saying "nothing
     was typed" there invites the supervisor to assign it again as if it never ran.
     """
 
@@ -404,7 +405,9 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
             )
 
     @pytest.mark.asyncio
-    async def test_pane_back_at_shell_at_resubmit_reports_the_task_was_typed_once(self, deferred):
+    async def test_pane_back_at_shell_at_resubmit_reports_the_task_was_typed_at_least_once(
+        self, deferred
+    ):
         # kiro-cli in the foreground for the first paste; the shell by the time of the resubmit.
         pane = iter(["kiro-cli"])
         deferred.backend.get_pane_current_command.side_effect = lambda *_a, **_k: next(pane, "bash")
@@ -417,12 +420,15 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
         deferred.surface.assert_awaited_once()
         kwargs = deferred.surface.await_args.kwargs
         assert kwargs["kind"] == "provider_exited_after_dispatch"
-        assert "typed once" in kwargs["message"]
+        assert "typed into the worker's pane at least once" in kwargs["message"]
+        assert "typed once" not in kwargs["message"]
         assert "nothing was typed" not in kwargs["message"]
-        assert "effect is unknown" in kwargs["message"]
+        assert "delivery and effect are not confirmed" in kwargs["message"]
 
     @pytest.mark.asyncio
-    async def test_error_status_at_resubmit_reports_the_task_was_typed_once(self, deferred):
+    async def test_error_status_at_resubmit_reports_the_task_was_typed_at_least_once(
+        self, deferred
+    ):
         deferred.backend.get_pane_current_command.return_value = "kiro-cli"
         statuses = iter([TerminalStatus.IDLE, TerminalStatus.IDLE])
         deferred.status_monitor.get_status.side_effect = lambda *_a, **_k: next(
@@ -437,6 +443,47 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
         assert deferred.surface.await_args.kwargs["kind"] == "provider_exited_after_dispatch"
 
     @pytest.mark.asyncio
+    async def test_a_successful_re_send_then_an_exit_does_not_say_once(self, deferred):
+        """A re-send went through (a second pane write) before the provider was
+        found gone at the next one: the detail must not say the task was typed once."""
+        attempts = 0
+
+        def redeliver(terminal_id, message, _attempt, _provider, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                boundary = terminal_service.dispatch_input(
+                    terminal_id,
+                    message,
+                    registry=kwargs.get("registry"),
+                    sender_id=kwargs.get("sender_id"),
+                    orchestration_type=kwargs.get("orchestration_type"),
+                    redelivery=True,
+                    boundary_samples=kwargs.get("boundary_samples"),
+                )
+                return False, boundary
+            raise ProviderExitedInputBlockedError(
+                "provider exited after a successful re-send",
+                reason=TerminalInputBlockedReason.PROVIDER_ERROR,
+            )
+
+        deferred.backend.get_pane_current_command.return_value = "kiro-cli"
+        with patch.object(
+            terminal_service, "redeliver_dropped_message_with_boundary", side_effect=redeliver
+        ):
+            await terminal_service._schedule_deferred_init(
+                deferred.provider, "1e293d67", TASK, None, None
+            )
+
+        assert deferred.backend.send_keys.call_count == 2
+        kwargs = deferred.surface.await_args.kwargs
+        assert kwargs["kind"] == "provider_exited_after_dispatch"
+        assert kwargs["typed"] is True
+        assert "typed into the worker's pane at least once" in kwargs["message"]
+        assert "delivery and effect are not confirmed" in kwargs["message"]
+        assert "typed once" not in kwargs["message"]
+
+    @pytest.mark.asyncio
     async def test_refused_first_send_still_says_nothing_was_typed(self, deferred):
         deferred.backend.get_pane_current_command.return_value = "bash"
 
@@ -448,3 +495,280 @@ class TestDeferredInitRefusedResubmitAfterATaskWasTyped:
         kwargs = deferred.surface.await_args.kwargs
         assert kwargs["kind"] == "provider_exited"
         assert "nothing was typed" in kwargs["message"]
+
+
+class TestDeferredInitRefusedResubmitOnAPrompt:
+    """A resubmit refused because the worker is waiting on a prompt must not say
+    the task was not delivered.
+
+    ``TerminalInputBlockedError`` is raised by the WAITING_USER_ANSWER guard both
+    for a refused first send and for a refused RESUBMIT of the confirm loop. In
+    the second case the task was typed at least once, so telling the supervisor
+    it "has not been delivered" invites it to send the task again (#882), the
+    same distinction ``provider_exited_after_dispatch`` draws (#1018).
+    """
+
+    METADATA = dict(METADATA, provider="kiro_cli", caller_id="supervisor1")
+
+    @pytest.fixture
+    def deferred(self):
+        provider = MagicMock()
+        provider.initialize = AsyncMock(return_value=True)
+        provider.shell_baseline = "bash"
+        provider.runtime_variant = None
+        provider.paste_enter_count = 1
+        provider.paste_submit_delay = 0.0
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.requires_execution_evidence = False
+
+        persist = MagicMock()
+        notify = MagicMock()
+        surface = AsyncMock()
+        with (
+            patch.object(terminal_service, "MemoryService") as memory_service,
+            patch.object(terminal_service, "status_monitor") as status_monitor,
+            patch.object(terminal_service, "provider_manager") as provider_manager,
+            patch("cli_agent_orchestrator.backends.registry._backend") as backend,
+            patch.object(
+                terminal_service, "get_terminal_metadata", return_value=dict(self.METADATA)
+            ),
+            patch.object(terminal_service, "update_terminal_shell_command"),
+            patch.object(terminal_service, "update_last_active"),
+            patch.object(terminal_service, "_clear_deferred_init_external_owner", AsyncMock()),
+            patch.object(terminal_service, "_persist_initial_delivery", persist),
+            patch.object(terminal_service, "_notify_caller_of_deferred_failure", notify),
+            patch.object(terminal_service, "_surface_deferred_init_failure", surface),
+            # No PROCESSING ever follows the paste, so the confirm loop resubmits at once.
+            patch.object(
+                terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+            ),
+        ):
+            memory_service.return_value.get_curated_memory_context.return_value = ""
+            status_monitor.get_status.return_value = TerminalStatus.IDLE
+            provider_manager.get_provider.return_value = provider
+            backend.supports_event_inbox.return_value = False
+            backend.get_history.return_value = ""
+            backend.get_pane_current_command.return_value = "kiro-cli"
+            yield MagicMock(
+                provider=provider,
+                backend=backend,
+                status_monitor=status_monitor,
+                persist=persist,
+                notify=notify,
+                surface=surface,
+            )
+
+    @staticmethod
+    def _waiting_user_answer_persist(deferred):
+        calls = [
+            call
+            for call in deferred.persist.call_args_list
+            if call.kwargs.get("kind") == "waiting_user_answer"
+        ]
+        assert len(calls) == 1
+        return calls[0]
+
+    @pytest.mark.asyncio
+    async def test_prompt_at_resubmit_reports_the_task_was_typed_at_least_once(self, deferred):
+        # IDLE for the first paste; a prompt is open by the time of the resubmit.
+        statuses = iter([TerminalStatus.IDLE, TerminalStatus.IDLE])
+        deferred.status_monitor.get_status.side_effect = lambda *_a, **_k: next(
+            statuses, TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        assert deferred.backend.send_keys.call_count == 1
+        deferred.surface.assert_not_awaited()
+        persisted = self._waiting_user_answer_persist(deferred)
+        assert persisted.args[1] == "failed"
+        detail = persisted.kwargs["message"]
+        assert "not delivered" not in detail
+        assert "typed into the worker's pane at least once" in detail
+        assert "delivery and effect are not confirmed" in detail
+        assert "typed once" not in detail
+        assert "answer_user_prompt" in detail
+        notice = deferred.notify.call_args.args[1]
+        assert "not been delivered" not in notice
+        assert "not delivered" not in notice
+        assert "typed into the worker's pane at least once" in notice
+        assert "delivery and effect are not confirmed" in notice
+        assert "answer_user_prompt" in notice
+        assert deferred.notify.call_args.kwargs.get("delete_worker") is False
+
+    @pytest.mark.asyncio
+    async def test_prompt_at_first_send_still_says_not_delivered(self, deferred):
+        deferred.status_monitor.get_status.return_value = TerminalStatus.WAITING_USER_ANSWER
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        deferred.backend.send_keys.assert_not_called()
+        deferred.surface.assert_not_awaited()
+        detail = self._waiting_user_answer_persist(deferred).kwargs["message"]
+        assert "the initial message was not delivered" in detail
+        assert "Answer the prompt (answer_user_prompt, or attach), then send" in detail
+        notice = deferred.notify.call_args.args[1]
+        assert "the assigned task has not been delivered" in notice
+        assert "Use answer_user_prompt to clear the prompt" in notice
+        assert "typed" not in detail + notice
+
+
+class TestDeferredInitStoresWhetherTheTaskWasTyped:
+    """What the prompt handler stores in ``initial_delivery``: the restart
+    recovery reads ``typed`` to word its notice, so it must be in the row
+    itself, not only in the detail text (#882).
+
+    Only the database write is replaced; ``_persist_initial_delivery`` runs.
+    """
+
+    METADATA = dict(METADATA, provider="kiro_cli", caller_id="supervisor1")
+
+    @pytest.fixture
+    def deferred(self):
+        provider = MagicMock()
+        provider.initialize = AsyncMock(return_value=True)
+        provider.shell_baseline = "bash"
+        provider.runtime_variant = None
+        provider.paste_enter_count = 1
+        provider.paste_submit_delay = 0.0
+        provider.blocks_orchestrated_input_while_waiting_user_answer = True
+        provider.requires_execution_evidence = False
+
+        stored = MagicMock(return_value=True)
+        notify = MagicMock()
+        surface = AsyncMock()
+        with (
+            patch.object(terminal_service, "MemoryService") as memory_service,
+            patch.object(terminal_service, "status_monitor") as status_monitor,
+            patch.object(terminal_service, "provider_manager") as provider_manager,
+            patch("cli_agent_orchestrator.backends.registry._backend") as backend,
+            patch.object(
+                terminal_service, "get_terminal_metadata", return_value=dict(self.METADATA)
+            ),
+            patch.object(terminal_service, "update_terminal_shell_command"),
+            patch.object(terminal_service, "update_last_active"),
+            patch.object(terminal_service, "_clear_deferred_init_external_owner", AsyncMock()),
+            patch.object(terminal_service, "update_terminal_initial_delivery", stored),
+            patch.object(terminal_service, "_notify_caller_of_deferred_failure", notify),
+            patch.object(terminal_service, "_surface_deferred_init_failure", surface),
+            patch.object(
+                terminal_service, "_wait_for_post_dispatch_start", AsyncMock(return_value=False)
+            ),
+        ):
+            memory_service.return_value.get_curated_memory_context.return_value = ""
+            status_monitor.get_status.return_value = TerminalStatus.IDLE
+            provider_manager.get_provider.return_value = provider
+            backend.supports_event_inbox.return_value = False
+            backend.get_history.return_value = ""
+            backend.get_pane_current_command.return_value = "kiro-cli"
+            yield MagicMock(
+                provider=provider,
+                backend=backend,
+                status_monitor=status_monitor,
+                stored=stored,
+                notify=notify,
+                surface=surface,
+            )
+
+    @staticmethod
+    def _failed_payload(deferred):
+        payloads = [
+            call.args[1]
+            for call in deferred.stored.call_args_list
+            if call.args[1].get("state") == "failed"
+        ]
+        assert len(payloads) == 1
+        return payloads[0]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_resubmit_stores_typed(self, deferred):
+        statuses = iter([TerminalStatus.IDLE, TerminalStatus.IDLE])
+        deferred.status_monitor.get_status.side_effect = lambda *_a, **_k: next(
+            statuses, TerminalStatus.WAITING_USER_ANSWER
+        )
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        assert deferred.backend.send_keys.call_count == 1
+        payload = self._failed_payload(deferred)
+        assert payload["kind"] == "waiting_user_answer"
+        assert payload["typed"] is True
+        assert "typed into the worker's pane at least once" in payload["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_refused_first_send_stores_no_typed_marker(self, deferred):
+        deferred.status_monitor.get_status.return_value = TerminalStatus.WAITING_USER_ANSWER
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        deferred.backend.send_keys.assert_not_called()
+        payload = self._failed_payload(deferred)
+        assert payload["kind"] == "waiting_user_answer"
+        assert "typed" not in payload
+        assert "was not delivered" in payload["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_failure_after_the_first_paste_is_surfaced_as_typed(self, deferred):
+        """The other post-dispatch failures (here task_not_started) pass the marker on too."""
+        deferred.provider.blocks_orchestrated_input_while_waiting_user_answer = False
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        assert deferred.backend.send_keys.call_count >= 1
+        kwargs = deferred.surface.await_args.kwargs
+        assert kwargs["kind"] == "task_not_started"
+        assert kwargs["typed"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_successful_re_send_then_a_refusal_does_not_say_once(self, deferred):
+        """The confirm loop re-sent the task (a second pane write), saw no start
+        and was refused on the next re-send: the task is in the pane twice, so
+        no text may say it was typed once."""
+        attempts = 0
+
+        def redeliver(terminal_id, message, _attempt, _provider, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                boundary = terminal_service.dispatch_input(
+                    terminal_id,
+                    message,
+                    registry=kwargs.get("registry"),
+                    sender_id=kwargs.get("sender_id"),
+                    orchestration_type=kwargs.get("orchestration_type"),
+                    redelivery=True,
+                    boundary_samples=kwargs.get("boundary_samples"),
+                )
+                return False, boundary
+            raise TerminalInputBlockedError(
+                "prompt opened after a successful re-send",
+                reason=TerminalInputBlockedReason.WAITING_USER_ANSWER,
+            )
+
+        with patch.object(
+            terminal_service, "redeliver_dropped_message_with_boundary", side_effect=redeliver
+        ):
+            await terminal_service._schedule_deferred_init(
+                deferred.provider, "1e293d67", TASK, None, None
+            )
+
+        assert deferred.backend.send_keys.call_count == 2
+        payload = self._failed_payload(deferred)
+        assert payload["kind"] == "waiting_user_answer"
+        assert payload["typed"] is True
+        notice = deferred.notify.call_args.args[1]
+        for text in (payload["message"], notice):
+            assert "typed into the worker's pane at least once" in text
+            assert "delivery and effect are not confirmed" in text
+            assert "once already" not in text
+            assert "not delivered" not in text

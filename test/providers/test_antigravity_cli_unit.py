@@ -541,6 +541,8 @@ def test_extract_filters_thought_and_tool_chrome():
     assert "Prioritizing" not in out
     assert "CRITICAL BUG" in out  # actual review content preserved
     assert "CHANGES_REQUESTED" in out
+    # Paragraphs stay apart, without the margin of the pane.
+    assert out.startswith("Code Review\n\nFunctionality:\n\n• CRITICAL BUG (Line 1):")
 
 
 # --------------------------------------------------------------------------- #
@@ -941,6 +943,21 @@ def test_extract_raises_on_empty_response():
     script = f"{_RULE}\n> hello\n  ⣽ Working...\n{_RULE}\n>\n"
     with pytest.raises(ValueError, match="Empty"):
         make_provider().extract_last_message_from_script(script)
+
+
+def test_extract_keeps_indentation_and_blank_lines():
+    answer = "Use this:\n\ndef f(x):\n    if x:\n        return 1\n\n\ndef g():\n    return 2"
+    shown = "\n".join(f"  {line}" if line else "" for line in answer.split("\n"))
+    script = f"{_RULE}\n> write f and g\n\n{shown}\n\n{_RULE}\n>\n"
+    assert make_provider().extract_last_message_from_script(script) == answer
+
+
+def test_extract_leaves_no_gap_where_a_tool_call_was():
+    script = (
+        f"{_RULE}\n> hi\n\n  First.\n\n▸ Thought for 2s, 60 tokens\n  Planning\n\n"
+        f"● Read(a.py) (ctrl+o to expand)\n\n  Second.\n\n{_RULE}\n>\n"
+    )
+    assert make_provider().extract_last_message_from_script(script) == "First.\n\nSecond."
 
 
 def test_extract_filters_stray_footer_in_body():
