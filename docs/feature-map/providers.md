@@ -142,9 +142,10 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **After a message to a busy terminal, `processing` can last 2 s past the turn's end.** That
   end can be the old turn's, so CAO waits to see if a new turn starts before it reports `idle`
   or `completed` (`TURN_END_SETTLE_S` in `services/status_monitor.py`). An agent that takes
-  longer than that to start the new turn still reads as finished too early. If a stray busy frame
-  follows the end and then nothing, `processing` stays until the pane capture for a stale
-  `processing` corrects it. Kiro, Vibe, Cursor and Hermes have none.
+  longer than that to start the new turn still reads as finished too early. If a frame that
+  reads busy follows the end inside those 2 s and then nothing, `processing` stays. A poll corrects
+  it for Claude Code and Codex. OMP, Kiro, Vibe, Cursor and Hermes wait for the next output that
+  reads ready.
 - **`mode=full` is not the whole history.** It's the rolling buffer, 32 KB by default
   ([api.md](../api.md), lines 276-280). The full log of a live terminal is
   `logs/terminal/<terminal-id>.log` in the CAO home. After the terminal is deleted, its

@@ -161,10 +161,15 @@ IDLE or COMPLETED is applied in two ways only:
 - **From the held end, while no new turn was seen.** This happens when the read after the window shows no
   status, fails, or is outdated by newer output, for 1 s of retries.
 
-Once the new turn was seen, neither elapsed time nor a screen without a status ends it. A stray busy
-frame of the old turn looks the same, so the terminal can then stay PROCESSING. The remedy is the
-pane capture for a stale PROCESSING (`_fresh_capture_pane_status`), for the providers that have one.
-Kiro, Vibe, Cursor and Hermes have none.
+The status is the latest reading, but the stamp is the generation of the first one, as long as no
+PROCESSING was read in between. A repaint of the old end after another message is therefore no answer
+to that message. A new turn whose work and end arrive in one burst keeps the first stamp too.
+
+Once the new turn was seen, neither elapsed time nor a screen without a status ends it. Any frame that
+reads busy inside the window looks like a new turn, so if nothing follows it, the terminal stays
+PROCESSING. The existing pane capture for a stale PROCESSING (`_fresh_capture_pane_status`) corrects
+it for Claude Code and Codex when something polls. For OMP it did not in a test. Kiro, Vibe, Cursor
+and Hermes have no such capture and wait for the next output that reads ready.
 
 What else can happen during the hold:
 
