@@ -362,3 +362,63 @@ def test_symlinked_hand_made_note_file_is_not_opened_or_forgotten(tmp_path):
     asyncio.run(svc.forget("Old_Note", scope="global"))
     assert (topic_dir / "Old_Note.md").is_symlink()
     assert outside.exists()
+
+
+def test_vault_bound_forget_refuses_approved_ruling_on_sanitised_key_without_deindexing(
+    tmp_path, monkeypatch
+):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.clients.database import Base
+    from cli_agent_orchestrator.services import (
+        memory_relationship_service,
+        memory_service,
+        settings_service,
+    )
+    from cli_agent_orchestrator.services.vault import reader, reconcile
+    from cli_agent_orchestrator.services.vault.config import (
+        FolderMapping,
+        VaultConfig,
+        VaultSpec,
+    )
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'vault_ruling.db'}")
+    Base.metadata.create_all(engine)
+    session_factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", session_factory)
+    monkeypatch.setattr(memory_relationship_service, "SessionLocal", session_factory)
+    monkeypatch.setattr(reconcile, "SessionLocal", session_factory)
+    monkeypatch.setattr(reader, "SessionLocal", session_factory)
+    monkeypatch.setattr(memory_service, "_is_memory_enabled", lambda: True)
+
+    notes_dir = tmp_path / "vault" / "Notes"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    (notes_dir / "OldNote.md").write_text(
+        "---\ncao: {key: oldnote}\n---\nVault standing rule.", encoding="utf-8"
+    )
+    vault = VaultSpec(
+        id="ruling-test",
+        root=str(tmp_path / "vault"),
+        managed_folder="CAO",
+        mappings=[
+            FolderMapping(folder="Notes", scope="global", inject=True),
+            FolderMapping(folder="CAO", scope="agent", scope_id="writer", writable=True),
+        ],
+    )
+    config = VaultConfig(enabled=True, vaults=[vault])
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: config)
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: ["oldnote"])
+    reconcile.reconcile(vault, apply=True, run_id="ruling-test")
+
+    svc = MemoryService(base_dir=tmp_path / "native", db_engine=engine)
+    before = asyncio.run(svc.get_memory("oldnote", scope="global"))
+    assert "Vault standing rule." in before["content"]
+
+    with pytest.raises(ValueError, match="oldnote is an approved standing rule"):
+        asyncio.run(svc.forget("Old Note", scope="global"))
+
+    after = asyncio.run(svc.get_memory("oldnote", scope="global"))
+    assert "Vault standing rule." in after["content"]
