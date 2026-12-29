@@ -16,7 +16,7 @@ from cli_agent_orchestrator.clients.database import (
     MemoryRelationshipModel,
     VaultMigrationReceiptModel,
 )
-from cli_agent_orchestrator.services import memory_doctor, memory_service
+from cli_agent_orchestrator.services import memory_doctor, memory_service, settings_service
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
 from cli_agent_orchestrator.services.memory_service import _topic_lock
@@ -348,6 +348,7 @@ def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monk
     def map_the_scope_then_lock(fd, operation):
         if operation == memory_service.fcntl.LOCK_EX:
             state.config["value"] = VaultConfig(enabled=True, vaults=[state.vault])
+            settings_service.SETTINGS_FILE.write_text("{}")
         return flock(fd, operation)
 
     monkeypatch.setattr(memory_service.fcntl, "flock", map_the_scope_then_lock)
@@ -356,6 +357,25 @@ def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monk
     assert (source.read_bytes() if source.exists() else None) == before
 
     assert lifecycle._store(state, "Late text.", key="other").source_kind == "vault"
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_a_save_reads_the_vault_settings_once_unless_they_change(
+    svc, monkeypatch, changed  # noqa: F811
+):
+    reads, real, flock = [], settings_service.get_vault_config, memory_service.fcntl.flock
+
+    def change_then_lock(fd, operation):
+        if changed and operation == memory_service.fcntl.LOCK_EX and len(reads) == 1:
+            settings_service.SETTINGS_FILE.write_text("{}")
+        return flock(fd, operation)
+
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: reads.append(1) or real())
+    monkeypatch.setattr(memory_service.fcntl, "flock", change_then_lock)
+    _store(svc, "note", "Some text.")
+
+    assert len(reads) == (2 if changed else 1)
+    assert "Some text." in path_of(svc, "note").read_text()
 
 
 def test_a_move_can_be_rolled_back_after_the_file_is_renamed_back(tmp_path, monkeypatch):

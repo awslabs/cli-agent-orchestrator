@@ -1355,13 +1355,17 @@ class MemoryService:
             has_provider_import_tag,
             is_provider_import,
         )
-        from cli_agent_orchestrator.services.settings_service import get_vault_config
+        from cli_agent_orchestrator.services.settings_service import (
+            get_vault_config,
+            settings_bytes,
+        )
         from cli_agent_orchestrator.services.vault.binding import (
             NativeBinding,
             record_unmapped_project_write,
             resolve,
         )
 
+        settings_before = settings_bytes()  # before the read, so no change is missed
         vault_config = get_vault_config()
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
@@ -1464,7 +1468,8 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
-            vault_config = get_vault_config()
+            if settings_bytes() != settings_before:  # each read can log a warning
+                vault_config = get_vault_config()
             if vault_config.enabled and isinstance(
                 resolve(scope, scope_id, vault_config=vault_config), VaultBinding
             ):

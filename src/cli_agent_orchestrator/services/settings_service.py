@@ -223,6 +223,14 @@ def _load() -> Dict[str, Any]:
         return {}
 
 
+def settings_bytes() -> Optional[bytes]:
+    """The settings file as it is, only to see whether it changed. None if it can't be read."""
+    try:
+        return SETTINGS_FILE.read_bytes()
+    except OSError:
+        return None
+
+
 def get_backlog_mode() -> str:
     """Read the two activation flags as one server startup snapshot."""
     from cli_agent_orchestrator.utils.backlog_mode import configured_mode
