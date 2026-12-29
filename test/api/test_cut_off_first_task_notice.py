@@ -409,13 +409,23 @@ def test_the_sweep_for_external_owners_marks_a_cut_off_task_too(pane):  # noqa: 
     assert (delivery["kind"], delivery["typed"]) == ("interrupted_init", True)
 
 
-@pytest.mark.parametrize("first", ["outcome", "repair"])
+@pytest.mark.parametrize("first", ["outcome", "repair", "repair during the outcome's write"])
 def test_a_repair_does_not_strand_a_task_that_is_delivered(client, cut_off, monkeypatch, first):
     """The outcome is stored a moment before the delivery stops counting as running."""
     _damage("{bad json")
     monkeypatch.setattr(ts, "_pending_initial_delivery", {WORKER})
     if first == "repair":
         _repeat_create(client)
+    elif first != "outcome":
+        replace = db._replace_unchanged_initial_delivery
+
+        def repaired_after_the_read(*args):
+            monkeypatch.setattr(db, "_replace_unchanged_initial_delivery", replace)
+            _repeat_create(client)
+            assert db.get_terminal_metadata(WORKER)["initial_delivery"] == {"state": "pending"}
+            return replace(*args)
+
+        monkeypatch.setattr(db, "_replace_unchanged_initial_delivery", repaired_after_the_read)
     ts._persist_initial_delivery(WORKER, "delivered")
     _repeat_create(client)
     assert db.get_terminal_metadata(WORKER)["initial_delivery"] == {"state": "delivered"}
