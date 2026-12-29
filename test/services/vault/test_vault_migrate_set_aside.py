@@ -1,6 +1,7 @@
 """``vault migrate --delete-source`` takes originals out of the store without destroying them."""
 
 import asyncio
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -369,7 +370,6 @@ def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monk
     def map_the_scope_then_lock(fd, operation):
         if operation == memory_service.fcntl.LOCK_EX:
             state.config["value"] = VaultConfig(enabled=True, vaults=[state.vault])
-            settings_service.SETTINGS_FILE.write_text("{}")
         return flock(fd, operation)
 
     monkeypatch.setattr(memory_service.fcntl, "flock", map_the_scope_then_lock)
@@ -380,23 +380,36 @@ def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monk
     assert lifecycle._store(state, "Late text.", key="other").source_kind == "vault"
 
 
-@pytest.mark.parametrize("changed", [False, True])
-def test_a_save_reads_the_vault_settings_once_unless_they_change(
-    svc, monkeypatch, changed  # noqa: F811
+def test_a_save_logs_a_warning_about_the_vault_settings_once(svc, caplog):  # noqa: F811
+    for _ in range(2):
+        caplog.clear()
+        _store(svc, "note", "Some text.")
+        assert caplog.text.count("exceeds the injection scope budget") == 1
+
+
+def test_a_save_is_refused_if_the_first_read_saw_settings_that_did_not_last(
+    tmp_path, svc, monkeypatch  # noqa: F811
 ):
-    reads, real, flock = [], settings_service.get_vault_config, memory_service.fcntl.flock
+    """The scope is mapped before and after the first read, but not during it."""
+    vault = VaultConfig(enabled=True, vaults=[build_vault_fixture(tmp_path).vault])
+    mapped = json.dumps({"memory": {"vault": vault.model_dump(mode="json")}})
+    settings_service.SETTINGS_FILE.write_text(mapped)
+    reads, real = [], settings_service.get_vault_config
 
-    def change_then_lock(fd, operation):
-        if changed and operation == memory_service.fcntl.LOCK_EX and len(reads) == 1:
-            settings_service.SETTINGS_FILE.write_text("{}")
-        return flock(fd, operation)
+    def read():
+        reads.append(1)
+        if len(reads) > 1:
+            return real()
+        settings_service.SETTINGS_FILE.write_text("{}")
+        try:
+            return real()
+        finally:
+            settings_service.SETTINGS_FILE.write_text(mapped)
 
-    monkeypatch.setattr(settings_service, "get_vault_config", lambda: reads.append(1) or real())
-    monkeypatch.setattr(memory_service.fcntl, "flock", change_then_lock)
-    _store(svc, "note", "Some text.")
-
-    assert len(reads) == (2 if changed else 1)
-    assert "Some text." in path_of(svc, "note").read_text()
+    monkeypatch.setattr(settings_service, "get_vault_config", read)
+    with pytest.raises(ValueError, match="mapped to a vault meanwhile. Save it again"):
+        _store(svc, "note", "Late text.")
+    assert not path_of(svc, "note").exists()
 
 
 def test_a_move_can_be_rolled_back_after_the_file_is_renamed_back(tmp_path, monkeypatch):
