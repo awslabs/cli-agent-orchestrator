@@ -620,14 +620,22 @@ def _credential(kind: str) -> Tuple[str, str]:
     }[kind]
 
 
-def _ring_cut_at(before: str, after: str, cap: int = script_runner.WORKFLOW_SCRIPT_LOG_CAP):
-    """A ring fed ``before + after``, where the last ``cap`` bytes are the end of the stream.
+def _ring_cut_at(
+    before: str,
+    after: str,
+    cap: int = script_runner.WORKFLOW_SCRIPT_LOG_CAP,
+    *,
+    overlap: int = 0,
+):
+    """A ring fed ``before + after``, with the cap between the two.
 
-    ``after`` is padded with filler lines to ``cap`` bytes, so the cap falls between the two.
+    ``after`` is padded with filler lines to ``cap + overlap`` bytes. With the ring's own
+    overlap, the start of the whole buffer falls between the two instead.
     """
-    after += _filler(cap - len(after))
-    assert len(after) == cap
-    data = (_filler(10_000) + before + after).encode()
+    tail = after.encode()
+    tail += _filler(cap + overlap - len(tail)).encode()
+    assert len(tail) == cap + overlap
+    data = (_filler(10_000) + before).encode() + tail
     ring = _RingBuffer(cap)
     for i in range(0, len(data), _CHUNK):
         ring.append(data[i : i + _CHUNK])
@@ -736,6 +744,113 @@ def test_ring_memory_and_redaction_passes_stay_bounded(monkeypatch: pytest.Monke
     assert passes
 
 
+@pytest.mark.parametrize(
+    "keyword,separator",
+    [
+        *((keyword, "\n") for keyword in ("token", "password:", '"Secret' + 'AccessKey" :')),
+        *(("token", gap) for gap in (" \n", "\t\r\n", "\r", "=\n", "\u00a0\n", "\u200b\n")),
+    ],
+    ids=ascii,
+)
+def test_ring_drops_a_value_whose_keyword_left_the_buffer(keyword: str, separator: str):
+    """Any number of separators can stand between the two, so the keyword can be long gone."""
+    value = _random_text(40)
+    unit = len(separator.encode())
+    for size in (4_000, 4_090, 4_096, 4_100, 9_000):
+        gap = separator * (size // unit)
+        assert value not in redact_secrets(f"{keyword}{gap}{value}\n")[0]
+        # One stream with the cut after the gap, one with the cut in the middle of it.
+        for before, after in ((gap, ""), (gap, gap[: 1_000 * len(separator)])):
+            ring = _ring_cut_at(f"x\n{keyword}{before}", f"{after}{value}\n", cap=20_000)
+            text = ring.text()
+            _assert_no_part_of(value, redact_secrets(text)[0])
+            assert len(text) > 5_000  # the output after it is still there
+
+
+@pytest.mark.parametrize("kind", ["github", "jwt", "bearer", "assignment", "next-line", "aws-pair"])
+def test_ring_buffer_start_anywhere_in_a_credential_leaves_no_part_of_it(kind: str):
+    keyword, secret = _credential(kind)
+    whole = keyword + secret
+    for cut in range(1, len(whole)):
+        ring = _ring_cut_at(
+            "failed: " + whole[:cut],
+            whole[cut:] + "\n",
+            cap=12_000,
+            overlap=script_runner._RING_OVERLAP,
+        )
+        text = ring.text()
+        _assert_no_part_of(secret, redact_secrets(text)[0])
+        assert len(text) > 11_900
+
+
+@pytest.mark.parametrize("line_end", ["\r", "\r\n"], ids=ascii)
+@pytest.mark.parametrize("kind", ["github", "bearer", "next-line"])
+def test_ring_cut_in_a_credential_with_other_line_ends(kind: str, line_end: str):
+    keyword, secret = _credential(kind)
+    whole = keyword.replace("\n", line_end) + secret
+    for cut in range(1, len(whole)):
+        ring = _ring_cut_at("failed: " + whole[:cut], whole[cut:] + line_end, cap=12_000)
+        text = ring.text()
+        _assert_no_part_of(secret, redact_secrets(text)[0])
+        assert len(text) > 7_000
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        pytest.param("\u6f22".encode()[:1], "\u6f22".encode()[1:], id="multi-byte-character"),
+        pytest.param(b"\xff\xfe", b"\xc3\x28\x80", id="invalid-utf-8"),
+    ],
+)
+def test_ring_cut_in_bytes_that_do_not_decode(before: bytes, after: bytes):
+    _, token = _credential("github")
+    kept = b"kept \xff line\n" + b"ok\n" * 1_000
+    tail = after + token[5:].encode() + b"\n" + kept
+    ring = _RingBuffer(len(tail))
+    ring.append(b"start\n" * 2_000 + token[:5].encode() + before + tail)
+    assert ring.text().split("...]\n", 1)[1] == kept.decode("utf-8", errors="replace")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["", "bye\n"], ids=["last-line", "not-last-line"])
+@pytest.mark.parametrize("previous,lost", [("done\n", False), ("refreshing token\n", True)])
+async def test_result_line_dropped_with_the_cut_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, previous: str, lost: bool, after: str
+):
+    """A keyword before a result line of almost the cap makes every cut before it unsafe."""
+    prefix = script_runner._SENTINEL_PREFIX
+    size = script_runner.WORKFLOW_SCRIPT_LOG_CAP - len(prefix) - len(after) - 5
+    result_line = f'{prefix}"{"x" * size}"\n'
+    stdout = _filler(300_000) + previous + result_line + after
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=stdout.encode()))
+
+    run_id = f"run-near-cap-{lost}-{bool(after)}"
+    result = await run_script_workflow(_FakeScriptSpec(), {}, run_id)
+
+    assert result.state == RunState.COMPLETED
+    if lost:
+        assert result.output is None
+        assert len(result.warnings) == 1 and prefix in result.warnings[0]
+    else:
+        assert result.output == "x" * size and result.warnings == []
+
+
+@pytest.mark.asyncio
+async def test_long_stdout_without_a_result_line_is_not_a_warning(monkeypatch: pytest.MonkeyPatch):
+    stdout = _filler(300_000).encode()
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=stdout))
+    result = await run_script_workflow(_FakeScriptSpec(), {}, "run-long-stdout")
+    assert result.output is None and result.warnings == []
+
+
+def test_ring_marker_says_why_nothing_is_shown():
+    ring = _RingBuffer(100)
+    ring.append(b"x" * 500 + b"\n")
+    assert "nothing shown, because the last line is too long" in ring.text()
+    ring.append(b"short\n")
+    assert "showing tail only" in ring.text()
+
+
 def test_ring_cut_does_not_make_a_sentinel_out_of_the_middle_of_a_stdout_line():
     _, token = _credential("github")
     ring = _ring_cut_at("sending ", f'CAO_WORKFLOW_OUTPUT:"{token}"\n')
@@ -754,6 +869,13 @@ async def test_failed_run_stores_and_returns_no_part_of_a_cut_credential(
     """
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.5)
+    read_on = []
+    read_text = _RingBuffer.text
+    monkeypatch.setattr(
+        _RingBuffer,
+        "text",
+        lambda ring: (read_on.append(threading.get_ident()), read_text(ring))[1],
+    )
     _, token = _credential("github")
     after = token[2:] + "\n" + "pass" + "word="
     after += "A" * (script_runner.WORKFLOW_SCRIPT_LOG_CAP - len(after) - 6) + "\nboom\n"
@@ -765,6 +887,7 @@ async def test_failed_run_stores_and_returns_no_part_of_a_cut_credential(
     result = await run_script_workflow(_FakeScriptSpec(), {}, run_id)
 
     assert result.kind == ("timeout" if hang else "error")
+    assert read_on and threading.get_ident() not in read_on  # it can take seconds
     stored = workflow_journal.get_run(run_id).error
     assert "boom" in stored
     _assert_no_part_of(token[4:], stored)

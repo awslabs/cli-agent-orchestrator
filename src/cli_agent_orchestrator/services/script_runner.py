@@ -65,7 +65,11 @@ from cli_agent_orchestrator.services import (
     workflow_journal,
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
-from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
+from cli_agent_orchestrator.services.secret_gate import (
+    _strip_invisible,
+    redact_json_leaves,
+    redact_secrets,
+)
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
@@ -84,6 +88,7 @@ logger = logging.getLogger(__name__)
 # The stdout sentinel prefix a script prints to return a run-level output value
 # (ADR-4, BR-7). Last-match-wins on exit 0 (A6).
 _SENTINEL_PREFIX = "CAO_WORKFLOW_OUTPUT:"
+_SENTINEL_LINE = re.compile(rb"(?:\A|[\r\n])" + _SENTINEL_PREFIX.encode())
 
 # Terminal step states — a step in one of these is NOT in-flight and its terminal
 # has already been released, so the orphan sweep skips it (A5, BR-14).
@@ -240,7 +245,12 @@ def require_live_script_run(run_id: Optional[str]) -> None:
 # A7 — bounded ring-buffer capture (Q7=A, NFR-REL-1 intent)
 # ---------------------------------------------------------------------------
 _RING_OVERLAP = 4096  # bytes kept beyond the cap, only to choose a safe cut
+_RING_CONTEXT = 64  # visible characters before a cut; more than any pattern's keyword part
 _LINE_END = re.compile(rb"[\r\n]+")
+_NOTHING_KEPT = (
+    "nothing shown, because the last line is too long or a cut could expose part of a credential"
+)
+_NOT_SEPARATOR = re.compile(r"[^\s:=]")  # what no pattern allows between keyword and value
 
 
 class _RingBuffer:
@@ -273,11 +283,11 @@ class _RingBuffer:
             del self._buf[: -(self._cap + _RING_OVERLAP)]
 
     def text(self) -> str:
+        """The retained text. Slow once truncated: call it off the event loop."""
         if self.truncated:
-            return (
-                "[... output truncated: exceeded "
-                f"{self._cap} bytes; showing tail only ...]\n" + self._safe_tail()
-            )
+            tail = self._safe_tail()
+            shown = "showing tail only" if tail else _NOTHING_KEPT
+            return f"[... output truncated: exceeded {self._cap} bytes; {shown} ...]\n{tail}"
         return self._buf.decode("utf-8", errors="replace")
 
     def _safe_tail(self) -> str:
@@ -289,16 +299,23 @@ class _RingBuffer:
         so the suffix must redact to the same text alone as it does in the whole
         buffer. If it does not, retry further on, in doubling steps so that no
         output can cause more than a few retries.
+
+        The buffer itself may start after a keyword whose value is still to come,
+        with any number of separators between them. So once bytes were dropped, a
+        cut also needs enough visible text before those separators to show it.
         """
+        lost_bytes = len(self._buf) >= self._cap + _RING_OVERLAP
         start = len(self._buf) - self._cap
         step = _RING_OVERLAP
         whole: Optional[str] = None
         while (line_end := _LINE_END.search(self._buf, start - 1)) is not None:
-            tail = self._buf[line_end.end() :].decode("utf-8", errors="replace")
-            if whole is None:
-                whole = redact_secrets(self._buf.decode("utf-8", errors="replace"))[0]
-            if whole.endswith(redact_secrets(tail)[0]):
-                return tail
+            head = self._buf[: line_end.end()].decode("utf-8", errors="replace")
+            if not lost_bytes or _NOT_SEPARATOR.search(_strip_invisible(head), _RING_CONTEXT - 1):
+                tail = self._buf[line_end.end() :].decode("utf-8", errors="replace")
+                if whole is None:
+                    whole = redact_secrets(self._buf.decode("utf-8", errors="replace"))[0]
+                if whole.endswith(redact_secrets(tail)[0]):
+                    return tail
             start = line_end.end() + step
             step *= 2
         return ""
@@ -349,6 +366,19 @@ def _scan_sentinel(stdout_text: str) -> Tuple[Optional[Any], List[str]]:
                 "not valid JSON — output recorded as null"
             ],
         )
+
+
+def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
+    """``_scan_sentinel`` over the captured stdout, with a warning if the cut lost the result."""
+    text = stdout_ring.text()
+    output, warnings = _scan_sentinel(text)
+    if stdout_ring.truncated and _SENTINEL_PREFIX not in text:
+        if _NOTHING_KEPT in text or _SENTINEL_LINE.search(stdout_ring._buf):
+            warnings.append(
+                f"stdout exceeded {WORKFLOW_SCRIPT_LOG_CAP} bytes and its start was dropped, "
+                f"which may include a {_SENTINEL_PREFIX} line; output recorded as null"
+            )
+    return output, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -1466,7 +1496,7 @@ async def _drive_process(
             return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         record.generation = _bump(record.generation)
         await _persist_generation_best_effort(record)
-        stderr_tail = stderr_ring.text()
+        stderr_tail = await asyncio.to_thread(stderr_ring.text)
         return await _finalize(
             record,
             state=RunState.FAILED,
@@ -1502,7 +1532,7 @@ async def _drive_process(
 
     rc = process.returncode
     if rc == 0:
-        output, warnings = _scan_sentinel(stdout_ring.text())
+        output, warnings = await asyncio.to_thread(_read_output, stdout_ring)
         return await _finalize(
             record,
             state=RunState.COMPLETED,
@@ -1517,7 +1547,7 @@ async def _drive_process(
         state=RunState.FAILED,
         kind="error",
         warnings=drain_warnings,
-        error=stderr_ring.text().strip(),
+        error=(await asyncio.to_thread(stderr_ring.text)).strip(),
     )
 
 
