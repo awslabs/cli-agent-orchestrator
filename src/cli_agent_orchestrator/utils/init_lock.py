@@ -17,9 +17,11 @@ So a held lock proves a live creator, and a lock that can be taken proves there
 is none.
 
 That holds only where ``flock`` really excludes. Some mounts accept the call and
-lock nothing, so every lock taken here is tested: a second descriptor on the same
-file must be refused. This cannot see a mount that several hosts share while each
-keeps its locks to itself, so the CAO home must be on a local file system.
+lock nothing, so before a process trusts any lock in the folder, a short-lived
+child process must be refused a lock that it holds itself. That is done once per
+folder and process. It says nothing about other hosts: where several share the
+folder and each keeps its locks to itself, the test passes. So the CAO home should
+be on a local file system.
 
 A missing file proves nothing (the creator may run a CAO version without this
 module), so :func:`try_take` reports it apart from a free lock. For the same
@@ -39,11 +41,13 @@ import os
 import re
 import secrets
 import stat
+import subprocess
+import sys
 import threading
 import time
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, Optional, Set, Tuple
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 
@@ -60,6 +64,19 @@ PRUNE_MIN_AGE_SECONDS = 24 * 60 * 60
 _SUFFIX = ".lock"
 # The dot keeps these apart from every terminal's file.
 _SELF_TEST_PREFIX = ".self-test."
+# The child normally needs some 20 ms. The limit is for a hung mount or a busy host.
+_SELF_TEST_TIMEOUT_SECONDS = 15
+_REFUSED, _LOCKED = 10, 11  # exit codes that a failing interpreter does not use
+# argv: the inherited folder descriptor, the file name, the open flags.
+_SELF_TEST_CHILD = f"""
+import fcntl, os, sys
+fd = os.open(sys.argv[2], int(sys.argv[3]), dir_fd=int(sys.argv[1]))
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit({_REFUSED})
+sys.exit({_LOCKED})
+"""
 # O_NONBLOCK: a FIFO planted at the path must not hang the open.
 _FILE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 # CAO's own ids are 8 hex characters. This accepts any plain token, and nothing
@@ -77,7 +94,7 @@ class InitLockState(Enum):
 
 
 class InitLockUnprovenError(OSError):
-    """``flock`` succeeded here but did not keep a second descriptor out."""
+    """It is not proven that a lock in the folder keeps another process out."""
 
 
 class InitLock:
@@ -102,6 +119,10 @@ class InitLock:
 _held: Dict[str, InitLock] = {}
 _held_guard = threading.Lock()
 
+# Folders, as (device, inode), whose locks this process has seen exclude another one.
+_proven: Set[Tuple[int, int]] = set()
+_proven_guard = threading.Lock()
+
 
 def _file_name(terminal_id: str) -> str:
     if not isinstance(terminal_id, str) or not _SAFE_TERMINAL_ID.fullmatch(terminal_id):
@@ -124,59 +145,98 @@ def _open_dir() -> int:
     return fd
 
 
-def _require_exclusion(name: str, dir_fd: int) -> None:
-    """Raise unless the lock this process holds on ``name`` keeps a second opener out."""
+def _require_exclusion(dir_fd: int) -> None:
+    """Raise unless a lock held here keeps another process out of this folder.
+
+    Only a success is remembered, so a mount that is repaired works without a
+    restart. The file is new each time, so two processes can test at once.
+    """
+    info = os.fstat(dir_fd)
+    folder = (info.st_dev, info.st_ino)
+    with _proven_guard:
+        if folder in _proven:
+            return
+        name = f"{_SELF_TEST_PREFIX}{os.getpid()}.{secrets.token_hex(4)}"
+        fd = _lock_file(name, dir_fd, create=True)
+        try:
+            _require_child_is_refused(name, dir_fd)
+        finally:
+            _unlink(name, fd)
+            os.close(fd)
+        _proven.add(folder)
+
+
+def _require_child_is_refused(name: str, dir_fd: int) -> None:
+    """Raise unless a child process is refused the lock that this process holds on ``name``."""
+    # -I and -S: only the standard library, and no code from the environment or the cwd.
+    command = [sys.executable, "-I", "-S", "-c", _SELF_TEST_CHILD]
     try:
-        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
-    except FileNotFoundError as exc:
-        raise InitLockUnprovenError(f"init lock {name} was removed while it was taken") from exc
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+        child = subprocess.run(
+            [*command, str(dir_fd), name, str(_FILE_FLAGS)],
+            pass_fds=(dir_fd,),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=_SELF_TEST_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise InitLockUnprovenError(
+            f"could not test file locks in {INIT_LOCK_DIR} from a second process: "
+            f"no answer in {_SELF_TEST_TIMEOUT_SECONDS} s"
+        ) from exc
+    except OSError as exc:
+        raise InitLockUnprovenError(
+            f"could not test file locks in {INIT_LOCK_DIR} from a second process: {exc}"
+        ) from exc
+    if child.returncode == _REFUSED:
         return
-    finally:
-        os.close(fd)
+    if child.returncode == _LOCKED:
+        raise InitLockUnprovenError(
+            f"file locks do not work in {INIT_LOCK_DIR}: a second process could lock a file "
+            "that this process holds locked. Set CAO_HOME_DIR to a folder on a file system "
+            "with working flock, such as a local disk."
+        )
+    detail = child.stderr.decode(errors="replace").strip().splitlines()[-1:]
     raise InitLockUnprovenError(
-        f"flock does not exclude a second process in {INIT_LOCK_DIR}. "
-        "CAO_HOME_DIR must be on a local file system that supports flock."
+        f"could not test file locks in {INIT_LOCK_DIR} from a second process: it exited with "
+        f"{child.returncode} {' '.join(detail)}".rstrip()
     )
 
 
-def _open_and_lock(name: str, *, create: bool, remove_unproven: bool = False) -> int:
+def _open_and_lock(name: str, *, create: bool) -> int:
     """Return a locked descriptor. ``BlockingIOError`` means another holder.
 
     ``FileNotFoundError`` means only that the folder is good and the file absent.
-    ``remove_unproven`` is for a file that no other process can know about.
     """
     try:
         dir_fd = _open_dir()
     except FileNotFoundError as exc:
         raise OSError(f"{INIT_LOCK_DIR} does not exist") from exc
     try:
-        fd = os.open(name, _FILE_FLAGS | (os.O_CREAT if create else 0), 0o600, dir_fd=dir_fd)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-                raise PermissionError(f"init lock {name} is not a regular file of this user")
-            if create:
-                # Whatever the umask left: a file the owner cannot open again
-                # would read as UNKNOWN for good.
-                os.fchmod(fd, 0o600)
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if os.fstat(fd).st_nlink != 1:
-                # Removed between the open and the lock: this inode guards nothing.
-                raise OSError(f"init lock {name} was removed or linked while it was opened")
-            try:
-                _require_exclusion(name, dir_fd)
-            except InitLockUnprovenError:
-                if remove_unproven:
-                    _unlink(name, fd)
-                raise
-        except BaseException:
-            os.close(fd)
-            raise
+        _require_exclusion(dir_fd)
+        return _lock_file(name, dir_fd, create=create)
     finally:
         os.close(dir_fd)
+
+
+def _lock_file(name: str, dir_fd: int, *, create: bool) -> int:
+    fd = os.open(name, _FILE_FLAGS | (os.O_CREAT if create else 0), 0o600, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise PermissionError(f"init lock {name} is not a regular file of this user")
+        if create:
+            # Whatever the umask left: a file the owner cannot open again
+            # would read as UNKNOWN for good.
+            os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.fstat(fd).st_nlink != 1:
+            # Removed between the open and the lock: this inode guards nothing.
+            raise OSError(f"init lock {name} was removed or linked while it was opened")
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -207,15 +267,14 @@ def prepare() -> None:
     """Create the lock folder and prove that a lock in it excludes, or raise ``OSError``.
 
     A sweep calls this first. If it raises, no lock state means anything, not even
-    a missing file. The file is new each time, so two processes can test at once.
+    a missing file.
     """
     INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    name = f"{_SELF_TEST_PREFIX}{os.getpid()}.{secrets.token_hex(4)}"
-    fd = _open_and_lock(name, create=True, remove_unproven=True)
+    dir_fd = _open_dir()
     try:
-        _unlink(name, fd)
+        _require_exclusion(dir_fd)
     finally:
-        os.close(fd)
+        os.close(dir_fd)
 
 
 def acquire(terminal_id: str) -> None:
@@ -223,7 +282,7 @@ def acquire(terminal_id: str) -> None:
 
     Any ``OSError`` propagates: a create that cannot announce itself must not
     write a row that a sweep would then judge without evidence. That includes a
-    lock that does not exclude (:class:`InitLockUnprovenError`).
+    folder where locks are not proven to exclude (:class:`InitLockUnprovenError`).
     """
     name = _file_name(terminal_id)
     INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -251,7 +310,7 @@ def release(terminal_id: str, *, remove: bool = False) -> None:
 
 
 def try_take(terminal_id: str) -> Tuple[InitLockState, Optional[InitLock]]:
-    """Take a terminal's init lock if its creator is gone. Never blocks, creates or raises.
+    """Take a terminal's init lock if its creator is gone. Never waits for it, creates it or raises.
 
     The second item is the held lock for ``TAKEN`` and ``None`` otherwise.
     """

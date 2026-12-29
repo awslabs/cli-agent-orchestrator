@@ -1,8 +1,8 @@
 """The per-terminal init lock (#1133): what it proves, and what it refuses to touch.
 
 ``flock`` belongs to an open file description, so a second open in this process
-contends as another process would. The tests that need a real second process
-(a killed creator, an inherited descriptor) are in
+contends as another process would. The self-test uses a real child process. The other
+tests that need one (a killed creator, an inherited descriptor) are in
 ``test/services/test_stranded_kiro_sweep.py``.
 """
 
@@ -106,14 +106,59 @@ def test_a_restrictive_umask_leaves_a_file_that_can_be_judged_later(lock_dir):
 
 
 def test_a_lock_that_does_not_exclude_is_never_trusted(lock_dir, monkeypatch):
+    """This process locks nothing, so the real child gets the lock, as on such a mount."""
     init_lock.acquire(TID)
+    init_lock._proven.clear()  # as in another process
     monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
     assert _state() is InitLockState.UNKNOWN, "held by a live creator, on a no-op flock"
-    with pytest.raises(init_lock.InitLockUnprovenError, match="local file system"):
+    with pytest.raises(init_lock.InitLockUnprovenError, match="a second process could lock"):
         init_lock.acquire("ffff0000")
     assert not init_lock.is_held_here("ffff0000")
     with pytest.raises(init_lock.InitLockUnprovenError):
         init_lock.prepare()
+    assert os.listdir(lock_dir) == [f"{TID}.lock"], "nothing is left of what failed"
+
+
+@pytest.mark.parametrize(
+    ("child", "message"),
+    [
+        ("import sys; sys.exit('no fcntl here')", "it exited with 1 no fcntl here"),
+        ("", "it exited with 0"),
+        ("import time; time.sleep(60)", "no answer in 0.2 s"),
+        (None, "No such file"),
+    ],
+    ids=["fails", "says-nothing", "hangs", "does-not-start"],
+)
+def test_a_self_test_without_an_answer_proves_nothing(lock_dir, monkeypatch, child, message):
+    with monkeypatch.context() as broken:
+        if child is None:
+            broken.setattr(init_lock.sys, "executable", str(lock_dir / "no-python"))
+        else:
+            broken.setattr(init_lock, "_SELF_TEST_CHILD", child)
+        if "sleep" in (child or ""):
+            broken.setattr(init_lock, "_SELF_TEST_TIMEOUT_SECONDS", 0.2)
+        with pytest.raises(init_lock.InitLockUnprovenError, match=message):
+            init_lock.acquire(TID)
+    assert not init_lock.is_held_here(TID)
+    assert os.listdir(lock_dir) == []
+    init_lock.acquire(TID)  # a failure is not remembered
+
+
+def test_the_child_runs_once_per_folder(lock_dir, monkeypatch):
+    children = []
+    real = subprocess.run
+    monkeypatch.setattr(
+        init_lock.subprocess, "run", lambda *a, **k: children.append(a) or real(*a, **k)
+    )
+    init_lock.prepare()
+    for terminal_id in (TID, "ffff0000"):
+        init_lock.acquire(terminal_id)
+        init_lock.release(terminal_id)
+        assert _state(terminal_id) is InitLockState.TAKEN
+    assert len(children) == 1
+    monkeypatch.setattr(init_lock, "INIT_LOCK_DIR", lock_dir.with_name("other"))
+    init_lock.acquire(TID)
+    assert len(children) == 2, "another folder can be on another mount"
 
 
 def test_prepare_leaves_an_empty_folder(lock_dir):
@@ -128,7 +173,7 @@ def test_self_tests_in_two_processes_at_once_do_not_fail_each_other(lock_dir):
         "import sys; from pathlib import Path; from cli_agent_orchestrator.utils import init_lock\n"
         "init_lock.INIT_LOCK_DIR = Path(sys.argv[1])\n"
         "print('ready', flush=True); sys.stdin.readline()\n"
-        "for _ in range(400): init_lock.prepare()\n"
+        "for _ in range(40): init_lock._proven.clear(); init_lock.prepare()\n"
     )
     source = str(Path(init_lock.__file__).resolve().parents[2])
     env = dict(os.environ, CAO_HOME_DIR=str(lock_dir.parent), PYTHONPATH=source)
@@ -235,6 +280,7 @@ def test_a_fifo_at_the_path_neither_hangs_nor_counts(lock_dir):
 
 
 def test_a_file_removed_between_open_and_lock_is_not_a_lock(lock_dir, monkeypatch):
+    init_lock.prepare()
     real = init_lock.fcntl.flock
 
     def _flock(fd, op):
