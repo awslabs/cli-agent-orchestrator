@@ -1435,8 +1435,9 @@ async def _settle_unstarted_drive(record: ScriptRunRecord) -> WorkflowRunResult:
 
     If another record now owns the run (it was resumed), nothing is written:
     the journal row and the liveness mark belong to that drive. Otherwise the
-    cancel has already journaled CANCELLED, and this settles the record the
-    same way a drive does when a cancel arrives while its script runs.
+    run was cancelled, and this settles the record with ``_finalize``, as
+    ``run_script_workflow`` does for a cancel before its spawn and as a drive
+    does when a cancel arrives while its script runs.
     """
     current = run_registry.get(record.run_id)
     if current is not None and current is not record:
@@ -1489,11 +1490,15 @@ async def _drive_process(
     the resume from differing. With authentication off no token exists and the
     env is passed through untouched.
     """
-    # A drive can start late: a submitted run waits for a drive slot, and can be
-    # cancelled, or cancelled and then resumed, while it waits. Such a drive
-    # must neither spawn nor mint. Minting for it would leave a live token
-    # after the cancel and, because a run has one live token, would take the
-    # resumed drive's token away.
+    # The check on the one spawn path, for every caller. A drive whose run was
+    # cancelled, or cancelled and then resumed, before this point must neither
+    # spawn nor mint: minting would leave a live token after the cancel and,
+    # because a run has one live token, would take the resumed drive's token
+    # away. Today's callers each rule this out before they get here: the
+    # background route refuses a queued run in that state (#745), the blocking
+    # run checks ``cancelled`` after its insert, and a resume registers its
+    # record with nothing awaited before the fork. So this is a backstop: it
+    # keeps the rule true if one of them gains an await before the spawn.
     if _drive_is_stale(record):
         return await _settle_unstarted_drive(record)
 
@@ -1918,10 +1923,14 @@ async def run_script_workflow_prepared(
     blocking run. The ``finally`` clears the ``_active_drives`` liveness mark on
     EVERY exit path so a settled run stays resumable.
     """
-    # This entry runs after a wait for a drive slot, so the run may have been
-    # cancelled, or cancelled and resumed, since it was accepted. Checked before
-    # the liveness mark is touched: a resumed drive holds that mark under the
-    # same run id, and the ``finally`` below would clear it.
+    # A backstop, not the owner of this rule. ``_run_in_background`` refuses a
+    # queued run that was cancelled or superseded while it waited for a drive
+    # slot (#745) and calls this entry with nothing awaited in between, so on
+    # that path this never fires. It is here for any other caller, and because
+    # it has to come before the liveness mark is touched: a resumed drive holds
+    # that mark under the same run id, and the ``finally`` below would clear it.
+    # Unlike the route, which returns without a result, this settles the record
+    # the way ``run_script_workflow`` does for a cancel before its spawn.
     if _drive_is_stale(record):
         return await _settle_unstarted_drive(record)
     _active_drives.add(record.run_id)
