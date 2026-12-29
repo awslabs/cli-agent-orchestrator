@@ -1130,9 +1130,7 @@ class Actions:
         allowance = self._poller.start_allowance()
         return (allowance or FALLBACK_START_ALLOWANCE) + START_SETUP_MARGIN
 
-    def _profile_start_timeout(
-        self, agent_profile: str, writer: Optional[CaoWriter] = None
-    ) -> int:
+    def _profile_start_timeout(self, agent_profile: str, writer: Optional[CaoWriter] = None) -> int:
         if self._poller.start_allowance() is None:
             # a CAO whose /health does not say it (2.7.0 or earlier, or none read yet) has no
             # per-profile route either: the fixed fallback

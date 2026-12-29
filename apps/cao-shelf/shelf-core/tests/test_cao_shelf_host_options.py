@@ -81,7 +81,12 @@ def _start_error(rig: ActionsRig) -> ShelfError:
 
 
 def test_the_defaults_are_off_and_hermes_turns_each_on() -> None:
-    ours = ("connect_timeout_not_sent", "start_wait_from_cao", "start_error_reasons", "screen_prompts")
+    ours = (
+        "connect_timeout_not_sent",
+        "start_wait_from_cao",
+        "start_error_reasons",
+        "screen_prompts",
+    )
     assert not any(getattr(HostOptions(), name) for name in ours)
     assert all(getattr(HERMES_OPTIONS, name) for name in ours)
 
