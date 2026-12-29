@@ -465,7 +465,8 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   longer shows its session (for an Answer, its waiting terminal). A reply clears the box only if it
   still holds the text that was sent, for the same question, so text typed since (also in the box
   of the other page kind, after a switch) stays. When the page learns its route only after the
-  cards show (the machine's routes are slow to read), what is typed and the open drawers stay.
+  cards show (the machine's routes are slow to read), what is typed, the open drawers and an open
+  Stop dialog stay.
 - Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
   the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
   machine section shows the same sessions. Copy the text first, or focus an agent of that machine.

@@ -856,8 +856,9 @@ Hermes README has the user's view of it.
   window's own machine. A reply of an Ask or Answer clears the draft only if it is still the text
   that was sent (an Answer: for the same prompt), so a reply that comes after a switch keeps what
   was typed since. Until the roster names the one-machine page's route (its routes are slow to
-  read), the owner holds its drafts and drawers under that read's connection and profile, and
-  moves them to the route's key once it is known, from the same connection and profile only.
+  read), the owner holds its drafts, drawers and Stop operation under that read's connection and
+  profile, and moves them to the route's key once it is known, from the same connection and profile
+  only.
 - After the rebase on phase 2b, each section has that machine's tier buttons (one choice for the
   page), terminal status line, stale dimming, History and All history through its own adapter.
   The page has one NEEDS YOU count and one live region for every machine. Settings stays on the
