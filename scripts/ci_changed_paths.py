@@ -72,6 +72,12 @@ FILTERS = {
         "examples/ui/apps/cao-shelf/**",
         "src/cli_agent_orchestrator/ops_mcp_server/**",
         "src/cli_agent_orchestrator/plugins/**",
+        # shelf-core's tests check its patterns against CAO's own: the files they read or import
+        "src/cli_agent_orchestrator/constants.py",
+        "src/cli_agent_orchestrator/models/provider.py",
+        "src/cli_agent_orchestrator/providers/kiro_identity.py",
+        "src/cli_agent_orchestrator/services/terminal_service.py",
+        "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",
