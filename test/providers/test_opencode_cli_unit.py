@@ -415,12 +415,21 @@ class TestExtractLastMessage:
         [
             ("size  12  spent", 15),
             ("x" * 133, 133),  # up to the last column an answer can use
+            ("x" * 130 + "  y", 133),  # a gap just before that column
             ("日本語" * 22, 132),  # each character takes two columns
             ("👨‍👩‍👧" * 60, 120),  # each emoji is five characters in two columns
             ("👨‍👩‍👧" * 25 + "  done", 56),
             ("⚠️" * 10 + "  done", 26),  # two characters that count one column alone
         ],
-        ids=["gaps", "full-width", "cjk", "emoji", "gap-after-emoji", "emoji-variation"],
+        ids=[
+            "gaps",
+            "full-width",
+            "edge-gap",
+            "cjk",
+            "emoji",
+            "gap-after-emoji",
+            "emoji-variation",
+        ],
     )
     def test_answer_beside_the_sidebar_is_kept_whole(self, row, columns, sidebar):
         # The real capture with another answer put in. Its answer column ends at
