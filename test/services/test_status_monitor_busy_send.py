@@ -794,6 +794,7 @@ def test_a_new_turn_read_from_older_output_is_seen():
         bench.send("second message")
         bench.published.clear()
         bench.monitor._process_chunk(TID, "completed ")
+        bench.loop.run_for(1.0)  # past the quiet timer of that chunk
 
         def output() -> None:
             bench.monitor._process_chunk(TID, "unknown ")
