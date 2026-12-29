@@ -6,6 +6,7 @@ init is still running here or has ended. ``/terminals/{id}/ws`` forwards output
 but drops input for such a terminal, re-checking each input frame, and refuses
 the attach before accept only when CAO already reclaimed that runtime. AG-UI
 approve, deny and edit answers reach a pane only through the same gate.
+The key routes also answer 409 for any provider whose pane is a bare shell (#2166).
 """
 
 import asyncio
@@ -558,3 +559,61 @@ class TestAgUiAnswersGoThroughTheGate:
         assert _ENDED_REFUSAL in frames[-1]["message"]
         _nothing_typed(pane.backend)
         assert not approvals.get_interrupt(interrupt.id).resolved
+
+
+@pytest.fixture
+def bare_shell(pane):
+    """The pane's CLI has exited: its foreground process is the pre-launch shell again."""
+    _row(identity_verified=None, provider="codex")
+    pane.provider.shell_baseline = "zsh"
+    pane.backend.get_pane_current_command.return_value = "zsh"
+    return pane
+
+
+class TestKeysToABareShellAreRefused:
+    """Every route that types a key refuses a pane that is back at its shell (#2166)."""
+
+    def test_the_key_route_is_409(self, client, bare_shell):
+        response = client.post(f"/terminals/{_TID}/key", params={"key": "Enter"})
+
+        assert response.status_code == 409
+        assert "bare shell (zsh)" in response.json()["detail"]
+        _nothing_typed(bare_shell.backend)
+
+    def test_the_answer_route_is_409_and_the_answer_is_not_spent(self, client, bare_shell):
+        terminal = {
+            "status": "waiting_user_answer",
+            "provider": "codex",
+            "status_generation": 7,
+            "output_generation": 11,
+        }
+        with (
+            patch.object(terminal_service, "get_terminal", side_effect=lambda _: dict(terminal)),
+            patch.object(terminal_service, "get_output", return_value="Continue?"),
+            patch.dict(main_module._answered_generations, clear=True),
+        ):
+            options = client.get(f"/terminals/{_TID}/answer-options").json()
+            response = client.post(
+                f"/terminals/{_TID}/answer",
+                json={
+                    "key": "Enter",
+                    "status_generation": 7,
+                    "prompt_digest": options["prompt_digest"],
+                    "server_run_id": options["server_run_id"],
+                },
+            )
+            assert _TID not in main_module._answered_generations
+
+        assert response.status_code == 409
+        assert "bare shell (zsh)" in response.json()["detail"]
+        _nothing_typed(bare_shell.backend)
+
+    @pytest.mark.asyncio
+    async def test_an_agui_answer_stays_pending(self, bare_shell, approvals):
+        interrupt = _claude_permission_interrupt(approvals)
+
+        with pytest.raises(DeliveryError, match="bare shell"):
+            await approvals.resume(interrupt.id, ApprovalDecision.APPROVE)
+
+        _nothing_typed(bare_shell.backend)
+        assert [i.id for i in approvals.pending()] == [interrupt.id]
