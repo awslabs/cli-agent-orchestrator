@@ -143,7 +143,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   end can be the old turn's, so CAO waits to see if a new turn starts before it reports `idle`
   or `completed` (`TURN_END_SETTLE_S` in `services/status_monitor.py`). An agent that takes
   longer than that to start the new turn still reads as finished too early. If a stray busy frame
-  follows the end and then nothing, it takes 10 s, or 60 s while the terminal keeps printing.
+  follows the end and then nothing, `processing` stays until the pane capture for a stale
+  `processing` corrects it. Kiro, Vibe, Cursor and Hermes have none.
 - **`mode=full` is not the whole history.** It's the rolling buffer, 32 KB by default
   ([api.md](../api.md), lines 276-280). The full log of a live terminal is
   `logs/terminal/<terminal-id>.log` in the CAO home. After the terminal is deleted, its

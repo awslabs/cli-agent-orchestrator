@@ -147,30 +147,38 @@ arrived, and the monitor reads it after `notify_input_sent`. Taken as the messag
 use up the PROCESSING arm and read COMPLETED for the whole next turn. So after `dispatch_input` sends
 to a terminal seen PROCESSING, the first IDLE or COMPLETED is held for `TURN_END_SETTLE_S` (2 s, from
 the later of that end and the message's Enter) and the status stays PROCESSING. If PROCESSING is
-detected after the Enter, the held end was the old turn's, and the new turn's own end is not held.
-When the old end and the new start arrive in one burst, no detection sees that PROCESSING, so the new
-turn's end can also wait up to 2 s, on any provider. If no new turn shows in the window, CAO treats
-the message as queued into the running turn: the terminal is read again and its status applied. It
-can also be a swallowed Enter, or an agent slower than 2 s, whose turn then reads as finished too
-early. ERROR and WAITING_USER_ANSWER are never held and end the hold. A send to a ready terminal is
-not affected.
+detected after the Enter, the held end was the old turn's: it is discarded, and the new turn's own end
+is not held. When the old end and the new start arrive in one burst, no detection sees that
+PROCESSING, so the new turn's end can also wait up to 2 s, on any provider. If no new turn shows in
+the window, CAO treats the message as queued into the running turn: the terminal is read again and its
+status applied. It can also be a swallowed Enter, or an agent slower than 2 s, whose turn then reads as
+finished too early. ERROR and WAITING_USER_ANSWER are never held and end the hold. Sends and key
+presses to a ready terminal behave as without this rule.
 
-A held end is applied late rather than never:
+IDLE or COMPLETED is applied in two ways only:
 
-- **The read shows no status, fails, or is outdated by newer output.** It is repeated for 1 s, then the
-  held end is applied, with the generation it was earned at.
-- **Another message or key is sent during the hold.** The held end is carried over and the window
-  starts again. A read that began before the send is not applied after it.
-- **PROCESSING was detected, and then no end follows** (a late frame of the old turn). The held end is
-  applied after 10 s without PROCESSING and without output, or after 60 s without PROCESSING if the
-  terminal keeps printing. While the terminal still shows PROCESSING, the status stays PROCESSING.
-- **There is no running event loop.** The next `get_status` after the window does what the timer does.
-- **The terminal is re-attached during the window.** The hold survives. The status reads UNKNOWN, as
-  after any re-attach, until the end is applied or PROCESSING is detected.
+- **From a read that shows it**, with the generation of that read.
+- **From the held end, while no new turn was seen.** This happens when the read after the window shows no
+  status, fails, or is outdated by newer output, for 1 s of retries.
 
-A timer runs the check, so event consumers need no poll. Everything that reads the status after a
-send to a busy terminal sees the delay: the inbox, delegation callbacks, `cao session send --wait` and
-`GET /terminals/{id}`. Submit confirmation allows 8 s, which is longer than the window and its retries.
+Once the new turn was seen, neither elapsed time nor a screen without a status ends it. A stray busy
+frame of the old turn looks the same, so the terminal can then stay PROCESSING. The remedy is the
+pane capture for a stale PROCESSING (`_fresh_capture_pane_status`), for the providers that have one.
+Kiro, Vibe, Cursor and Hermes have none.
+
+What else can happen during the hold:
+
+- **Another message or key press during the hold** carries the held end over and restarts the window. A
+  read that began before it is not applied after it. The window opens at the message's last Enter, and
+  the hold stays open until the pane write, however long the send takes to prepare.
+- **A timer runs the check.** With a running event loop, event consumers need no poll. With no running
+  loop the end waits for the next status read.
+- **A re-attach during the window** keeps the hold. The status reads UNKNOWN, as after any re-attach,
+  until the end is applied or PROCESSING is detected.
+
+Everything that reads the status after a send to a busy terminal sees the delay: the inbox, delegation
+callbacks, `cao session send --wait` and `GET /terminals/{id}`. Submit confirmation allows 8 s, which
+is longer than the window and its retries.
 
 Two buffer-reset primitives with different semantics:
 
