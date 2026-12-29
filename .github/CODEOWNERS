@@ -58,6 +58,9 @@
 # blind the check on which jobs can read RELEASE_DEPLOY_KEY.
 /test/_support/workflow_secrets.py @awslabs/multiq
 /test/scripts/test_release_key_proof.py @awslabs/multiq
+# The reviewed copy of every job that holds the release deploy key: a change here can wave a
+# new one through.
+/test/_support/release_key_pins.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
