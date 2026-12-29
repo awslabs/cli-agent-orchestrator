@@ -1161,6 +1161,10 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     from cli_agent_orchestrator.utils import server_lock
 
     monkeypatch.setattr(server_lock, "SERVER_LOCK_FILE", tmp_path / "server.lock")
+    # Likewise the per-terminal init locks (#1133): tests reuse terminal ids.
+    from cli_agent_orchestrator.utils import init_lock
+
+    monkeypatch.setattr(init_lock, "INIT_LOCK_DIR", tmp_path / "init-locks")
 
     # server.py defaults sender_id to "supervisor" when unset
     monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
