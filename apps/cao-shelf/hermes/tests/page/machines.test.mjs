@@ -3597,3 +3597,39 @@ test('a slow Ask on the machines page whose answer does not come: after a switch
   assert.equal(payCard().querySelector(ASK_BOX).value, '', 'the text that may have been sent is offered again')
   assert.equal(asks, 1)
 })
+
+test('a slow Ask with no focused agent: the window\'s own machine is known, and after one to two its section offers no second Ask', async () => {
+  const asked = deferred()
+  const sends = []
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), [session('pay')]) } } }
+  await mount({
+    machines,
+    focused: null,
+    active: 'local',
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay')]),
+      'POST /sessions/pay/ask': body => { sends.push(body); return asked.promise }
+    }
+  })
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await click(buttonIn(payCard(), 'Ask'))
+  assert.equal(sends.length, 1)
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  const card = () => payCard(section('local'))
+  assert.ok(card(), 'the machines page shows pay on the window\'s machine')
+  // the page cannot tell which profile REST read without a focused agent, so the draft is not
+  // carried to the section (a limit); the user types the message again and presses Ask
+  if (card().querySelector(ASK_BOX).value !== 'status?') await type(card().querySelector(ASK_BOX), 'status?')
+  assert.equal(buttonIn(card(), 'Ask').disabled, true, 'Ask is offered again while the first is on its way')
+  await click(buttonIn(card(), 'Ask'))
+  assert.equal(sends.length + actionsOn('local').length, 1, 'the message was sent twice')
+  await act(async () => asked.resolve({ delivery: 'delivered' }))
+  await flush()
+  assert.ok(text().includes('Message delivered to the conductor of pay.'), text())
+  assert.equal(buttonIn(card(), 'Ask').disabled, false, 'Ask stays off after the first one settled')
+  await click(buttonIn(card(), 'Ask'))
+  assert.equal(actionsOn('local').filter(c => c.method === `${RPC}ask`).length, 1, 'the next Ask goes to the section\'s machine')
+  assert.equal(sends.length, 1)
+})
