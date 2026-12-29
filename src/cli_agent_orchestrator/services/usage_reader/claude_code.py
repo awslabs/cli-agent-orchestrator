@@ -45,8 +45,9 @@ def read(path: Path, offset: int, owns: Callable[[datetime], bool], before: date
     """Fold the usage lines after ``offset`` whose timestamp ``owns`` accepts.
 
     Stops at the first usage line written at or after ``before`` and leaves it for
-    the next read: who owns it may not be known yet. A last line without its newline is left for the next read. A line that can't
-    be used is skipped and counted, never raised.
+    the next read: who owns it may not be known yet. A last line without its newline
+    is left for the next read. A line that can't be used is skipped and counted, never
+    raised.
     """
     rows: Dict[str, UsageRow] = {}
     malformed = 0

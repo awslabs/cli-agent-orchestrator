@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Dict, Optional
 
 from cli_agent_orchestrator.services.config_service import ConfigService
 
@@ -30,14 +30,21 @@ DEFAULT_USAGE_RETENTION_DAYS = 90
 DEFAULT_USAGE_POLL_SECONDS = 30
 
 
+# The last invalid value logged per key: the usage poller reads its settings on every pass.
+_logged_invalid: Dict[str, str] = {}
+
+
 def _non_negative_int(key: str, default: int) -> int:
     try:
         value = ConfigService.get(key, default=default)
     except Exception:
         return default
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        logger.warning("Ignoring invalid %s=%r; using %d", key, value, default)
+        if _logged_invalid.get(key) != repr(value):
+            _logged_invalid[key] = repr(value)
+            logger.warning("Ignoring invalid %s=%r; using %d", key, value, default)
         return default
+    _logged_invalid.pop(key, None)
     return value
 
 

@@ -48,7 +48,9 @@ first.
   sum(output_tokens), sum(tool_call_count) from agent_usage group by launch_id, model"`.
   What lies: no rows means unknown, not zero. Other providers have none, and neither does a
   Claude Code session after `/clear`, or one whose `CLAUDE_CONFIG_DIR` differs from the
-  server's. `input_tokens` excludes cached input, which has its own two columns.
+  server's. A launch resumed by session name instead of id may have none either. Tokens listed
+  only under `usage.iterations[]`, such as advisor-model calls, are not counted, so a total can
+  be too low. `input_tokens` excludes cached input, which has its own two columns.
   Launches that ended inside the retention window (90 days) are read after a server start,
   so rows can appear for launches older than this feature. A transcript that can't be read
   is logged once as `Usage read failed` and retried on every pass.

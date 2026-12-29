@@ -102,12 +102,12 @@ There is one row per provider model request, and the content is free: counts, na
 | `source_path` | TEXT | no | the transcript file read |
 | `source_offset` | INTEGER | no | byte offset after this line, which makes the read resumable |
 | `observed_at` | DATETIME | no | the transcript line's timestamp |
-| `created_at` | DATETIME | no | used by retention |
+| `created_at` | DATETIME | no | **Superseded** (section 13): when the row was stored; retention uses the launch's `ended_at` |
 
 Indexes:
 - `ux_agent_usage_launch_request (launch_id, request_key)`: UNIQUE, so a re-read is idempotent (`INSERT OR IGNORE`)
 - `ix_agent_usage_terminal_id`
-- `ix_agent_usage_created_at`
+- **Superseded** (section 13): `ix_agent_usage_created_at`. Not built
 
 Migration: `_migrate_add_agent_usage()`.
 
@@ -264,6 +264,8 @@ Other providers get no `agent_usage` rows in P0, and the UI shows "—", not 0. 
 
 ### 7.2 Shape
 
+**Superseded** in part (section 13): there is no `UsageReader` protocol yet, since Claude Code is the only reader.
+
 - `services/usage_reader/` holds `base.py`, a `UsageReader` protocol: `locate(launch) -> Path | None` and `read(path, offset) -> Iterator[UsageRow]`. It also holds `claude_code.py` and `codex.py`. There is no plugin registry; a dict keyed by provider is enough for two.
 - Each reader opens the file read-only, seeks to `offset` and parses whole lines only. A partial last line is left for the next pass. A malformed line is skipped and counted, never raised.
 
@@ -271,7 +273,7 @@ Other providers get no `agent_usage` rows in P0, and the UI shows "—", not 0. 
 
 - There is one background task in the API lifespan, next to the existing startup tasks (`api/main.py:1966-1994`). Every `data_foundation.usage.poll_seconds` (default 30) it lists open launches (`ended_at IS NULL`) of supported providers.
 - For each launch it reads from `MAX(source_offset)` for that launch, then does `INSERT OR IGNORE` on `(launch_id, request_key)`. Because of this, a restart, a crash mid-batch or a double read cannot double-count.
-- On teardown finalize, one last read for that launch runs on a worker thread.
+- **Superseded** (section 13): on teardown finalize, one last read for that launch runs on a worker thread.
 
 ### 7.4 Cost
 
@@ -491,7 +493,9 @@ Codex, the price table, the cost column and the OTel output are not built. `cost
 | Shutdown not mentioned | Cancelling the poller stops the pass before its next file and waits for it | The pass must not write after the server lock is released |
 | One transcript per launch | Also `<session-id>/subagents/**/*.jsonl`, with one offset per file | Subagents write their own files. A request copied into a second file counts once, and the main transcript wins |
 | Retention deletes rows by `created_at` | By the launch's `ended_at`, all rows of a launch together | The rows hold the read position. Deleting some while the launch is still read would bring them back |
+| A `UsageReader` protocol with `locate` and `read` | Plain functions in `claude_code.py` | There is one reader so far; Codex can bring the protocol if it needs one |
+| Index `ix_agent_usage_created_at` | Not built | Only retention would have used it |
 | A final read hooked into teardown | Each pass also covers launches that ended since the last one; after a server start, all that ended inside the retention window | The transcript outlives the terminal, so teardown stays unchanged and a crash loses nothing |
 | `<synthetic>` messages not mentioned | Skipped | They are Claude Code's own messages, not model requests |
 
-Known gaps: when two launches of one session run at the same time, usage is credited by time, not by which of them made the request. `/clear` starts a new session id that CAO does not know, so usage after it is not read.
+Known gaps: when two launches of one session run at the same time, usage is credited by time, not by which of them made the request. `/clear` starts a new session id that CAO does not know, so usage after it is not read. A launch resumed by session name instead of id may record no usage. Tokens listed only under `usage.iterations[]`, such as advisor-model calls, are not counted.

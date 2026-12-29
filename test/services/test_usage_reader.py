@@ -442,6 +442,16 @@ class TestSettingsAndStore:
         monkeypatch.setenv("CAO_USAGE_POLL_SECONDS", "-5")
         assert data_foundation.usage_poll_seconds() == 30
 
+    def test_an_invalid_setting_is_logged_once_until_it_changes(self, monkeypatch, caplog):
+        def read(value):
+            monkeypatch.setenv("CAO_USAGE_POLL_SECONDS", value)
+            for _ in range(3):
+                data_foundation.usage_poll_seconds()
+            return caplog.text.count("Ignoring invalid data_foundation.usage.poll_seconds")
+
+        monkeypatch.setattr(data_foundation, "_logged_invalid", {})
+        assert [read(value) for value in ("-5", "-6", "10", "-6")] == [1, 2, 2, 3]
+
     def test_retention_counts_from_the_end_of_the_launch(self, projects, monkeypatch):
         now = datetime.now(timezone.utc)
         begun = now - timedelta(days=200)
