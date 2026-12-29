@@ -114,7 +114,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | `flows` | yes | own | yes | - | Flow files; the file name comes from the flow's name |
 | `graph-exports` | yes | own | yes | `constants.GRAPH_EXPORT_ROOT_DEFAULT` | Exported graphs; the caller chooses the path |
 | `grok/terminals` | yes | from `terminals` | no | - | Work folders of Grok agents |
-| `init-locks` | yes | from `terminals` | no | `utils.init_lock.INIT_LOCK_DIR` | Locks of Kiro agents that are still starting, by terminal id |
+| `init-locks` | yes | from `terminals` | no | `utils.init_lock.INIT_LOCK_DIR` | Locks of Kiro agents that are starting, or whose start ended without a verdict, by terminal id |
 | `locks` | no | none | no | `constants.LOCK_DIR` | Locks, named by a hash |
 | `logs` | no | none | no | `constants.LOG_DIR` | The server's own logs. The folders below belong to agents |
 | `logs/terminal` | yes | not decided | no | `constants.TERMINAL_LOG_DIR` | Output captured from an agent's terminal; some can be missing. Open: where does the owner come from? The file is named by terminal id and outlives the terminal |
