@@ -774,6 +774,34 @@ class TestLifespanReattachWiring:
         ]
 
     @pytest.mark.asyncio
+    async def test_damaged_first_task_records_are_repaired_before_the_sweeps(self) -> None:
+        order: list[str] = []
+
+        def step(name):
+            async def run():
+                order.append(name)
+                return True
+
+            return patch.object(main.terminal_service, name, side_effect=run)
+
+        names = [
+            "repair_damaged_initial_deliveries",
+            "recover_interrupted_deferred_init_external_owners",
+            "recover_interrupted_initial_deliveries",
+        ]
+        with (
+            _patched_lifespan(MagicMock(), []),
+            step(names[0]),
+            step(names[1]),
+            step(names[2]),
+            patch.object(ephemeral_service, "sweep", return_value={}),
+            patch.object(main.terminal_service, "reattach_surviving_terminals", return_value=0),
+        ):
+            async with lifespan(app):
+                pass
+        assert order == names
+
+    @pytest.mark.asyncio
     async def test_failing_reattach_does_not_block_startup(self, caplog) -> None:
         tasks: list = []
         served = False

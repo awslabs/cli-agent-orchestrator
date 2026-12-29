@@ -48,7 +48,7 @@ jobs:
       hermes_shelf: ${{ steps.paths.outputs.hermes_shelf }}
       cao_shelf: ${{ steps.paths.outputs.cao_shelf }}
       remote_ec2_cdk: ${{ steps.paths.outputs.remote_ec2_cdk }}
-      python: ${{ steps.paths.outputs.python }}
+      unit_matrix: ${{ steps.paths.outputs.unit_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,7 +127,7 @@ jobs:
           done
 
   test:
-    name: Unit Tests
+    name: Unit Tests (${{ matrix.label }})
     runs-on: ubuntu-latest
     # Bounds a hung test (#1251). The job takes 25-40 min on main (3.11 is the
     # slower leg), so 60 is 1.5x the slowest recent run. Unbounded, a hang held
@@ -137,12 +137,14 @@ jobs:
     # docs, skills and workflows. A PR that changes only files no Python code
     # executes (the `python` filter in scripts/ci_changed_paths.py) runs it on
     # 3.12 alone; pushes to main and merge-queue entries always run both (#1726).
+    # UNIT_TEST_PARTS in that script says how many runners share each version. A
+    # failed part doesn't cancel the others, so a re-run repeats only that part.
     # A list, not the string "changed-paths": the string marks a job that
     # filtered-gate may count as skipped, and this one never is.
     needs: [changed-paths]
     strategy:
-      matrix:
-        python-version: ${{ fromJSON(needs.changed-paths.outputs.python == 'true' && '["3.11", "3.12"]' || '["3.12"]') }}
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changed-paths.outputs.unit_matrix) }}
 
     steps:
       - name: Checkout code
@@ -177,9 +179,15 @@ jobs:
         # Coverage is measured on 3.12 only (#1726). No module in src/ branches on
         # the Python version, so the 3.11 run covered the same lines; it only paid
         # the branch-coverage overhead (~14%) on what is usually the slower leg.
-        # `--no-cov` wins over the `--cov*` flags below, and skips the
-        # `--cov-fail-under` check with them; 3.11 still runs the same selection.
+        # `--no-cov` wins over the `--cov*` flags below; 3.11 still runs the same
+        # selection.
+        #
+        # CAO_TEST_PART=k/n keeps part k of n (test/_test_parts.py). A part covers
+        # less than the suite, so nothing here checks a coverage limit: the
+        # coverage-ratchet job does, after it has combined every part.
         env:
+          CAO_TEST_PART: ${{ matrix.part }}
+          CAO_TEST_PART_REPORT: unit-part/report-${{ strategy.job-index }}.json
           CAO_MUST_RUN: ${{ matrix.python-version == '3.12' && 'unit' || '' }}
           PYTEST_ADDOPTS: ${{ matrix.python-version == '3.11' && '--no-cov' || '' }}
           PYTHON_VERSION: ${{ matrix.python-version }}
@@ -197,10 +205,7 @@ jobs:
             -m "not e2e" \
             --cov=src/cli_agent_orchestrator \
             --cov-branch \
-            --cov-report=xml \
-            --cov-report=json \
-            --cov-fail-under=80 \
-            --cov-report=term-missing \
+            --cov-report= \
             -n logical --dist worksteal \
             --durations=25 \
             -v
@@ -214,38 +219,26 @@ jobs:
         # results). It ignores `xdist_group` marks; none exist. A test that needs
         # its own process-global resource must isolate it rather than rely on a
         # group -- or switch this back to `loadgroup` together with the mark.
-        # pytest-cov combines the workers' data, so `--cov-fail-under`, the
-        # ratchet's coverage.json, CAO_MUST_RUN (test/_must_run.py) and the
-        # decision-home guard (test/conftest.py) read the same as in a serial
-        # run: both session gates merge the workers' reports on the controller.
-        # --cov-branch (#1005) also makes --cov-fail-under read the BLENDED
-        # line+branch figure rather than line coverage. Whether that reads harder
-        # or softer than line-only depends on whether branch % is below or above
-        # line % that run (today: 89.28 branch vs 93.10 line, so blended is a
-        # harder bar at 80 -- not an invariant, just the current numbers). The
-        # authoritative, separately-floored line metric is the ratchet's
-        # (.coverage-baseline.json, python.floor_pct = 87.0) in the coverage-ratchet
-        # job below. If the blend lands under 80 on a first run, lower THIS
-        # number -- do not drop the branch data, and do not touch the line floor.
+        # pytest-cov combines the workers' data, so the coverage, CAO_MUST_RUN
+        # (test/_must_run.py) and the decision-home guard (test/conftest.py) read
+        # the same as in a serial run: both session gates merge the workers'
+        # reports on the controller.
 
-      - name: Upload coverage to Codecov
+      - name: Pack the part's coverage
         if: matrix.python-version == '3.12'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        with:
-          files: ./coverage.xml
-          flags: unittests
-          name: codecov-umbrella
-          fail_ci_if_error: false
         env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: uv run python scripts/unit_test_parts.py pack "unit-part/report-$JOB_INDEX.json"
 
-      - name: Upload coverage ratchet report
+      - name: Upload the part's coverage and report
         if: matrix.python-version == '3.12'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-ratchet-python
-          path: coverage.json
-          retention-days: 1
+          name: unit-part-${{ strategy.job-index }}
+          path: unit-part/
+          if-no-files-found: error
+          # Re-running one failed part later needs the others' files from this run.
+          retention-days: 7
 
   web-build:
     name: Web UI Build
@@ -648,12 +641,14 @@ jobs:
         with:
           name: coverage-ratchet-frontend
           path: cao_mcp_apps/coverage/coverage-summary.json
-          retention-days: 1
+          retention-days: 7
 
   coverage-ratchet:
     name: Coverage ratchet
     needs: [test, cao-mcp-apps]
     runs-on: ubuntu-latest
+    # A few minutes of work; bounds a hung download or upload (GitHub's default is 360 min).
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -665,10 +660,54 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Download Python coverage report
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Download every unit test part
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-ratchet-python
+          pattern: unit-part-*
+          path: unit-parts
+          merge-multiple: true
+
+      # First that every part is there with its own coverage and each collected test
+      # ran exactly once: `coverage combine` only warns about a file it can't use.
+      # Then the limits on the combined figures (#1726). A failed part skips this
+      # job, and ci-gate counts both as failed.
+      - name: Check and combine the parts
+        env:
+          UV_PYTHON: "3.12"
+          CAO_MUST_RUN: unit
+        run: |
+          uv sync --locked --only-dev
+          uv run --no-sync python scripts/unit_test_parts.py check unit-parts
+          uv run --no-sync coverage combine unit-parts/coverage-*
+          uv run --no-sync coverage xml
+          uv run --no-sync coverage json
+          uv run --no-sync coverage report --show-missing --precision=2 --fail-under=80
+        # The parts ran with --cov-branch (#1005), so --fail-under reads the BLENDED
+        # line+branch figure rather than line coverage. Whether that reads harder
+        # or softer than line-only depends on whether branch % is below or above
+        # line % that run (today: 89.28 branch vs 93.10 line, so blended is a
+        # harder bar at 80 -- not an invariant, just the current numbers). The
+        # authoritative, separately-floored line metric is the ratchet's below
+        # (.coverage-baseline.json, python.floor_pct = 87.0). If the blend lands
+        # under 80 on a first run, lower THIS number -- do not drop the branch
+        # data, and do not touch the line floor. --precision=2 keeps 79.6 from
+        # rounding up to 80.
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: ./coverage.xml
+          flags: unittests
+          name: codecov-umbrella
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Download frontend coverage summary
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

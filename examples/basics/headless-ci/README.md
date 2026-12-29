@@ -32,7 +32,7 @@ sequenceDiagram
 
 ## Files
 
-- [`run.sh`](run.sh) — the runnable script. `set -euo pipefail`, hard timeout via `CAO_CI_TIMEOUT` (counted from when `cao launch` returns, so the provider startup wait is on top of it), EXIT trap shuts down the session.
+- [`run.sh`](run.sh) — the runnable script. `set -euo pipefail`, polling timeout via `CAO_CI_TIMEOUT` (default 600s). That timeout starts when `cao launch` returns and does not bound the launch itself. The launch waits for the provider to start and for the server to confirm delivery, for up to an allowance `cao launch` sizes from `provider_init_timeout` (the profile's override when larger, else `server.provider_init_timeout` or `CAO_PROVIDER_INIT_TIMEOUT`, default 60s): 430s at the default. Size a CI step timeout to cover both. EXIT trap shuts down the session.
 - [`ci_developer.md`](ci_developer.md) — minimal `role: developer` profile tuned for one-shot non-interactive execution. Always ends with a single-line summary, never asks follow-up questions.
 
 ## Setup
@@ -64,7 +64,7 @@ CAO_CI_TIMEOUT=60 ./examples/basics/headless-ci/run.sh "Quick task"
 |------|---------|
 | `0` | Conductor reached `idle` or `completed`, and no delegated worker is still running, on two consecutive polls. |
 | `1` | The conductor or a delegated worker reached `error`, stalled at `waiting_user_answer` (CI cannot answer), or `cao session status` failed three consecutive polls (for example the server is down or the session was deleted); a single failed poll is tolerated. `cao launch` failing or not confirming delivery also exits 1 (`set -e` stops the script). |
-| `124` | Polling exceeded `CAO_CI_TIMEOUT` seconds (default 600), counted from when `cao launch` returns. |
+| `124` | Polling exceeded `CAO_CI_TIMEOUT` seconds (default 600), counted from when `cao launch` returns. The time `cao launch` spent waiting for the provider to start is not counted. |
 
 ## Use in GitHub Actions
 
