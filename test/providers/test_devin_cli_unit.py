@@ -613,3 +613,83 @@ class TestDevinCliMcpSiblingRegistry:
         provider.cleanup()
 
         assert not config_path.exists()
+
+
+class TestDevinCliMcpRestartReconstruction:
+    """Post-restart cleanup rebuilds ownership from the per-terminal sidecar.
+
+    Provider instances are in-memory only. After a cao-server restart the
+    deletion path reconstructs the provider from database metadata, so the
+    record of which entries this terminal wrote must survive on disk.
+    """
+
+    def _provider_in(self, tmp_path, monkeypatch, terminal_id="term-a"):
+        workdir = tmp_path / "repo"
+        workdir.mkdir(exist_ok=True)
+        monkeypatch.setattr(DevinCliProvider, "_terminal_workdir", lambda self: workdir)
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        return DevinCliProvider(terminal_id, "test-session", "window-0"), workdir
+
+    def test_delivery_writes_a_per_terminal_sidecar(self, tmp_path, monkeypatch):
+        provider, workdir = self._provider_in(tmp_path, monkeypatch)
+
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+
+        sidecar = workdir / ".devin" / "mcp_config.local.cao-term-a.json"
+        doc = json.loads(sidecar.read_text())
+        assert doc["file_preexisted"] is False
+        assert "tools" in doc["owned"]
+        assert doc["owned"]["tools"]["written"]["command"] == "demo"
+        provider.cleanup()
+
+    def test_fresh_instance_cleanup_removes_owned_entries(self, tmp_path, monkeypatch):
+        """The restart path: a new instance with empty in-memory state."""
+        provider, workdir = self._provider_in(tmp_path, monkeypatch)
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        assert config_path.exists()
+
+        # Simulate the restart: a fresh instance, no delivery in memory.
+        restored = DevinCliProvider("term-a", "test-session", "window-0")
+        restored.cleanup()
+
+        assert not config_path.exists()
+
+    def test_fresh_instance_restores_a_preexisting_same_named_entry(self, tmp_path, monkeypatch):
+        """Prior-entry restore must survive the restart too."""
+        provider, workdir = self._provider_in(tmp_path, monkeypatch)
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        config_path.parent.mkdir(parents=True)
+        operator_entry = {"command": "operator-version", "env": {"TOKEN": "t"}}
+        config_path.write_text(json.dumps({"mcpServers": {"tools": operator_entry}}))
+
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+
+        restored = DevinCliProvider("term-a", "test-session", "window-0")
+        restored.cleanup()
+
+        servers = json.loads(config_path.read_text())["mcpServers"]
+        assert servers == {"tools": operator_entry}
+
+    def test_sidecar_is_consumed_by_cleanup(self, tmp_path, monkeypatch):
+        provider, workdir = self._provider_in(tmp_path, monkeypatch)
+
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        sidecar = workdir / ".devin" / "mcp_config.local.cao-term-a.json"
+        assert sidecar.exists()
+
+        provider.cleanup()
+        assert not sidecar.exists()
+
+    def test_cleanup_without_delivery_is_a_noop(self, tmp_path, monkeypatch):
+        """A terminal that never delivered must not touch the shared file."""
+        provider, workdir = self._provider_in(tmp_path, monkeypatch)
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        config_path.parent.mkdir(parents=True)
+        config_path.write_text(json.dumps({"mcpServers": {"user-server": {"command": "mine"}}}))
+
+        provider.cleanup()
+
+        servers = json.loads(config_path.read_text())["mcpServers"]
+        assert servers == {"user-server": {"command": "mine"}}

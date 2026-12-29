@@ -495,6 +495,19 @@ class ProviderManager:
                     )
                     return False
                 logger.info("Cleaned up restored Kimi provider for terminal: %s", terminal_id)
+            elif metadata and metadata.get("provider") == ProviderType.DEVIN_CLI.value:
+                # Devin's MCP servers live in a project-local shared config the
+                # terminal owns entries in. The ownership record is persisted in
+                # a per-terminal sidecar at delivery time, so the reconstructed
+                # instance reloads it and runs the same cleanup as in-session.
+                restored_devin_provider = DevinCliProvider(
+                    terminal_id,
+                    metadata["tmux_session"],
+                    metadata["tmux_window"],
+                    metadata.get("agent_profile"),
+                )
+                restored_devin_provider.cleanup()
+                logger.info("Cleaned up restored Devin provider for terminal: %s", terminal_id)
             return True
         except Exception as e:
             logger.error(f"Failed to cleanup provider for terminal {terminal_id}: {e}")

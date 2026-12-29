@@ -17,6 +17,10 @@ from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
+from cli_agent_orchestrator.utils.atomic_file import (
+    locked_atomic_rewrite,
+    locked_atomic_rewrite_or_delete,
+)
 from cli_agent_orchestrator.utils.mcp_resolution import resolve_mcp_server_config
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 
@@ -239,41 +243,118 @@ class DevinCliProvider(BaseProvider):
         """
         config_path = self._terminal_workdir() / ".devin" / "mcp_config.local.json"
 
-        base: dict = {}
-        self._mcp_file_preexisted = config_path.is_file()
-        if self._mcp_file_preexisted:
-            # Fail closed (#737): an unreadable or corrupt existing file must
-            # stop the launch, never be treated as absent — rewriting it as
-            # empty would destroy the operator's other entries.
-            try:
-                loaded = json.loads(config_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError) as e:
-                raise ValueError(
-                    f"Refusing to rewrite unreadable MCP config {config_path}: {e}. "
-                    "Fix or remove the file and launch again."
-                ) from e
-            if not isinstance(loaded, dict):
-                raise ValueError(
-                    f"Refusing to rewrite MCP config {config_path}: top level is not "
-                    "a JSON object. Fix or remove the file and launch again."
-                )
-            base = loaded
+        # The file is shared by every terminal launching in this working
+        # directory, so the read-merge-write must be serialized across
+        # processes: two concurrent launches that both read the same base
+        # would otherwise drop each other's servers on the second write.
+        # ``locked_atomic_rewrite`` holds an inter-process flock for the whole
+        # cycle and publishes through a unique temp file.
+        captured: dict = {}
 
-        existing = base.get("mcpServers")
-        prior_servers = dict(existing) if isinstance(existing, dict) else {}
-        self._merge_mcp_servers(base, mcp_servers)
+        def compute(existing_text: str) -> str:
+            if existing_text == "":
+                base: dict = {}
+                captured["preexisted"] = False
+            else:
+                # Fail closed (#737): an unreadable or corrupt existing file
+                # must stop the launch, never be treated as absent — rewriting
+                # it as empty would destroy the operator's other entries. The
+                # raise escapes before the publish, so the file is untouched.
+                captured["preexisted"] = True
+                try:
+                    loaded = json.loads(existing_text)
+                except json.JSONDecodeError as e:
+                    raise ValueError(
+                        f"Refusing to rewrite unreadable MCP config {config_path}: {e}. "
+                        "Fix or remove the file and launch again."
+                    ) from e
+                if not isinstance(loaded, dict):
+                    raise ValueError(
+                        f"Refusing to rewrite MCP config {config_path}: top level is not "
+                        "a JSON object. Fix or remove the file and launch again."
+                    )
+                base = loaded
 
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(json.dumps(base, indent=2) + "\n", encoding="utf-8")
-        os.chmod(config_path, 0o600)
+            existing = base.get("mcpServers")
+            captured["prior"] = dict(existing) if isinstance(existing, dict) else {}
+            self._merge_mcp_servers(base, mcp_servers)
+            captured["delivered"] = base["mcpServers"]
+            return json.dumps(base, indent=2) + "\n"
+
+        locked_atomic_rewrite(config_path, compute, mode=0o600)
         self._mcp_config_path = config_path
-        delivered = base["mcpServers"]
+        self._mcp_file_preexisted = captured["preexisted"]
+        delivered = captured["delivered"]
+        prior_servers = captured["prior"]
         for name in mcp_servers:
             if name in delivered:
                 self._mcp_owned_servers[name] = (
                     delivered[name],
                     prior_servers.get(name, _PRIOR_ABSENT),
                 )
+        self._write_mcp_ownership_sidecar()
+
+    def _mcp_sidecar_path(self) -> Path:
+        """Per-terminal ownership record next to the shared MCP config.
+
+        Keyed by terminal id, so concurrent terminals never write the same
+        sidecar — the cross-process lock on the config file is not needed
+        for it.
+        """
+        workdir = self._terminal_workdir()
+        return workdir / ".devin" / f"mcp_config.local.cao-{self.terminal_id}.json"
+
+    def _write_mcp_ownership_sidecar(self) -> None:
+        """Persist delivery ownership so post-restart cleanup can reconstruct it.
+
+        Provider instances are in-memory only; after a cao-server restart the
+        record of which entries this terminal wrote (and what it overwrote)
+        would be gone, leaking the entries on terminal deletion. The sidecar
+        is the restart-safe copy of that state.
+        """
+        if self._mcp_config_path is None:
+            return
+        sidecar = self._mcp_sidecar_path()
+        owned: dict = {}
+        for name, (written, prior) in self._mcp_owned_servers.items():
+            record: dict = {"written": written}
+            if prior is not _PRIOR_ABSENT:
+                record["prior"] = prior
+            owned[name] = record
+        doc = {"file_preexisted": self._mcp_file_preexisted, "owned": owned}
+        try:
+            sidecar.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+            os.chmod(sidecar, 0o600)
+        except OSError as e:
+            logger.warning("Failed to persist MCP ownership sidecar %s: %s", sidecar, e)
+
+    def _restore_mcp_ownership_from_sidecar(self) -> None:
+        """Repopulate in-memory MCP ownership from the sidecar, if one exists.
+
+        No-op when this instance already holds ownership state (the normal
+        in-session path) or when no sidecar exists (this terminal never
+        delivered MCP servers).
+        """
+        if self._mcp_config_path is not None and self._mcp_owned_servers:
+            return
+        sidecar = self._mcp_sidecar_path()
+        try:
+            doc = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(doc, dict) or not isinstance(doc.get("owned"), dict):
+            return
+        restored: dict = {}
+        for name, record in doc["owned"].items():
+            if not isinstance(record, dict) or "written" not in record:
+                continue
+            prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
+            restored[name] = (record["written"], prior)
+        if not restored:
+            return
+        self._mcp_owned_servers = restored
+        self._mcp_file_preexisted = bool(doc.get("file_preexisted"))
+        self._mcp_config_path = self._terminal_workdir() / ".devin" / "mcp_config.local.json"
 
     @staticmethod
     def _is_cao_owned_entry(entry: object) -> bool:
@@ -316,32 +397,68 @@ class DevinCliProvider(BaseProvider):
         another live terminal shares the working directory the file is left
         untouched entirely, because its entries may be serving the sibling.
         """
+        # A reconstructed post-restart instance carries no in-memory state;
+        # the ownership sidecar written at delivery is its restart-safe copy.
+        self._restore_mcp_ownership_from_sidecar()
         config_path = self._mcp_config_path
         owned = self._mcp_owned_servers
+        file_preexisted = self._mcp_file_preexisted
         self._mcp_config_path = None
         self._mcp_owned_servers = {}
         if config_path is None or not owned:
+            # Nothing to clean — any sidecar left behind is useless state.
+            try:
+                self._mcp_sidecar_path().unlink(missing_ok=True)
+            except OSError:
+                pass
             return
         try:
-            data = json.loads(config_path.read_text(encoding="utf-8"))
-            servers = data.get("mcpServers")
-            if not isinstance(servers, dict):
-                return
-            if self._has_live_siblings(config_path.parent.parent):
-                return
-            for name, (written, prior) in owned.items():
-                if servers.get(name) != written:
-                    continue
-                if prior is _PRIOR_ABSENT or self._is_cao_owned_entry(prior):
-                    servers.pop(name, None)
-                else:
-                    servers[name] = prior
-            if servers or self._mcp_file_preexisted:
-                config_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            else:
-                config_path.unlink(missing_ok=True)
+            mutated = False
+
+            def compute(existing_text: str) -> str:
+                nonlocal mutated
                 try:
-                    config_path.parent.rmdir()
+                    data = json.loads(existing_text)
+                except json.JSONDecodeError:
+                    return existing_text
+                servers = data.get("mcpServers")
+                if not isinstance(servers, dict):
+                    return existing_text
+                # The sibling guard runs inside the lock: a sibling launching
+                # or cleaning up concurrently must see either the pre- or the
+                # post-cleanup file, never an intermediate state.
+                if self._has_live_siblings(config_path.parent.parent):
+                    return existing_text
+                for name, (written, prior) in owned.items():
+                    if servers.get(name) != written:
+                        continue
+                    mutated = True
+                    if prior is _PRIOR_ABSENT or self._is_cao_owned_entry(prior):
+                        servers.pop(name, None)
+                    else:
+                        servers[name] = prior
+                return json.dumps(data, indent=2) + "\n"
+
+            def should_delete(rewritten_text: str) -> bool:
+                if file_preexisted:
+                    return False
+                try:
+                    servers = json.loads(rewritten_text).get("mcpServers")
+                except json.JSONDecodeError:
+                    return False
+                return not servers
+
+            locked_atomic_rewrite_or_delete(config_path, compute, should_delete)
+            # The sidecar is consumed once the rewrite completes; on a raised
+            # error it stays in place so a later cleanup retry can reload it.
+            try:
+                self._mcp_sidecar_path().unlink(missing_ok=True)
+            except OSError:
+                pass
+            if mutated:
+                try:
+                    if not config_path.exists():
+                        config_path.parent.rmdir()
                 except OSError:
                     pass
         except (OSError, json.JSONDecodeError) as e:

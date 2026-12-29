@@ -102,13 +102,19 @@ entries it wrote, restores any pre-existing operator entry it overwrote, leaves
 entries rewritten by a later writer untouched, and leaves the whole file alone
 while another live terminal shares the working directory.
 
-Known limitation (documented debt): the ownership snapshot lives only in the
-provider instance's memory, so cleanup after a `cao-server` restart is a no-op —
-the CAO-owned entries this terminal wrote are left in `mcp_config.local.json`.
-They are inert (a `${env:CAO_TERMINAL_ID}` reference of a gone terminal simply
-never expands) and a later terminal launched in the same working directory
-rewrites them. Restart-safe cleanup needs a persisted ownership snapshot and is
-tracked as follow-up debt rather than blocking this provider.
+The read-merge-write at launch and the restore at cleanup are both serialized
+across processes with an inter-process lock (`locked_atomic_rewrite` /
+`locked_atomic_rewrite_or_delete`), so concurrent launches in one working
+directory cannot drop each other's servers, and a cleanup cannot interleave
+with a sibling's delivery.
+
+Ownership is restart-safe: delivery persists the ownership snapshot (which
+entries this terminal wrote, what they overwrote, whether the file pre-existed)
+to a per-terminal sidecar `.devin/mcp_config.local.cao-<terminal-id>.json`.
+After a `cao-server` restart the deletion path reconstructs the provider from
+terminal metadata, the sidecar repopulates its ownership state, and cleanup
+runs with the same semantics as in-session. The sidecar is consumed when
+cleanup completes and kept when it fails, so a later retry can still reload it.
 
 ### Launch Command
 
