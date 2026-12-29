@@ -7205,11 +7205,12 @@ class TestInitialDeliveryIsDurable:
         assert mock_notify.call_args.kwargs.get("delete_worker") is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("typed", [None, False, True], ids=["omitted", "False", "True"])
     @patch("cli_agent_orchestrator.services.terminal_service._notify_caller_of_deferred_failure")
     @patch("cli_agent_orchestrator.services.terminal_service._persist_initial_delivery")
     @patch("cli_agent_orchestrator.services.terminal_service._persist_deferred_init_failure")
     async def test_surfacing_a_deferred_failure_settles_the_delivery_too(
-        self, mock_persist_failure, mock_persist_delivery, mock_notify
+        self, mock_persist_failure, mock_persist_delivery, mock_notify, typed
     ):
         from cli_agent_orchestrator.services.terminal_service import (
             _surface_deferred_init_failure,
@@ -7222,9 +7223,15 @@ class TestInitialDeliveryIsDurable:
             message="never started",
             registry=None,
             delete_on_failure=True,
+            **({} if typed is None else {"typed": typed}),
         )
+        # ``typed`` reaches the row so restart recovery can word its notice (#882).
         mock_persist_delivery.assert_called_once_with(
-            "fail1234", "failed", kind="task_not_started", message="never started"
+            "fail1234",
+            "failed",
+            kind="task_not_started",
+            message="never started",
+            typed=bool(typed),
         )
 
     @pytest.mark.asyncio

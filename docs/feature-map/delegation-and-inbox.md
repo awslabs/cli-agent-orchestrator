@@ -141,6 +141,11 @@ were not run in this check.
   **Fix:** Only treat `"failed"` as safe to resend; `"uncertain"` means some or all of
   the message may have been typed, so check the receiver's terminal before resending.
   `"in_progress"` and `"queued"` are already stored and handled by the server.
+- **Symptom:** After a `cao-server` restart, a first task is assigned again and runs twice.
+  **Cause:** A first task stays `pending` until the worker is seen to start, so a delivery
+  that the restart cut off may already have been typed. The `[CAO delivery failed]` notice
+  says so ([inbox-delivery.md](../inbox-delivery.md#after-a-restart)).
+  **Fix:** Check the worker's terminal before sending the task again.
 - **Symptom:** `POST /terminals/{id}/inbox/messages/read` (or `read_inbox(mark_read=[...])`)
   returns `{"marked": [], "working": false}` and the message is still typed later.
   **Cause:** Marking is rejected whenever the terminal is not `PROCESSING`, so an idle

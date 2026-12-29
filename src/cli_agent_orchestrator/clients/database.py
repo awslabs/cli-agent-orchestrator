@@ -27,6 +27,7 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -39,6 +40,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
+from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
 
 if TYPE_CHECKING:
@@ -3828,6 +3830,53 @@ def get_terminal_label(terminal_id: str) -> Optional[Dict[str, Optional[str]]]:
         return None if row is None else {"agent_profile": row[0], "provider": row[1]}
 
 
+# What ``_decode_initial_delivery`` returns for a record that is stored but is not
+# a JSON object. Not None, which means that no initial message was accepted, and
+# not a dict, so no reader takes it for a real outcome.
+DAMAGED_INITIAL_DELIVERY = "damaged"
+
+
+def _decode_initial_delivery(raw: Any) -> Any:
+    """The stored ``initial_delivery``: a dict, None for SQL NULL, or DAMAGED_INITIAL_DELIVERY.
+
+    CAO stores an object as text or SQL NULL, so the JSON text ``null`` and a BLOB
+    are damaged too.
+    Text that is not JSON must not raise: a ``ValueError`` here reads as "no such
+    terminal" to the callers of ``get_terminal``.
+    """
+    import json as _json
+
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        return DAMAGED_INITIAL_DELIVERY
+    try:
+        value = _json.loads(raw)
+    except (ValueError, RecursionError):
+        return DAMAGED_INITIAL_DELIVERY
+    return value if isinstance(value, dict) else DAMAGED_INITIAL_DELIVERY
+
+
+# How to select ``initial_delivery`` when it may be damaged: SQLite refuses to
+# return text that is not UTF-8, and one such row fails a query over all rows.
+# As a BLOB every value can be read; the type tells text from a stored BLOB.
+_INITIAL_DELIVERY_BYTES = sql_cast(TerminalModel.initial_delivery_json, LargeBinary)
+_INITIAL_DELIVERY_TYPE = func.typeof(TerminalModel.initial_delivery_json)
+
+
+def _is_damaged_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
+    """Whether a record selected as bytes and type is what ``_decode_initial_delivery`` calls damaged."""
+    if raw is None:
+        return False
+    if stored_as != "text":
+        return True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return bool(_decode_initial_delivery(text) == DAMAGED_INITIAL_DELIVERY)
+
+
 def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
     """Get terminal metadata by ID."""
     import json as _json
@@ -3851,9 +3900,8 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
         deferred_init_failure = (
             _json.loads(raw_deferred_failure) if isinstance(raw_deferred_failure, str) else None
         )
-        raw_initial_delivery = getattr(terminal, "initial_delivery_json", None)
-        initial_delivery = (
-            _json.loads(raw_initial_delivery) if isinstance(raw_initial_delivery, str) else None
+        initial_delivery = _decode_initial_delivery(
+            getattr(terminal, "initial_delivery_json", None)
         )
         raw_briefing = getattr(terminal, "memory_briefing_json", None)
         memory_briefing = _json.loads(raw_briefing) if isinstance(raw_briefing, str) else None
@@ -3958,8 +4006,10 @@ def update_terminal_initial_delivery(
     ``only_if_pending`` makes the write conditional on the row still reading
     ``pending`` -- a failure recorded after the task was already confirmed
     delivered must not rewrite history, and a terminal created without an
-    initial message has nothing to settle. Returns False when the row is gone
-    or the condition did not hold.
+    initial message has nothing to settle. A damaged record counts as ``pending``:
+    it holds no outcome to keep, and if the delivery that runs could not settle it,
+    a repair after that would leave the row ``pending`` for good. Returns False when
+    the row is gone or the condition did not hold.
     """
 
     import json as _json
@@ -3969,13 +4019,65 @@ def update_terminal_initial_delivery(
         if not terminal:
             return False
         if only_if_pending:
-            raw = getattr(terminal, "initial_delivery_json", None)
-            current = _json.loads(raw) if isinstance(raw, str) else None
-            if not isinstance(current, dict) or current.get("state") != "pending":
+            current = _decode_initial_delivery(getattr(terminal, "initial_delivery_json", None))
+            if current != DAMAGED_INITIAL_DELIVERY and (
+                not isinstance(current, dict) or current.get("state") != "pending"
+            ):
                 return False
         terminal.initial_delivery_json = _json.dumps(delivery) if delivery else None
         db.commit()
         return True
+
+
+def repair_damaged_initial_delivery(terminal_id: str, delivery: Dict[str, Any]) -> bool:
+    """Replace an initial-delivery outcome that is stored but is not an object.
+
+    Every other row is left alone: SQL NULL is no initial message, and an object
+    is a real outcome. The write is a compare-and-set on the damaged value, so an
+    outcome that another writer stores after the read is kept. Returns True when
+    this call replaced the record.
+    """
+
+    import json as _json
+
+    with SessionLocal() as db:
+        row = (
+            db.query(_INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
+            .filter(TerminalModel.id == terminal_id)
+            .first()
+        )
+        if row is None or not _is_damaged_initial_delivery(row[0], row[1]):
+            return False
+        replaced = (
+            db.query(TerminalModel)
+            .filter(
+                TerminalModel.id == terminal_id,
+                _INITIAL_DELIVERY_BYTES == row[0],
+                _INITIAL_DELIVERY_TYPE == row[1],
+            )
+            .update(
+                {TerminalModel.initial_delivery_json: _json.dumps(delivery)},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return bool(replaced)
+
+
+def list_damaged_initial_delivery_terminal_ids() -> List[str]:
+    """Terminals whose initial-delivery outcome is stored but is not an object."""
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(TerminalModel.id, _INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
+            .filter(TerminalModel.initial_delivery_json.isnot(None))
+            .all()
+        )
+    return [
+        str(terminal_id)
+        for terminal_id, raw, stored_as in rows
+        if _is_damaged_initial_delivery(raw, stored_as)
+    ]
 
 
 def list_pending_initial_delivery_terminal_ids() -> List[str]:

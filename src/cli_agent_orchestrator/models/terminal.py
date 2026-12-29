@@ -263,8 +263,11 @@ class Terminal(BaseModel):
         default=None,
         description=(
             "Durable outcome of the initial message this terminal was created with "
-            "(deferred init): state pending/delivered/failed plus kind and message. "
-            "None when no initial message was accepted at creation."
+            "(deferred init): state pending/delivered/failed plus kind and message. A "
+            "failed outcome may also carry typed: true, meaning the message was, or may "
+            "have been, typed into the pane at least once before the failure, so check "
+            "the terminal before sending it again; absent means nothing is known to have "
+            "been typed. None when no initial message was accepted at creation."
         ),
     )
     session_incarnation_id: Optional[str] = Field(
