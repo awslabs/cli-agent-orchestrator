@@ -117,6 +117,13 @@ In GitHub: **Settings → Environments**.
     - any cache a pinned job restores, which another job or workflow may have written;
     - anything else a pinned job takes from another job, such as its outputs. `release`
       takes the version bump from `preflight` this way.
+  - **Updating a pin does not lift these rules.** They are separate named tests in
+    `test/scripts/test_release_key_proof.py`, which read the workflows and not the pins:
+    - in every job that names the key, no step sets `if`, `continue-on-error` or `shell`, and
+      neither the job nor its workflow sets `defaults`. The job itself sets no
+      `continue-on-error` or `strategy`;
+    - `release-key-proof.yml` starts only by hand and holds no write permission;
+    - `proof` fails on an empty key before its checkout.
 - **Deployment branches and tags:** must be set to selected branches and tags, with the
   branch `main` and nothing else. A job that declares the environment on any other ref is
   then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
