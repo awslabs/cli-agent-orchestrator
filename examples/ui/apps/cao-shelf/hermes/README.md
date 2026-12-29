@@ -108,8 +108,9 @@ route of a secondary URL connection in that profile.
 
 One page owner (`ui/src/owner.tsx`) sits above the one-machine page and the machines page and
 never unmounts. It holds the notice, each machine's view, the dialog holds, the open **Stop**
-dialog, the tier choice and which History drawers are open on which route, so an operation in flight is not dropped when a section goes away or the page switches
-between one machine and several. It also keeps the list of machines for the calls an operation
+dialog, the tier choice, which History drawers are open on which route, what is typed in the
+Ask and Answer boxes and the Asks on their way, so an operation in flight is not dropped when a
+section goes away or the page switches between one machine and several. It also keeps the list of machines for the calls an operation
 keeps (a Stop whose plan comes after a switch still reaches its machine while that machine is
 listed and ready, and nothing is called once the page is closed). The page decides which of the
 two it shows from the current list of machines each time it draws, except while a dialog holds it.
@@ -457,6 +458,13 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   tier or the list of machines changes. When the page switches between one machine and several, it
   stays open for the focused agent's machine and profile, the one the page with one machine reads.
   Other drawers close; open them again in their machine's section.
+- Text typed in an **Ask** or **Answer** box stays when the page switches between one machine and
+  several, on the same card of the focused agent's machine and profile, as an open drawer does. An
+  Answer you typed is for the question it was typed under: when the box reads a new question, it is
+  cleared and the box says so. A draft ends when it is sent, or when a read no longer shows its
+  session (for an Answer, its waiting terminal).
+- While an **Ask** is on its way, that card's **Ask** and **Stop** stay off, also after the page
+  switches between one machine and several. Its result shows when it comes, as before.
 - On a Hermes Desktop with several machines, the page learns the machine and profile its REST
   calls go to before it shows anything, so its drawers stay open when a second machine connects.
 - A **Start session**, **Settings** or **Stop** opened on the page sends only to the machine and
