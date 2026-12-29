@@ -23,6 +23,7 @@ from cli_agent_orchestrator.clients.database import (
     MemoryMetadataModel,
     VaultMigrationReceiptModel,
     VaultNoteModel,
+    list_aliases_for_project,
 )
 from cli_agent_orchestrator.constants import MEMORY_BASE_DIR
 from cli_agent_orchestrator.models.relationship import (
@@ -36,7 +37,11 @@ from cli_agent_orchestrator.services.memory_relationship_service import (
     MemoryRelationshipService,
     RelationshipDTO,
 )
-from cli_agent_orchestrator.services.memory_service import MemoryNoteChangedError, MemoryService
+from cli_agent_orchestrator.services.memory_service import (
+    MemoryNoteChangedError,
+    MemoryService,
+    _index_relative_path,
+)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
@@ -79,6 +84,12 @@ _NO_ROW = (
     "hand. It stays where it is, but CAO does not show it while the scope is mapped to the "
     "vault. If its name is a key and the same as its heading, run `cao memory repair --apply` "
     "and move again; else correct it first"
+)
+_OLD_FOLDER = (
+    "not moved: the file is in an old folder of this project, from before the project's ID "
+    "changed. It stays where it is, but CAO does not show it while the scope is mapped to the "
+    "vault. To move it, put the file into {folder}, but never over another file, run "
+    "`cao memory repair --apply` and move again"
 )
 
 
@@ -152,9 +163,7 @@ def migrate_scope(
     with lock:
         rows = _native_rows(memory_service, scope, scope_id)
         report = MigrationReport(planned=len(rows), dry_run=not apply)
-        folder = memory_service.get_wiki_path(scope, scope_id, "any").parent
-        for name in sorted({path.stem for path in folder.glob("*.md")} - {row.key for row in rows}):
-            report.source_kept[name] = _NO_ROW
+        report.source_kept.update(_files_left_out(memory_service, scope, scope_id, rows))
         snapshots: dict[str, _NativeSnapshot] = {}
         state_keys: list[str] = []
         for row in rows:
@@ -330,6 +339,32 @@ def _native_rows(
         else:
             query = query.filter(MemoryMetadataModel.scope_id == scope_id)
         return list(query.order_by(MemoryMetadataModel.key).all())
+
+
+def _files_left_out(
+    memory_service: MemoryService,
+    scope: str,
+    scope_id: Optional[str],
+    rows: list[MemoryMetadataModel],
+) -> dict[str, str]:
+    """The note files of this scope that no row leads to, and why each one stays."""
+
+    def folder_of(some_id: Optional[str]) -> Path:
+        wiki = memory_service.get_index_path(scope, some_id).parent
+        return wiki / Path(_index_relative_path(scope, some_id, "any")).parent
+
+    folder = folder_of(scope_id)
+    names = {path.stem for path in folder.glob("*.md")} - {str(row.key) for row in rows}
+    left = {name: _NO_ROW for name in sorted(names)}
+    old = list_aliases_for_project(scope_id) if scope == "project" and scope_id else []
+    for alias in sorted(item["alias"] for item in old if item["kind"] == "cwd_hash"):
+        try:
+            files = sorted(folder_of(alias).glob("*.md"))
+        except ValueError:  # not a folder in the store, so nothing reads it either
+            continue
+        if alias != scope_id:
+            left.update({str(path): _OLD_FOLDER.format(folder=folder) for path in files})
+    return left
 
 
 def _read_native_snapshot(

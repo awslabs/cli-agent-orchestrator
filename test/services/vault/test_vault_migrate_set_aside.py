@@ -12,6 +12,7 @@ from test.services.vault.test_vault_migrate import _migrate, _store, svc  # noqa
 import pytest
 
 from cli_agent_orchestrator.cli.commands.memory import _fixture_findings
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import (
     MemoryMetadataModel,
     MemoryRelationshipModel,
@@ -21,8 +22,9 @@ from cli_agent_orchestrator.services import memory_doctor, memory_service, setti
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
 from cli_agent_orchestrator.services.memory_service import _topic_lock
-from cli_agent_orchestrator.services.vault import reconcile, scan
-from cli_agent_orchestrator.services.vault.config import VaultConfig
+from cli_agent_orchestrator.services.vault import migrate, reconcile, scan
+from cli_agent_orchestrator.services.vault.binding import VaultBinding
+from cli_agent_orchestrator.services.vault.config import FolderMapping, VaultConfig
 
 DELETE = {"apply": True, "delete_source": True, "confirm_delete_source": True}
 ALL = {"scope": "global", "scan_all": True}
@@ -394,6 +396,52 @@ def test_a_note_file_made_by_hand_is_named_if_it_is_not_moved(tmp_path, svc, opt
     assert {"Old_Note", "old--note"} <= set(report.source_kept)
     assert "own-note" in report.set_aside and "own-note" not in report.source_kept
     assert b"By hand: own-note." in (fixture.root / "CAO" / "own-note.md").read_bytes()
+
+
+def test_the_list_of_files_made_by_hand_is_from_the_right_folder(tmp_path, svc):  # noqa: F811
+    """Also if a note called ``any`` is a link to a file in another folder."""
+    _store(svc, "note", "Stored text.")
+    asyncio.run(svc.store("Other text.", scope="federated", key="other"))
+    folder = path_of(svc, "note").parent
+    (folder / "Old_Note.md").write_text("By hand.")
+    (folder / "any.md").symlink_to(path_of(svc, "other", "federated"))
+    report = _migrate(svc, build_vault_fixture(tmp_path))
+    assert set(report.source_kept) == {"Old_Note", "any"}
+
+
+@pytest.mark.parametrize("options", [{}, {"apply": True}, DELETE])
+def test_notes_in_an_old_folder_of_the_project_are_named_with_their_path(
+    tmp_path, svc, monkeypatch, options  # noqa: F811
+):
+    monkeypatch.setattr(database, "SessionLocal", svc._get_db_session)
+    database.record_project_alias("new-name", "0123456789ab", "cwd_hash")
+    database.record_project_alias("new-name", "no-folder", "cwd_hash")
+    for key, project in (("early", "0123456789ab"), ("later", "new-name")):
+        monkeypatch.setattr(svc, "resolve_scope_id", lambda *_args, _id=project: _id)
+        asyncio.run(svc.store("Some text.", scope="project", key=key))
+    early = svc.get_wiki_path("project", "0123456789ab", "early")
+    by_hand = early.with_name("Old_Note.md")
+    by_hand.write_text("By hand.")
+    texts = {path: path.read_bytes() for path in (early, by_hand)}
+    fixture = build_vault_fixture(tmp_path)
+    mapping = FolderMapping(folder="CAO", scope="project", scope_id="new-name", writable=True)
+    fixture.vault.mappings[:] = [mapping]
+
+    report = migrate.migrate_scope(
+        svc,
+        fixture.vault,
+        VaultBinding.from_spec(fixture.vault, mapping, "project", "new-name"),
+        scope="project",
+        scope_id="new-name",
+        refresh=lambda _path: reconcile.reconcile(fixture.vault, apply=True),
+        **options,
+    )
+
+    assert set(report.source_kept) == {str(early), str(by_hand)}
+    present = str(svc.get_wiki_path("project", "new-name", "later").parent)
+    assert all(present in why for why in report.source_kept.values())
+    assert {path: path.read_bytes() for path in texts} == texts
+    assert (report.migrated, report.failed) == (int(bool(options)), 0)
 
 
 @pytest.mark.parametrize("exists", [True, False])
