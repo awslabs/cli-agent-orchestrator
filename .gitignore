@@ -11,6 +11,8 @@ dist/
 .coverage
 coverage.json
 coverage.xml
+unit-part/
+unit-parts/
 .pytest_cache/
 .env.local
 /dependency-security-results/

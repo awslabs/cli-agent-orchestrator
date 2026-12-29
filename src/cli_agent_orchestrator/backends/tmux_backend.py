@@ -217,6 +217,7 @@ class TmuxBackend(TerminalBackend):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         return self._client.get_history(
             session_name,
@@ -226,6 +227,7 @@ class TmuxBackend(TerminalBackend):
             full_history=full_history,
             visible_only=visible_only,
             join_wrapped=join_wrapped,
+            input_pane=input_pane,
         )
 
     def get_pane_working_directory(self, session_name: str, window_name: str) -> Optional[str]:
@@ -290,6 +292,12 @@ class TmuxBackend(TerminalBackend):
 
     def focus_web_input(self, target: str) -> None:
         self._client.select_pane(target)
+
+    def has_recent_client_input(
+        self, session_name: str, window_name: str, within_seconds: float
+    ) -> bool:
+        """Ask tmux, which notes for each attached client when it last sent input."""
+        return self._client.has_recent_client_input(session_name, window_name, within_seconds)
 
     # --- Pipe-pane ---
 

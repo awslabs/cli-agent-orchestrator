@@ -1,8 +1,14 @@
 """A read-only client for CAO's REST API on loopback.
 
-* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``).
+* ``http`` on 127.0.0.1, ``localhost`` or ``::1`` only (``validate_cao_url``). A host that turns on
+  ``loopback_numbers`` (``options.HostOptions``; Hermes) resolves ``localhost`` once, when it is
+  first checked, and each call connects to the loopback number it resolved to
+  (``loopback_addresses``): no call with a deadline waits on a resolver. The request still names
+  the configured host (``Host: localhost:<port>``). Without it (Kiro Crew) each check resolves it,
+  and the connect resolves the name.
 * Redirects are refused, environment proxies are ignored, responses are capped at 4 MiB.
-* Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout).
+* Connect timeout 2 s, read timeout 10 s (a caller may pass a longer read timeout). A read can be
+  given a time (``within``) that it ends by, across the connect, the headers and the whole body.
 * Every id and name is validated before it is placed in a URL.
 * CAO failures are mapped to the error codes of api-contract.md.
 
@@ -12,17 +18,20 @@ This class only ever sends ``GET``. The write calls (inbox message, input, start
 
 from __future__ import annotations
 
+import functools
 import http.client
 import ipaddress
 import json
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
-from .errors import ShelfError
+from .errors import REQUEST_EXPIRED_MESSAGE, ShelfError
 
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 CONNECT_TIMEOUT = 2.0
@@ -45,11 +54,50 @@ def _is_loopback(address: str) -> bool:
         return False
 
 
-def validate_cao_url(url: Any) -> str:
+# A host name's loopback numbers, resolved once in this process (Copilot 5065031606). A name that
+# does not resolve, or not only to loopback, is not kept: it is refused each time it is asked.
+_RESOLVED: Dict[str, Tuple[str, ...]] = {}
+_RESOLVED_LOCK = threading.Lock()
+
+
+def loopback_addresses(host: str) -> Tuple[str, ...]:
+    """The loopback numbers to connect to for ``host``: a loopback number itself, else the
+    numbers the name resolved to the first time it was asked, all of them loopback. Raises
+    ``OSError`` when it does not resolve, or not only to loopback (nothing is connected)."""
+    bare = host.strip("[]")
+    if _is_loopback(bare):
+        return (bare,)
+    key = bare.lower()
+    with _RESOLVED_LOCK:
+        known = _RESOLVED.get(key)
+    if known is not None:
+        return known
+    found: List[str] = []
+    for info in socket.getaddrinfo(key, 80, type=socket.SOCK_STREAM):
+        address = str(info[4][0])
+        if address not in found:
+            found.append(address)
+    if not found or not all(_is_loopback(a) for a in found):
+        raise ConnectionRefusedError(f"{key} does not resolve to loopback only")
+    with _RESOLVED_LOCK:
+        return _RESOLVED.setdefault(key, tuple(found))
+
+
+def reset_resolver_after_fork() -> None:
+    """In a child made by ``fork``: a new resolver lock, as a thread that held it is not in the
+    child and would never release it (Copilot 5065564058). The numbers resolved so far are kept:
+    each is published whole. Called by the Hermes host's fork hook
+    (``hermes/dashboard/runtimes.py``), the one host that turns on ``loopback_numbers``."""
+    global _RESOLVED_LOCK
+    _RESOLVED_LOCK = threading.Lock()
+
+
+def validate_cao_url(url: Any, *, once: bool = False) -> str:
     """Return the normalised base URL, or raise ``forbidden_host``.
 
     Only ``http`` with a loopback host, no credentials, no path, query or fragment. ``localhost``
-    is resolved and every address it resolves to must be loopback.
+    is resolved and every address it resolves to must be loopback. With ``once`` (the
+    ``loopback_numbers`` option), it is resolved once per process (``loopback_addresses``).
     """
 
     def refuse(why: str) -> ShelfError:
@@ -71,7 +119,14 @@ def validate_cao_url(url: Any) -> str:
     host = (parts.hostname or "").lower()
     if host not in _LOOPBACK_NAMES:
         raise refuse("host must be 127.0.0.1, localhost or ::1")
-    if host == "localhost":
+    if host == "localhost" and once:
+        try:
+            loopback_addresses(host)
+        except ConnectionRefusedError:
+            raise refuse("localhost does not resolve to loopback") from None
+        except OSError:
+            raise refuse("localhost does not resolve") from None
+    elif host == "localhost":
         try:
             found = {
                 info[4][0] for info in socket.getaddrinfo(host, port or 80, type=socket.SOCK_STREAM)
@@ -82,6 +137,38 @@ def validate_cao_url(url: Any) -> str:
             raise refuse("localhost does not resolve to loopback")
     shown = f"[{host}]" if ":" in host else host
     return f"http://{shown}:{port}" if port else f"http://{shown}"
+
+
+class _ConnectTimeout(TimeoutError):
+    """Connecting to CAO timed out: the request was not sent."""
+
+
+class _SendExpired(OSError):
+    """The connect ended after the write's expiry: the request was not sent."""
+
+
+class RequestExpired(ShelfError):
+    """A CAO call of a write that could not end, or start, by the write's expiry: not made."""
+
+    def __init__(self) -> None:
+        super().__init__("request_expired", REQUEST_EXPIRED_MESSAGE)
+        self.not_sent = True
+
+
+class _EndingSocket(socket.socket):
+    """A connected socket whose each receive waits at most until ``end`` (on ``clock``), so
+    the whole answer, headers and body, ends by then however CAO trickles it."""
+
+    end = 0.0
+    wait = READ_TIMEOUT
+    clock: Callable[[], float] = staticmethod(time.monotonic)
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        left = self.end - self.clock()
+        if left <= 0:
+            raise TimeoutError("the read's time ran out")
+        self.settimeout(min(self.wait, left))
+        return super().recv_into(buffer, nbytes, flags)
 
 
 class _LoopbackConnection(http.client.HTTPConnection):
@@ -98,9 +185,98 @@ class _LoopbackConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
+class _NumberedConnection(_LoopbackConnection):
+    """The ``loopback_numbers`` connection (Hermes). It connects to the host's loopback numbers,
+    resolved once (``loopback_addresses``), in order, so the connect resolves no name; the request
+    keeps the host's name in ``Host``. A connect that times out says so (``_ConnectTimeout``: not
+    sent). With ``end`` (on ``clock``), the connect and every receive end by then too. With
+    ``expiry`` (a write's, on ``clock``), it is checked after the connect and before each send (the
+    headers, then each part of the body): past it before any byte went out, nothing is sent
+    (``_SendExpired``; also when the connect took it past); past it after part of the request went
+    out, the rest is not sent and CAO may have that part, so it is no answer (a timeout after the
+    send). Each send waits at most the time left to the expiry (Copilot 5065564091); one that runs
+    out of time may have sent part of the request, so it is no answer too. An ``expiry`` without an
+    ``end`` (a cutoff for the send only, ``CaoClient.send_by``) leaves the answer the request's
+    wait."""
+
+    def __init__(
+        self,
+        *args: Any,
+        end: Optional[float] = None,
+        expiry: Optional[float] = None,
+        clock: Callable[[], float] = time.monotonic,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._end, self._expiry, self._clock = end, expiry, clock
+        self._sent_any = False
+        self._wait = READ_TIMEOUT
+
+    def send(self, data: Any) -> None:
+        if self.sock is None and self.auto_open:
+            self.connect()  # as ``HTTPConnection.send`` does, so the check below comes after it
+        left = None if self._expiry is None else self._expiry - self._clock()
+        if left is not None and left <= 0:
+            if self.sock is not None:
+                self.sock.close()
+                self.sock = None
+            if not self._sent_any:
+                raise _SendExpired("the write's time ran out before it was sent")
+            raise TimeoutError("the write's time ran out after part of it was sent")
+        if left is not None and self.sock is not None:
+            # a receive sets its own wait again (``_EndingSocket``), or, with no end, gets the
+            # request's wait back below
+            self.sock.settimeout(min(self._wait, left))
+        self._sent_any = True
+        super().send(data)
+        if left is not None and self._end is None and self.sock is not None:
+            self.sock.settimeout(self._wait)  # a send cutoff only: the answer keeps its wait
+
+    def connect(self) -> None:
+        read_timeout = self.timeout
+        wait = read_timeout if isinstance(read_timeout, (int, float)) else READ_TIMEOUT
+        connect_wait = CONNECT_TIMEOUT
+        if self._end is not None:
+            connect_wait = min(connect_wait, max(self._end - self._clock(), 0.001))
+        until = self._clock() + connect_wait
+        sock: Optional[socket.socket] = None
+        failed: OSError = ConnectionRefusedError("no loopback address to connect to")
+        for address in loopback_addresses(self.host):
+            left = until - self._clock()
+            if left <= 0:
+                raise _ConnectTimeout("connecting to CAO timed out")
+            try:
+                # a number: ``create_connection`` resolves nothing for it
+                sock = socket.create_connection((address, self.port), timeout=left)
+                break
+            except socket.timeout:
+                raise _ConnectTimeout("connecting to CAO timed out") from None
+            except OSError as exc:
+                failed = exc  # the next number, as ``create_connection`` does for a name
+        if sock is None:
+            raise failed
+        if not _is_loopback(str(sock.getpeername()[0])):
+            sock.close()
+            raise ConnectionRefusedError("peer is not on loopback")
+        if self._end is not None:
+            ending = _EndingSocket(sock.family, sock.type, sock.proto, fileno=sock.detach())
+            ending.end, ending.wait, ending.clock = self._end, wait, self._clock
+            sock = ending
+        sock.settimeout(wait)
+        self._wait, self.sock = wait, sock
+
+
 class _LoopbackHandler(urllib.request.HTTPHandler):
     def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
         return self.do_open(_LoopbackConnection, req)
+
+
+class _NumberedHandler(urllib.request.HTTPHandler):
+    """The ``loopback_numbers`` handler: each request's bounds go to its connection."""
+
+    def http_open(self, req: urllib.request.Request) -> http.client.HTTPResponse:
+        bounds = getattr(req, "cao_bounds", {})  # set by ``CaoClient._request``
+        return self.do_open(functools.partial(_NumberedConnection, **bounds), req)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -108,11 +284,11 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def build_opener() -> urllib.request.OpenerDirector:
-    """An opener with no proxies, no redirects, loopback-only connections and no cookies."""
-    return urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), _LoopbackHandler(), _NoRedirect()
-    )
+def build_opener(*, numbers: bool = False) -> urllib.request.OpenerDirector:
+    """An opener with no proxies, no redirects, loopback-only connections and no cookies. With
+    ``numbers`` (the ``loopback_numbers`` option) it connects to resolved loopback numbers."""
+    handler = _NumberedHandler() if numbers else _LoopbackHandler()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), handler, _NoRedirect())
 
 
 def cao_session_name(bare: str) -> str:
@@ -141,6 +317,16 @@ class CaoClient:
     """Reads from CAO. ``opener`` is anything with ``open(request, timeout=...)``."""
 
     ALLOWED_METHODS: FrozenSet[str] = frozenset({"GET"})
+    #: A write's expiry (on ``monotonic``): every call of this client ends by it, and one that
+    #: cannot start by it is not made (``RequestExpired``). Set by ``Actions`` for a host door's
+    #: write; None otherwise.
+    end: Optional[float] = None
+    #: A cutoff (on ``monotonic``) for the start of a call's send only: past it before any byte
+    #: went out (also when the connect ended after it), nothing is sent (``RequestExpired``),
+    #: while the answer keeps its own time (``end``, or none). Set by ``Actions`` for the post of
+    #: an ask or an answer with a check deadline (Copilot 5071032123, 5071389570); None otherwise.
+    send_by: Optional[float] = None
+    monotonic: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -148,9 +334,11 @@ class CaoClient:
         opener: Optional[Any] = None,
         *,
         observer: Optional[Callable[[str, str], None]] = None,
+        loopback_numbers: bool = False,
     ) -> None:
-        self.base_url = validate_cao_url(base_url)
-        self._opener = opener if opener is not None else build_opener()
+        # ``loopback_numbers``: the host option of that name (``options.HostOptions``)
+        self.base_url = validate_cao_url(base_url, once=loopback_numbers)
+        self._opener = opener if opener is not None else build_opener(numbers=loopback_numbers)
         self._observer = observer
 
     # ------------------------------------------------------------------ transport
@@ -162,9 +350,26 @@ class CaoClient:
         *,
         body: Optional[Any] = None,
         read_timeout: float = READ_TIMEOUT,
+        within: Optional[float] = None,
     ) -> Any:
+        """One call. ``within``: the seconds it must end in, the connect, the headers and the whole
+        body together (not only each socket wait); none left: no call, ``cao_timeout``."""
         if method not in self.ALLOWED_METHODS:
             raise ShelfError("internal", "this client may not send that kind of request")
+        now = self.monotonic()
+        expiry = self.end
+        cutoff = expiry  # the send's: the earlier of the expiry and ``send_by``
+        if self.send_by is not None:
+            cutoff = self.send_by if expiry is None else min(expiry, self.send_by)
+        if cutoff is not None and now >= cutoff:
+            raise RequestExpired()
+        end = expiry
+        if within is not None:
+            if within <= 0:
+                raise self._transport_error(TimeoutError("no time left for the read"))
+            end = now + within if end is None else min(end, now + within)
+        if end is not None:
+            read_timeout = min(read_timeout, end - now)
         url = self.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(
@@ -177,6 +382,9 @@ class CaoClient:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        if end is not None or cutoff is not None:
+            # read by the loopback handler's connection
+            setattr(req, "cao_bounds", {"end": end, "expiry": cutoff, "clock": self.monotonic})
         if self._observer is not None:
             self._observer(method, path)
         try:
@@ -192,6 +400,9 @@ class CaoClient:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
             raise self._transport_error(exc) from None
+        if end is not None and self.monotonic() > end:
+            # an opener that is not the loopback one (a test's), or the last bytes came too late
+            raise self._transport_error(TimeoutError("the read's time ran out"))
         if len(raw) > MAX_RESPONSE_BYTES:
             raise ShelfError("cao_error", "CAO answered with more data than this app accepts")
         try:
@@ -203,8 +414,13 @@ class CaoClient:
 
     @staticmethod
     def _transport_error(reason: Any) -> ShelfError:
+        if isinstance(reason, _SendExpired):
+            return RequestExpired()
         if isinstance(reason, (TimeoutError, socket.timeout)):
-            return ShelfError("cao_timeout", "CAO did not answer in time")
+            late = ShelfError("cao_timeout", "CAO did not answer in time")
+            # a connect that timed out is before the request; a read that timed out is not proof
+            late.not_sent = isinstance(reason, _ConnectTimeout)
+            return late
         err = ShelfError("cao_unreachable", "CAO is not reachable")
         # A refused connection happens before the request is sent. A reset or a disconnect can
         # come after CAO read it, so only a refusal proves that nothing was sent.
@@ -236,27 +452,40 @@ class CaoClient:
             r for r in data[:MAX_SESSIONS] if isinstance(r, dict) and isinstance(r.get("name"), str)
         ]
 
-    def get_session(self, cao_name: str) -> Dict[str, Any]:
+    def get_session(self, cao_name: str, *, within: Optional[float] = None) -> Dict[str, Any]:
+        """One session. ``within``: the seconds the whole read must end in (an ask's checks)."""
         name = check_cao_name(cao_name)
-        data = self._request("GET", f"/sessions/{name}")
+        data = self._request("GET", f"/sessions/{name}", within=within)
         terminals = data.get("terminals") if isinstance(data, dict) else None
         if not isinstance(terminals, list):
             raise ShelfError("cao_incompatible", "CAO session has no terminals list")
         data["terminals"] = [t for t in terminals[:MAX_TERMINALS] if isinstance(t, dict)]
         return data  # type: ignore[no-any-return]
 
-    def get_terminal(self, terminal_id: str) -> Dict[str, Any]:
+    def get_terminal(
+        self,
+        terminal_id: str,
+        *,
+        read_timeout: float = READ_TIMEOUT,
+        within: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """One terminal. ``read_timeout`` can be shorter than the usual wait; ``within``: the
+        seconds the whole read must end in (an ask's checks)."""
         tid = check_terminal_id(terminal_id)
-        data = self._request("GET", f"/terminals/{tid}")
+        data = self._request("GET", f"/terminals/{tid}", read_timeout=read_timeout, within=within)
         if not isinstance(data, dict):
             raise ShelfError("cao_incompatible", "CAO terminal is not an object")
         return data
 
-    def get_output(self, terminal_id: str, mode: str = "full") -> str:
+    def get_output(
+        self, terminal_id: str, mode: str = "full", *, within: Optional[float] = None
+    ) -> str:
+        """A terminal's output. ``within``: the seconds the whole read must end in (an answer's
+        checks with a budget)."""
         tid = check_terminal_id(terminal_id)
         if mode not in _OUTPUT_MODES:
             raise ShelfError("invalid_request", "invalid output mode")
-        data = self._request("GET", f"/terminals/{tid}/output", {"mode": mode})
+        data = self._request("GET", f"/terminals/{tid}/output", {"mode": mode}, within=within)
         text = data.get("output") if isinstance(data, dict) else None
         if not isinstance(text, str):
             raise ShelfError("cao_incompatible", "CAO output has no text")
@@ -269,6 +498,7 @@ class CaoClient:
         limit: int = 100,
         order: str = "desc",
         sender_id: Optional[str] = None,
+        within: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
         tid = check_terminal_id(terminal_id)
         if order not in ("asc", "desc") or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -279,6 +509,7 @@ class CaoClient:
             "GET",
             f"/terminals/{tid}/inbox/messages",
             {"limit": limit, "order": order, "sender_id": sender_id},
+            within=within,
         )
         if not isinstance(data, list):
             raise ShelfError("cao_incompatible", "CAO inbox is not a list")

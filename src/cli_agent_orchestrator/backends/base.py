@@ -397,6 +397,7 @@ class TerminalBackend(ABC):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         """Get terminal output/history from a window.
 
@@ -418,6 +419,9 @@ class TerminalBackend(ABC):
                 has no wrap concept, or already returns logical lines, ignores
                 it. Callers must treat the result as best-effort: reassemble
                 nothing load-bearing from it (see codex._find_config_rejection).
+            input_pane: If True, return ``""`` when ``send_keys`` would type into
+                another pane than the one read here, as in a tmux window that a person
+                has split. The herdr backends ignore it.
 
         Returns:
             Terminal output as a string
@@ -578,6 +582,17 @@ class TerminalBackend(ABC):
 
     def batches_inbox_messages(self) -> bool:
         """Whether several inbox messages may share one paste here (issue #1904)."""
+        return False
+
+    def has_recent_client_input(
+        self, session_name: str, window_name: str, within_seconds: float
+    ) -> bool:
+        """Whether a person used this terminal's window in the last ``within_seconds``.
+
+        The inbox asks before it types, so that no message lands in an unsent draft.
+        Default is False: with a backend that cannot tell, messages are not held.
+        A failed lookup raises: the inbox logs it, and goes on as if nobody typed.
+        """
         return False
 
     def event_inbox_confirms_submit(self) -> bool:
