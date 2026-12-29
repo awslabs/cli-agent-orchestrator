@@ -3336,6 +3336,9 @@ class TestInboxRecoveryCoverageByProvider:
         "mcode",
         # Vibe has no composer reader and no direct status probe.
         "vibe",
+        # Devin CLI has no composer reader: its input goes through literal
+        # send-keys, and a swallowed Enter is only logged, as for vibe/mcode.
+        "devin_cli",
     }
 
     def test_every_provider_either_reads_its_composer_or_is_listed(self):

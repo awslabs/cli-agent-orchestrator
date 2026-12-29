@@ -291,7 +291,6 @@ class TestAgentProviders:
             assert set(provider) == {"name", "binary", "installed"}
 
 
-
 # ── Skills endpoint ──────────────────────────────────────────────────
 
 

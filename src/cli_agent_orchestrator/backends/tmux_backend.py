@@ -6,7 +6,7 @@ no alternative is configured.
 """
 
 import logging
-from typing import Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
@@ -186,7 +186,7 @@ class TmuxBackend(TerminalBackend):
         use_paste_buffer: bool = True,
         pre_write_hook: Optional[Callable[[], None]] = None,
     ) -> None:
-        kwargs = {
+        kwargs: Dict[str, Any] = {
             "enter_count": enter_count,
             "force_bracketed_paste": force_bracketed_paste,
             "submit_delay": submit_delay,

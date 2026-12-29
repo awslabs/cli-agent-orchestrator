@@ -42,6 +42,7 @@ body:
         - grok_cli (Grok Build CLI)
         - mcode (MiniMax Code)
         - vibe (Mistral Vibe)
+        - devin_cli (Devin CLI)
         - Other
     validations:
       required: true

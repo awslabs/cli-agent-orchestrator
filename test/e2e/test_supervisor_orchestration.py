@@ -32,6 +32,7 @@ import re
 import time
 import uuid
 from test.e2e.conftest import (
+    cleanup_terminal,
     create_terminal,
     extract_output,
     get_terminal_status,
@@ -1092,14 +1093,14 @@ class TestDevinCliSupervisorOrchestration:
     Validates that a Devin CLI supervisor agent can autonomously drive
     the assign + handoff + send_message flow via the cao-mcp-server
     tools — the canonical multi-agent e2e test from the
-    ``examples/assign/`` scenario.
+    ``examples/basics/assign/`` scenario.
 
     Requires the ``devin`` binary on PATH
     and the agent profiles installed for devin_cli::
 
-        cao install examples/assign/analysis_supervisor.md --provider devin_cli
-        cao install examples/assign/data_analyst.md --provider devin_cli
-        cao install examples/assign/report_generator.md --provider devin_cli
+        cao install examples/basics/assign/analysis_supervisor.md --provider devin_cli
+        cao install examples/basics/assign/data_analyst.md --provider devin_cli
+        cao install examples/basics/assign/report_generator.md --provider devin_cli
     """
 
     def test_supervisor_handoff(self, require_devin):
@@ -1113,7 +1114,7 @@ class TestDevinCliSupervisorOrchestration:
     def test_supervisor_assign_three_analysts(self, require_devin):
         """Devin CLI supervisor assigns 3 analysts, receives callbacks, finalizes report.
 
-        The canonical ``examples/assign/`` smoke test: parallel assign
+        The canonical ``examples/basics/assign/`` smoke test: parallel assign
         """
         _run_supervisor_assign_three_analysts_test(provider="devin_cli")
 

@@ -674,7 +674,6 @@ def _command_inside_pty_proxy(pane_pid: int) -> Optional[str]:
         return None
 
 
-
 # tmux caps a single client command message (argv payload included): measured
 # on tmux 3.4, an 8000-byte ``send-keys -l`` payload passes while 16500 fails
 # with "command too long". Literal sends are chunked well under that ceiling.

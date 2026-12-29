@@ -29,7 +29,6 @@ DISPLAY_TO_PROVIDER = {
     "MiniMax Code": "mcode",
     "Devin CLI": "devin_cli",
     "Mistral Vibe": "vibe",
-
     "Hermes": "hermes",
     "Cursor CLI": "cursor_cli",
 }

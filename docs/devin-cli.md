@@ -102,6 +102,14 @@ entries it wrote, restores any pre-existing operator entry it overwrote, leaves
 entries rewritten by a later writer untouched, and leaves the whole file alone
 while another live terminal shares the working directory.
 
+Known limitation (documented debt): the ownership snapshot lives only in the
+provider instance's memory, so cleanup after a `cao-server` restart is a no-op —
+the CAO-owned entries this terminal wrote are left in `mcp_config.local.json`.
+They are inert (a `${env:CAO_TERMINAL_ID}` reference of a gone terminal simply
+never expands) and a later terminal launched in the same working directory
+rewrites them. Restart-safe cleanup needs a persisted ownership snapshot and is
+tracked as follow-up debt rather than blocking this provider.
+
 ### Launch Command
 
 The provider builds the command via `_build_command()`:
@@ -161,9 +169,9 @@ The E2E test suite validates handoff, assign, and send_message flows for Devin C
 uv run cao-server
 
 # Install the required agent profiles
-cao install examples/assign/analysis_supervisor.md --provider devin_cli
-cao install examples/assign/data_analyst.md --provider devin_cli
-cao install examples/assign/report_generator.md --provider devin_cli
+cao install examples/basics/assign/analysis_supervisor.md --provider devin_cli
+cao install examples/basics/assign/data_analyst.md --provider devin_cli
+cao install examples/basics/assign/report_generator.md --provider devin_cli
 ```
 
 > These install commands overwrite any existing `analysis_supervisor`,

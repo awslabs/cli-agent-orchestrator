@@ -192,6 +192,22 @@ ALLOWED: Dict[str, str] = {
         "the DETECTOR for the rule above: reads whether a shared-config entry "
         "already pins an identity, so that the entry can be rewritten"
     ),
+    "providers/devin_cli.py::_normalize_mcp_server_for_devin": (
+        "the identity can never be pinned here by design: mcp_config.local.json "
+        "is SHARED per working directory, so the entry always carries the "
+        "${env:...} reference the pane expands to each terminal's own id, and a "
+        "profile-declared value is overridden and logged -- the forwarder's "
+        "decision, expressed as a reference because the file is not per-terminal"
+    ),
+    "providers/devin_cli.py::_merge_mcp_servers": (
+        "assembles the shared mcp_config document; the only identity write is "
+        "_normalize_mcp_server_for_devin's unconditional reference above, which "
+        "every entry it merges passes through"
+    ),
+    "providers/devin_cli.py::_is_cao_owned_entry": (
+        "the DETECTOR for ownership-aware cleanup of the shared file: reads "
+        "whether an entry carries the env marker, writes nothing"
+    ),
     "providers/codex.py::_build_codex_command": (
         "forwards into the `env` table (the value Codex actually passes), and "
         "references the key once to build Codex's `env_vars` inheritance list, "
@@ -290,6 +306,9 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "mcp_server/server.py::assign_elastic": 1,
     "mcp_server/server.py::emit_ui": 1,
     "providers/antigravity_cli.py::_is_pinned_terminal_entry": 1,
+    "providers/devin_cli.py::_is_cao_owned_entry": 1,
+    "providers/devin_cli.py::_merge_mcp_servers": 0,
+    "providers/devin_cli.py::_normalize_mcp_server_for_devin": 2,
     "providers/antigravity_cli.py::_register_mcp_servers": 2,
     "providers/codex.py::_build_codex_command": 1,
     "providers/kimi_cli.py::_build_kimi_code_command": 2,

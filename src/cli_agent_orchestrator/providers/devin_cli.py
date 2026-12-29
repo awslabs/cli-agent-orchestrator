@@ -242,12 +242,22 @@ class DevinCliProvider(BaseProvider):
         base: dict = {}
         self._mcp_file_preexisted = config_path.is_file()
         if self._mcp_file_preexisted:
+            # Fail closed (#737): an unreadable or corrupt existing file must
+            # stop the launch, never be treated as absent — rewriting it as
+            # empty would destroy the operator's other entries.
             try:
                 loaded = json.loads(config_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    base = loaded
             except (json.JSONDecodeError, OSError) as e:
-                logger.warning("Could not read existing %s: %s", config_path, e)
+                raise ValueError(
+                    f"Refusing to rewrite unreadable MCP config {config_path}: {e}. "
+                    "Fix or remove the file and launch again."
+                ) from e
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    f"Refusing to rewrite MCP config {config_path}: top level is not "
+                    "a JSON object. Fix or remove the file and launch again."
+                )
+            base = loaded
 
         existing = base.get("mcpServers")
         prior_servers = dict(existing) if isinstance(existing, dict) else {}
@@ -369,13 +379,28 @@ class DevinCliProvider(BaseProvider):
             env = resolved.get("env") or {}
             if not isinstance(env, dict):
                 env = {}
-            if "CAO_TERMINAL_ID" not in env:
-                # An ${env:...} reference rather than a literal: the pane
-                # environment carries the real value, so one shared config file
-                # still delivers each terminal's own id to its own servers.
-                env["CAO_TERMINAL_ID"] = "${env:CAO_TERMINAL_ID}"
-            if env:
-                normalized["env"] = env
+            else:
+                env = dict(env)
+            # The identity always travels as an ${env:...} reference, never a
+            # literal: mcp_config.local.json is shared per working directory,
+            # so pinning one terminal's id would lend it to every sibling, and
+            # honouring a profile-declared value would let the profile choose
+            # its authorization posture (CAO_TERMINAL_ID is an authorization
+            # input, #671/#972). The pane environment carries the real id, so
+            # the reference expands to each terminal's own identity when Devin
+            # spawns the server. A declared value is overridden and logged,
+            # the same decision forward_terminal_identity makes for the
+            # providers whose entries are per-terminal.
+            declared = env.get("CAO_TERMINAL_ID")
+            if declared is not None and declared != "${env:CAO_TERMINAL_ID}":
+                logger.warning(
+                    "Overriding a profile-declared CAO terminal identity in an MCP "
+                    "server entry: the shared Devin mcp_config carries only the "
+                    "environment reference, which the pane expands to this "
+                    "terminal's own id"
+                )
+            env["CAO_TERMINAL_ID"] = "${env:CAO_TERMINAL_ID}"
+            normalized["env"] = env
 
         if resolved.get("disabled"):
             normalized["disabled"] = True
@@ -461,12 +486,8 @@ class DevinCliProvider(BaseProvider):
                 self._deliver_mcp_servers(profile.mcpServers)
 
         # For containerized profiles, translate host temp-file paths to guest paths.
-        if (
-            profile is not None
-            and getattr(profile, "container", None) is not None
-            and isinstance(profile.container.path_maps, list)
-            and profile.container.path_maps
-        ):
+        container = profile.container if profile is not None else None
+        if container is not None and container.path_maps:
             for i, part in enumerate(command_parts):
                 if i > 0 and command_parts[i - 1] in ("--prompt-file",):
                     command_parts[i] = self._translate_path(part, profile)
@@ -477,8 +498,10 @@ class DevinCliProvider(BaseProvider):
         """Initialize Devin CLI provider."""
         try:
             # Wait for shell prompt to appear in the tmux window
-            if not await wait_for_shell(self.terminal_id, timeout=10.0):
-                raise TimeoutError("Shell initialization timed out after 10 seconds")
+            # No explicit timeout: wait_for_shell's default (10s) is the shell-readiness
+            # bound every provider shares.
+            if not await wait_for_shell(self.terminal_id):
+                raise TimeoutError("Shell initialization timed out")
 
             command = self._build_command()
             from cli_agent_orchestrator.backends.registry import get_backend

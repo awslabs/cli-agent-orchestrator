@@ -8220,7 +8220,7 @@ def dispatch_input(
         submit_delay = provider.paste_submit_delay if provider else 0.3
         sending = True
         use_paste_buffer = bool(getattr(provider, "use_paste_buffer", True)) if provider else True
-        send_keys_kwargs = {
+        send_keys_kwargs: Dict[str, Any] = {
             "enter_count": enter_count,
             "force_bracketed_paste": use_paste_buffer,
             "submit_delay": submit_delay,

@@ -59,7 +59,6 @@ class ProviderManager:
             ProviderType.MINIMAX_CODE.value: MiniMaxCodeProvider,
             ProviderType.DEVIN_CLI.value: DevinCliProvider,
             ProviderType.VIBE.value: VibeCliProvider,
-
             ProviderType.MOCK_CLI.value: MockCliProvider,
         }
         try:
