@@ -134,7 +134,7 @@ const MACHINE_TEXT = {
   noClock: "the page has not read this machine's clock yet",
   restBusy: "another call to this machine is still on the desktop app's REST door",
   focusedProfileMissing: "its list of profiles does not have the focused agent's profile yet, so the page does not call another profile in its place",
-  otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of its default profile, or make this connection the window's own.",
+  otherProfile: "The desktop app sends this page's calls on this connection to the profile its gateway runs as, not to this profile, so the page does not call it here. Focus an agent of this profile, or make this connection the window's own.",
   servedOther: "This machine's backend runs this page's calls as another profile than this one, so the page shows nothing of it and sends nothing. Focus an agent of this profile, or make this connection the window's own.",
   // pr-review F1: the backend's host did not say which profile it serves (`served_profile`
   // null): focusing another agent does not help, the backend's log says why
