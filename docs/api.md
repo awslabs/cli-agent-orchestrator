@@ -440,6 +440,68 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `GET /terminals/{terminal_id}` returns 404 only when the terminal has no stored
+  row. A row that exists but cannot be read is a 500 whose `detail` names the
+  terminal and the column, so do not treat it as a deleted terminal. That covers a
+  JSON column that does not parse, a `last_active` that is not a timestamp, and a
+  value the response model refuses. Some damaged values read as unset instead, and a
+  few give a 500 without those names; both are listed below. For the first two, these routes under
+  `/terminals/{terminal_id}` answer the same 500: `/output`, `/input`, `/key`,
+  `/exit`, `/reattach`, `/siblings`, `/working-directory`, `/answer-options`,
+  `/answer`, `/inbox/messages/read` and `DELETE`. `/ws` rejects the handshake with it.
+  `/reattach` does so for any such column, even one it does not use itself, because
+  reading the terminal's status afterwards needs the whole row.
+  `initial_delivery` is the exception: a damaged one fails only the routes that return
+  it, which are `GET /terminals/{terminal_id}` and the three `PATCH` routes below. CAO
+  replaces a damaged `initial_delivery` when `cao-server` starts, when a create with
+  the same idempotency key is repeated, or when a delivery that still runs ends.
+  - What `GET /terminals/{terminal_id}` makes of a stored value depends on the column.
+    SQL `NULL` always reads as unset (the field is `null`, no error), and so does JSON
+    `null`, except in `initial_delivery`:
+
+    | Column | Also reads as unset | Named 500 |
+    |---|---|---|
+    | `allowed_tools`, `group` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not a list of strings |
+    | `metadata` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not an object |
+    | `delegate_tools` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not a list of strings |
+    | `initial_delivery` | nothing else | text that does not parse, an empty string included; JSON that is not an object, `null` included; any BLOB |
+    | `memory_briefing` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not an object |
+    | `deferred_init_failure` | any BLOB, whatever it holds; JSON that is not an object | text that does not parse, an empty string included |
+    | `last_active` | nothing else | an empty string, any other text that is not a timestamp, a number, any BLOB |
+
+    So a damaged value can hide: a terminal whose `deferred_init_failure` is a BLOB does
+    not look failed.
+  - `PATCH .../description`, `.../group` and `.../metadata` save the change, then
+    answer 500 when a JSON column they did not just set does not parse, or when the
+    response model refuses the row, so a 500 there does not mean that nothing changed. A damaged
+    `last_active` is the exception for `group` and `metadata`: they answer 500
+    without saving, and `detail` does not say which column is damaged. `description`
+    saves in that case too.
+  - These routes also answer 500, but do not name the column: `GET .../memory-context`
+    for a damaged `last_active` (malformed JSON does not fail it), and `GET /sessions/{session_name}/terminals` and `GET /needs-you`
+    for a damaged `last_active` or `deferred_init_failure` of any terminal they list
+    (an empty `deferred_init_failure` reads as unset there). `GET /needs-you` sends no `detail` at all.
+  - A few extreme values are still a 500, but `detail` does not name both the terminal
+    and its column as above, or there is no `detail`:
+    - A `last_active` with a UTC offset that moves it outside the years 1 to 9999, such as
+      `0001-01-01 00:00:00+05:00`. Any other impossible date, such as year 10000 or
+      month 13, gives the named error.
+    - A value of type TEXT that is not valid UTF-8, in any column. SQLite cannot return the row,
+      so `PATCH .../group` and `.../metadata` save nothing, and `GET /needs-you` answers 503.
+      The same bytes stored as a BLOB follow the table above; in `last_active` they
+      make `GET /needs-you` a 500 without `detail`, not a 503.
+    - An object in `metadata`, `initial_delivery`, `deferred_init_failure` or `memory_briefing`
+      nested too deep to send back but not too deep to parse (300 to 9,000 levels in a test on
+      Python 3.12). It is a 500 without `detail` on the routes that send the column back.
+      Deeper JSON (30,000 levels in the same test) does not parse, and gives the named error.
+  - Some routes still answer 404 for malformed text in a row that exists:
+    `POST .../inbox/messages` for `last_active` (a number or a BLOB there is a 500;
+    either way no message is stored, so a worker cannot reply to a supervisor whose
+    `last_active` is damaged), and `GET` and
+    `DELETE /sessions/{session_name}` for `last_active` or `deferred_init_failure` of
+    any terminal in the session. `/input`, `/exit` and `/output?mode=last` answer 404
+    when the stored provider is unknown, or when the stored `engine` of a Kiro
+    terminal is.
 - `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
   output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
   without restarting the server, for a window whose pipe is gone, e.g. one an
