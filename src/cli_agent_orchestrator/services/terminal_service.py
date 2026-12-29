@@ -129,6 +129,7 @@ from cli_agent_orchestrator.models.kiro_engine import (
     resolve_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.provider_context import validate_profile_context
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     Terminal,
@@ -3051,6 +3052,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
+        validate_profile_context(provider, profile)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -23,6 +24,11 @@ from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as
 from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
+from cli_agent_orchestrator.models.provider_context import (
+    CLAUDE_CACHE_TTL,
+    CLAUDE_COMPACT_TOKENS,
+    validate_profile_context,
+)
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
@@ -1060,6 +1066,8 @@ class ClaudeCodeProvider(BaseProvider):
         if profile is _UNSET:
             profile = self._load_profile()
 
+        validate_profile_context("claude_code", profile)
+
         # Determine permission mode for the base command.
         # Priority: explicit permissionMode > yolo/root detection > default yolo.
         #
@@ -1251,8 +1259,15 @@ class ClaudeCodeProvider(BaseProvider):
         for tool in disallowed:
             command_parts.extend(["--disallowedTools", tool])
 
-        # Use shlex.join() for proper shell escaping of all arguments
-        # This correctly handles multiline strings, quotes, and special characters
+        settings = get_server_settings()
+        claude_config = getattr(profile, "claudeConfig", None)
+        config = claude_config if isinstance(claude_config, dict) else {}
+        ttl = config.get(CLAUDE_CACHE_TTL) or settings.get("claude_prompt_cache_ttl")
+        window = config.get(CLAUDE_COMPACT_TOKENS) or settings.get("claude_auto_compact_tokens")
+        if window is not None:
+            command_parts[1:1] = ["--autocompact", str(window)]
+        if ttl is not None:
+            command_parts.insert(0, f"CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}")
         claude_cmd = shlex.join(command_parts)
 
         # When cao-server runs inside a Claude Code session, CLAUDE* env vars
@@ -1269,6 +1284,72 @@ class ClaudeCodeProvider(BaseProvider):
             ") 2>/dev/null"
         )
         return f"{unset_cmd}; {claude_cmd}"
+
+    async def _check_context_launch(self, command: str, timeout: float) -> None:
+        """Check the CLI in the pane, which may differ from the server's CLI."""
+        _, _, launch = command.partition("; ")
+        match = re.match(
+            r"(?:CLAUDE_CODE_PROMPT_CACHE_TTL=(5m|1h) )?claude(?: --autocompact ([0-9]+))?",
+            launch,
+        )
+        if not match or not any(match.groups()):
+            return
+        ttl, window = match.groups()
+        required = {}
+        if ttl:
+            required[CLAUDE_CACHE_TTL] = (2, 1, 242)
+        if window:
+            required[CLAUDE_COMPACT_TOKENS] = (2, 1, 221)
+
+        overrides = {}
+        if ttl:
+            overrides["c"] = ("DISABLE_PROMPT_CACHING", CLAUDE_CACHE_TTL)
+        if ttl == "1h":
+            overrides["t"] = ("FORCE_PROMPT_CACHING_5M", CLAUDE_CACHE_TTL)
+        if window:
+            overrides["a"] = ("DISABLE_AUTO_COMPACT", CLAUDE_COMPACT_TOKENS)
+
+        nonce = uuid4().hex[:8]
+        marker = f"CAO_CONTEXT_{nonce}"
+        # The echoed probe contains the marker in two pieces. Only its result
+        # contains the joined marker. Short flags keep the result on one row.
+        flags = "".join(
+            f' "$([ "${{{name}:-}}" = 1 ] && printf " {flag}")"'
+            for flag, (name, _) in overrides.items()
+        )
+        probe = (
+            f"printf '\\n%s%s %s{'%s' * len(overrides)}\\n' CAO_CONTEXT_ {nonce}"
+            ' "$(claude --version 2>/dev/null | head -n 1 | cut -d " " -f 1)"' + flags
+        )
+        backend = get_backend()
+        await asyncio.to_thread(backend.send_keys, self.session_name, self.window_name, probe)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            output = await asyncio.to_thread(
+                backend.get_history,
+                self.session_name,
+                self.window_name,
+                tail_lines=10,
+                strip_escapes=True,
+                join_wrapped=True,
+                input_pane=True,
+            )
+            for line in output.splitlines():
+                prefix, _, result = line.partition(" ")
+                if prefix != marker:
+                    continue
+                result = result.strip()
+                for flag, (name, setting) in overrides.items():
+                    if flag in result.split():
+                        raise ProviderError(f"{setting} is overridden by {name} in the launch pane")
+                version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", result)
+                for setting, minimum in required.items():
+                    if not version or tuple(map(int, version.groups())) < minimum:
+                        floor = ".".join(map(str, minimum))
+                        raise ProviderError(f"{setting} requires Claude Code {floor} or later")
+                return
+            await asyncio.sleep(0.1)
+        raise ProviderError(f"Could not verify Claude Code support for {', '.join(required)}")
 
     @staticmethod
     def _command_args(command: Optional[str]) -> List[str]:
@@ -1927,6 +2008,7 @@ class ClaudeCodeProvider(BaseProvider):
 
         # Build properly escaped command string
         command = self._build_claude_command(profile)
+        await self._check_context_launch(command, init_timeout)
 
         # Prevent the bypass permissions dialog from appearing (settings-based
         # fix), but only when this command can show it, and never by replacing a
