@@ -6335,7 +6335,7 @@ def _capture_current_composer_region(
 ) -> Optional[str]:
     """The text in the CLI's input box, or None if it cannot be read.
 
-    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    With ``input_pane``, another pane that would get the next paste counts as a box with text.
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -6352,6 +6352,8 @@ def _capture_current_composer_region(
             visible_only=True,
             input_pane=input_pane,
         )
+        if input_pane and not viewport:
+            return "(another pane)"
         if _current_pane_hold(terminal_id) is not None:
             # A provider can find a dialog while it looks for its input box, and then
             # reports only that there is no box.
@@ -6362,12 +6364,13 @@ def _capture_current_composer_region(
         return None
 
 
-def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing.
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> Optional[bool]:
+    """True only when the CLI's input box is on screen and holds nothing; None if CAO can't read it.
 
-    With ``input_pane``, also only when the next paste reaches that box.
+    With ``input_pane``, False also when the next paste reaches another pane.
     """
-    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
+    box = _capture_current_composer_region(terminal_id, input_pane=input_pane)
+    return None if box is None else box == ""
 
 
 def _normalized_box_text(text: str) -> str:
