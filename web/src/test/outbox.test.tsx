@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { api } from '../api'
 import { MessageBar } from '../components/mobile/MessageBar'
 import { TerminalBar } from '../components/mobile/TerminalBar'
-import { draftKey } from '../components/mobile/outbox'
+import { draftKey, writeDraft } from '../components/mobile/outbox'
 
 const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promise.resolve() })
 const uncertain = () => Object.assign(new Error('timed out'), { name: 'AbortError' })
@@ -37,7 +37,14 @@ beforeEach(() => {
   vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
   vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'idle' } as never)
 })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); sessionStorage.clear() })
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  // The outbox remembers what the browser refused to store; now it can store it.
+  for (const terminalId of ['alpha001', 'beta0001']) writeDraft(terminalId, '')
+  sessionStorage.clear()
+})
 
 describe.each(bars)('a text on its way from %s', (_name, from, other) => {
   it('leaves both fields, and what is typed meanwhile in the other stays', async () => {
@@ -80,7 +87,8 @@ describe.each(bars)('a text on its way from %s', (_name, from, other) => {
     send(from())
     expect(screen.queryByText(/Still sending/)).toBeNull()
     await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
-    for (const bar of [from(), other()]) expect(bar.getByText('Still sending: “please look”')).toBeInTheDocument()
+    // Only what is known: any slow send gets here, not just one held back by typing.
+    for (const bar of [from(), other()]) expect(bar.getByRole('status').textContent).toBe('Still sending: “please look”')
     await act(async () => first.resolve({ success: true }))
     expect(screen.queryByText(/Still sending/)).toBeNull()
   })
@@ -125,6 +133,123 @@ describe.each(bars)('a text that may have arrived, sent from %s', (_name, from, 
     send(from())
     await settle()
     expect(sent()).toEqual(['delete it', 'something else'])
+  })
+})
+
+describe.each(bars)('the notice that the agent asks something, after a send from %s', (_name, from, other) => {
+  const agentIs = (status: string) => vi.mocked(api.getTerminal).mockResolvedValue({ status } as never)
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  function slowRead() {
+    let answer!: (status: string) => Promise<void>
+    vi.mocked(api.getTerminal).mockReturnValueOnce(new Promise(resolve => {
+      answer = status => act(async () => { resolve({ status } as never); await vi.advanceTimersByTimeAsync(0) })
+    }))
+    return (status: string) => answer(status)
+  }
+  async function sendRefused() {
+    vi.mocked(api.sendInput).mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    type(from(), 'later')
+    send(from())
+    await wait(0)
+  }
+  async function refused() {
+    vi.useFakeTimers()
+    agentIs('waiting_user_answer')
+    render(page())
+    await sendRefused()
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  }
+
+  it('stays while the agent waits, and goes once it was answered, wherever that was', async () => {
+    await refused()
+    await wait(20_000)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    agentIs('processing')
+    await wait(6_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(field(from())).toHaveValue('later')
+    const reads = vi.mocked(api.getTerminal).mock.calls.length
+    await wait(20_000)
+    expect(api.getTerminal).toHaveBeenCalledTimes(reads)
+  })
+
+  it('goes when a message is sent again, and comes back if that is refused too', async () => {
+    await refused()
+    let refuse!: (e: unknown) => void
+    vi.mocked(api.sendInput).mockReturnValueOnce(new Promise((_, reject) => { refuse = reject }))
+    type(from(), 'later, please')
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    send(from())
+    await wait(0)
+    expect(screen.queryByRole('alert')).toBeNull()
+    refuse(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    await wait(0)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    expect(field(from())).toHaveValue('later, please')
+  })
+
+  it('stays through a passing status', async () => {
+    await refused()
+    for (let i = 0; i < 3; i++) {
+      agentIs('processing')
+      await wait(3_000)
+      agentIs('waiting_user_answer')
+      await wait(3_000)
+    }
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it.each([0, 1])('is not removed by a slow answer about the notice before it, after %i other', async calm => {
+    await refused()
+    if (calm) { agentIs('processing'); await wait(3_000) }
+    const answers = [slowRead(), slowRead()] // one for each bar
+    await wait(3_000)
+    agentIs('waiting_user_answer')
+    await sendRefused()
+    for (const answer of answers) await answer('processing')
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('needs two answers of its own, whatever was read for the notice before it', async () => {
+    await refused()
+    agentIs('processing')
+    await wait(3_000)
+    await sendRefused() // reads at once
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    await wait(3_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each(['closed', 'hidden'])('ignores an answer that arrives after the view was %s', async how => {
+    await refused()
+    agentIs('processing')
+    await wait(3_000)
+    const answers = [slowRead(), slowRead()]
+    await wait(3_000)
+    agentIs('waiting_user_answer')
+    if (how === 'closed') cleanup()
+    else vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    for (const answer of answers) await answer('processing')
+    if (how === 'closed') render(page())
+    await wait(0)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('stays if the status cannot be read', async () => {
+    await refused()
+    vi.mocked(api.getTerminal).mockRejectedValue(new Error('offline'))
+    await wait(20_000)
+    expect(from().getByRole('alert')).toBeInTheDocument()
+  })
+
+  it('goes after a reload too, if the agent no longer waits', async () => {
+    await refused()
+    cleanup()
+    agentIs('idle')
+    render(page())
+    await wait(3_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(field(from())).toHaveValue('later')
   })
 })
 

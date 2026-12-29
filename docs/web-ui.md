@@ -94,14 +94,23 @@ typing bar. Write in its text field as in any other app: the phone corrects and
 suggests words, dictation works, and you can tap into a word to fix it. Return
 makes a new line; Send types the text into the terminal and presses Enter.
 Pasted lines arrive as one text. An unsent draft is kept for the browser
-session, and the agent page's message bar shows the same draft.
+session, and the agent page's message bar shows the same draft. That bar keeps
+line breaks too: there Enter sends and Shift+Enter makes a new line.
 
-A text leaves the field when you send it. Only one text at a time is on its way
-to an agent. If it takes longer than a second, a line shows its words as "Still
-sending". On the herdr-app backend this can take up to 60 seconds after someone
-typed straight into the terminal. The page waits up to 95 seconds. Without a
-clear answer, the text comes back with the note that it may have arrived
-already: look at the terminal, then tap Send and Send again.
+| Phone | Phone on its side |
+|---|---|
+| ![The live terminal on a phone: the agent's last lines, a row of keys and a text field, all above the keyboard](media/web-phone-terminal.png) | ![The same on a phone on its side, with the keys, the text field and Close in one row](media/web-phone-terminal-sideways.png) |
+
+The agent in these pictures is made up, and the keyboard is drawn.
+
+A text leaves the field when you send it. From these two fields, only one text
+at a time is on its way to an agent. The quick send on Home and in the agent
+panel is separate, so a text from there can be on its way too. If it takes
+longer than a second, a line shows its words as "Still sending". On the
+herdr-app backend this can take up to 60 seconds after someone typed straight
+into the terminal. The page waits up to 95 seconds. Without a clear answer, the text
+comes back with the note that it may have arrived already: look at the terminal,
+then tap Send and Send again.
 A duplicated browser tab starts with a copy of the draft and doesn't know what
 the first tab sends, so the same text can go out from both.
 
@@ -116,11 +125,13 @@ This order covers the typing bar only. What you type straight into the terminal
 goes there at once and can land before or inside a text that is still being
 sent. A key can't tell one question from the next while it is on its way: on
 herdr-app it can be held for about 3 seconds after someone typed, and then hit a
-question that opened in that time. While the agent asks a question or
-shows a permission menu that CAO recognizes, Send is refused, so a message
-can't answer it by accident. Your text stays. Answer with the keys, or tap the
-terminal and type there. CAO checks for a question once, before it types: on
-herdr-app, a text that is held can still meet a question that opens later.
+question that opened in that time. While the agent asks a question or shows a
+permission menu that CAO recognizes, Send is refused, so a message can't answer
+it by accident. Your text stays. Answer with the keys, or tap the terminal and
+type there. The notice goes after Enter, Esc or Ctrl C, when you send again, or
+some seconds after the agent stopped asking. CAO checks for a question once,
+before it types: on herdr-app, a text that is held can still meet a question
+that opens later.
 
 The agent's window follows the space on your phone. If you close the terminal or
 switch to another app with the keyboard open, the agent gets its size without

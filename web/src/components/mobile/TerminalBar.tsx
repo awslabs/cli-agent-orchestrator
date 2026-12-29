@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Send, X } from 'lucide-react'
 import { api, type ApiError } from '../../api'
 import { OutboxLines } from './OutboxLines'
-import { clearAsking, deliveryError, mayHaveArrived, sendDraft, useOutbox, writeDraft } from './outbox'
+import { deliveryError, mayHaveArrived, sendDraft, useOutbox, writeDraft } from './outbox'
 
 // The bar under the live terminal on a touch screen: the keys a phone keyboard
 // lacks, and a normal text field with correction, dictation and a cursor.
@@ -45,7 +45,7 @@ interface TerminalBarProps {
 }
 
 export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFieldHeight, onGrow, onClose }: TerminalBarProps) {
-  const { draft, sending, unsure, asking, armed, arm } = useOutbox(terminalId)
+  const { draft, sending, unsure, asking, answered, armed, arm } = useOutbox(terminalId)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const linesRef = useRef<HTMLDivElement>(null)
   const [note, setNote] = useState<string | null>(null)
@@ -74,7 +74,6 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
     const ahead = sending ? 'your text' : keys.commit
     if (ahead) { setMustWait(`${label} must wait: ${ahead} is still being sent.`); return }
     setNote(null)
-    clearAsking(terminalId)
     const mine = keys.batch
     const first = keys.waiting++ === 0
     if (first) keys.before = agentState(terminalId)
@@ -91,6 +90,7 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
         if (mine !== keys.batch) return
         setKeyOnItsWay(name)
         await api.sendKey(terminalId, key)
+        if (commits) answered()
       } catch (e) {
         keys.batch++
         setNote(deliveryError(e as ApiError))

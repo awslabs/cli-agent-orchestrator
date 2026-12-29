@@ -42,7 +42,15 @@
   agent, not to a bar; the agent screen's message bar and the live terminal read
   the same ones (`web/src/components/mobile/outbox.ts`). A text leaves the draft
   when it is sent and comes back only if it failed or may not have arrived. The
-  page waits up to 95 s, because herdr-app can hold a text that long.
+  page waits up to 95 s, because herdr-app can hold a text that long. The quick
+  send on Home and in the agent panel does not use this. If Send was refused
+  because the agent asks something, a notice says so. It goes when a reply or an
+  Enter, Esc or Ctrl C was accepted, or after two status reads in a row without
+  `waiting_user_answer`. While the notice shows and the page is visible, it reads
+  at once and then every 3 s, more slowly after errors. Editing the draft or a
+  refused reply leaves the notice. A new message removes it when it is sent, and
+  a refusal brings it back. A text or a reply that may have arrived shows that
+  mark instead.
 - In the live terminal's key row nothing queues behind a text, Esc, Ctrl C or
   Enter, and a key that waited is dropped if the agent's `status` or
   `status_generation` changed. `/key` itself is not bound to a question.
@@ -94,8 +102,8 @@
   it never offers a phone retry or arrow keys. Before committing, navigation
   arrows remain available for numbered Hermes prompts. After an arrow or a
   changed-prompt 409, the bar reloads options and asks the user to check the
-  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:107`,
-  `web/src/components/mobile/MessageBar.tsx:166`).
+  prompt before tapping again (`web/src/components/mobile/MessageBar.tsx:108`,
+  `web/src/components/mobile/MessageBar.tsx:167`).
   If quick replies fail to load, the bar explains the failure and offers a retry;
   it does not treat that failure as a known empty menu.
 
@@ -136,8 +144,8 @@ Expect the marker on ephemeral terminal rows only.
   prompt makes the bar reload options; check the prompt before tapping again.
   For a confirmed still-open answered prompt, use **Open live terminal**—the
   phone cannot retry that generation (`src/cli_agent_orchestrator/api/main.py:6268`,
-  `web/src/components/mobile/MessageBar.tsx:142`,
-  `web/src/components/mobile/MessageBar.tsx:185`).
+  `web/src/components/mobile/MessageBar.tsx:143`,
+  `web/src/components/mobile/MessageBar.tsx:186`).
 - Symptom: Send in the live terminal says the agent is asking something, but no
   question shows. Cause: the question is above the visible lines, or the status
   is a moment old. Fix: close the keyboard or swipe down to see the whole

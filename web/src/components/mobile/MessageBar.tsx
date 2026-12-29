@@ -44,7 +44,7 @@ interface MessageBarProps {
 }
 
 export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt, statusReadStartedAt, onSent, onWaiting, onOpenLiveTerminal }: MessageBarProps) {
-  const { draft: text, sending: textOnItsWay, unsure, asking, armed, arm } = useOutbox(terminalId)
+  const { draft: text, sending: textOnItsWay, unsure, asking, answered, armed, arm } = useOutbox(terminalId)
   const [answering, setAnswering] = useState(false)
   const sending = answering || textOnItsWay !== ''
   const [error, setError] = useState<string | null>(null)
@@ -88,6 +88,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
   const recordAnswer = (generation: number) => {
     setAnsweredGeneration(generation)
     setAnsweredAt(Date.now())
+    answered()
   }
 
   const deliver = async (action: () => Promise<unknown>, typed = false) => {
@@ -134,7 +135,7 @@ export function MessageBar({ terminalId, waiting, statusGeneration, statusReadAt
       } else {
         await api.sendInput(terminalId, message, true)
       }
-    }), true)
+    }, waiting), true)
   }
 
   const label = waiting ? 'Answer for the agent' : 'Message to the agent'

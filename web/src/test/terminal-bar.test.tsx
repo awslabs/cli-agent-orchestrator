@@ -72,6 +72,7 @@ describe('TerminalBar', () => {
 
   it('never answers an open question: the text stays, and the notice says what to do', async () => {
     vi.mocked(api.sendInput).mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    agentIs('waiting_user_answer')
     render(bar())
     type('yes, but not today')
     tap('Send')
@@ -79,7 +80,15 @@ describe('TerminalBar', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The agent is asking something, so your text was not sent')
     expect(field()).toHaveValue('yes, but not today')
     expect(api.sendKey).not.toHaveBeenCalled()
+    // An arrow only moves in the menu, and a key that did not arrive answers nothing.
     tap('Down')
+    await settle()
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent is asking something')
+    vi.mocked(api.sendKey).mockRejectedValueOnce(Object.assign(new Error('gone'), { status: 404 }))
+    tap('Enter')
+    await settle()
+    expect(screen.getByText(/The agent is asking something/)).toBeInTheDocument()
+    tap('Enter')
     await settle()
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -206,6 +215,7 @@ describe('TerminalBar', () => {
 
   it('drops an Enter tapped right behind a refused text: it would answer the question', async () => {
     vi.mocked(api.sendInput).mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    agentIs('waiting_user_answer')
     render(bar())
     type('hello')
     tap('Send')

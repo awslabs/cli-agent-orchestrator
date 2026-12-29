@@ -1,9 +1,11 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { errorDetailText, type ApiError } from '../../api'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { api, errorDetailText, type ApiError } from '../../api'
+import { usePoller } from '../../hooks/usePoller'
 
 // What a person writes to an agent belongs to the agent, not to the bar it was
 // typed in: the message bar and the live terminal's typing bar show the same
-// draft, and only one text can be on its way to an agent at a time.
+// draft, and only one of their texts can be on its way to an agent at a time.
+// The quick send on Home and in the agent panel does not use this.
 //
 // A text leaves the draft the moment it is sent and comes back only if it did
 // not arrive, or may not have. So a finished send never touches a newer draft.
@@ -13,7 +15,7 @@ type Slot =
   | 'draft'
   /** The text on its way, or ''. */
   | 'sending'
-  /** Why the draft came back: the agent was 'asking', or it is 'unsure' whether the text arrived. */
+  /** Why the draft came back: 'unsure' whether the text arrived, or 'asking' and a number for each time the agent asked. */
   | 'mark'
 
 // The key of a text on its way is no longer than the draft's: what fitted as a
@@ -72,34 +74,39 @@ function write(terminalId: string, changes: Values) {
 const notify = () => listeners.forEach(listener => listener())
 
 export function writeDraft(terminalId: string, text: string) {
-  // Editing a text that may have arrived does not make it new.
-  const keepMark = text && read(terminalId, 'mark') === 'unsure'
-  write(terminalId, { draft: text, ...(!keepMark && { mark: '' }) })
+  // An edit answers no question, and does not make a text that may have arrived new.
+  const isNew = !text && read(terminalId, 'mark') === 'unsure'
+  write(terminalId, { draft: text, ...(isNew && { mark: '' }) })
   notify()
 }
 
-/** The person saw that the agent asks something. */
-export function clearAsking(terminalId: string) {
-  if (read(terminalId, 'mark') !== 'asking') return
+/** Drop the notice that the agent asks something, unless a newer one took its place. */
+function clearAsking(terminalId: string, notice: string) {
+  if (!notice.startsWith('asking') || read(terminalId, 'mark') !== notice) return
   write(terminalId, { mark: '' })
   notify()
 }
 
-/** Put a text that did not surely arrive back, in front of what was typed since. */
-function giveBack(terminalId: string, mark: '' | 'asking' | 'unsure') {
+/** Put a text that did not surely arrive back, in front of what was typed since. Without `mark`, the mark stays. */
+function giveBack(terminalId: string, mark?: 'asking' | 'unsure') {
   const draft = [read(terminalId, 'sending'), read(terminalId, 'draft')].filter(Boolean).join('\n')
-  write(terminalId, { draft, sending: '', mark })
+  write(terminalId, { draft, sending: '', ...(mark && { mark: mark === 'asking' ? `asking ${Math.random()}` : mark }) })
 }
 
 /** The request ended without an answer that says what happened. */
 export const mayHaveArrived = (err: ApiError) => err.name === 'AbortError' || err.name === 'TypeError' || (err.status ?? 0) >= 500
 
-/** Send the draft with `deliver`. Rejects with its error, after the text is back in the draft. */
-export async function sendDraft(terminalId: string, deliver: (message: string) => Promise<unknown>): Promise<boolean> {
+/**
+ * Send the draft with `deliver`. Rejects with its error, after the text is back in the draft.
+ * A `reply` keeps the notice that the agent asks something until `answered` is called. For a
+ * message the server checks again, so a refusal brings a new notice.
+ */
+export async function sendDraft(terminalId: string, deliver: (message: string) => Promise<unknown>, reply = false): Promise<boolean> {
   const message = read(terminalId, 'draft').trim()
   if (!message || read(terminalId, 'sending')) return false
   inFlight.add(terminalId)
-  write(terminalId, { sending: message, draft: '', mark: '' })
+  const keepMark = reply && read(terminalId, 'mark') !== 'unsure'
+  write(terminalId, { sending: message, draft: '', ...(!keepMark && { mark: '' }) })
   notify()
   try {
     await deliver(message)
@@ -109,7 +116,7 @@ export async function sendDraft(terminalId: string, deliver: (message: string) =
     return true
   } catch (e) {
     const err = e as ApiError
-    giveBack(terminalId, mayHaveArrived(err) ? 'unsure' : err.kind === 'terminal_waiting_for_answer' ? 'asking' : '')
+    giveBack(terminalId, mayHaveArrived(err) ? 'unsure' : err.kind === 'terminal_waiting_for_answer' ? 'asking' : undefined)
     throw e
   } finally {
     inFlight.delete(terminalId)
@@ -133,10 +140,24 @@ export function useOutbox(terminalId: string) {
     giveBack(terminalId, 'unsure')
     notify()
   }, [terminalId, sending])
+  const asking = mark.startsWith('asking')
+  const answered = () => clearAsking(terminalId, mark)
+  // The answer can come from anywhere: this page, the terminal, another device.
+  // One other status can be a passing one, so it takes two in a row.
+  const calm = useRef({ mark, reads: 0 })
+  const open = useRef(false)
+  useEffect(() => { open.current = true; return () => { open.current = false } }, [])
+  usePoller(async () => {
+    const { status } = await api.getTerminal(terminalId)
+    if (!open.current || document.visibilityState === 'hidden') return
+    if (calm.current.mark !== mark) calm.current = { mark, reads: 0 }
+    calm.current.reads = status === 'waiting_user_answer' ? 0 : calm.current.reads + 1
+    if (calm.current.reads > 1) answered()
+  }, 3000, { enabled: asking })
   // A text that may have arrived is sent again only on a second tap.
   const [armed, setArmed] = useState(false)
   useEffect(() => { setArmed(false) }, [terminalId, mark, sending])
-  return { draft, sending, unsure: mark === 'unsure', asking: mark === 'asking', armed, arm: () => setArmed(true) }
+  return { draft, sending, unsure: mark === 'unsure', asking, answered, armed, arm: () => setArmed(true) }
 }
 
 /** True once `what` has stayed the same, and not empty, for a second. */

@@ -360,6 +360,27 @@ test('live terminal: the keyboard covers neither the last lines nor the typing b
   await sideways(page)
 })
 
+const agentIs = (page: Page, status: string) => page.route(/\/terminals\/alpha001$/, route => route.fulfill({
+  json: { id: 'alpha001', provider: 'mock_cli', agent_profile: 'developer', session_name: 'cao-demo-alpha', status },
+}))
+
+test('live terminal: the notice about a question goes once the question was answered', async ({ page }) => {
+  const { view, field } = await openLiveTerminal(page)
+  await agentIs(page, 'waiting_user_answer')
+  await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({
+    status: 409, json: { detail: { kind: 'terminal_waiting_for_answer', message: 'waiting' } },
+  }))
+  await field.fill('later')
+  await view.getByRole('button', { name: 'Send' }).tap()
+  const notice = view.getByText('The agent is asking something')
+  await expect(notice).toBeVisible()
+  await page.waitForTimeout(3500)
+  await expect(notice).toBeVisible()
+  await agentIs(page, 'processing')
+  await expect(notice).toHaveCount(0, { timeout: 10_000 }) // two reads, 3 s apart
+  await expect(field).toHaveValue('later')
+})
+
 test('live terminal: a longer draft or a notice never resizes the agent', async ({ page }) => {
   const { agent, view, field } = await openLiveTerminal(page)
   await field.tap()
@@ -368,6 +389,7 @@ test('live terminal: a longer draft or a notice never resizes the agent', async 
   const before = agent.sizes.length
   const oneLine = (await field.boundingBox())!.height
   await field.fill('one\ntwo\nthree\nfour\nfive\nsix\nseven')
+  await agentIs(page, 'waiting_user_answer')
   await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({
     status: 409, json: { detail: { kind: 'terminal_waiting_for_answer', message: 'waiting' } },
   }))
@@ -383,6 +405,8 @@ test('live terminal: a longer draft or a notice never resizes the agent', async 
   expect(last.y + last.height).toBeLessThanOrEqual(alert.y + 0.5)
   await view.getByRole('button', { name: 'Down' }).tap()
   await expect.poll(() => api.writes).toContain('POST /terminals/alpha001/key?key=Down')
+  await expect(view.getByRole('alert')).toBeVisible()
+  await view.getByRole('button', { name: 'Enter' }).tap()
   await expect(view.getByRole('alert')).toHaveCount(0)
 })
 

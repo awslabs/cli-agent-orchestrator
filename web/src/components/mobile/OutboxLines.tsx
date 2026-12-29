@@ -7,7 +7,6 @@ export function OutboxLines({ sending, unsure }: { sending: string; unsure: bool
       {useSlow(sending) && (
         <div role="status" className="bg-gray-800 px-3 py-2 text-sm text-gray-200">
           <p className="line-clamp-2 break-words">Still sending: “{sending}”</p>
-          <p className="text-gray-400">The terminal waits a moment after someone types in it.</p>
         </div>
       )}
       {unsure && (
