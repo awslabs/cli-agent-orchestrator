@@ -850,7 +850,10 @@ Hermes README has the user's view of it.
   address, session and terminal (an Answer draft with the prompt it was written for), and each Ask
   on its way by machine, session and conductor, so a card mounted again by a switch between one
   machine and several keeps the text and offers no second Ask until the first settles. A read of a
-  route that no longer shows a draft's session (or waiting terminal) ends that draft.
+  route that no longer shows a draft's session (or waiting terminal) ends that draft. With no
+  focused agent the one-machine page's route is not known (the window's own profile is not told),
+  so its drafts stay with its cards and do not follow a switch; a pending Ask is still held, by the
+  window's own machine.
 - After the rebase on phase 2b, each section has that machine's tier buttons (one choice for the
   page), terminal status line, stale dimming, History and All history through its own adapter.
   The page has one NEEDS YOU count and one live region for every machine. Settings stays on the

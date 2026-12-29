@@ -463,8 +463,12 @@ another route. (Elsewhere in this guide, "routes" are the plugin's HTTP routes.)
   Answer you typed is for the question it was typed under: when the box reads a new question, it is
   cleared and the box says so. A draft ends when it is sent, or when a read no longer shows its
   session (for an Answer, its waiting terminal).
+- Limit: with no focused agent, a draft does not stay when the page switches. The page then reads
+  the window's own Hermes profile, which the desktop app does not tell, so it cannot tell which
+  machine section shows the same sessions. Copy the text first, or focus an agent of that machine.
 - While an **Ask** is on its way, that card's **Ask** and **Stop** stay off, also after the page
-  switches between one machine and several. Its result shows when it comes, as before.
+  switches between one machine and several, and also with no focused agent. Its result shows when
+  it comes, as before.
 - On a Hermes Desktop with several machines, the page learns the machine and profile its REST
   calls go to before it shows anything, so its drawers stay open when a second machine connects.
 - A **Start session**, **Settings** or **Stop** opened on the page sends only to the machine and
