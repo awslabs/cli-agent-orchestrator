@@ -20,6 +20,7 @@ from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.atomic_file import (
     locked_atomic_rewrite,
     locked_atomic_rewrite_or_delete,
+    locked_atomic_write,
 )
 from cli_agent_orchestrator.utils.mcp_resolution import resolve_mcp_server_config
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
@@ -39,6 +40,10 @@ CONTROL_CHARS_PATTERN = r"[\x00-\x08\x0b-\x1f\x7f]"
 #   Mode: ... Model: ...  <- status bar
 
 STATUS_BAR_PATTERN = r"Mode:.*Model:"
+# Extraction terminator: the status bar is its own row — an unanchored search
+# would also match response prose like "the status line says Mode: chat
+# Model: x" and truncate the reply there.
+STATUS_BAR_LINE_PATTERN = r"^\s*Mode:.*Model:"
 
 # Horizontal rule: one or more chars in Unicode box-drawing range U+2500–U+257F
 HORIZONTAL_RULE_PATTERN = r"^[\u2500-\u257f]{3,}"
@@ -157,6 +162,14 @@ class DevinCliProvider(BaseProvider):
     @staticmethod
     def _clean(output: str) -> str:
         cleaned = (output or "").replace("\r\n", "\n").replace("\r", "\n")
+        # Cursor-positioning sequences mark row boundaries: pipe-pane output
+        # is a raw terminal stream, so `────\x1b[4;1H#` would glue the rule
+        # and the prompt onto one line once the sequence is stripped, and the
+        # standalone-prompt detector would never fire. Map each absolute
+        # cursor move to a newline before the strip — an approximation of the
+        # rendered screen, but row-faithful for the redraw-style output Devin
+        # emits.
+        cleaned = re.sub(r"\x1b\[\d+;\d+[Hf]", "\n", cleaned)
         # Remove ANSI codes and OSC sequences
         cleaned = re.sub(ANSI_CODE_PATTERN, "", cleaned)
         cleaned = re.sub(OSC_PATTERN, "", cleaned)
@@ -329,11 +342,13 @@ class DevinCliProvider(BaseProvider):
                 record["prior"] = prior
             owned[name] = record
         doc = {"file_preexisted": self._mcp_file_preexisted, "owned": owned}
-        try:
-            sidecar.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-            os.chmod(sidecar, 0o600)
-        except OSError as e:
-            logger.warning("Failed to persist MCP ownership sidecar %s: %s", sidecar, e)
+        # The sidecar carries complete written/prior entries, which can hold
+        # env secrets and OAuth credentials — it must be private from the
+        # moment it exists (mkstemp inside locked_atomic_write creates the
+        # temp at 0600, so there is no readable-before-chmod window), and a
+        # failed write must fail the launch rather than silently delivering a
+        # restart-unsafe terminal.
+        locked_atomic_write(sidecar, json.dumps(doc, indent=2) + "\n", mode=0o600)
 
     def _restore_mcp_ownership_from_sidecar(self) -> None:
         """Repopulate in-memory MCP ownership from the sidecar, if one exists.
@@ -398,7 +413,7 @@ class DevinCliProvider(BaseProvider):
             for t in terminals
         )
 
-    def _cleanup_mcp_config(self) -> None:
+    def _cleanup_mcp_config(self) -> bool | None:
         """Restore the delivered MCP config to what it was before this terminal.
 
         Removes entries this terminal created and restores entries it
@@ -422,13 +437,20 @@ class DevinCliProvider(BaseProvider):
                 self._mcp_sidecar_path().unlink(missing_ok=True)
             except OSError:
                 pass
-            return
+            return None
         try:
             mutated = False
             sibling_blocked = False
+            orphan_sidecars: list = []
+            # Whether CAO created the file at all. Each terminal records
+            # pre-existence at its own delivery, but the file's lifetime is
+            # decided by its FIRST writer: a later terminal always finds it
+            # already there. Reconciliation therefore propagates the flag —
+            # any consumed sidecar with preexisted=False proves CAO ancestry.
+            cao_born = not file_preexisted
 
             def compute(existing_text: str) -> str:
-                nonlocal mutated, sibling_blocked
+                nonlocal mutated, sibling_blocked, cao_born
                 try:
                     data = json.loads(existing_text)
                 except json.JSONDecodeError:
@@ -442,7 +464,38 @@ class DevinCliProvider(BaseProvider):
                 if self._has_live_siblings(config_path.parent.parent):
                     sibling_blocked = True
                     return existing_text
-                for name, (written, prior) in owned.items():
+                # Reconcile orphaned ownership sidecars: with no live Devin
+                # sibling in this workdir, any other sidecar belongs to a
+                # terminal that is already gone — deleted while a sibling was
+                # still alive, so its own cleanup pass left the file untouched.
+                # Their entries are served by nobody now; fold their ownership
+                # into this pass so overwritten operator entries are restored
+                # rather than dropped, and consume the sidecars afterwards.
+                combined = dict(owned)
+                for other in config_path.parent.glob("mcp_config.local.cao-*.json"):
+                    if other == self._mcp_sidecar_path():
+                        continue
+                    try:
+                        doc = json.loads(other.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    if doc.get("file_preexisted") is False:
+                        cao_born = True
+                    merged = False
+                    for name, record in (doc.get("owned") or {}).items():
+                        if name in combined or not isinstance(record, dict):
+                            continue
+                        if "written" not in record:
+                            continue
+                        prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
+                        combined[name] = (record["written"], prior)
+                        merged = True
+                    if merged or not (doc.get("owned") or {}):
+                        # Consume even a mergeless sidecar: its entries either
+                        # matched another terminal's records already or it
+                        # owned nothing — either way it is dead state.
+                        orphan_sidecars.append(other)
+                for name, (written, prior) in combined.items():
                     if servers.get(name) != written:
                         continue
                     mutated = True
@@ -453,7 +506,7 @@ class DevinCliProvider(BaseProvider):
                 return json.dumps(data, indent=2) + "\n"
 
             def should_delete(rewritten_text: str) -> bool:
-                if file_preexisted:
+                if not cao_born:
                     return False
                 try:
                     servers = json.loads(rewritten_text).get("mcpServers")
@@ -474,6 +527,11 @@ class DevinCliProvider(BaseProvider):
                     self._mcp_sidecar_path().unlink(missing_ok=True)
                 except OSError:
                     pass
+                for other in orphan_sidecars:
+                    try:
+                        other.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             if mutated:
                 try:
                     if not config_path.exists():
@@ -482,6 +540,11 @@ class DevinCliProvider(BaseProvider):
                     pass
         except (OSError, json.JSONDecodeError) as e:
             logger.warning("Failed to clean MCP config %s: %s", config_path, e)
+            # The ownership sidecar survives a failed pass, so report the
+            # cleanup as deferred: the service keeps the metadata and a later
+            # lifecycle retry can still restore the operator's entries.
+            return False
+        return None
 
     # CAO ``streamable-http`` maps to Devin's ``http`` transport; ``sse`` and
     # ``http`` pass through unchanged (``mcp_config`` accepts ``"http"|"sse"``).
@@ -818,7 +881,7 @@ class DevinCliProvider(BaseProvider):
         response_lines = []
         remaining = lines[last_user_idx + 1 :]
         for i, line in enumerate(remaining):
-            if re.search(STATUS_BAR_PATTERN, line):
+            if re.search(STATUS_BAR_LINE_PATTERN, line):
                 break
             if re.match(HORIZONTAL_RULE_PATTERN, line.strip()):
                 following = [ln for ln in remaining[i + 1 :] if ln.strip()]
@@ -835,7 +898,11 @@ class DevinCliProvider(BaseProvider):
     def exit_cli(self) -> str:
         return "/exit"
 
-    def cleanup(self) -> None:
-        """Clean up temp files and delivered MCP config entries."""
+    def cleanup(self) -> bool | None:
+        """Clean up temp files and delivered MCP config entries.
+
+        Returns ``False`` when the MCP config restore failed and must be
+        retried later — the ownership sidecar is kept for that retry.
+        """
         self._cleanup_temp_files()
-        self._cleanup_mcp_config()
+        return self._cleanup_mcp_config()

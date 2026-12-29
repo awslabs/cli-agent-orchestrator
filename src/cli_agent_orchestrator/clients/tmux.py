@@ -2113,27 +2113,55 @@ class TmuxClient:
             # chunked on character boundaries; each send-keys -l appends without
             # submitting. Use '--' so a payload beginning with '-' is not parsed
             # as an option.
-            # The leading cancel delivers nothing, so this is the last point
-            # before the pane is written to — the hook contract (#709) applies
-            # to the literal path exactly as it does to the paste path.
-            if pre_write_hook is not None:
+            chunks = list(_literal_key_chunks(keys))
+            # The hook contract (#709) applies to the literal path exactly as
+            # it does to the paste path — but only when something is actually
+            # written: an empty payload with enter_count=0 writes nothing, so
+            # there is no "before the write" point to sample. The hook fires
+            # after the leading cancel (which delivers nothing) and before the
+            # first write of either kind.
+            writes_anything = bool(chunks) or enter_count > 0
+            if pre_write_hook is not None and writes_anything:
                 pre_write_hook()
-            for chunk in _literal_key_chunks(keys):
-                subprocess.run(
-                    ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
-                    check=True,
-                )
+            for chunk in chunks:
+                try:
+                    subprocess.run(
+                        ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
+                        check=True,
+                    )
+                except subprocess.CalledProcessError as exc:
+                    # The exception carries the full argv — including the
+                    # message chunk — and dispatch_input logs it at ERROR
+                    # (CWE-532). Re-raise with the payload redacted; type and
+                    # exit status survive.
+                    redacted = [
+                        *exc.cmd[:-1],
+                        f"<{len(chunk)} chars>",
+                    ]
+                    raise subprocess.CalledProcessError(
+                        exc.returncode, redacted, exc.output, exc.stderr
+                    ) from None
             # Same contract as the paste path: the TUI gets submit_delay to
             # process the typed text before the submitting Enter, so a fast
             # C-m cannot be swallowed ahead of it.
-            time.sleep(submit_delay)
+            if enter_count > 0:
+                time.sleep(submit_delay)
             for i in range(enter_count):
+                if i > 0:
+                    time.sleep(0.1)
+                # Re-cancel right before each submitting Enter: a wheel scroll
+                # during submit_delay or between Enters puts the pane back in
+                # copy mode, whose key table would consume the C-m — the same
+                # stall the paste path guards against (#654).
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", target, "-X", "cancel"],
+                    check=False,
+                    capture_output=True,
+                )
                 subprocess.run(
                     ["tmux", "send-keys", "-t", target, "C-m"],
                     check=True,
                 )
-                if i < enter_count - 1:
-                    time.sleep(0.1)
             return
 
         # Defence-in-depth: re-validate at the sink even though callers
@@ -2551,8 +2579,7 @@ class TmuxClient:
                 still_here = self.session_exists_strict(session_name)
             except TmuxLookupError as e:
                 logger.error(
-                    f"Could not confirm tmux session {session_name} is gone after "
-                    f"kill_session: {e}"
+                    f"Could not confirm tmux session {session_name} is gone after kill_session: {e}"
                 )
                 return False
             if not still_here:

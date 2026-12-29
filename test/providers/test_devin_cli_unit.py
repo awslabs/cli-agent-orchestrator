@@ -310,6 +310,10 @@ class TestDevinCliToolRestrictions:
         # Security constraint must come BEFORE the profile system prompt.
         security_pos = content.find("SECURITY CONSTRAINTS")
         profile_pos = content.find("You are a helpful assistant.")
+        # Both markers must exist — a missing one yields -1 and could pass
+        # the comparison for the wrong reason.
+        assert security_pos != -1
+        assert profile_pos != -1
         assert security_pos < profile_pos
         provider.cleanup()
 
@@ -761,3 +765,53 @@ class TestDevinCliLaunchProfileRouting:
         assert provider._load_profile() is mock_profile
 
         assert calls == [(mock_profile, "devin_cli")]
+
+
+class TestDevinCliMcpOwnershipReconciliation:
+    """Orphaned sidecars are folded into the last unblocked cleanup pass."""
+
+    def _provider_in(self, tmp_path, monkeypatch, terminal_id):
+        workdir = tmp_path / "repo"
+        workdir.mkdir(exist_ok=True)
+        monkeypatch.setattr(DevinCliProvider, "_terminal_workdir", lambda self: workdir)
+        return DevinCliProvider(terminal_id, "test-session", "window-0"), workdir
+
+    def test_sibling_blocked_cleanup_retains_and_later_reconciles(self, tmp_path, monkeypatch):
+        provider_a, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        sidecar_a = workdir / ".devin" / "mcp_config.local.cao-term-a.json"
+
+        provider_a._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+
+        # term-a is deleted while a Devin sibling lives: file untouched,
+        # sidecar retained for later reconciliation.
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: True)
+        provider_a.cleanup()
+        assert "tools" in json.loads(config_path.read_text())["mcpServers"]
+        assert sidecar_a.exists()
+
+        # Later: term-b ran in the same workdir and is the last to close. Its
+        # unblocked cleanup reconciles term-a's orphaned ownership.
+        provider_b, _ = self._provider_in(tmp_path, monkeypatch, "term-b")
+        provider_b._deliver_mcp_servers({"other": {"type": "stdio", "command": "demo2"}})
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider_b.cleanup()
+
+        assert not config_path.exists()
+        assert not sidecar_a.exists()
+
+    def test_failed_sidecar_write_fails_the_delivery(self, tmp_path, monkeypatch):
+        provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.devin_cli.locked_atomic_write",
+            lambda *a, **k: (_ for _ in ()).throw(OSError("read-only fs")),
+        )
+
+        with pytest.raises(OSError, match="read-only fs"):
+            provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+
+    def test_cursor_positioned_prompt_is_still_detected(self, tmp_path, monkeypatch):
+        """Raw pipe-pane streams carry cursor moves, not newlines (#row boundaries)."""
+        provider, _ = self._provider_in(tmp_path, monkeypatch, "term-a")
+        frame = "────\x1b[4;1H#"
+        assert provider._clean(frame).splitlines()[-1].strip() == "#"

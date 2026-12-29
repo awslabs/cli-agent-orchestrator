@@ -255,10 +255,24 @@ class TestSendKeys:
     def test_literal_path_waits_submit_delay_before_enter(self, client, mock_subprocess):
         """The typing must settle for submit_delay before the submitting C-m."""
         events = []
-        with patch("cli_agent_orchestrator.clients.tmux.time.sleep", side_effect=lambda s: events.append(("sleep", s))):
+
+        def record_sleep(seconds):
+            # At sleep time the literal chunks must already have been written,
+            # and the submitting C-m must not have been sent yet.
+            writes = [c[0][0] for c in payload_calls(mock_subprocess)]
+            events.append(
+                (
+                    seconds,
+                    any("-l" in cmd for cmd in writes),
+                    any("C-m" in cmd for cmd in writes),
+                )
+            )
+
+        with patch("cli_agent_orchestrator.clients.tmux.time.sleep", side_effect=record_sleep):
             client.send_keys("sess", "win", "hello", use_paste_buffer=False, submit_delay=0.7)
 
-        assert ("sleep", 0.7) in events
+        # The submit_delay sleep observed: chunks written, Enter not yet sent.
+        assert (0.7, True, False) in events
 
     def test_send_keys_without_paste_buffer_resolves_pane_target(self, mock_subprocess):
         """In pane mode the literal path must target the resolved pane id.
