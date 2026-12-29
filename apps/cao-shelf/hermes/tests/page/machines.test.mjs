@@ -68,7 +68,8 @@ async function flush() {
  *  focused agent's machine; its shelf answers name the backend's clock as this branch's REST route
  *  does (`served_at`), or, with `restClock: false`, do not (`main`'s backend). `retain: false`
  *  mounts a Desktop without retainProfileSocket. `hang`: the roster never answers. `routesWait`: a
- *  promise each read of a machine's routes waits for (routes that are slow to read). */
+ *  promise each read of a machine's routes waits for (routes that are slow to read), or a function
+ *  that gives it for each read. */
 async function mount(args) {
   lastMount = args
   const { machines, focused = null, active = null, restRoutes = {}, retain = true, hang = false, restClock = true, routesWait = null } = args
@@ -92,7 +93,9 @@ async function mount(args) {
   })
   host.profileRoutes = async connectionId => {
     routeReads.push(connectionId)
-    if (routesWait) await routesWait
+    // a function: each read of the routes asks it for the promise to wait for (null: none)
+    const wait = typeof routesWait === 'function' ? routesWait(connectionId) : routesWait
+    if (wait) await wait
     const all = Object.entries(machines).flatMap(([id, m]) => m.routes || [route(id)])
     return connectionId === undefined ? all : all.filter(r => r.connectionId === connectionId)
   }
@@ -3812,4 +3815,131 @@ test('a Stop dialog opened before the route is known goes off when the focus mov
   assert.equal(button('Stop session').disabled, true)
   await click(button('Stop session'))
   assert.equal(rest.filter(r => r.path === '/stop/execute').length, 0, 'the Stop was sent after the focus moved')
+})
+
+// ---------------------------------------- round 31: one key for drafts, drawers and Stop on both page kinds
+/** The one-machine page whose first read of the routes is slow (it answers when `first` does);
+ *  every later read of the routes answers at once. Its cards show before the route is known. */
+const slowFirstRoutes = async ({ backend = {}, restRoutes = {} } = {}) => {
+  const first = deferred()
+  let reads = 0
+  const machines = { local: { label: 'MacBook', backend: { shelf: historyPay, prompt: promptOf(['Deploy? [y/n]']), ...backend } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    routesWait: () => (reads++ === 0 ? first.promise : null),
+    restRoutes: {
+      'GET /shelf': historyPay,
+      'GET /terminals/w1/prompt': promptOf(['Deploy? [y/n]']),
+      'GET /sessions/pay/history': () => HIST('0a0a0a0a'),
+      'GET /history': () => ({ closed: [], complete: true }),
+      ...restRoutes
+    }
+  })
+  await routesLate()
+  await flush()
+  assert.equal(document.querySelector('[data-machine]') === null, true, 'the one-machine page')
+  assert.ok(payCard(), 'the cards show before the route is known')
+  return { machines, first }
+}
+
+test('5082074160: the route comes with a second machine in one read of the machines: the drafts and the open drawers are in the new section', async () => {
+  const { machines } = await slowFirstRoutes()
+  await type(payCard().querySelector(ASK_BOX), 'status?')
+  await type(payCard().querySelector(ANSWER_BOX), 'n, not yet')
+  await click(button('History (1)'))
+  await click(button('All history (1 closed helpers)'))
+  // the next read of the machines names the route and a second ready machine at once
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  const card = () => payCard(section('local'))
+  assert.ok(card(), 'the machines page shows pay')
+  assert.equal(card().querySelector(ASK_BOX).value, 'status?', 'the Ask draft was lost at the switch')
+  assert.equal(card().querySelector(ANSWER_BOX).value, 'n, not yet', 'the Answer draft was lost at the switch')
+  assert.ok(regionIn(section('local'), 'History of pay'), 'the History drawer closed at the switch')
+  assert.ok(regionIn(section('local'), 'All history'), 'All history closed at the switch')
+  assert.equal(payCard(section('vm-1')).querySelector(ASK_BOX).value, '', 'another machine\'s card got the draft')
+})
+
+test('5082074160: a Stop planned before the route comes with a second machine in one read: its dialog is on and stops over REST', async () => {
+  const planned = deferred()
+  const { machines } = await slowFirstRoutes({
+    restRoutes: {
+      'POST /stop/plan': () => planned.promise,
+      'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+    }
+  })
+  await click(buttonIn(payCard(), 'Stop…'))
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  assert.ok(section('local') && section('vm-1'), 'the machines page')
+  await act(async () => planned.resolve(planOf('pay')))
+  await flush()
+  assert.ok(dialog() !== null, 'the Stop dialog did not open')
+  assert.equal(stopOff() === null, true, `the Stop dialog is off for the same route: ${stopOff()?.textContent}`)
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, `the Stop was not sent: ${text()}`)
+  assert.deepEqual(actionsOn('local').filter(c => c.method.startsWith(`${RPC}stop`)), [], 'the Stop went to another door')
+})
+
+for (const [outcome, reply, line] of [
+  ['delivered', () => ({ delivery: 'delivered' }), 'Message delivered to the conductor of pay.'],
+  ['result_unknown', () => ({ error: { code: 'result_unknown', message: ASK_UNKNOWN_BACKEND, retryable: false } }), ASK_UNKNOWN_BACKEND]
+]) {
+  test(`5082074200: an Ask sent before the route comes, its reply after (${outcome}): the sent text is cleared and no second Ask is offered`, async () => {
+    const asked = deferred()
+    const sends = []
+    const { first } = await slowFirstRoutes({ restRoutes: { 'POST /sessions/pay/ask': body => { sends.push(body); return asked.promise } } })
+    await type(payCard().querySelector(ASK_BOX), 'status?')
+    await click(buttonIn(payCard(), 'Ask'))
+    assert.equal(sends.length, 1)
+    await act(async () => first.resolve())
+    await flush()
+    assert.equal(payCard().querySelector(ASK_BOX).value, 'status?', 'the text on its way was lost when the route came')
+    await act(async () => asked.resolve(reply()))
+    await flush()
+    assert.ok(text().includes(line), text())
+    assert.equal(payCard().querySelector(ASK_BOX).value, '', 'the sent text stays in the box')
+    assert.equal(buttonIn(payCard(), 'Ask').disabled, true, 'the same Ask is offered again')
+    await click(buttonIn(payCard(), 'Ask'))
+    assert.equal(sends.length, 1, 'the message was sent twice')
+  })
+}
+
+for (const [outcome, reply, line] of [
+  ['delivered', () => ({ delivered: true }), ANSWERED],
+  ['result_unknown', () => ({ error: { code: 'result_unknown', message: 'CAO did not answer, so it is not known whether the answer was typed.', retryable: false } }), 'not known whether the answer was typed']
+]) {
+  test(`5082074200: an Answer sent before the route comes, its reply after (${outcome}): the sent text is cleared`, async () => {
+    const replied = deferred()
+    const { first } = await slowFirstRoutes({ restRoutes: { 'POST /terminals/w1/answer': () => replied.promise } })
+    await type(payCard().querySelector(ANSWER_BOX), 'y')
+    await click(buttonIn(payCard(), 'Answer'))
+    await act(async () => first.resolve())
+    await flush()
+    assert.equal(payCard().querySelector(ANSWER_BOX).value, 'y', 'the text on its way was lost when the route came')
+    await act(async () => replied.resolve(reply()))
+    await flush()
+    assert.ok(text().includes(line), text())
+    assert.equal(payCard().querySelector(ANSWER_BOX).value, '', 'the sent text stays in the box')
+  })
+}
+
+test('5082074245: a Stop planned before the route comes, its plan after: the dialog is on and stops over REST', async () => {
+  const planned = deferred()
+  const { first } = await slowFirstRoutes({
+    restRoutes: {
+      'POST /stop/plan': () => planned.promise,
+      'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+    }
+  })
+  await click(buttonIn(payCard(), 'Stop…'))
+  await act(async () => first.resolve())
+  await flush()
+  await act(async () => planned.resolve(planOf('pay')))
+  await flush()
+  assert.ok(dialog() !== null, 'the Stop dialog did not open')
+  assert.equal(stopOff() === null, true, `the Stop dialog is off for the same route: ${stopOff()?.textContent}`)
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, `the Stop was not sent: ${text()}`)
 })

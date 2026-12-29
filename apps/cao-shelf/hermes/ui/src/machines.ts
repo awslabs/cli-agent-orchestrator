@@ -322,6 +322,16 @@ export function routeKey(machine: Pick<HostMachine, 'id' | 'route'>): string {
   return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null])
 }
 
+/** One key per machine and profile: where the page owner holds what the cards of that profile on
+ *  that machine hold (drafts, drawers; `PanelScopeContext`) and the one-machine page's Stop. Hermes
+ *  lists one route per connection and profile (`buildRegistryProfileRoutes` in
+ *  `apps/desktop/electron/plugin-profile-routes.ts` keeps the first per `connectionId` and
+ *  `profile`), so a machine section knows it from its route, and the one-machine page from where
+ *  its read went (the focused agent's connection and profile) before the roster names that route. */
+export function placeKey(connectionId: string, profile: string): string {
+  return JSON.stringify([connectionId, profile])
+}
+
 /** The route key of the route `target` names (a focused agent's connection and profile: where a
  *  REST read went), from the routes the machines' last read found on that connection; null when
  *  the target names no profile (no focused agent) or that read found no such route. It is the key

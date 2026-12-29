@@ -10,7 +10,7 @@ import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
 import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
-import { type HostMachine, type RestTarget, getHost, readKey, restDisconnected, restStillAt, restTarget } from './machines'
+import { type HostMachine, type RestTarget, getHost, placeKey, readKey, restDisconnected, restStillAt, restTarget } from './machines'
 import { restOnly } from './rpc'
 import { clearStarts, heldReason, onMachine, useStarts } from './starts'
 import { StartHold } from './components/StartHold'
@@ -55,11 +55,6 @@ const LOCAL = '\nthe page\'s machine'
  *  else. */
 const READ_AT = new WeakMap<object, RestTarget>()
 
-/** Where the page owner holds what the one-machine page's cards hold (drafts, drawers) while the
- *  roster does not name the route of their read yet (its routes are slow to read): that read's
- *  connection and profile. Once the route's key is known, it is moved there (`moveScope`). */
-const restScope = (at: RestTarget) => JSON.stringify(['rest', at.connectionId, at.profile])
-
 /** Why a call pinned to `at` is refused now: the page cannot tell where REST goes (then or now),
  *  or it goes elsewhere. */
 const pinRefusal = (at: RestTarget) => () =>
@@ -72,7 +67,7 @@ const pinRefusal = (at: RestTarget) => () =>
 function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: HostMachine[] | null; others?: HostMachine[] }) {
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, moveScope } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
@@ -137,20 +132,19 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const readScope = read ? `${readConnection ?? ''}\n${readProfile ?? ''}\n` : ''
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
   const cardsOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
+  // the key of that read's route, once the roster names it (`readKey`): this page tells its reason
+  // there too (below)
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null
-  // the drawers and panels (a card's History, All history) are held under the same route, so they
-  // belong to the route the cards were read from (Copilot 5065031496): the same route's section
-  // shows them open after a switch to several machines. Until
-  // the roster names that route (its routes are slow to read), under the read's own connection and
-  // profile, moved to the route's key when it is known: from the same read target only, so nothing
-  // typed for one connection or profile shows on another's cards
-  const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null
-  const panelScope = readRoute ?? pendingScope ?? ''
-  // and so is a Stop operation of its cards (its route's reason is reported under the same key)
-  const stopKey = readRoute ?? pendingScope ?? ONE_PAGE
-  useLayoutEffect(() => {
-    if (readRoute && pendingScope) moveScope(pendingScope, readRoute)
-  }, [readRoute, pendingScope, moveScope])
+  // the drawers and panels (a card's History, All history) and the drafts are held under the
+  // machine and profile the cards were read from (`placeKey`; Copilot 5065031496), which a machine
+  // section of that route has too: they show there after a switch to several machines, also when
+  // the roster names the route only then. A read of another connection or profile is another key,
+  // so nothing typed for one shows on another's cards. Without a focused agent the profile is not
+  // told: '' (the cards' own state, as on main)
+  const place = readAt && readAt.connectionId !== null && readAt.profile !== null ? placeKey(readAt.connectionId, readAt.profile) : null
+  const panelScope = place ?? ''
+  // and so is a Stop operation of its cards (its reason is reported under the same key)
+  const stopKey = place ?? ONE_PAGE
   const [historyOpen, toggleHistory] = usePanel('all-history', panelScope)
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
   const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
@@ -189,6 +183,12 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
     if (door) report(stopKey, routeReason)
   }, [door, stopKey, routeReason, report])
   useEffect(() => () => { if (door) report(stopKey, undefined) }, [door, stopKey, report])
+  // and under the key of its route once the roster names it: a Stop opened in that route's section
+  // before a switch to one machine stays on here
+  useEffect(() => {
+    if (readRoute) report(readRoute, routeReason)
+  }, [readRoute, routeReason, report])
+  useEffect(() => () => { if (readRoute) report(readRoute, undefined) }, [readRoute, report])
   // the cards' context; a form opened here has its own adapter and the page's own reason
   const ctx = useMemo(() => ({
     api: cardApi,

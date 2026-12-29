@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   CONNECT_ON_DEMAND, FOCUS_UNKNOWN, type HermesHost, type HermesRoute, ROUTES_WAIT_MS, getHost, pickRoute, readFocus,
-  newRouteCache, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
+  newRouteCache, placeKey, preferredMachines, readKey, readMachines, restDisconnected, restGoesTo, restStillAt, restTarget, restTargets,
   retainRoute, runsAsOtherProfile, routeCurrent, routeKey, routeRequest, toMachines,
 } from '../src/machines'
 import { MACHINE_TEXT } from '../src/shared/machines'
@@ -615,5 +615,16 @@ describe('round 28: a focus that cannot be read chooses no route (5073236111)', 
     // once the focus can be read again, the same routes are current
     get = () => null
     for (const m of machines) expect(routeCurrent(host, m)).toBe(true)
+  })
+})
+
+describe('round 31: one key per machine and profile (Copilot 5082074160, 5082074200, 5082074245)', () => {
+  it('placeKey is the same for a route and for a read of its connection and profile, and another for another profile', () => {
+    const [m] = toMachines([src('local')], [r('local')], { connectionId: 'local', profile: 'default' })
+    expect(placeKey(m.route!.connectionId, m.route!.profile)).toBe(placeKey('local', 'default'))
+    expect(placeKey('local', 'ops')).not.toBe(placeKey('local', 'default'))
+    expect(placeKey('vm-1', 'default')).not.toBe(placeKey('local', 'default'))
+    // never a route key: a section's own Stop stays on its route key
+    expect(placeKey('local', 'default')).not.toBe(routeKey(m))
   })
 })

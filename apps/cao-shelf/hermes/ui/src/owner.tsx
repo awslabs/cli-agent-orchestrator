@@ -9,8 +9,9 @@ import { routeKey } from './machines'
 import type { Machines } from './useMachines'
 import { StopDialog, StopPlanning } from './components/StopDialog'
 
-/** A Stop pressed on a card: the route it was pressed on (`key`; `label` names its machine, '' on
- *  the one-machine page), that route's adapter and the session as they were then. */
+/** A Stop pressed on a card: where it was pressed (`key`: a machine section's route key, or on the
+ *  one-machine page the machine and profile of its read, `placeKey`; `label` names its machine, ''
+ *  on the one-machine page), that route's adapter and the session as they were then. */
 export interface StopRequest {
   key: string
   label: string
@@ -79,10 +80,6 @@ export interface PageOwnerValue {
    *  while one is (the other page kind) offers no second Ask. Each ends when its call settles. */
   asking: ReadonlySet<string>
   setAsking: (key: string, on: boolean) => void
-  /** The drafts, the open drawers and panels and the Stop operation held under route `from` are
-   *  held under `to` now, once (the one-machine page learns the key of the route its cards were read
-   *  from: `restScope`; it reports its reason under `to` itself). */
-  moveScope: (from: string, to: string) => void
 }
 
 /** A value typed in a card that the page owner holds (`useDraft`): the route and CAO address of
@@ -135,11 +132,12 @@ export interface StopScope {
 
 export const StopScopeContext = createContext<StopScope | null>(null)
 
-/** The route the drawers and panels below it read from: a machine section's route key, or, on the
- *  one-machine page, the key of the route its shelf read went to (`readKey`; Copilot 5065031496),
- *  as its Stop and its cards' calls are; until the roster names that route, the read's own
- *  connection and profile (`restScope` in App.tsx), moved to the key when it is known ('' when the
- *  page does not know where the read went). */
+/** Where the drawers and panels below it are held: the machine and profile they read from
+ *  (`placeKey`), which both page kinds know from their first render. A machine section knows it
+ *  from its route; the one-machine page from the connection and profile its shelf read went to
+ *  (Copilot 5065031496), before the roster names that route. So nothing held moves when the route
+ *  becomes known or the page switches kind. '' when the page does not know where the read went (no
+ *  focused agent: the profile REST read is not told). */
 export const PanelScopeContext = createContext('')
 
 /** The scope of the cards of one CAO address below the current one: a session's History drawer is
@@ -366,33 +364,6 @@ export function PageOwner({ children }: { children: ReactNode }) {
   }, [setOp])
   const closeStop = useCallback(() => setOp(null), [setOp])
 
-  const moveScope = useCallback((from: string, to: string) => {
-    // the Stop operation of that route stays open and on (the same operation: its dialog stays)
-    if (current.current?.key === from) setOp({ ...current.current, key: to })
-    setPanels(prev => {
-      const held = [...prev].filter(k => k.startsWith(`${from}\n`))
-      if (!held.length) return prev
-      const next = new Set(prev)
-      for (const k of held) {
-        next.delete(k)
-        next.add(`${to}${k.slice(from.length)}`)
-      }
-      return next
-    })
-    setDrafts(prev => {
-      if (![...prev.values()].some(d => d.route === from)) return prev
-      // what is already held under `to` stays: a move never writes over a newer text
-      const next = new Map<string, Draft>([...prev].filter(([, d]) => d.route !== from))
-      for (const [key, d] of prev) {
-        if (d.route !== from) continue
-        const [, ...rest] = JSON.parse(key) as unknown[]
-        const moved = JSON.stringify([to, ...rest])
-        if (!next.has(moved)) next.set(moved, { ...d, route: to })
-      }
-      return next
-    })
-  }, [setOp])
-
   const value = useMemo<PageOwnerValue>(() => ({
     notice,
     announce: setNotice,
@@ -414,8 +385,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
     keepDrafts,
     asking: pendingAsks,
     setAsking,
-    moveScope,
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking, moveScope])
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking])
 
   // the Stop dialog's own context: the route's adapter it opened with, and nothing that follows
   // the section (the dialog reads only `api`; its Stop button follows `reasons` below)

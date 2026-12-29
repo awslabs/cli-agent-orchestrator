@@ -7,7 +7,7 @@ import { MACHINE_TEXT, machineNotice, machineView } from '../shared/machines'
 import { groupByTier, tierItems } from 'shelf-core-ui/logic/shelf'
 import type { ShelfResponse } from 'shelf-core-ui/types'
 import { ShelfContext } from '../context'
-import { type HostMachine, getHost, retainRoute } from '../machines'
+import { type HostMachine, getHost, placeKey, retainRoute } from '../machines'
 import { useShelfNow } from '../clock'
 import { useNeedsNotice } from '../needs'
 import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useKeepDrafts, useOwner, usePanel } from '../owner'
@@ -76,6 +76,14 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   const { id, label } = machine
 
   useEffect(() => onReason(routeKey, view.disabledReason), [routeKey, view.disabledReason, onReason])
+  // Where the page owner holds what this route's cards hold (drafts, drawers) and the one-machine
+  // page's Stop of this machine and profile (`placeKey`): the one-machine page uses the same key
+  // from its first read, so nothing moves at a switch. Its reason is told there too, so a Stop
+  // opened on the one-machine page stays on here. A Stop opened here keeps the route key: its
+  // adapter is this route's, so it goes off once the route is not on the page.
+  const place = machine.route ? placeKey(machine.route.connectionId, machine.route.profile) : ''
+  useEffect(() => { if (place) onReason(place, view.disabledReason) }, [place, view.disabledReason, onReason])
+  useEffect(() => () => { if (place) onReason(place, undefined) }, [place, onReason])
   useEffect(() => {
     onRefresh?.(routeKey, refresh)
     return () => onRefresh?.(routeKey, undefined)
@@ -93,7 +101,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
   const cards = shelf && view.showSessions ? shelf : null
   const now = useShelfNow(cards ? cards.generated_at : undefined, receivedAt)
   // the drafts of this route's cards (`useDraft`) end with their session in a read that shows them
-  useKeepDrafts(routeKey, cards)
+  useKeepDrafts(place || null, cards)
   const announce = useCallback((msg: string) => onNotice(machineNotice(label, msg)), [label, onNotice])
   const ctx = useMemo(() => (api ? {
     api,
@@ -139,7 +147,7 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
       {ctx && cards ? (
         <SectionContext.Provider value={sectionValue}>
         <StopScopeContext.Provider value={sectionValue}>
-        <PanelScopeContext.Provider value={routeKey}>
+        <PanelScopeContext.Provider value={place}>
         <ShelfContext.Provider value={ctx}>
           <CaoScope base={cards.cao.base_url}>
           {groups ? (
