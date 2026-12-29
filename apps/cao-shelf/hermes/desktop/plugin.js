@@ -624,8 +624,11 @@ function answerOn(connection, terminal, body, answer) {
   );
 }
 const MACHINE_OF = /* @__PURE__ */ new WeakMap();
+function machineOf(api) {
+  return MACHINE_OF.get(api);
+}
 function answerHeld(api, terminal) {
-  const connection = MACHINE_OF.get(api);
+  const connection = machineOf(api);
   return connection !== void 0 && answerHeldOn(connection, terminal);
 }
 const READS = /* @__PURE__ */ new WeakMap();
@@ -1078,8 +1081,9 @@ const StopScopeContext = createContext(null);
 const PanelScopeContext = createContext("");
 function CaoScope({ base, children }) {
   const outer = useContext(PanelScopeContext);
+  const drafts = useMemo(() => outer ? { route: outer, base } : null, [outer, base]);
   return /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: outer ? `${outer}
-${base}` : "", children });
+${base}` : "", children: /* @__PURE__ */ jsx(DraftScopeContext.Provider, { value: drafts, children }) });
 }
 function usePanel(id, at) {
   const owner = useContext(PageOwnerContext);
@@ -1097,6 +1101,42 @@ ${id}`;
   }, [setPanel, key, open]);
   return [open, toggle];
 }
+const DraftScopeContext = createContext(null);
+const askSlot = (conductor) => JSON.stringify(["ask", conductor]);
+const answerSlot = (terminal) => JSON.stringify(["answer", terminal]);
+const liveKey = (session, slot) => JSON.stringify([session, slot]);
+function useDraft(session, slot, name) {
+  const owner = useContext(PageOwnerContext);
+  const scope = useContext(DraftScopeContext);
+  const [own, setOwn] = useState("");
+  const setDraft = scope ? owner?.setDraft : void 0;
+  const route = scope?.route ?? "";
+  const base = scope?.base ?? "";
+  const key = JSON.stringify([route, base, session, slot, name]);
+  const set = useCallback((update) => {
+    if (!setDraft) {
+      setOwn(update);
+      return;
+    }
+    setDraft(key, { route, base, session, slot }, (prev) => typeof update === "function" ? update(prev) : update);
+  }, [setDraft, key, route, base, session, slot]);
+  return [setDraft ? owner.drafts.get(key)?.value ?? "" : own, set];
+}
+function useKeepDrafts(route, shelf) {
+  const keep = useContext(PageOwnerContext)?.keepDrafts;
+  useEffect(() => {
+    if (!keep || !route || !shelf) return;
+    const live = /* @__PURE__ */ new Set();
+    for (const s of shelf.sessions || []) {
+      if (s.conductor) live.add(liveKey(s.name, askSlot(s.conductor.id)));
+      for (const t of [s.conductor, ...s.helpers || []]) {
+        if (t && t.status === "waiting_user_answer") live.add(liveKey(s.name, answerSlot(t.id)));
+      }
+    }
+    keep(route, shelf.cao?.base_url ?? "", live);
+  }, [keep, route, shelf]);
+}
+const askKey = (machine, session, conductor) => JSON.stringify([machine, session, conductor]);
 function reasonOf(reasons, key, gone) {
   return key in reasons ? reasons[key] : gone ?? `${MACHINE_TEXT.unreachable}.`;
 }
@@ -1109,6 +1149,8 @@ function PageOwner({ children }) {
   const ops = useRef(0);
   const [tiers, setTiers] = useState(loadTiers);
   const [panels, setPanels] = useState(() => /* @__PURE__ */ new Set());
+  const [drafts, setDrafts] = useState(() => /* @__PURE__ */ new Map());
+  const [pendingAsks, setPendingAsks] = useState(() => /* @__PURE__ */ new Set());
   const machines = useRef(void 0);
   const roster = useCallback(() => machines.current, []);
   const setRoster = useCallback((m) => {
@@ -1134,6 +1176,31 @@ function PageOwner({ children }) {
     if (prev.has(key) === open2) return prev;
     const next = new Set(prev);
     if (open2) next.add(key);
+    else next.delete(key);
+    return next;
+  }), []);
+  const setDraft = useCallback((key, at, update) => setDrafts((prev) => {
+    const was = prev.get(key)?.value ?? "";
+    const value2 = update(was);
+    if (value2 === was) return prev;
+    const next = new Map(prev);
+    if (value2 === "") next.delete(key);
+    else next.set(key, { ...at, value: value2 });
+    return next;
+  }), []);
+  const keepDrafts = useCallback((route, base, live) => setDrafts((prev) => {
+    let next = null;
+    for (const [key, d] of prev) {
+      if (d.route !== route || d.base === base && live.has(liveKey(d.session, d.slot))) continue;
+      next ??= new Map(prev);
+      next.delete(key);
+    }
+    return next ?? prev;
+  }), []);
+  const setAsking = useCallback((key, on) => setPendingAsks((prev) => {
+    if (prev.has(key) === on) return prev;
+    const next = new Set(prev);
+    if (on) next.add(key);
     else next.delete(key);
     return next;
   }), []);
@@ -1191,8 +1258,13 @@ function PageOwner({ children }) {
     setPanel,
     roster,
     setRoster,
-    onRoster
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster]);
+    onRoster,
+    drafts,
+    setDraft,
+    keepDrafts,
+    asking: pendingAsks,
+    setAsking
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking]);
   const stopApi = stop?.api ?? null;
   const stopCtx = useMemo(() => stopApi ? {
     api: stopApi,
@@ -1434,15 +1506,17 @@ function deliveryText(delivery, name) {
   return tpl.replace("{name}", name);
 }
 const PROMPT_REFRESH_MS = 1e4;
-function AnswerBox({ terminal, onNotice }) {
+function AnswerBox({ session, terminal, onNotice }) {
   const { api, disabledReason } = useShelfCtx();
   const [prompt, setPrompt] = useState(null);
   const [readError, setReadError] = useState("");
   const [changed2, setChanged] = useState(false);
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useDraft(session, answerSlot(terminal.id), "answer");
+  const [shownToken, setShown] = useDraft(session, answerSlot(terminal.id), "prompt");
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
   const shown = useRef("");
+  shown.current = shownToken;
   const typed = useRef("");
   typed.current = answer;
   const paused = Boolean(useContext(SectionContext)) && Boolean(disabledReason);
@@ -1460,7 +1534,10 @@ function AnswerBox({ terminal, onNotice }) {
           setAnswer("");
           setChanged(true);
         }
-        if (seen) shown.current = seen;
+        if (seen && seen !== shown.current) {
+          shown.current = seen;
+          setShown(seen);
+        }
         setPrompt(d);
         setReadError("");
       }).catch((err) => {
@@ -1475,7 +1552,7 @@ function AnswerBox({ terminal, onNotice }) {
       gone = true;
       stop();
     };
-  }, [api, terminal.id, terminal.last_active, reads, paused]);
+  }, [api, terminal.id, terminal.last_active, reads, paused, setAnswer, setShown]);
   const token = prompt && typeof prompt.prompt_token === "string" && prompt.prompt_token || "";
   const held = answerHeld(api, terminal.id);
   const heldText = held && !busy ? MACHINE_TEXT.answerHeld : null;
@@ -1590,28 +1667,34 @@ function SessionCard({ session, onNotice }) {
   const held = scope && owner ? { scope, owner } : null;
   const busyStop = held?.owner.stopping;
   const stopOff = disabledReason || (busyStop === "planning" ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null);
-  const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState(null);
   const [hist, toggleHist] = usePanel(`history
 ${session.name}`);
   const conductor = session.conductor;
+  const [text, setText] = useDraft(session.name, askSlot(conductor?.id ?? ""), "ask");
+  const machine = machineOf(api);
+  const setAsking = owner?.setAsking;
+  const pendingKey = setAsking && machine !== void 0 && conductor ? askKey(machine, session.name, conductor.id) : null;
+  const asking = pendingKey !== null && owner.asking.has(pendingKey);
   const stale = session.tier === "stale";
   const waiting = [conductor, ...session.helpers || []].filter(
     (t) => t != null && t.status === "waiting_user_answer"
   );
   const ask = () => {
-    if (!conductor || !text.trim()) return;
+    if (!conductor || !text.trim() || asking) return;
     const sent = text;
     const clearSent = () => setText((now) => now === sent ? "" : now);
-    setBusy(true);
+    const key = pendingKey;
+    const pending = (on) => key && setAsking ? setAsking(key, on) : setBusy(on);
+    pending(true);
     api.ask(session.name, { message: sent.trim(), conductor_id: conductor.id }).then((res) => {
       onNotice(deliveryText(res.delivery ?? "", session.name));
       clearSent();
     }).catch((err) => {
       onNotice(messageOf(err));
       if (resultUnknown(err)) clearSent();
-    }).finally(() => setBusy(false));
+    }).finally(() => pending(false));
   };
   const stop = () => {
     if (held) {
@@ -1646,7 +1729,7 @@ ${session.name}`);
               {
                 variant: "destructiveOutline",
                 size: "xs",
-                disabled: busy || Boolean(stopOff),
+                disabled: busy || asking || Boolean(stopOff),
                 title: stopOff || void 0,
                 onClick: stop,
                 children: "Stop…"
@@ -1695,7 +1778,7 @@ ${session.name}`);
             Button,
             {
               size: "sm",
-              disabled: busy || !text.trim() || Boolean(disabledReason),
+              disabled: busy || asking || !text.trim() || Boolean(disabledReason),
               title: disabledReason || void 0,
               onClick: ask,
               children: "Ask"
@@ -1703,7 +1786,7 @@ ${session.name}`);
           )
         ] }) : null,
         hist ? /* @__PURE__ */ jsx(HistoryDrawer, { session: session.name }) : null,
-        waiting.map((t) => /* @__PURE__ */ jsx(AnswerBox, { terminal: t, onNotice }, t.id)),
+        waiting.map((t) => /* @__PURE__ */ jsx(AnswerBox, { session: session.name, terminal: t, onNotice }, t.id)),
         plan ? /* @__PURE__ */ jsx(StopDialog, { session, plan, onClose: () => setPlan(null), onNotice }) : null
       ]
     }
@@ -1778,6 +1861,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
   useEffect(() => retainRoute(getHost(), retained), [retained]);
   const cards = shelf && view.showSessions ? shelf : null;
   const now = useShelfNow(cards ? cards.generated_at : void 0, receivedAt);
+  useKeepDrafts(routeKey2, cards);
   const announce = useCallback((msg) => onNotice(machineNotice(label, msg)), [label, onNotice]);
   const ctx = useMemo(() => api ? {
     api,
@@ -2407,6 +2491,7 @@ ${readProfile ?? ""}
   const noSnapshot = Boolean(shelf) && !cao.reachable && !everRead;
   const disabledReason = off ? MACHINE_TEXT.notConnected : loadError ? "The CAO Shelf API is not answering." : shelf && !cao.reachable ? "CAO is not reachable." : null;
   const groups = visible.length > 0 ? groupByTier(visible) : null;
+  useKeepDrafts(readRoute, shelf && !noSnapshot ? shelf : null);
   const startAt = door ? restTarget(getHost()) : { connectionId: LOCAL };
   const startOff = heldReason(startAt.connectionId);
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
