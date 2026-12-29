@@ -7916,11 +7916,13 @@ def dispatch_input(
         # wait for this message's turn, not read the last turn's answer as COMPLETED.
         #
         # A terminal that is still PROCESSING can end that turn while this message is typed.
-        # The monitor is told when the Enter is due, so that it does not take the old turn's
-        # end for this message's (#2140).
+        # The monitor is told when the last Enter is due, so that it does not take the old turn's
+        # end for this message's (#2140). The backends press further Enters 0.5 s apart.
         busy: dict[str, Any] = {}
+        submit_due_s = 0.0
         if provider is not None and current_status == TerminalStatus.PROCESSING:
-            busy = {"busy_submit_delay": provider.paste_submit_delay}
+            submit_due_s = provider.paste_submit_delay + 0.5 * (enter_count - 1)
+            busy = {"busy_submit_delay": submit_due_s}
         mark_first = False
         if provider is not None and provider.assume_processing_on_dispatch is True:
             mark_first = True
@@ -8002,6 +8004,8 @@ def dispatch_input(
                 dispatch_boundary = status_monitor.output_generation(terminal_id)
                 if boundary_samples is not None:
                     boundary_samples.before_write = dispatch_boundary
+                if busy:
+                    status_monitor.expect_submit(terminal_id, submit_due_s)
             except Exception as exc:  # noqa: BLE001 - see above
                 logger.warning(
                     "Could not re-sample the dispatch boundary for %s before the pane "
