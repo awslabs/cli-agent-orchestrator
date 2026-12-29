@@ -1184,6 +1184,12 @@ def _memory_start_prompt(skill_prompt: Optional[str], terminal_id: str) -> Optio
     return f"{context}\n\n{skill_prompt}" if skill_prompt else context
 
 
+# ``get_output`` starts with one of these when it found no answer. The raw pane follows the line.
+_NO_RESPONSE = "[NO RESPONSE"
+_PARTIAL_RESPONSE = "[PARTIAL RESPONSE"
+RAW_PANE_MARKERS = (_NO_RESPONSE, _PARTIAL_RESPONSE)
+
+
 class OutputMode(str, Enum):
     """Output mode for terminal history retrieval.
 
@@ -6015,7 +6021,7 @@ def _message_in_composer(
 
 
 def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
-    """A Kimi paste repaint alone can earn a fresh PROCESSING stamp.
+    """A paste repaint alone can earn a fresh PROCESSING stamp.
 
     ``None`` means the box cannot be read, or holds a collapsed paste, and no
     activity followed the send.
@@ -6030,7 +6036,14 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     if composer is None or isinstance(composer, ComposerPasteToken):
         # A collapsed paste or an unknown frame can still hold the draft, and
         # a running turn hides the box too. Only activity tells them apart.
-        started = _worker_is_started_direct(terminal_id, provider, accept_retained_completed=False)
+        if getattr(provider, "supports_direct_status_probe", False) is True:
+            started = _worker_is_started_direct(
+                terminal_id, provider, accept_retained_completed=False
+            )
+        else:
+            # A dispatch-dependent detector can report PROCESSING on an old
+            # frame. Use only activity observed since the send.
+            started = status_monitor.probe_execution_evidence(terminal_id, provider)
         return False if started else None
     # Any readable draft can cause the repaint. Only the recovery path
     # decides if it matches the message closely enough to retry Enter.
@@ -8414,7 +8427,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[PARTIAL RESPONSE - response marker not found, buffer overflow likely "
+                    f"{_PARTIAL_RESPONSE} - response marker not found, buffer overflow likely "
                     f"({actual_lines} lines retrieved)]\n{full_output}"
                 )
             else:
@@ -8426,7 +8439,7 @@ def get_output(terminal_id: str, mode: OutputMode = OutputMode.FULL) -> str:
                     overflow_threshold,
                 )
                 return (
-                    f"[NO RESPONSE - agent completed without producing a text response "
+                    f"{_NO_RESPONSE} - agent completed without producing a text response "
                     f"({actual_lines} lines in buffer)]\n{full_output}"
                 )
 

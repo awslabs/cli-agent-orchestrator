@@ -361,10 +361,14 @@ def test_what_another_terminal_is_asked_does_not_matter(pane):
 
 
 @ORDERS
-def test_a_question_typed_before_the_last_one_showed_work_is_not_told_apart(pane, idle):
+def test_a_question_typed_before_the_last_one_showed_work_is_not_told_apart(
+    pane, idle, monkeypatch
+):
     _ask(C, "question from C")
     idle(pane)
     _ask(X, "question from X")
+    # The wait for S to start on the first question is over (#1495).
+    monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRM_TIMEOUT", 0)
     idle(pane)  # S still shows the old prompt
     assert [text for _, text in pane.typed] == ["question from C", "question from X"]
     assert _received(C) == []
@@ -373,6 +377,28 @@ def test_a_question_typed_before_the_last_one_showed_work_is_not_told_apart(pane
     for caller in (C, X):
         (text,) = _received(caller)
         assert MAYBE in text and text.endswith("---\none answer to both")
+
+
+@ORDERS
+@pytest.mark.parametrize("path", ["confirmation off", "herdr TUI"])
+def test_another_attempt_before_work_shows_mixes_no_answers(pane, idle, monkeypatch, path):
+    """No submit confirmation runs here, so S can be tried again before it starts (#1495)."""
+    if path == "herdr TUI":
+        monkeypatch.setattr(inbox_module, "INBOX_SUBMIT_CONFIRMATION", True)
+        inbox_module.get_backend().supports_event_inbox.return_value = True
+        inbox_module.get_backend().event_inbox_confirms_submit.return_value = False
+    _ask(C, "question from C")
+    _ask(X, "question from X")
+    for caller in (C, X):
+        idle(pane)
+        idle(pane)  # S still shows the old prompt
+        pane.monitor.note_native_activity(S)  # how herdr reports work; not read on tmux
+        pane.answers(f"answer for {caller}")
+    idle(pane)
+    assert [text for _, text in pane.typed] == ["question from C", "question from X"]
+    for caller in (C, X):
+        (text,) = _received(caller)
+        assert text.endswith(f"---\nanswer for {caller}") and MAYBE not in text
 
 
 @pytest.fixture

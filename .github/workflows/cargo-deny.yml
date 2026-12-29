@@ -29,8 +29,7 @@ name: cargo-deny
 # Linux-only Docker action alone.
 
 on:
-  pull_request:
-    branches: [main]
+  pull_request: # every pull request, whatever its base branch
   merge_group:
   schedule:
     # Mondays 07:30 UTC — half an hour after secret-scan.yml's 07:00 gitleaks sweep, so the

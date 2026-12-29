@@ -24,6 +24,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "launch_without_wor
 NEW = f"{0x1A2B3C4D:08x}"
 OLD = f"{0x5E6F7A8B:08x}"
 CONDUCTOR = "/backlog/workplaces/demo/conductor"
+CHECK = "cao conductor backlog --workplace demo"
 ORDINARY = {
     "interactive": ["--agents", "dev", "--provider", "claude_code"],
     "headless": ["--agents", "dev", "--headless", "--auto-approve", "--session-name", "s1"],
@@ -38,6 +39,8 @@ class Reply:
         self._body = body
 
     def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
         return self._body
 
     def raise_for_status(self):
@@ -353,6 +356,21 @@ def test_a_launch_without_an_answer_says_how_to_bind(api, person):
     assert ordinary.output.endswith("Failed to connect to cao-server: timed out\n")
 
 
+@pytest.mark.parametrize("state", ["pending", "applied"])
+def test_an_error_after_the_bind_says_only_what_is_still_open(api, person, monkeypatch, state):
+    monkeypatch.setattr(launch_module, "wait_for_initial_delivery", lambda *a, **k: None)
+    monkeypatch.setattr(launch_module, "poll_until_done", lambda *a, **k: None)
+    api.replies[("PUT", CONDUCTOR)] = Reply(202, {"status": state})
+    api.replies[("GET", f"/terminals/{NEW}/output")] = Unreachable("timed out")
+    done = launch("--headless", "do it")
+    error = done.output.partition("Failed to connect to cao-server: timed out")[2]
+    assert done.exit_code == 1 and "If the agent started anyway" not in done.output
+    check = f"Its binding was pending. To check: {CHECK}\n"
+    assert error == (
+        "\n" if state == "applied" else f"\nThe agent was started in terminal {NEW}. {check}"
+    )
+
+
 def test_a_conductor_bound_during_the_launch_is_not_replaced(api, person):
     unbound = Reply(200, {"conductor": "unbound", "binding": None})
     api.replies[("GET", CONDUCTOR)] = [unbound, unbound, bound()]
@@ -402,6 +420,59 @@ def test_a_workplace_that_cannot_be_read_names_the_setup_command(api, person, an
     assert len(api.calls) == 1
 
 
+MISSING = "Error: backlog record or route missing\n"
+
+
+@pytest.mark.parametrize(
+    ("attempts", "said", "unsaid"),
+    [
+        ({}, "attempts are off", "settings has an invalid value"),
+        ({"attempts": "invalid_settings"}, "backlog.max_heavy", "cao workplace init"),
+    ],
+)
+def test_attempts_that_are_not_active_are_named(api, person, attempts, said, unsaid):
+    # Without attempts the server has no conductor route, so it answers 404 for the route itself.
+    api.replies[("GET", CONDUCTOR)] = Reply(404, {})
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective"} | attempts)
+    done = launch()
+    assert done.exit_code == 1 and ("POST", "/sessions") not in api.order()
+    assert said in done.output and unsaid not in done.output and MISSING not in done.output
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        Reply(200, {"mode": "effective", "attempts": "effective"}),
+        Reply(200, {"mode": "effective", "attempts": "read_only"}),
+        Reply(200, {"mode": "diagnostic"}),
+        Reply(200, []),
+        Reply(200, ValueError("not JSON")),
+        Reply(403, {}),
+        Reply(503, {}),
+        Unreachable("down"),
+    ],
+)
+def test_a_missing_conductor_route_stays_that_without_a_clear_status(api, person, status):
+    api.replies[("GET", CONDUCTOR)] = Reply(404, {})
+    api.replies[("GET", "/backlog/status")] = status
+    assert launch().output == MISSING
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (Unreachable("timed out"), "could not reach the backlog server"),
+        (Reply(403, {}), "backlog access refused"),
+        (Reply(503, {}), "backlog storage unavailable"),
+    ],
+)
+def test_another_error_is_not_blamed_on_attempts(api, person, answer, said):
+    api.replies[("GET", CONDUCTOR)] = answer
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective"})
+    assert launch().output == f"Error: {said}\n"
+    assert ("GET", "/backlog/status") not in api.order()
+
+
 def test_a_bad_name_makes_no_request(api, person):
     done = CliRunner().invoke(cli, ["launch", "--agents", "dev", "--workplace", "../x"])
     assert done.exit_code == 1 and api.calls == []
@@ -429,6 +500,43 @@ def test_another_provider_cannot_be_woken_yet(api, person):
     assert done.exit_code == 0 and not hook_sent(api)
     assert "codex can't be woken by CAO yet" in done.output.partition("Proceed?")[0]
     assert "backlog_list" in done.output
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+@pytest.mark.parametrize("path", ["off", "ok", "stalled", "failing"])
+def test_with_messages_on_any_provider_is_told_that_cao_wakes_it(api, person, provider, path):
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch(provider=provider)
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and hook_sent(api) is (provider == "claude_code")
+    assert ("types a message" in asked) is (path != "off")
+    assert ("can't be woken" in asked) is (path == "off" and provider == "codex")
+    assert ("passes its Stop hook" in asked) is (provider == "claude_code")
+    (status,) = api.sent("GET", "/backlog/status")
+    assert status["params"] == {"workplace": "demo"}
+
+
+@pytest.mark.parametrize("path", ["ok", "stalled", "failing"])
+@pytest.mark.parametrize(
+    ("name", "answer", "said"),
+    [
+        ("find_stop_hook", None, "no cao-stop-hook program"),
+        ("blocked_by_policy", True, "managed Claude Code settings block this hook"),
+    ],
+)
+def test_with_messages_on_a_missing_hook_is_still_named(
+    api, person, monkeypatch, name, answer, said, path
+):
+    from cli_agent_orchestrator.utils import stop_hook
+
+    monkeypatch.setattr(stop_hook, name, lambda: answer)
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch()
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and not hook_sent(api)
+    assert said in asked and "types a message" in asked
 
 
 @pytest.mark.parametrize("wake", ["dry_run", None, "unavailable", "invalid_settings"])

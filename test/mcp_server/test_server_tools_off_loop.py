@@ -270,6 +270,7 @@ def memory_backend(monkeypatch: pytest.MonkeyPatch) -> None:
         created_at=1,
         updated_at=1,
         superseded=[],
+        similar=[],
     )
     deleted = MagicMock()
     deleted.__bool__.return_value = True

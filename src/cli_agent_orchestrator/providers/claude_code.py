@@ -1225,6 +1225,13 @@ class ClaudeCodeProvider(BaseProvider):
                         "--strict-mcp-config",
                     ]
                 )
+        else:
+            # No agent profile: still honor per-launch model and effort overrides,
+            # matching honors_model(None, None, ...) and honors_effort(None, None).
+            if self._model:
+                command_parts.extend(["--model", self._model])
+            if self._effort:
+                command_parts.extend(["--effort", str(self._effort)])
 
         # Apply tool restrictions via --disallowedTools flags.
         # --dangerously-skip-permissions bypasses prompts but --disallowedTools

@@ -1,0 +1,12 @@
+ π > ⬢ Local Model > 🗑 cao-omp.sample/fixture ▶─7%───╎┃100K─
+╰─ /mo
+❯ ⬢  model             Model: fixture/local-model          █
+  ⬢  modelpreset       Presets: none saved                 │
+  📂 move              Move the current session to a       │
+                       different directory                 │
+  🧠 memory            Inspect and operate memory          │
+                       maintenance                         │
+  📁 remove-dir        Remove a workspace directory from   │
+                       this session                        │
+  📂 wt                Move this session into a new        │
+                       worktree, changes included          │

@@ -52,11 +52,11 @@ export function rowsFromDeclaredInputs(inputs: unknown): InputRow[] {
 
 const INT_RE = /^\s*[+-]?\d+\s*$/
 
-// A row's value as the server expects it, by the declared type: the same rules as
-// the CLI's `_coerce` (cli/commands/workflow.py). An `int` or `bool` input sent as
-// a string is a 400, so those go out as JSON numbers and booleans. Undeclared rows
-// get the CLI's guess (true/false -> bool, a bare integer -> int); declared
-// string and path rows stay strings. An empty `int` is left out, so its default
+// A row's value as the server expects it, by the declared type. The server also
+// converts `int` and `bool` strings (`_validate_inputs` in workflow_service.py), but
+// converting here shows a bad number before the run is sent. Undeclared rows get a
+// guess (true/false -> bool, a bare integer -> int); declared string and path rows
+// stay strings. An empty `int` is left out, so its default
 // applies (or the server reports it missing).
 export function coerceInput(row: InputRow): { value?: unknown; error?: string } {
   const low = row.value.trim().toLowerCase()

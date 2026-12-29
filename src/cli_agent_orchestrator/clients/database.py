@@ -2646,18 +2646,27 @@ def _migrate_needs_you_record() -> None:
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
     never duplicate or reopen closed rows.
+
+    With the event journal on, every row the backfill opens or the reconcile closes also gets a
+    ``needs_you.*`` event in the same transaction, so a failed event write rolls back the whole
+    migration step and the next start tries again. With it off, ``cao_events`` is not touched.
     """
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services import event_store
     from cli_agent_orchestrator.services.needs_you_record import (
         backfill_plan_records,
         reconcile_plan_approvals,
     )
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
     try:
+        journal = get_event_settings()["enabled"] is True
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
             _ensure_needs_you_record_schema(conn)
+            if journal:
+                event_store.migrate(conn)
             existing = {
                 row[0]
                 for row in conn.execute(
@@ -2666,9 +2675,11 @@ def _migrate_needs_you_record() -> None:
                 )
             }
             if "workflow_plan_request" in existing:
-                backfill_plan_records(conn, approvals_table="workflow_plan_approval" in existing)
+                backfill_plan_records(
+                    conn, approvals_table="workflow_plan_approval" in existing, journal=journal
+                )
             if "workflow_plan_approval" in existing:
-                reconcile_plan_approvals(conn)
+                reconcile_plan_approvals(conn, journal=journal)
     except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
         logger.warning("needs_you_record migration failed: %s", type(e).__name__)
 
@@ -4972,12 +4983,27 @@ def create_inbox_message(
 
 def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
     """Count pending messages grouped by the requested receivers."""
+    return {
+        receiver_id: count
+        for receiver_id, (count, _) in get_pending_inbox_summaries(receiver_ids).items()
+    }
+
+
+def get_pending_inbox_summaries(
+    receiver_ids: List[str],
+) -> Dict[str, Tuple[int, Optional[datetime]]]:
+    """Return each pending count and the oldest creation time in one query."""
     if not receiver_ids:
         return {}
 
     with SessionLocal() as db:
-        counts = (
-            db.query(InboxModel.receiver_id, func.count(InboxModel.id))
+        summaries = (
+            db.query(
+                InboxModel.receiver_id,
+                func.count(InboxModel.id),
+                func.min(InboxModel.created_at, type_=String),
+                func.count(InboxModel.created_at),
+            )
             .filter(
                 InboxModel.status == MessageStatus.PENDING.value,
                 InboxModel.receiver_id.in_(receiver_ids),
@@ -4985,7 +5011,16 @@ def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
             .group_by(InboxModel.receiver_id)
             .all()
         )
-        return {receiver_id: int(count) for receiver_id, count in counts}
+    result = {}
+    for receiver_id, count, oldest, dated_count in summaries:
+        oldest_at = None
+        if count == dated_count and isinstance(oldest, str):
+            try:
+                oldest_at = as_utc(datetime.fromisoformat(oldest))
+            except ValueError:
+                pass
+        result[receiver_id] = (int(count), oldest_at)
+    return result
 
 
 def _inbox_message_from_row(row: InboxModel) -> InboxMessage:
@@ -5304,6 +5339,31 @@ def update_message_status(
             db.commit()
             return True
         return False
+
+
+def withdraw_pending_message(message_id: int, note: str) -> bool:
+    """Take back a system notice that no delivery has claimed yet: FAILED, with ``note``.
+
+    For the server code that queued the notice and no longer wants it typed. It is one
+    compare-and-set, as in :func:`update_message_status`. True means that the text was never
+    typed and never will be. False means that a delivery came first, or that the row is not a
+    pending system notice.
+    """
+    with SessionLocal() as db:
+        changed = (
+            db.query(InboxModel)
+            .filter(
+                InboxModel.id == message_id,
+                InboxModel.status == MessageStatus.PENDING.value,
+                InboxModel.is_system_notice == 1,
+            )
+            .update(
+                {InboxModel.status: MessageStatus.FAILED.value, InboxModel.last_error: note},
+                synchronize_session=False,
+            )
+        )
+        db.commit()
+        return bool(changed == 1)
 
 
 def move_messages(message_ids: List[int], old: MessageStatus, new: MessageStatus) -> List[int]:

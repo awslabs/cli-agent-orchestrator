@@ -80,6 +80,7 @@ class InjectionConfig(BaseModel):
     mode: Literal["v1", "v2"] = "v1"
     budget_chars: Dict[str, int] = Field(default_factory=lambda: PROVIDER_BUDGETS.copy())
     pinned_rules: List[str] = Field(default_factory=list)
+    note_rulings: List[str] = Field(default_factory=list)
     lessons: bool = False
 
 
@@ -87,6 +88,7 @@ _INJECTION_V2_DEFAULTS = {
     "mode": "v1",
     "budget_chars": PROVIDER_BUDGETS,
     "pinned_rules": [],
+    "note_rulings": [],
     "lessons": False,
 }
 
@@ -115,6 +117,7 @@ class MemoryConfig(BaseModel):
     enabled: bool = True
     receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     store_scope_feedback: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
+    store_similar: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     usage_receipt: dict[str, bool] = Field(default_factory=lambda: {"enabled": False})
     explain_enabled: bool = True
     non_accessing_inspection: bool = True
@@ -165,6 +168,12 @@ class TerminalConfig(BaseModel):
 class AppsConfig(BaseModel):
     enabled: bool = False
     static_dir: Optional[str] = None
+
+
+class ActConfig(BaseModel):
+    """``act``: checks of outward actions (``cao act``)."""
+
+    enabled: bool = False
 
 
 class DataFoundationSpawnEdgesConfig(BaseModel):
@@ -227,6 +236,7 @@ class CAOConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
+    act: ActConfig = Field(default_factory=ActConfig)
     data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -269,6 +279,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "terminal.idle_timeout.idle_minutes": 60,
     "apps.enabled": False,
     "apps.static_dir": None,
+    "act.enabled": False,
     "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
@@ -549,6 +560,16 @@ def _get_from_file(path: str) -> Any:
     return _get_nested(data, tuple(path.split(".")))
 
 
+def _roles_in_effect(data: Dict[str, Any]) -> Any:
+    """Return the custom roles that settings ``data`` defines, nested format first."""
+    # Nested format: {"agents": {"roles": {...}}}
+    nested = data.get("agents", {})
+    if isinstance(nested, dict) and isinstance(nested.get("roles"), dict):
+        return nested["roles"]
+    # Legacy flat format: {"roles": {...}}
+    return data.get("roles", {})
+
+
 def _get_owned_section(path: str, default: Any) -> Any:
     """Delegate reads for agents/skills/server/memory to settings_service."""
     from cli_agent_orchestrator.services import settings_service
@@ -561,13 +582,7 @@ def _get_owned_section(path: str, default: Any) -> Any:
     if path == "agents.disabled_dirs":
         return settings_service.get_disabled_agent_dirs()
     if path == "agents.roles":
-        data = settings_service._load()
-        # Nested format: {"agents": {"roles": {...}}}
-        nested = data.get("agents", {})
-        if isinstance(nested, dict) and "roles" in nested and isinstance(nested["roles"], dict):
-            return nested["roles"]
-        # Legacy flat format: {"roles": {...}}
-        return data.get("roles", {})
+        return _roles_in_effect(settings_service._load())
     if path == "skills.extra_dirs":
         return settings_service.get_extra_skill_dirs()
     if section == "server":
@@ -581,6 +596,8 @@ def _get_owned_section(path: str, default: Any) -> Any:
             return settings_service.is_memory_receipt_enabled()
         if key == "store_scope_feedback.enabled":
             return settings_service.is_memory_store_scope_feedback_enabled()
+        if key == "store_similar.enabled":
+            return settings_service.is_memory_store_similar_enabled()
         if key == "usage_receipt.enabled":
             return settings_service.is_memory_usage_receipt_enabled()
         if key == "lifecycle.enabled":
@@ -727,17 +744,25 @@ def _set_value(path: str, value: Any) -> Any:
     if path == "agents.roles" or path.startswith("agents.roles."):
         # Write both nested and flat for backward compat
         roles: Any = {}
+        dropped: Dict[str, Any] = {}
 
         def update_roles(data: Dict[str, Any]) -> None:
-            nonlocal roles
+            nonlocal roles, dropped
             if path == "agents.roles":
                 roles = value
             else:
                 role_name = path.split(".", 2)[2]
-                roles = data.get("roles", {})
-                if not isinstance(roles, dict):
-                    roles = {}
+                # Start from the roles that are read back, or this write drops them.
+                current = _roles_in_effect(data)
+                roles = dict(current) if isinstance(current, dict) else {}
                 roles[role_name] = value
+                flat = data.get("roles")
+                if isinstance(flat, dict):
+                    dropped = {
+                        name: tools
+                        for name, tools in flat.items()
+                        if name != role_name and roles.get(name) != tools
+                    }
             # Nested format
             agents_section = data.get("agents", {})
             if not isinstance(agents_section, dict):
@@ -748,6 +773,13 @@ def _set_value(path: str, value: Any) -> Any:
             data["roles"] = roles
 
         _mutate_raw(update_roles)
+        if dropped:
+            logger.warning(
+                "The top-level 'roles' in settings.json had definitions that were not in effect, "
+                "because 'agents.roles' is used instead. They are now removed: %s. To use one, "
+                "set it again: cao config set agents.roles.<name> '<tools>'",
+                json.dumps(dropped),
+            )
         return roles
     if path.startswith("memory."):
         key = path.split(".", 1)[1]
@@ -760,6 +792,8 @@ def _set_value(path: str, value: Any) -> Any:
         return _set_validated_terminal_value(path, value)
     if path.startswith("data_foundation"):
         _check_data_foundation_value(path, value)
+    if path.split(".")[0] == "act" and (path != "act.enabled" or not isinstance(value, bool)):
+        raise ValueError("act has one setting: act.enabled, true or false")
 
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
@@ -833,6 +867,7 @@ _ALL_PATHS = sorted(
         "memory.role_family.enabled",
         "memory.receipt.enabled",
         "memory.store_scope_feedback.enabled",
+        "memory.store_similar.enabled",
         "memory.usage_receipt.enabled",
         "memory.lint_enabled",
         "memory.compile_mode",
@@ -852,6 +887,7 @@ _ALL_PATHS = sorted(
         "terminal.keep_finished.on_cap",
         "terminal.idle_timeout.enabled",
         "terminal.idle_timeout.idle_minutes",
+        "act.enabled",
     }
 )
 
@@ -949,6 +985,7 @@ class ConfigService:
                 store_scope_feedback={
                     "enabled": settings_service.is_memory_store_scope_feedback_enabled()
                 },
+                store_similar={"enabled": settings_service.is_memory_store_similar_enabled()},
                 usage_receipt={"enabled": settings_service.is_memory_usage_receipt_enabled()},
                 explain_enabled=settings_service.is_memory_explain_enabled(),
                 non_accessing_inspection=settings_service.is_non_accessing_inspection_enabled(),
@@ -997,6 +1034,7 @@ class ConfigService:
                 enabled=_get_value("apps.enabled", default=False),
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
+            act=ActConfig(enabled=_get_value("act.enabled") is True),
             data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),

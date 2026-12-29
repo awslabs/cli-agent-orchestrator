@@ -201,6 +201,7 @@ from cli_agent_orchestrator.services.cleanup_service import (
     cleanup_old_data,
 )
 from cli_agent_orchestrator.services.config_service import ConfigService
+from cli_agent_orchestrator.services.done_checks import MAX_LEAVES
 from cli_agent_orchestrator.services.ephemeral_service import EphemeralPolicyError
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.event_log_service import RING_CAPACITY
@@ -965,11 +966,29 @@ class RunStepRequest(BaseModel):
         allow_inf_nan=False,
         description="Maximum total seconds awaiting user answers when timeout_excludes_waiting is true",
     )
+    produces: Optional[list[str]] = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_LEAVES,
+        description=(
+            "Files this step has to write, relative to its working directory. The step "
+            "fails with kind 'produces_failed' unless each one is new or changed since the "
+            "step began, not empty and at most 64 MiB. Rejected with 422 together with "
+            "use_worktree or reuse_terminal_id."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_waiting_timeout(self) -> "RunStepRequest":
         if self.max_waiting is not None and not self.timeout_excludes_waiting:
             raise ValueError("max_waiting requires timeout_excludes_waiting")
+        return self
+
+    @model_validator(mode="after")
+    def validate_produces(self) -> "RunStepRequest":
+        """The files are read before the terminal exists, so its directory must be known."""
+        if self.produces is not None and (self.use_worktree or self.reuse_terminal_id is not None):
+            raise ValueError("produces cannot be combined with use_worktree or reuse_terminal_id")
         return self
 
     @model_validator(mode="after")
@@ -1878,9 +1897,11 @@ class UpdateFlowRequest(BaseModel):
 
 def _reconcile_memory_at_startup() -> None:
     """Apply bounded memory repair and keep server startup resilient."""
+    format_repair_error: Optional[Callable[[Exception], str]] = None
     try:
         from cli_agent_orchestrator.services import memory_reconciliation
 
+        format_repair_error = memory_reconciliation.format_repair_error
         repair_report = memory_reconciliation.reconcile_memory_startup()
         if repair_report is not None:
             logger.info(repair_report.summary_text())
@@ -1892,9 +1913,12 @@ def _reconcile_memory_at_startup() -> None:
                 report.summary_text(),
             )
         else:
+            error_detail = (
+                format_repair_error(exc) if format_repair_error is not None else type(exc).__name__
+            )
             logger.error(
                 "automatic memory repair failed (%s); run `cao memory repair --apply`",
-                type(exc).__name__,
+                error_detail,
             )
 
 
@@ -2796,17 +2820,23 @@ def journal(
 
 @app.get("/needs-you")
 async def needs_you(
+    request: Request,
     _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
 ) -> Dict[str, Any]:
     """List what is waiting for a person, oldest first (issue #1669).
 
-    Three kinds of item, metadata only. ``worker_question``: a terminal whose cached status (the
+    Metadata only. A client must skip a ``kind`` it doesn't know: kinds can be added.
+
+    Three kinds are always on. ``worker_question``: a terminal whose cached status (the
     status monitor's last reading, never a re-detection; on Herdr and Herdr app the newest
     ``launch_status_events`` row of its current launch) is ``waiting_user_answer``, with
     ``waiting_since`` from ``launch_status_events`` (``null`` when no time was recorded).
     ``plan_approval``: a refused script plan that has no approval yet, with its ``workflow_name``
     and ``last_requested_at``. ``unconfirmed_messages``: a terminal whose inbox messages may not
-    have arrived. No prompt, answer, input or plan is ever returned.
+    have arrived. With ``backlog.wake.needs_you_feed`` on, ``backlog_item`` and
+    ``backlog_workplace`` list what waits for a person in the backlog, as ``kind``, ``id`` and
+    ``waiting_since`` only, for a caller that the backlog's own read routes accept. No prompt,
+    answer, input or plan is ever returned.
 
     There is no limit and no paging. An unreadable store is a 503, never a shorter list. Read
     scope, like ``GET /journal``.
@@ -2814,7 +2844,10 @@ async def needs_you(
     from cli_agent_orchestrator.services import needs_you as needs_you_service
 
     try:
-        items = await asyncio.to_thread(needs_you_service.collect)
+        # The backlog answers with its rows' source, or with None for a caller its own reads refuse.
+        backlog = getattr(request.app.state, "backlog_needs_you", None)
+        source = backlog(request) if backlog is not None else None
+        items = await asyncio.to_thread(needs_you_service.collect, source)
     except needs_you_service.NeedsYouUnavailable as exc:
         logger.warning("GET /needs-you could not read a source: %s", exc)
         raise HTTPException(
@@ -7037,13 +7070,17 @@ async def _record_job_state(job_id: Optional[str], state: str, **fields: Any) ->
         "`{message, kind, terminal_id}`. **`kind` is authoritative** — "
         '`kind="error"` means the worker CRASHED (terminal reached ERROR), '
         '`kind="timeout"` means the completion budget or cumulative user-wait cap '
-        'was reached, and `kind="provider_error"` means '
+        'was reached, `kind="provider_error"` means '
         "the provider refused in band (the CLI exited cleanly with an error "
-        "payload sitting where the answer belongs). The HTTP status mirrors "
-        "`kind` (502 = crashed or provider refusal, 504 = completion or waiting timeout) for "
+        'payload sitting where the answer belongs), and `kind="produces_failed"` means '
+        "a file declared in `produces` is missing, empty or unchanged, or could not be checked. "
+        "The HTTP status mirrors `kind` (502 = crashed, provider refusal or failed file "
+        "check, 504 = completion or waiting timeout) for "
         "transport-layer consumers, but a caller MUST branch on `kind`, not the "
-        "status code. `terminal_id` names the live terminal (read it as a field; "
-        "never regex-scrape `message`)."
+        "status code. `terminal_id` names the step's terminal and can be null (read it as a "
+        "field; never regex-scrape `message`). After `provider_error` and `produces_failed` "
+        "the server has already tried to delete a terminal that the step created, unless the "
+        "request set `teardown` to false. A reused terminal is never deleted."
     ),
 )
 async def run_step(
@@ -7068,19 +7105,24 @@ async def run_step(
     out, not just inferable from the handler):
 
     - A failed step returns a STRUCTURED detail object
-      ``{"message": str, "kind": "timeout"|"error"|"provider_error",
+      ``{"message": str, "kind": "timeout"|"error"|"provider_error"|"produces_failed",
       "terminal_id": str|None}``.
     - ``kind`` is the AUTHORITATIVE discriminator. ``kind="error"`` => the worker
       CRASHED (the terminal reached ``TerminalStatus.ERROR``); ``kind="timeout"``
       => the readiness, completion, or cumulative user-wait budget elapsed;
       ``kind="provider_error"`` => the provider refused in band (issue #638: a
-      model/API error printed where the model's answer belongs). The HTTP status
-      is derived FROM ``kind`` (``error``/``provider_error`` -> 502 Bad Gateway,
-      ``timeout`` -> 504 Gateway Timeout) as a convenience for transport-layer
+      model/API error printed where the model's answer belongs);
+      ``kind="produces_failed"`` => a file in ``produces`` is missing, empty or
+      unchanged, or could not be checked (issue #639). The HTTP status
+      is derived FROM ``kind`` (``timeout`` -> 504 Gateway Timeout, the others ->
+      502 Bad Gateway) as a convenience for transport-layer
       consumers — a client that can read the body MUST branch on ``kind``, not the
       status code.
-    - ``terminal_id`` names the live terminal the step ran on (when known) so a
-      caller can report/clean it up without regex-scraping ``message``.
+    - ``terminal_id`` names the terminal the step ran on (when known) so a
+      caller can report/clean it up without regex-scraping ``message``. After
+      ``provider_error`` and ``produces_failed`` the server has already tried to delete
+      a terminal that the step created, unless the request set ``teardown=False``. A
+      reused terminal is never deleted.
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
@@ -7325,6 +7367,7 @@ async def run_step(
                     timeout=body.timeout,
                     timeout_excludes_waiting=body.timeout_excludes_waiting,
                     max_waiting=body.max_waiting,
+                    produces=tuple(body.produces or ()),
                 )
             ),
         )
@@ -7561,6 +7604,7 @@ async def run_step(
                 timeout=body.timeout,
                 timeout_excludes_waiting=body.timeout_excludes_waiting,
                 max_waiting=body.max_waiting,
+                produces=body.produces,
                 # BR-10: the ALREADY-RESOLVED directory rides the existing parameter, so
                 # ``run_agent_step``'s own ``working_directory is None and caller_id is
                 # not None`` guard simply does not fire and the resolution never runs
@@ -7691,7 +7735,7 @@ async def run_step(
         # that will never answer.
         code = (
             status.HTTP_502_BAD_GATEWAY
-            if e.kind in ("error", KIND_PROVIDER_ERROR)
+            if e.kind in ("error", KIND_PROVIDER_ERROR, "produces_failed")
             else status.HTTP_504_GATEWAY_TIMEOUT
         )
         raise HTTPException(
@@ -10426,7 +10470,8 @@ def _durable_error_kind(steps: List[Any]) -> Optional[str]:
     fallback after run state and the run-level kind. A reader who believed the
     old docstring would conclude the fallback runs on inference alone.
 
-    Persistors emit ``error``, ``timeout``, ``cancelled`` and ``provider_error``. A provider refusal
+    Persistors emit ``error``, ``timeout``, ``cancelled``, ``provider_error`` and
+    ``produces_failed``. A provider refusal
     remains recognised even though its diagnostic slug is not persisted.
 
     Reading via ``getattr(step, "error_kind", None)`` is kept rather than a direct attribute
@@ -10494,7 +10539,7 @@ def _resolve_error_kind(row: Any, steps: List[Any]) -> Optional[str]:
 #: ``artifact_defect`` default AND logs, because an unrecognised kind is exactly the case where a
 #: confident answer would be unearned. See ``_classify_failure``.
 _TRANSIENT_ERROR_KINDS = frozenset({"timeout"})
-_ARTIFACT_DEFECT_ERROR_KINDS = frozenset({"error", "provider_error"})
+_ARTIFACT_DEFECT_ERROR_KINDS = frozenset({"error", "provider_error", "produces_failed"})
 
 #: The three classifications this surface can emit. ``diverged`` and ``decision_required`` belong to the
 #: same vocabulary but are NOT here: both are live-call kinds returned as a 409 from the ``run_step``
@@ -10513,7 +10558,7 @@ def _classify_failure(row: Any, error_kind: Optional[str]) -> Optional[str]:
 
     ``error_kind`` IS A CAUSE TAXONOMY AND THIS IS A NEXT-ACTION TAXONOMY, which is the whole reason
     the function exists rather than the endpoint simply surfacing ``error_kind``. Production persistors
-    emit ``error``, ``provider_error``, ``timeout``, or ``cancelled``; ``transient`` and ``artifact_defect`` describe what
+    emit ``error``, ``provider_error``, ``produces_failed``, ``timeout``, or ``cancelled``; ``transient`` and ``artifact_defect`` describe what
     to do about those causes, and the mapping between them is a judgement rather than a rename.
 
     THE CANCELLED CHECK PRECEDES THE KIND, AND THE ORDER IS THE RULE. A run cancelled while a step was
@@ -10948,12 +10993,14 @@ async def cancel_workflow_run_endpoint(
 
     if getattr(record, "tier", "yaml") == "script":
         record_state = getattr(record, "state", None)
-        # A run whose ``_finalize`` has started (``finished_at`` set, journal write in
-        # flight) is terminal for cancel even while ``state`` still reads RUNNING, or
-        # the cancel would overwrite the terminal row being written and leave the run
-        # resumable, which re-runs the script (issue #1514 P1-1).
+        # A run that has ended (teardown or journal write in flight) is terminal for
+        # cancel even while ``state`` still reads RUNNING, or the cancel would overwrite
+        # the terminal row being written and leave the run resumable, which re-runs the
+        # script (issues #1514 P1-1 and #1659).
         settled = record_state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
-        if getattr(record, "finished_at", None) is not None or settled:
+        if settled or script_runner.script_run_is_settling(
+            cast(script_runner.ScriptRunRecord, record)
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=(
@@ -12658,6 +12705,7 @@ class InternalMemoryStoreRequest(BaseModel):
     # broke working callers. See LenientMemoryKey.
     key: Optional[LenientMemoryKey] = None
     tags: str = ""
+    kind: Optional[Literal["fact", "ruling", "state"]] = None
     terminal_context: Optional[InternalMemoryContext] = None
 
 
@@ -12730,30 +12778,37 @@ async def internal_memory_store(
 ) -> Any:
     """Store memory on this node for a remote CAO worker."""
     from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+    from cli_agent_orchestrator.services.memory_similar import find_similar
 
     _require_memory_enabled()
+    service = _get_memory_service()
+    terminal_context = (
+        body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
+    )
     try:
-        memory = await _get_memory_service().store(
+        memory = await service.store(
             content=body.content,
             scope=body.scope.value,
             memory_type=body.memory_type.value,
             key=body.key,
             tags=body.tags,
+            kind=body.kind,
             receipt_source_verified=False,
-            terminal_context=(
-                body.terminal_context.model_dump(exclude_none=True)
-                if body.terminal_context
-                else None
-            ),
+            terminal_context=terminal_context,
         )
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     result: Dict[str, Any] = {
         "memory": memory.model_dump(mode="json"),
         "action": memory.action,
     }
     if memory.superseded:
         result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+    similar = await find_similar(service, memory, terminal_context)
+    if similar:
+        result["similar"] = [item.model_dump(mode="json") for item in similar]
     return result
 
 
@@ -12986,6 +13041,8 @@ async def internal_memory_restore(
         )
     except PermissionError as error:
         raise HTTPException(status_code=403, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except MemoryPartialWriteError as error:
         return _memory_partial_write_response(error)
 
@@ -12997,13 +13054,18 @@ async def internal_memory_forget(
 ) -> Dict[str, Any]:
     """Forget memory using context resolved by a remote worker node."""
     _require_memory_enabled()
-    deleted = await _get_memory_service().forget(
-        key=body.key,
-        scope=body.scope.value,
-        terminal_context=(
-            body.terminal_context.model_dump(exclude_none=True) if body.terminal_context else None
-        ),
-    )
+    try:
+        deleted = await _get_memory_service().forget(
+            key=body.key,
+            scope=body.scope.value,
+            terminal_context=(
+                body.terminal_context.model_dump(exclude_none=True)
+                if body.terminal_context
+                else None
+            ),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     return {"deleted": deleted}
 
 
@@ -13484,6 +13546,8 @@ async def delete_memory_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Memory system is disabled"
         )
+    except ValueError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error)) from error
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -13,7 +13,7 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import islice, product
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -52,7 +52,14 @@ from cli_agent_orchestrator.services.memory_format import (
     parse_index_entry,
 )
 from cli_agent_orchestrator.services.memory_injection import render_memory_block
+from cli_agent_orchestrator.services.memory_injection_v2 import ruling_fits
+from cli_agent_orchestrator.services.memory_kind import (
+    read_kind,
+    set_kind,
+    validate_kind,
+)
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.vault.reader import (
     MEMORY_MANAGER_PROFILE,
     NO_REQUESTER_IDENTITY,
@@ -115,7 +122,12 @@ _VERSION_METADATA_RE = re.compile(r"^<!-- memory-version: (\{[^\n]*\}) -->\n?", 
 def _version_header_end(lines: list[str]) -> int:
     header_end = 0
     for index, line in enumerate(lines):
-        if line.startswith("# ") or line.startswith("<!-- id: ") or not line.strip():
+        if (
+            line.startswith("# ")
+            or line.startswith("<!-- id: ")
+            or line.startswith("<!-- cao-kind: ")
+            or not line.strip()
+        ):
             header_end = index + 1
             continue
         break
@@ -365,6 +377,11 @@ class MemoryNotFoundError(LookupError):
     def __init__(self, key: str) -> None:
         self.key = key
         super().__init__(f"memory not found: {key!r}")
+
+
+def _prefer_given_key(memories: list[Memory], key: str) -> list[Memory]:
+    """Keep the notes stored under ``key`` itself, or all of them if there are none."""
+    return [memory for memory in memories if memory.key == key] or memories
 
 
 class MemoryAmbiguousScopeError(LookupError):
@@ -1061,10 +1078,33 @@ class MemoryService:
         """
         return normalize_memory_key(key)[:60]
 
+    @classmethod
+    def _vault_keys(cls, key: str) -> list[str]:
+        """The keys a vault note may be stored under for a caller's ``key``, in lookup order.
+
+        A vault key such as ``my--key`` is valid but does not survive the
+        sanitiser, so it is tried as given first. ``is_cao_key`` admits no path.
+        """
+        sanitised = cls._sanitize_key(key)
+        return [key, sanitised] if key != sanitised and is_cao_key(key) else [sanitised]
+
     @staticmethod
     def _key_was_truncated(key: str) -> bool:
         """Return whether sanitization discarded characters past the 60-char cap."""
         return memory_key_was_truncated(key)
+
+    @staticmethod
+    def _require_writable_key(key: str, *, approved_rule: bool = False) -> bool:
+        from cli_agent_orchestrator.services.settings_service import get_approved_note_rulings
+
+        approved = key in get_approved_note_rulings()
+        if approved and not approved_rule:
+            raise ValueError(
+                f"{key} is an approved standing rule. Ask the operator to remove its key from "
+                "memory.injection.note_rulings before retrying. To edit an approved native ruling, "
+                "see docs/memory.md#approving-ruling-notes."
+            )
+        return approved
 
     # -------------------------------------------------------------------------
     # Path helpers
@@ -1170,6 +1210,7 @@ class MemoryService:
         terminal_context: Optional[dict],
         *,
         _allow_provider_import: bool = False,
+        _exact_key: bool = False,
     ) -> tuple[str, Optional[str], str]:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
@@ -1220,7 +1261,10 @@ class MemoryService:
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
             )
-        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        if key is None:
+            key = self.auto_generate_key(content)
+        elif not (_exact_key and is_cao_key(key)):
+            key = self._sanitize_key(key)
         tags = normalize_memory_tags(tags)
         if (
             not _allow_provider_import
@@ -1239,12 +1283,15 @@ class MemoryService:
         tags: str = "",
         terminal_context: Optional[dict] = None,
         occurred_at: Optional[datetime] = None,
+        kind: Optional[str] = None,
         *,
         auto_supersede: bool = True,
         receipt_source_verified: bool = True,
         _restore_expected_content: Optional[str] = None,
+        _approved_rule: bool = False,
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
+        _exact_key: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1283,7 +1330,14 @@ class MemoryService:
             tags,
             terminal_context,
             _allow_provider_import=_allow_provider_import,
+            _exact_key=_exact_key,
         )
+        approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
+        validate_kind(kind)
+        if approved_key and kind == "ruling" and not ruling_fits(content):
+            raise ValueError(
+                "approved ruling must be one line, at most 300 characters after normalization"
+            )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             PROVIDER_IMPORT_MARKER,
             has_provider_import_tag,
@@ -1300,6 +1354,8 @@ class MemoryService:
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if kind is not None:
+                    raise ValueError("vault-mapped memories do not support kind; omit kind")
                 if not _allow_provider_import and has_provider_import_tag(tags):
                     raise ValueError("provider-import is a reserved tag")
                 vault = next(
@@ -1396,9 +1452,14 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
             is_update = wiki_path.exists()
+            if not is_update and approved_key and kind == "ruling" and not ruling_fits(content):
+                raise ValueError(
+                    "approved ruling must be one line, at most 300 characters after normalization"
+                )
             if _allow_provider_import and is_update:
                 raise MemoryImportConflict("provider import topic already exists")
             imported_update = False
@@ -1408,10 +1469,18 @@ class MemoryService:
                 raise MemoryRestoreConflict("topic removed before restore")
             memory_id = str(uuid.uuid4())
             created_at = now
+            previous_kind: Optional[str] = None
 
             if is_update:
                 # Read existing file to get original created_at and id from comment
                 existing_content = wiki_path.read_text(encoding="utf-8")
+                previous_kind = read_kind(existing_content)
+                if kind is None and _restore_expected_content is None:
+                    kind = previous_kind
+                if approved_key and kind == "ruling" and not ruling_fits(content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
                 if not _allow_provider_import:
                     imported_header = _topic_header_match(existing_content.split("\n## ", 1)[0])
                     from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -1502,6 +1571,8 @@ class MemoryService:
                 )
                 if _allow_provider_import:
                     existing_content += PROVIDER_IMPORT_MARKER + "\n"
+            if kind is not None or (is_update and _restore_expected_content is not None):
+                existing_content = set_kind(existing_content, kind)
             appended = append_section(
                 existing_content,
                 MemoryAppendEntry(content=content, occurred_at=occurred_at, now=now),
@@ -1555,7 +1626,10 @@ class MemoryService:
                             is not None
                         ]
                     metadata = self._render_version_metadata(
-                        old_version, old_header.group("type").strip(), old_header.group("tags")
+                        old_version,
+                        old_header.group("type").strip(),
+                        old_header.group("tags"),
+                        previous_kind,
                     )
                     preamble_end = new_content.find("\n## ")
                     if preamble_end != -1:
@@ -1601,6 +1675,14 @@ class MemoryService:
             # written to the machine-wide federated tier is screened by the
             # secret gate (``scan_for_secrets``) earlier in ``store()`` and
             # rejected if it matches a credential pattern.
+            if is_update and approved_key and kind == "ruling":
+                # A compiled topic pins its whole body, not just this entry,
+                # so check what get_memory_context_v2 will pin after the append.
+                pinned = self._parse_pinned_ruling(wiki_path, new_content, key)
+                if pinned is not None and not ruling_fits(pinned.content):
+                    raise ValueError(
+                        "approved ruling must be one line, at most 300 characters after normalization"
+                    )
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
@@ -1636,6 +1718,7 @@ class MemoryService:
                     and is_update
                     and compile_mode_available
                     and compile_mode == "llm"
+                    and not approved_key
                 ):
                     self._schedule_background_compile(
                         scope=scope,
@@ -1797,6 +1880,7 @@ class MemoryService:
             scope_id=scope_id,
             file_path=str(wiki_path),
             tags=tags,
+            kind=kind,
             source_provider=source_provider,
             source_terminal_id=source_terminal_id,
             created_at=created_at,
@@ -1832,13 +1916,16 @@ class MemoryService:
         return f"{stamp}#{index}:{hashlib.sha256(f'{note_id}:{body}'.encode()).hexdigest()[:12]}"
 
     @staticmethod
-    def _render_version_metadata(version: str, memory_type: str, tags: str) -> str:
+    def _render_version_metadata(
+        version: str, memory_type: str, tags: str, kind: Optional[str] = None
+    ) -> str:
         # Keep JSON rendering separate from the Markdown persister for the #737 guard.
         import json
 
-        return json.dumps(
-            {"version": version, "type": memory_type, "tags": tags}, ensure_ascii=True
-        )
+        metadata = {"version": version, "type": memory_type, "tags": tags}
+        if kind is not None:
+            metadata["kind"] = kind
+        return json.dumps(metadata, ensure_ascii=True)
 
     @staticmethod
     def _metadata_for_version(raw: str, version: str) -> Optional[dict[str, str]]:
@@ -1972,7 +2059,8 @@ class MemoryService:
             raise PermissionError(
                 f"caller scope {caller_scope!r} may not write target scope {scope!r}"
             )
-        canonical = self._sanitize_key(key)
+        canonical = self._vault_keys(key)[0]
+        self._require_writable_key(canonical)
         scope_id = self.resolve_scope_id(scope, terminal_context)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
         from cli_agent_orchestrator.services.vault.binding import resolve
@@ -2090,10 +2178,13 @@ class MemoryService:
                 ),
                 key=canonical,
                 tags=metadata["tags"] if metadata else (header.group("tags") if header else ""),
+                kind=metadata.get("kind") if metadata else read_kind(text),
                 terminal_context=terminal_context,
                 auto_supersede=False,
                 receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
+                _approved_rule=False,
+                _exact_key=True,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
@@ -2567,9 +2658,20 @@ class MemoryService:
         (the bytes the scheduling store() wrote) when the compile finishes,
         otherwise a newer store() won the race and this result is dropped.
 
-        Returns a status string ("applied", "stale", "error", or
-        "fallback:<reason>") — background callers ignore it; the sweep reports it.
+        Returns a status string ("applied", "stale", "error", "refused:approved_rule",
+        "error:approval_settings", or "fallback:<reason>") — background callers ignore it;
+        the sweep reports it.
         """
+        from cli_agent_orchestrator.services.settings_service import (
+            get_approved_note_rulings,
+        )
+
+        try:
+            approved = key in get_approved_note_rulings()
+        except ValueError:
+            return "error:approval_settings"
+        if approved:
+            return "refused:approved_rule"
         from cli_agent_orchestrator.services import wiki_compiler
         from cli_agent_orchestrator.services.settings_service import (
             get_compile_timeout_s,
@@ -2628,6 +2730,13 @@ class MemoryService:
             return f"fallback:{result.fallback_reason}"
 
         compiled_content = result.compiled_content
+        if read_kind(expected_content) is not None:
+            try:
+                compiled_content = set_kind(compiled_content, read_kind(expected_content))
+            except ValueError:
+                logger.warning("background wiki compile lost id line (key=%s)", key)
+                _audit("compile_error", "compiled topic lost id line")
+                return "error"
 
         # Second-pass cross-reference detection (See-Also). Only runs when
         # the first pass actually used the LLM — append mode and fallbacks
@@ -2743,6 +2852,12 @@ class MemoryService:
             return "error"
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            try:
+                approved = key in get_approved_note_rulings()
+            except ValueError:
+                return "error:approval_settings"
+            if approved:
+                return "refused:approved_rule"
             # Drop the result if a concurrent store() changed the file.
             try:
                 current = wiki_path.read_text(encoding="utf-8")
@@ -3239,13 +3354,16 @@ class MemoryService:
         returns None with no differential errors. ALWAYS returns a fresh
         Memory instance (no cache across recalls).
         """
-        try:
-            normalized = self._normalize_key(key)
-        except ValueError:
-            return None
-        if normalized != key:
-            return None
-        sanitised = normalized[:60]
+        if is_cao_key(key):
+            sanitised = key
+        else:
+            try:
+                normalized = self._normalize_key(key)
+            except ValueError:
+                return None
+            if normalized != key:
+                return None
+            sanitised = normalized[:60]
         try:
             wiki_path = self.get_wiki_path(scope, scope_id, sanitised)
         except ValueError:
@@ -3711,7 +3829,9 @@ class MemoryService:
         if not _is_memory_enabled():
             return None
 
-        key = self._sanitize_key(key)
+        given_key = key
+        key = self._vault_keys(key)[0]
+        vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
             injection_only,
@@ -3771,7 +3891,11 @@ class MemoryService:
                     for indexed_entry in self._parse_index(index_path):
                         indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
                     index_cache[index_path] = indexed
-                entries = index_cache[index_path].get(key, [])
+                entries = [
+                    indexed_entry
+                    for candidate_key in vault_keys
+                    for indexed_entry in index_cache[index_path].get(candidate_key, ())
+                ]
             elif index_entries is not None:
                 entries = index_entries.get(index_path)
                 if entries is None:
@@ -3787,7 +3911,7 @@ class MemoryService:
                         if project_dir.name not in {"global", "federated"}
                         else None
                     )
-                if entry["key"] != key or (scope and entry["scope"] != scope):
+                if entry["key"] not in vault_keys or (scope and entry["scope"] != scope):
                     continue
                 entry_scope_id = entry.get("scope_id")
                 if selected_scope_id is not None and entry_scope_id != selected_scope_id:
@@ -3799,7 +3923,7 @@ class MemoryService:
                 ):
                     continue
                 memory = self._load_related_memory(
-                    key,
+                    entry["key"],
                     entry["scope"],
                     entry_scope_id,
                     count_entries=count_entries,
@@ -3808,14 +3932,14 @@ class MemoryService:
                 if memory is not None:
                     results.append(memory)
 
-        for binding in vault_bindings:
+        for binding, vault_key in product(vault_bindings, vault_keys):
             if scope is not None and binding.scope != scope:
                 continue
             if selected_scope_id is not None and binding.scope_id != selected_scope_id:
                 continue
             if injection_only:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=True,
@@ -3825,7 +3949,7 @@ class MemoryService:
                 )
             else:
                 memory = self._load_related_vault_memory(
-                    key,
+                    vault_key,
                     scope=binding.scope,
                     scope_id=binding.scope_id,
                     require_injectable=False,
@@ -3843,6 +3967,7 @@ class MemoryService:
             ):
                 results.append(memory)
 
+        results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
             precedence = {
@@ -3879,13 +4004,14 @@ class MemoryService:
         ):
             from cli_agent_orchestrator.services.memory_provider_import_policy import (
                 CuratorImportSource,
+                CuratorStateSource,
             )
 
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
                 ),
-                extra_sources=(CuratorImportSource(self),),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         if check is not None:
             results = list(
@@ -4022,13 +4148,14 @@ class MemoryService:
         ):
             from cli_agent_orchestrator.services.memory_provider_import_policy import (
                 CuratorImportSource,
+                CuratorStateSource,
             )
 
             check = memory_eligibility.begin_check(
                 memory_eligibility.EligibilityRequest.from_context(
                     "curated_recall", terminal_context
                 ),
-                extra_sources=(CuratorImportSource(self),),
+                extra_sources=(CuratorImportSource(self), CuratorStateSource(self)),
             )
         eligibility_kwargs: dict[str, Any] = {"eligibility": check} if check is not None else {}
 
@@ -4226,7 +4353,7 @@ class MemoryService:
         record_access: bool = True,
         opened: Optional[list[Memory]] = None,
     ) -> dict[str, Any]:
-        """Read one visible note by exact sanitised key.
+        """Read one visible note by its key as given, else by the sanitised key.
 
         Candidate discovery uses the exact-key recall primitive so unrelated
         topic files are not parsed. The census itself does not count as access;
@@ -4239,7 +4366,7 @@ class MemoryService:
             raise InvalidRelatedArgument("scope")
         if max_chars < 1:
             raise ValueError("max_chars must be at least 1")
-        sanitised = self._sanitize_key(key)
+        sanitised = self._vault_keys(key)[0]
         scopes = (
             [scope]
             if scope is not None
@@ -4270,7 +4397,7 @@ class MemoryService:
         matches = []
         for candidate_scope in scopes:
             memory = await self.read_exact_key(
-                sanitised,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4283,9 +4410,10 @@ class MemoryService:
                 matches.append(memory)
         if not matches:
             raise MemoryNotFoundError(sanitised)
+        matches = _prefer_given_key(matches, key)
         matched_scopes = list(dict.fromkeys(memory.scope for memory in matches))
         if scope is None and len(matched_scopes) > 1:
-            raise MemoryAmbiguousScopeError(sanitised, matched_scopes)
+            raise MemoryAmbiguousScopeError(matches[0].key, matched_scopes)
         memory = matches[0]
         if opened is not None:
             opened.append(memory)
@@ -4488,7 +4616,7 @@ class MemoryService:
             if any(type_ not in VALID_TYPES for type_ in types):
                 raise InvalidRelatedArgument("type")
         try:
-            canonical = self._sanitize_key(key)
+            canonical = self._vault_keys(key)[0]
         except ValueError:
             raise InvalidRelatedArgument("key") from None
         candidate_scopes = (
@@ -4505,7 +4633,7 @@ class MemoryService:
         matches = []
         for candidate_scope in candidate_scopes:
             memory = await self.read_exact_key(
-                canonical,
+                key,
                 scope=candidate_scope,
                 terminal_context=terminal_context,
                 record_access=False,
@@ -4518,13 +4646,14 @@ class MemoryService:
                 "error_kind": "not_found",
                 "error": f"memory not found: {canonical}",
             }
+        matches = _prefer_given_key(matches, key)
         identities = {(memory.scope, self._effective_scope_id(memory)) for memory in matches}
         if scope is None and len(identities) > 1:
             scopes = list(dict.fromkeys(memory.scope for memory in matches))
             return {
                 "success": False,
                 "error_kind": "ambiguous_scope",
-                "error": f"memory key is present in multiple scopes: {canonical}",
+                "error": f"memory key is present in multiple scopes: {matches[0].key}",
                 "scopes": scopes,
             }
 
@@ -4537,11 +4666,12 @@ class MemoryService:
         walked = MemoryRelationshipService(self._db_session_factory).neighbours(
             source.scope,
             source_scope_id,
-            [canonical],
+            [source.key],
             direction=direction,
             types=types,
             depth=depth,
             limit=min(max(limit * 4, 64), 400),
+            source_kind=source.source_kind,
         )
         available_by_key = {}
         for neighbour_key in dict.fromkeys(edge.neighbour_key for edge in walked):
@@ -4554,7 +4684,7 @@ class MemoryService:
             )
             if memory is not None:
                 available_by_key[memory.key] = memory
-        reached = {canonical}
+        reached = {source.key}
         edges: list[dict[str, Any]] = []
         neighbours: list[dict[str, Any]] = []
         emitted_neighbours: set[str] = set()
@@ -4710,9 +4840,12 @@ class MemoryService:
         )
         from cli_agent_orchestrator.services.memory_provider_import_policy import (
             CuratorImportSource,
+            CuratorStateSource,
         )
 
-        check = memory_eligibility.begin_check(request, extra_sources=(CuratorImportSource(self),))
+        check = memory_eligibility.begin_check(
+            request, extra_sources=(CuratorImportSource(self), CuratorStateSource(self))
+        )
         if superseded_failed:
             if check is None:
                 check = memory_eligibility.EligibilityCheck(request, [])
@@ -6168,6 +6301,12 @@ class MemoryService:
         )
         return memory
 
+    def _parse_pinned_ruling(self, topic: Path, file_content: str, key: str) -> Optional[Memory]:
+        """Parse an approved ruling topic exactly as the v2 pin path reads it."""
+        return self._parse_wiki_file(
+            topic, file_content, {"key": key, "scope": "global", "scope_id": None}
+        )
+
     def _parse_wiki_file_with_split(
         self, wiki_file: Path, file_content: str, entry: dict, *, count_entries: bool = False
     ) -> tuple[Optional[Memory], Optional[WikiContentSplit]]:
@@ -6221,6 +6360,13 @@ class MemoryService:
             -1,
         )
         body_lines = lines[header_index + 1 :] if header_index >= 0 else lines
+        kind = read_kind(file_content)
+        if (
+            kind is not None
+            and body_lines
+            and body_lines[0].strip() == f"<!-- cao-kind: {kind} -->"
+        ):
+            body_lines.pop(0)
         while body_lines and not body_lines[0].strip():
             body_lines.pop(0)
         if body_lines and body_lines[0].startswith("# "):
@@ -6457,6 +6603,7 @@ class MemoryService:
             scope_id=entry.get("scope_id"),
             file_path=str(wiki_file),
             tags=tags,
+            kind=kind,
             source_provider=None,
             source_terminal_id=None,
             created_at=created_at,
@@ -6499,7 +6646,9 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        key = self._sanitize_key(key)
+        # Never the sanitised form of a valid key: that names another note.
+        key = self._vault_keys(key)[0]
+        self._require_writable_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
@@ -6530,7 +6679,8 @@ class MemoryService:
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
-                        self._blank_usage_receipts, (key, binding.scope, binding.scope_id, "vault")
+                        self._blank_usage_receipts,
+                        (key, binding.scope, binding.scope_id, "vault"),
                     )
                 return result
 
@@ -6621,6 +6771,7 @@ class MemoryService:
 
         The caller blanks the usage receipts afterwards: that can wait for the database.
         """
+        self._require_writable_key(key)
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         if _lock_held:
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
@@ -6630,6 +6781,7 @@ class MemoryService:
             return ForgetResult("absent", "native", str(wiki_path))
         # The lock creates the folder if a hand-removed one left the note named.
         with _topic_lock(wiki_path):
+            self._require_writable_key(key)
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
 
     def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
@@ -6813,6 +6965,7 @@ class MemoryService:
                             scope_id,
                             key,
                             origins=("vault",),
+                            source_kind="vault",
                             db=db,
                             audit_sink=deferred_relationship_audits,
                         )
@@ -7109,8 +7262,10 @@ class MemoryService:
                     memory = parse_indexed_candidate(self, resolved_wiki, file_content, entry)
                 else:
                     memory = self._parse_wiki_file(resolved_wiki, file_content, entry)
-                if memory and eligible_for_start_note(
-                    self, memory, self._effective_scope_id(memory)
+                if (
+                    memory
+                    and (collector is not None or memory.kind != "state")
+                    and eligible_for_start_note(self, memory, self._effective_scope_id(memory))
                 ):
                     scope_memories.append(memory)
                     if check is not None and len(scope_memories) >= candidate_limit:
@@ -7220,9 +7375,12 @@ class MemoryService:
                     else:
                         related_mem = self._load_related_memory(rk, scope_val, scope_id)
                     if related_mem is None or (
-                        source_kind == "native"
-                        and not eligible_for_start_note(
-                            self, related_mem, self._effective_scope_id(related_mem)
+                        related_mem.kind == "state"
+                        or (
+                            source_kind == "native"
+                            and not eligible_for_start_note(
+                                self, related_mem, self._effective_scope_id(related_mem)
+                            )
                         )
                     ):
                         continue
@@ -7332,6 +7490,60 @@ class MemoryService:
             candidate_query=task_description[:1000],
             include_agent_scope=include_lessons,
         )
+        if settings.get("note_rulings", []):
+            from cli_agent_orchestrator.services.memory_provider_import_policy import (
+                has_provider_import_tag,
+            )
+
+            native_dirs, vault_bindings, _, _ = self._resolve_sources(
+                "global", terminal_context, scan_all=False
+            )
+            native_root = self.base_dir / "global"
+            wiki_root = native_root / "wiki" / "global"
+            eligibility = memory_eligibility.begin_check(
+                memory_eligibility.EligibilityRequest.from_context(
+                    "injected_context", terminal_context
+                )
+            )
+            for key in settings["note_rulings"]:
+                identity = memory_eligibility.MemoryIdentity(key, "global", None, "native")
+                if (
+                    native_root not in native_dirs
+                    or vault_bindings
+                    or (eligibility is not None and eligibility.reasons([identity]))
+                ):
+                    logger.warning("Approved ruling unavailable for injection: %s", key)
+                    continue
+                try:
+                    topic = self.get_wiki_path("global", None, key)
+                    if (
+                        not topic.resolve().is_relative_to(wiki_root.resolve())
+                        or not topic.is_file()
+                    ):
+                        logger.warning("Approved ruling missing or unsafe: %s", key)
+                        continue
+                    file_content = topic.read_text(encoding="utf-8")
+                except (OSError, ValueError):
+                    logger.warning("Approved ruling unreadable or unsafe: %s", key)
+                    continue
+                memory = self._parse_pinned_ruling(topic, file_content, key)
+                if (
+                    memory is not None
+                    and memory.scope == "global"
+                    and memory.kind == "ruling"
+                    and memory.source_kind == "native"
+                ):
+                    if has_provider_import_tag(memory.tags):
+                        logger.warning(
+                            "Approved ruling is a provider import and cannot be pinned: %s", key
+                        )
+                        continue
+                    if not ruling_fits(memory.content):
+                        logger.warning("Approved ruling does not fit and cannot be pinned: %s", key)
+                        continue
+                    collected.append(memory)
+                else:
+                    logger.warning("Approved ruling is not an eligible native ruling: %s", key)
 
         def enrich(memories: list[Memory]) -> None:
             identities = {
@@ -7408,6 +7620,7 @@ class MemoryService:
                 provider, settings["budget_chars"]["default"]
             ),
             pinned_rules=settings["pinned_rules"],
+            note_rulings=settings.get("note_rulings", []),
             lessons=lessons,
             include_lessons=include_lessons,
             neighbours=neighbours,

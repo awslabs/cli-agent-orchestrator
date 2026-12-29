@@ -25,6 +25,8 @@
 [![PyPI version](https://img.shields.io/pypi/v/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Python versions](https://img.shields.io/pypi/pyversions/cli-agent-orchestrator.svg)](https://pypi.org/project/cli-agent-orchestrator/)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/awslabs/cli-agent-orchestrator)
+[![CI](https://github.com/awslabs/cli-agent-orchestrator/actions/workflows/ci.yml/badge.svg)](https://github.com/awslabs/cli-agent-orchestrator/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/awslabs/cli-agent-orchestrator/blob/main/LICENSE)
 
 **CLI Agent Orchestrator (CAO)** coordinates multiple AI coding CLIs so a
 supervisor can delegate work to specialist agents in parallel or sequence.
@@ -137,6 +139,7 @@ provider override while keeping the same sequence.
   session from a Kiro Crew chat.
 - [Flows](docs/flows.md) and [workflows](docs/workflows.md): scheduled runs and
   multi-step pipelines.
+- [Outward actions](docs/act.md): see what a push or a pull request would make public.
 - [Launch decisions](docs/decisions.md): local routing settings and content-free records.
 - [Skills](docs/skills.md): install, scope, and author reusable agent guidance.
 - [Memory](docs/memory.md) and [self-learning](docs/self-learning.md):

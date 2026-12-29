@@ -28,6 +28,7 @@ start with **basics**, end with **showcases**.
 
 - [`codex-basic/`](basics/codex-basic/README.md): agents on the Codex CLI
 - [`assign/`](basics/assign/README.md): `assign` and `handoff` together
+- [`worktree/`](basics/worktree/README.md): parallel workers, each in its own Git worktree
 - [`cross-provider/`](basics/cross-provider/README.md): a supervisor and workers on different providers
 - [`model-mix/`](basics/model-mix/README.md): the same roles on different models
 - [`tool-restrictions/`](basics/tool-restrictions/README.md): tool access per role
@@ -52,7 +53,7 @@ start with **basics**, end with **showcases**.
 - [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
 - [`flatkey-media/`](integrations/flatkey-media/README.md): images and short clips with a key that has its own spending limit
 - [`obsidian-vault-demo/`](integrations/obsidian-vault-demo/README.md): an Obsidian vault as memory
-- [`plugins/`](integrations/plugins/README.md): server event plugins (Discord)
+- [`plugins/`](integrations/plugins/README.md): event plugins (Discord, account quotas)
 - [`agent-plugins/`](integrations/agent-plugins/README.md): agent plugin install, bench and dog-food
 
 ### [UI](ui/README.md)

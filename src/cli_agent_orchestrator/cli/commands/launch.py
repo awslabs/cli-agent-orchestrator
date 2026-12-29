@@ -487,7 +487,7 @@ def launch(
 
         pass_hook = False
         if workplace is not None:
-            pass_hook, waking = workplaces.waking(provider)
+            pass_hook, waking = workplaces.waking(provider, workplace)
             click.echo(
                 f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
                 f"  Waking: {waking}\n"
@@ -655,7 +655,7 @@ def launch(
                     click.echo(click.style(f"  WARNING: {note}", fg="yellow"))
 
         if workplace is not None:
-            workplaces.bind_conductor(workplace, terminal, pass_hook, lost)
+            no_answer = workplaces.bind_conductor(workplace, terminal, pass_hook, lost)
 
         # Attach to tmux session unless headless. Wait for the provider to
         # finish initializing first — otherwise tmux attach races with the

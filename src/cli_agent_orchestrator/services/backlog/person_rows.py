@@ -1,10 +1,11 @@
 """Slice 3 (3a-2): what in a workplace is waiting for a person, built at read time (§5.2).
 
 Every row comes from committed rows in the caller's read transaction, and nothing is written. An
-item is listed once, under its first reason. The rows go only to the backlog's own route and leaf:
-the shared ``GET /needs-you`` doesn't read them.
+item is listed once, under its first reason. The rows go to the backlog's own route and leaf. With
+``backlog.wake.needs_you_feed`` on, the shared ``GET /needs-you`` gets them as ``shared`` cuts them.
 """
 
+import hashlib
 import json
 import re
 import shlex
@@ -18,6 +19,8 @@ from .models import LOCAL_OPERATOR
 # The listing order. An item keeps the first reason it meets.
 REASONS = (
     "conductor_unbound",
+    "wake_failing",
+    "wake_stalled",
     "approval_required",
     "person_accept",
     "delivered_check_failing",
@@ -45,6 +48,23 @@ def command(leaf: str, slug: str, *arguments: str, group: str | None = None) -> 
 
 def _iso(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="milliseconds")
+
+
+def shared(row: dict[str, Any]) -> dict[str, Any]:
+    """The row as the shared ``GET /needs-you`` lists it: no title, key, group or ask.
+
+    The row's own id can end with a group's name, which an agent may have written, and it changes
+    when the group's oldest item is approved. Here a digest of the name stands for the group.
+    """
+    if "group" in row:
+        subject = ["group-" + hashlib.sha256(row["group"].encode()).hexdigest()[:16]]
+    else:
+        subject = [row["item_id"]] if "item_id" in row else []
+    return {
+        "kind": row["kind"],
+        "id": ":".join(["backlog", row["workplace"], *subject, row["reason"]]),
+        "waiting_since": row["waiting_since"],
+    }
 
 
 def _own_leaf(leaf: dict) -> bool:
@@ -159,6 +179,9 @@ def rows(
             f"cao conductor backlog set --workplace {slug} <session>",
             extra={"ready_count": folded} if folded else None,
         )
+    paused = wakes.paused(connection, slug, settings)
+    if paused is not None:
+        add(*paused, command("wakes", slug))
     found.sort(key=lambda entry: entry[:3])
     return [row for *_, row in found]
 

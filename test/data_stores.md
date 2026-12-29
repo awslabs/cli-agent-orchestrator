@@ -12,7 +12,7 @@ what is open. If you remove or rename a table, do the same with its line.
 |---|---|---|
 | Organisation | Would a row have to say which organisation it belongs to? | `yes`, `no`, `not decided` |
 | Owner | Whose is it? `own`: the row itself would have to say it. `from`: it belongs to something in another store, which exists as long as the row does and says it. `none`: it is about the installation | `own`, `from <store in this list>`, `none`, `not decided` |
-| Key changes | Does the primary key or a unique rule hold something that two owners could both have, such as a chosen name or a copy of one? For files: does the path? `yes` doesn't say how to solve it: if the first table got an internal id, tables that only copy its name could keep their shape | `yes`, `no`, `not decided` |
+| Key changes | Does the primary key or a unique rule hold something that two owners could both have, such as a chosen name or a copy of one? For files: does the path? `yes` doesn't say how to solve it: if the table where the name is chosen got an internal id, tables that only copy the name could keep their shape | `yes`, `no`, `not decided` |
 | Reason | Why, in a few words | text |
 
 ## Tables
@@ -96,6 +96,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | Store | Organisation | Owner | Key changes | Named by | Reason |
 |---|---|---|---|---|---|
 | `.env` | no | none | no | `constants.CAO_ENV_FILE` | The operator's variables for the installation |
+| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
 | `agent-context` | yes | not decided | yes | `constants.AGENT_CONTEXT_DIR` | Copies of installed profiles, named after the profile. Open: is it the person who installed it, or the profile's owner? The profile can be custom or built in |
 | `agent-plugin-data` | not decided | not decided | not decided | `constants.AGENT_PLUGIN_DATA_DIR` | What plugins store. Open: one folder per plugin, or per plugin and owner? |
 | `agent-plugins` | no | none | no | `constants.AGENT_PLUGINS_DIR` | Plugins that the operator installed for everybody |

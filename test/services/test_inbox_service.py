@@ -4,7 +4,7 @@ import asyncio
 import textwrap
 import threading
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -259,7 +259,7 @@ def _make_message(id=1, receiver_id="term-1", message="hello", status=MessageSta
         receiver_id=receiver_id,
         message=message,
         status=status,
-        created_at=datetime.now(),
+        created_at=datetime.now(timezone.utc),
     )
 
 
@@ -378,6 +378,37 @@ class TestInboxSubmitConfirmation:
             assert InboxService()._wait_for_pickup("t1", 7)
             assert monitor.status_observation.call_count == 3
             assert pending.call_count == 2
+
+    def test_omp_unreadable_composer_needs_activity_from_this_turn(self):
+        from cli_agent_orchestrator.providers.omp import OmpProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+        from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+        provider = OmpProvider("term-1", "s", "w")
+        backend = MagicMock()
+        working = (
+            TestInboxRecoveryNeverDuplicates.FIXTURES / "omp18_band_processing.txt"
+        ).read_text()
+        backend.get_history.return_value = strip_terminal_escapes(working)
+        with (
+            patch.object(ts, "status_monitor", StatusMonitor()),
+            patch.object(ts, "get_backend", return_value=backend),
+            patch.object(
+                ts, "get_terminal_metadata", return_value={"tmux_session": "s", "tmux_window": "w"}
+            ),
+            patch.object(ts.provider_manager, "get_provider", return_value=provider),
+        ):
+            provider.mark_input_received()
+            provider.record_status_chunk(working, epoch=1)
+            assert ts.inbox_draft_pending("term-1") is False
+            # The previous spinner can remain in history after another send.
+            provider.mark_input_received()
+            provider.record_dispatched_message("Another task")
+            assert ts.inbox_draft_pending("term-1") is None
+        assert (
+            backend.get_history.call_args_list
+            == [call("s", "w", strip_escapes=True, visible_only=True)] * 2
+        )
 
     def test_unreadable_box_is_checked_again_without_a_new_stamp(self):
         """A running spinner can keep one PROCESSING stamp for seconds."""
@@ -803,6 +834,8 @@ class TestCodexEmptyTurnInboxIntegration:
             # output chunks, so no post-boundary status stamp can ever be earned
             # and every delivery would pay the full confirmation timeout.
             patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRMATION", False),
+            # For the same reason no turn reads as started: don't hold the next notice (#1495).
+            patch("cli_agent_orchestrator.services.inbox_service.INBOX_SUBMIT_CONFIRM_TIMEOUT", 0),
             patch("cli_agent_orchestrator.services.inbox_service.bus", event_bus),
             patch("cli_agent_orchestrator.services.inbox_service.status_monitor", status_monitor),
             patch(
@@ -1432,6 +1465,221 @@ class TestClaimAcrossLockDomains:
         assert sorted(results) == [0, 1], "the call that lost the claim delivered nothing"
         [stored] = get_inbox_messages("term-1")
         assert stored.status == MessageStatus.DELIVERED
+
+
+class TestNextPasteWaitsWhereNothingConfirms:
+    """Without a submit confirmation, the next paste waits for the last one to start (#1495).
+
+    A real database holds two PENDING rows and a real StatusMonitor says whether
+    the terminal has shown work. Only the backend and the pane are replaced.
+    """
+
+    UNCONFIRMED = ["confirmation_off", "herdr_tui"]
+
+    @pytest.fixture
+    def pane(self, isolated_memory_db, monkeypatch):
+        from types import SimpleNamespace
+
+        from cli_agent_orchestrator.clients.database import create_inbox_message, create_terminal
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+        from cli_agent_orchestrator.services import status_monitor as monitor_module
+
+        create_terminal("term-1", "cao-s", "w1", "claude_code")
+        create_inbox_message("sender-1", "term-1", "first")
+        create_inbox_message("sender-1", "term-1", "second")
+
+        monitor = StatusMonitor()
+        monitor._apply_detection("term-1", TerminalStatus.IDLE)
+        monkeypatch.setattr(inbox_module, "status_monitor", monitor)
+        no_provider = MagicMock()
+        no_provider.get_provider.return_value = None
+        monkeypatch.setattr(monitor_module, "provider_manager", no_provider)
+        typed = []
+
+        def dispatch_input(terminal_id, message, **_kwargs):
+            typed.append(message)
+            monitor.notify_input_sent(terminal_id)
+            return monitor.output_generation(terminal_id)
+
+        monkeypatch.setattr(inbox_module.terminal_service, "dispatch_input", dispatch_input)
+
+        def use(path):
+            backend = MagicMock()
+            backend.supports_event_inbox.return_value = path.startswith("herdr")
+            backend.event_inbox_confirms_submit.return_value = path == "herdr_app"
+            backend.batches_inbox_messages.return_value = False
+            monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", backend)
+            monkeypatch.setattr(
+                inbox_module, "INBOX_SUBMIT_CONFIRMATION", path != "confirmation_off"
+            )
+            if path.startswith("herdr"):
+                # herdr's status is read on demand, and still says idle right after a send.
+                monkeypatch.setattr(monitor, "get_status", lambda _terminal_id: TerminalStatus.IDLE)
+
+        def at(seconds):
+            """Set the inbox's clock to ``seconds`` after the last input to the terminal."""
+            sent_at = monitor.last_input_at("term-1")
+            monkeypatch.setattr(
+                inbox_module, "time", SimpleNamespace(monotonic=lambda: sent_at + seconds)
+            )
+
+        return SimpleNamespace(monitor=monitor, typed=typed, use=use, at=at)
+
+    @staticmethod
+    def _output(monitor, status):
+        """One chunk of terminal output landed and was detected as ``status``."""
+        with monitor._lock:
+            monitor._capture_generation["term-1"] = monitor._capture_generation.get("term-1", 0) + 1
+            monitor._output_generation["term-1"] = monitor._output_generation.get("term-1", 0) + 1
+        monitor._apply_detection("term-1", status)
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_second_call_leaves_the_next_message_pending(self, pane, path):
+        """The terminal still reads IDLE right after the first paste."""
+        from cli_agent_orchestrator.clients.database import get_inbox_messages
+
+        pane.use(path)
+        service = InboxService()
+
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+
+        assert pane.typed == ["first"]
+        assert {m.message: m.status for m in get_inbox_messages("term-1")} == {
+            "first": MessageStatus.DELIVERED,
+            "second": MessageStatus.PENDING,
+        }
+
+    @pytest.mark.parametrize(
+        "path, work",
+        [
+            ("confirmation_off", [TerminalStatus.PROCESSING, TerminalStatus.IDLE]),
+            ("confirmation_off", [TerminalStatus.COMPLETED]),  # a turn too fast to be seen working
+            ("herdr_tui", []),  # herdr reports "working" on its own socket
+        ],
+    )
+    def test_work_shown_on_the_first_paste_lets_the_next_one_go(self, pane, path, work):
+        pane.use(path)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+
+        if path == "herdr_tui":
+            pane.monitor.note_native_activity("term-1")
+        for status in work:
+            self._output(pane.monitor, status)
+
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_a_paste_that_never_shows_work_holds_the_next_only_for_the_confirm_timeout(
+        self, pane, path
+    ):
+        """A swallowed Enter never shows work: the inbox must not wedge behind it."""
+        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
+
+        pane.use(path)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT - 0.5)
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_an_input_the_inbox_did_not_type_holds_nothing(self, pane, path):
+        """Pins existing behavior: only a paste from the inbox is waited for, not a key or a launch."""
+        pane.use(path)
+        service = InboxService()
+
+        pane.monitor.notify_input_sent("term-1")
+        assert service.deliver_pending("term-1") == 1
+        pane.monitor.notify_input_sent("term-1")
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @staticmethod
+    def _go_eager(pane, monkeypatch):
+        """The terminal is mid-turn, and eager delivery types into it anyway."""
+        from cli_agent_orchestrator.services import inbox_service as inbox_module
+
+        monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+        monkeypatch.setattr(pane.monitor, "get_status", lambda _t: TerminalStatus.PROCESSING)
+        providers = MagicMock()
+        providers.get_provider.return_value = MagicMock(accepts_input_while_processing=True)
+        monkeypatch.setattr(inbox_module, "provider_manager", providers)
+
+    def test_eager_delivery_is_not_held(self, pane, monkeypatch):
+        """Pins existing behavior: mid-turn delivery is the point of eager mode."""
+        pane.use("confirmation_on")
+        self._go_eager(pane, monkeypatch)
+        service = InboxService()
+
+        assert [service.deliver_pending("term-1") for _ in range(2)] == [1, 1]
+        assert pane.typed == ["first", "second"]
+
+    def test_eager_delivery_after_a_paste_that_showed_no_work_still_types(self, pane, monkeypatch):
+        """Pins existing behavior: a message that is not eager would wait here."""
+        pane.use("confirmation_off")
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+        assert pane.monitor.started_on_last_input("term-1") is False
+
+        self._go_eager(pane, monkeypatch)
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_an_eager_paste_does_not_hold_the_next_message(self, pane, path, monkeypatch):
+        """Pins existing behavior: the turn that was running ends, and the next message goes."""
+        pane.use(path)
+        self._go_eager(pane, monkeypatch)
+        service = InboxService()
+        assert service.deliver_pending("term-1") == 1
+
+        monkeypatch.setattr(pane.monitor, "get_status", lambda _t: TerminalStatus.IDLE)
+        assert pane.monitor.started_on_last_input("term-1") is False
+        assert service.deliver_pending("term-1") == 1
+        assert pane.typed == ["first", "second"]
+
+    @pytest.mark.parametrize("path", UNCONFIRMED)
+    def test_a_question_that_is_kept_back_forwards_no_answer_yet(self, pane, path, monkeypatch):
+        """The last answer is forwarded when the question is typed (#1936), not while it waits."""
+        from cli_agent_orchestrator.clients.database import (
+            create_delegation_edge,
+            get_inbox_messages,
+        )
+        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
+        from cli_agent_orchestrator.models.delegation import EdgeSource
+        from cli_agent_orchestrator.services import delegation_callback_service
+
+        pane.use(path)
+        [second] = [m for m in get_inbox_messages("term-1") if m.message == "second"]
+        create_delegation_edge("sender-1", "term-1", EdgeSource.SEND_MESSAGE, message_id=second.id)
+        forward = MagicMock(return_value=None)
+        monkeypatch.setattr(delegation_callback_service, "evaluate_completion", forward)
+        service = InboxService()
+
+        assert service.deliver_pending("term-1") == 1
+        assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
+        assert forward.call_count == 0
+
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        assert service.deliver_pending("term-1") == 1
+        assert forward.call_count == 1
+
+    @pytest.mark.parametrize("path", ["confirmation_on", "herdr_app"])
+    def test_a_confirmation_that_gave_up_is_not_held_again(self, pane, path, monkeypatch):
+        """Pins existing behavior: these paths already held the lock for their own wait."""
+        pane.use(path)
+        monkeypatch.setattr(InboxService, "_confirm_submitted", lambda *_a, **_kw: False)
+        service = InboxService()
+
+        assert [service.deliver_pending("term-1") for _ in range(2)] == [1, 1]
+        assert pane.typed == ["first", "second"]
 
 
 class TestEagerInboxDelivery:
@@ -2410,6 +2658,23 @@ class TestInboxRecoveryNeverDuplicates:
         assert pane.enters == 1
         assert events.count("post_send_message") == 1
 
+    @pytest.mark.parametrize(
+        "draft", ["", "other work: " + MESSAGE, MESSAGE[:-4], MESSAGE + " More text", "📄 #1"]
+    )
+    @pytest.mark.parametrize("repaint", [False, True])
+    def test_omp_does_not_submit_a_partial_match_or_paste_again(self, draft, repaint):
+        from cli_agent_orchestrator.providers.omp import OmpProvider
+
+        screen = (self.FIXTURES / "omp_composer_band_empty.txt").read_text()
+        screen = screen.replace(TestSwallowedEnterRecoveryOnRealComposers.MSG1, self.MESSAGE)
+        screen = screen.rstrip() + " " + draft
+        pane, events = self._deliver(
+            self._make_provider(OmpProvider), "omp", screen, draft_repaint=repaint
+        )
+        assert pane.enters == 1
+        assert pane.composer == self.MESSAGE
+        assert events.count("post_send_message") == 1
+
 
 class TestSwallowedEnterRecoveryOnRealComposers:
     """The #78 pile-up on providers with a live composer capture.
@@ -2462,6 +2727,8 @@ class TestSwallowedEnterRecoveryOnRealComposers:
                 "kimi_code_composer_transcript_and_draft.txt",
                 MSG1,
             ),
+            ("omp", "omp_composer_band_empty.txt", "omp_composer_band_draft.txt", MSG1),
+            ("omp", "omp_composer_box_empty.txt", "omp_composer_box_draft.txt", MSG1),
             (
                 "antigravity_cli",
                 "agy_composer_transcript_only.txt",
@@ -2514,11 +2781,11 @@ class TestSwallowedEnterRecoveryOnRealComposers:
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.output_generation.return_value = 7
         sm.probe_execution_evidence.return_value = False
-        # Kimi reports PROCESSING while awaiting evidence. A repaint of the
+        # Kimi and OMP report PROCESSING while awaiting evidence. A repaint of the
         # paste can earn a new stamp even when Enter never reached the CLI.
         pending_status = (
             StatusObservation(TerminalStatus.PROCESSING, 8)
-            if provider_type == "kimi_cli"
+            if provider_type in {"kimi_cli", "omp"}
             else StatusObservation(TerminalStatus.IDLE, 7)
         )
         sm.status_observation.side_effect = lambda tid: (
@@ -2809,7 +3076,6 @@ class TestInboxRecoveryCoverageByProvider:
         "cursor_cli",
         "grok_cli",
         "hermes",
-        "omp",
         "mock_cli",
         # Probe but no composer reader: the probe can confirm a working agent
         # but nothing can be re-sent safely (P2-3), so a swallowed Enter is only
@@ -2865,6 +3131,7 @@ class TestDialogGuardCoversSubmitRecovery:
         "antigravity_cli": "agy_",
         "claude_code": "claude_code",
         "codex": "codex",
+        "omp": "omp",
         "qwen_cli": "qwen_cli_",
     }
 

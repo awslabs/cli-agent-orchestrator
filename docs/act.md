@@ -1,0 +1,219 @@
+# Outward actions (`cao act`)
+
+`cao act check` shows what an action would make public, before anything is sent. It measures and
+stops there: it never pushes, never opens a pull request and never changes your repository. Your
+[rules](#rules-and-the-decision) decide whether the answer is allow, ask or refuse.
+
+It is off by default. Switch it on once:
+
+```bash
+cao config set act.enabled true
+```
+
+## Check a pull request
+
+You need a local clone with the change committed, and the title and the text in files. Run this in
+the clone:
+
+```bash
+cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
+  --branch fix/login --title-file title.txt --body-file body.txt
+```
+
+```text
+Preview · acme/shop · fix/login → main
+Decision: refuse · not measured: offline, base_assumed
+Title: Fix the login timeout on slow networks\n
+1 file, about +2 −1 against local origin/main
+Outgoing commits: 1
+Secret scan: nothing found so far, but not everything was scanned
+Destination unknown
+incomplete: offline · GitHub was not asked; add --online for one read
+incomplete: base_assumed · what the local base holds was not scanned; GitHub may lack some of it
+Measurement incomplete · nothing was sent · exit 3
+```
+
+Without `--online` nothing leaves your machine, so the state of GitHub is unknown and the check is
+incomplete. With `--online` CAO makes one read through your own `gh` login. It sends the names of
+the repository and the branches, not your text or your commits. If one of these names matches a
+secret pattern, GitHub is not asked at all.
+
+What blocks comes first in the answer. The title is shown on one line, so a newline at the end of
+the file shows as `\n`: it is part of the title that you would send.
+
+`cao act check push_branch` measures a push to a branch that is already on GitHub. It takes no
+title or text, and also says whether the push is a fast-forward.
+
+| Option | Meaning |
+|---|---|
+| `--workplace` | A short name for your workplace: lower-case letters, digits, `-` and `_`. Required |
+| `--repo` | The GitHub repository, `OWNER/NAME`. Required |
+| `--base` | The branch the change is compared with. Required |
+| `--branch` | The name of the branch on GitHub. Required |
+| `--head` | The local commit to send. Default `HEAD` |
+| `--local-base` | A local revision to compare with when GitHub's base can't be used |
+| `--title-file`, `--body-file` | UTF-8 files with the exact title and text. They are read as they are, so a last newline counts. `open_pr` needs `--title-file` |
+| `--online` | Ask GitHub once |
+| `--json` | Print one JSON object |
+
+Only these two actions work, only on github.com, and only if the branch and its base are in the same
+repository: a pull request from a fork can't be checked yet. Other hosts, comments and edits of a
+pull request's text answer "not supported yet".
+
+## What is measured
+
+- **Files and lines** are an estimate of what the pull request will show. They are counted here,
+  from the merge base of the base branch and your commit, with the Git attributes that are
+  committed. Your own Git settings don't change them, but GitHub's count can still differ. Work
+  that you merged from `main` is not counted.
+- **The secret scan covers more than that.** It reads every outgoing commit: message, file names
+  and files. A key that one commit adds and the next one removes still goes out with the first.
+  The answer names the pattern and the place, never the text. Two patterns are broad:
+  `bearer_token` and `secret_assignment` match a word such as `token` or `password` and what
+  follows it, so they also match ordinary code. All others have the form of a key.
+- **`.github`** changes are listed, also one that a later commit undid.
+
+A finding is what an outgoing commit adds. If you edit a file that already had a match and leave its
+lines as they were, that match is only counted: "matches that were there before". That is also so
+when the line only moved within the file, because its text was there already. A second copy of the
+line is a finding. So is a match in a line you changed, in a new or renamed file, or in a file whose
+earlier version can't be read.
+
+The scan says `no pattern match` only if it read everything that would go out. If the clone is
+shallow, a limit was reached, or what GitHub already has is not known, it says that not everything
+was scanned. Offline that is always so with `--local-base`: the commits of that base are left out,
+and GitHub may not have them all.
+
+A submodule counts as one changed file. The content of the submodule's own repository is not
+scanned. A pattern match is not proof of a secret, and no match is not proof that there is none.
+
+## Rules and the decision
+
+Each check ends in one decision. It is a preview: nothing is sent, and `allow` approves nothing yet.
+The first step that applies gives the answer:
+
+1. **refuse**: there is a blocker, for example a key that the outgoing commits add, or a fact is
+   missing. The answer names the missing fact. Matches that were there before don't refuse. The only
+   missing facts that don't refuse by themselves are `lines_unknown`, `content_opaque` and
+   `lfs_pointer`. Together with a blocker or any other missing fact, they refuse too.
+2. **ask**: a broad pattern matched. That looks like a secret, but can be ordinary code, so look at
+   each place; the answer lists all of them. With a key as well, the check refuses. It also asks
+   if the change touches `.github`, or if nothing is missing but the content or the line count of
+   a file that can't be read as text: an image, another binary file or a Git LFS pointer. Look at
+   the file yourself; CAO did not fully scan it. With a pointer, the file behind it was not looked
+   at at all. No rule can allow these.
+3. **allow**: one of your confirmed rules covers the action, within its limit.
+4. **ask**: everything else.
+
+Your rules are one file for each workplace. `cao act rules --workplace shop` shows where it is, what
+it says and whether it counts:
+
+```json
+{
+  "version": 1,
+  "rules": [
+    {"allow": "open_pr", "repo": "acme/shop", "max_lines": 150}
+  ]
+}
+```
+
+A rule is for exactly one repository and one action, `open_pr` or `push_branch`. There can be one
+rule for each repository and action. A mistake in the file, such as a misspelled key, switches off
+all rules. So does a repository name that looks like a secret, because CAO can't show it to you.
+
+`max_lines` is the most added plus deleted lines of the pull request, as CAO estimates them. A file
+that was only renamed counts as zero lines, and a copied file counts in full. Without `max_lines`,
+any size is allowed.
+
+A new or changed file allows nothing until you confirm it in a terminal:
+
+```text
+$ cao act rules confirm --workplace shop
+Workplace   shop
+Allow opening a pull request in acme/shop, up to 150 added plus deleted lines, as CAO estimates them
+A secret, a missing fact or a change in .github is never allowed by a rule.
+This is advisory: a program that runs as your user could go around it.
+Type yes to confirm these rules: yes
+Confirmed · advisory
+```
+
+CAO remembers the fingerprint of the file that you confirmed last. The rules count while the file
+has exactly those bytes. If one byte changes, no rule applies until you confirm again or put the old
+file back. The file, its folder and the `act` folder can't be links. CAO checks that just before it
+opens or writes a file; it doesn't stop a program that swaps in a link at that very moment.
+
+What you typed before the question appears is dropped, so an old `yes` can't answer it.
+
+**The confirmation is advisory.** It shows you when the file changed. It can't stop an agent that
+runs under your own user account: that agent can write the same files and can type in a terminal
+too.
+
+A rule for `push_branch` has no effect yet: CAO can't tell whose branch it is, so a push is always
+refused with `branch_owner_unknown`.
+
+## Exit codes
+
+The exit code says whether everything was measured. It is not the answer: a script or an agent has
+to read `decision`.
+
+| Code | Meaning |
+|---|---|
+| 0 | Everything was measured, whatever the decision is |
+| 1 | Git could not check the branch names, for example because it is not installed or took too long. Nothing was measured, and the answer is `refuse` with `git_failed` |
+| 2 | Wrong use, or `act.enabled` is off |
+| 3 | Something is unknown. The reasons say what |
+
+## JSON
+
+`--json` prints one object with `schema_version`, `mode`, `kind`, `target`, `measurement`,
+`decision` and `reasons`. That is so for the exit codes 0, 1 and 3. With 2 there is no object, only
+an error message.
+
+In `decision`, `answer` is `allow`, `ask` or `refuse`, and `reasons` lists the codes that led to it.
+`rule` is the rule that covers the action, or `null`; an `over_limit` answer names its rule too.
+`rules` is the state of the rules file:
+`missing`, `unreadable`, `invalid`, `unconfirmed`, `changed` or `confirmed`. `trust` is always
+`advisory`.
+
+| Answer | Codes |
+|---|---|
+| `refuse` | Every `blocker` code below, every `incomplete` code except `lines_unknown`, `content_opaque` and `lfs_pointer` alone, `branch_owner_unknown` and `not_measured` |
+| `ask` | `possible_secret`, `lines_unknown`, `content_opaque` and `lfs_pointer` if there is no blocker and nothing else is missing, `protected_path`, `no_rule`, `over_limit`, and `rules_` with the state of the file, such as `rules_changed` |
+| `allow` | `rule_matched` |
+
+`target` names the base repository and the push repository in two fields. They are the same for now.
+
+In `measurement`, `null` means unknown, never zero. `added` and `deleted` are `null` if any changed
+file has no line count, such as a binary file; `uncounted_paths` lists those files. Names and paths
+are escaped, and one that matches a secret pattern is replaced.
+
+| Field | Values |
+|---|---|
+| `source` | Where `base` came from: `github`, `local` or `null`. With `local`, `base_selector` is the revision you named |
+| `base_ref_state`, `destination` | The two branches on GitHub: `present`, `absent` or `unknown`. `destination_oid` is the commit of the destination |
+| `counts` | Always `estimate`, for `files`, `added` and `deleted` |
+| `scan` | `no_pattern_match`, `pattern_found` or `incomplete` |
+| `scan_coverage` | `complete` or `incomplete`, also when something was found |
+| `matches_before` | How many matches were there before |
+
+Each reason has a `code`, an `effect` and a `detail` for people. Use the code in scripts.
+`secret_found` means that a pattern with the form of a key matched, `possible_secret` that a broad one
+did. `findings` lists every match with its pattern and place. The text output lists at most 20 when
+the check refuses, keys first.
+
+| Effect | Codes |
+|---|---|
+| `blocker`: this can't be sent as it is | `secret_found`, `non_fast_forward`, `destination_absent`, `destination_exists`, `pull_request_exists` |
+| `notice`: good to know | `possible_secret`, `protected_path` |
+| `incomplete`: not supported | `kind_not_supported`, `host_not_supported` |
+| `incomplete`: GitHub | `offline`, `github_unavailable`, `github_read_failed`, `github_reply_invalid`, `github_truncated`, `repository_mismatch`, `target_not_checked`, `base_absent` |
+| `incomplete`: this clone | `repository_unreadable`, `revision_not_found`, `revision_ambiguous`, `history_shallow`, `base_unknown`, `base_assumed`, `base_not_local`, `destination_not_local`, `merge_base_unclear`, `objects_missing`, `git_failed`, `git_too_old` |
+| `incomplete`: the content | `lines_unknown`, `rename_limit`, `content_opaque`, `lfs_pointer`, `commit_opaque`, `scan_limit` |
+
+`content_opaque` means that a file is not plain UTF-8 text, for example an image. `lfs_pointer` is a
+file that only points to the real one in Git LFS. `commit_opaque` means that the message or other
+data of a commit is not UTF-8. `scan_limit` means that the change is larger than what a check
+reads: 2,000 commits, 4 MiB per file, 64 MiB of files together or a 32 MiB list of changes.
+`git_too_old` means that files and lines were not counted, because Git before 2.41 can't read the
+committed attributes this way. `rename_limit` means that there were too many changed files to find
+every rename, so a renamed file can count as one removed and one added.

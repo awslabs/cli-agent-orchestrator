@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -143,6 +143,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
   "kiro": {
     "v3_allow_unverified_versions": false
   },
+  "act": {
+    "enabled": false
+  },
   "data_foundation": {
     "spawn_edges": {"retention_days": 90}
   }
@@ -267,6 +270,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): what `memory_recall` returns to agents and which notes they open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
+| `store_similar.enabled` | `false` | List up to three [similar existing notes](memory.md#memory_store) in the reply to a new note. Nested under `memory.store_similar`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
@@ -544,6 +548,12 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | `enabled` | `false` | Enables the MCP Apps surface (dashboard/agent/event-stream views + app tools + topology widget). |
 | `static_dir` | `null` | Override for the built `apps_static/` directory (packaged/dev-tree locations are tried automatically otherwise). |
 
+### Outward actions (`act`)
+
+| Setting | Default | Description |
+|---------|---------|--------------|
+| `enabled` | `false` | Turns on [`cao act check`](act.md), which measures a push or a pull request and sends nothing. Only `true` or `false`. There is no environment variable for it. |
+
 ### Data Foundation (`data_foundation`)
 
 Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `events` block above ([event-store.md](event-store.md)).
@@ -642,7 +652,8 @@ agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
 installation ([agents and MCP](backlog.md#agents-and-mcp)). The
 `backlog.wake` block (default off) turns on [wakes](backlog.md#wakes), as a dry run or for real;
-it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. With a mode of `dry_run` or `on`, a bad value in it,
+it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. In `on`, `backlog.wake.message` (default
+`false`) also [sends an idle conductor a message](backlog.md#waking-an-idle-conductor). With a mode of `dry_run` or `on`, a bad value in it,
 an unknown mode, or a `wake` value that isn't an object reports
 `"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,
