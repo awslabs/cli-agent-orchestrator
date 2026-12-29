@@ -627,7 +627,7 @@ def test_delete_source_keeps_an_original_it_has_not_read_completely(tmp_path, sv
     assert source.exists()
     if when == "changed":
         assert "Added meanwhile." in source.read_text(encoding="utf-8")
-        assert "it changed during the move" in report.source_kept["note"]
+        assert "changed during the move" in report.source_kept["note"]
     else:
         assert list(report.errors) == ["note"]
 

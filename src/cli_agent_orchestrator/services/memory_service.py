@@ -1464,6 +1464,13 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            vault_config = get_vault_config()
+            if vault_config.enabled and isinstance(
+                resolve(scope, scope_id, vault_config=vault_config), VaultBinding
+            ):
+                raise ValueError(
+                    f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
+                )
             approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
@@ -6647,12 +6654,13 @@ class MemoryService:
         scope_id: Optional[str] = None,
         target: Literal["binding", "native"] = "binding",
         *,
-        set_aside_sha256: Optional[str] = None,
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
         """Remove a memory from its binding or an explicitly native target.
 
-        ``set_aside_sha256`` is for a native note that lives on in a vault. Its file is
-        renamed, not deleted, and only if it still has this hash. ``paths`` has the new name.
+        ``set_aside_if`` is for a native note that lives on in a vault. Its file is
+        renamed, not deleted, and only if this check of its bytes, made under the note's
+        lock, is true. ``paths`` has the new name.
 
         If scope_id is provided directly it is used as-is (for cleanup).
         Otherwise it is resolved from terminal_context.
@@ -6670,7 +6678,7 @@ class MemoryService:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
             raise ValueError(f"unsupported forget target: {target!r}")
-        if set_aside_sha256 is not None and target != "native":
+        if set_aside_if is not None and target != "native":
             raise ValueError("only a native note can be set aside")
 
         if target == "binding":
@@ -6708,9 +6716,7 @@ class MemoryService:
         def forget_and_blank() -> ForgetResult:
             # One thread for both, so a cancelled caller cannot blank before the delete.
             try:
-                return self._forget_native_memory(
-                    key, scope, scope_id, set_aside_sha256=set_aside_sha256
-                )
+                return self._forget_native_memory(key, scope, scope_id, set_aside_if=set_aside_if)
             finally:
                 # Also when a step after the file's removal failed.
                 self._blank_usage_receipts((key, scope, scope_id, "native"))
@@ -6792,22 +6798,18 @@ class MemoryService:
         scope_id: Optional[str],
         *,
         _lock_held: bool = False,
-        set_aside_sha256: Optional[str] = None,
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution.
 
         The caller blanks the usage receipts afterwards: that can wait for the database.
         """
         self._require_writable_key(key)
-        wiki_path = self.get_wiki_path(
-            scope, scope_id, key, refuse_links=set_aside_sha256 is not None
-        )
+        wiki_path = self.get_wiki_path(scope, scope_id, key, refuse_links=set_aside_if is not None)
         if _lock_held:
-            return self._forget_native_memory_locked(
-                wiki_path, key, scope, scope_id, set_aside_sha256
-            )
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id, set_aside_if)
         if (
-            set_aside_sha256 is None
+            set_aside_if is None
             and not wiki_path.parent.exists()
             and not self._native_note_is_named(key, scope, scope_id)
         ):
@@ -6817,9 +6819,7 @@ class MemoryService:
         # The lock creates the folder if a hand-removed one left the note named.
         with _topic_lock(wiki_path):
             self._require_writable_key(key)
-            return self._forget_native_memory_locked(
-                wiki_path, key, scope, scope_id, set_aside_sha256
-            )
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id, set_aside_if)
 
     def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
         """Whether an index line or a row forget removes still names the note. Reads only.
@@ -6859,23 +6859,28 @@ class MemoryService:
             return True
 
     @staticmethod
-    def _set_note_aside(wiki_path: Path, expected_sha256: str) -> Path:
+    def _set_note_aside(wiki_path: Path, unchanged: Callable[[bytes], bool]) -> Path:
         """Rename a note so that nothing reads it any more. The caller holds its lock.
 
         Everything that lists notes takes only ``*.md`` files, as for ``<key>.md.bak``.
         """
-        if (
-            not wiki_path.is_file()
-            or hashlib.sha256(wiki_path.read_bytes()).hexdigest() != expected_sha256
-        ):
+        if not wiki_path.is_file() or not unchanged(wiki_path.read_bytes()):
             raise MemoryNoteChangedError(f"{wiki_path.name} changed, so it was not set aside")
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         name = f"{wiki_path.name}.moved-{stamp}"
         aside, number = wiki_path.with_name(name), 1
-        while os.path.lexists(aside):  # rename would overwrite it
-            number += 1
-            aside = wiki_path.with_name(f"{name}-{number}")
-        wiki_path.rename(aside)
+        while True:
+            try:
+                aside.touch(exist_ok=False)  # take the name: rename would overwrite a file
+                break
+            except FileExistsError:
+                number += 1
+                aside = wiki_path.with_name(f"{name}-{number}")
+        try:
+            wiki_path.rename(aside)
+        except OSError:
+            aside.unlink()
+            raise
         return aside
 
     def _forget_native_memory_locked(
@@ -6884,11 +6889,11 @@ class MemoryService:
         key: str,
         scope: str,
         scope_id: Optional[str],
-        set_aside_sha256: Optional[str] = None,
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
         aside: Optional[Path] = None
-        if set_aside_sha256 is not None:
-            aside = self._set_note_aside(wiki_path, set_aside_sha256)
+        if set_aside_if is not None:
+            aside = self._set_note_aside(wiki_path, set_aside_if)
         elif not wiki_path.exists():
             if self.get_index_path(scope, scope_id).exists():
                 now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -6924,10 +6929,13 @@ class MemoryService:
         now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         try:
             self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
-        except Exception:
-            # Still listed, so the note must stay readable.
-            if aside is not None and not os.path.lexists(wiki_path):
-                aside.rename(wiki_path)
+        except Exception as e:
+            if aside is not None:  # still listed, so the note must stay readable
+                try:
+                    os.link(aside, wiki_path)  # unlike rename, never overwrites a new file
+                except OSError:
+                    raise RuntimeError(f"{e}. The original is now in {aside}") from e
+                aside.unlink()
             raise
 
         # Drop the SQLite metadata row alongside the file.

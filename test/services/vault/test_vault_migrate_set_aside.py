@@ -1,7 +1,7 @@
 """``vault migrate --delete-source`` takes originals out of the store without destroying them."""
 
 import asyncio
-import hashlib
+import os
 from datetime import datetime
 from pathlib import Path
 from test.fixtures.vault_factory import build_vault_fixture
@@ -33,8 +33,9 @@ def path_of(svc, key, scope="global"):  # noqa: F811
 
 
 def set_aside(svc, key):  # noqa: F811
-    digest = hashlib.sha256(path_of(svc, key).read_bytes()).hexdigest()
-    result = asyncio.run(svc.forget(key, scope="global", target="native", set_aside_sha256=digest))
+    result = asyncio.run(
+        svc.forget(key, scope="global", target="native", set_aside_if=lambda _note: True)
+    )
     return Path(result.paths[0])
 
 
@@ -120,7 +121,7 @@ def test_a_save_just_before_the_lock_keeps_the_note_active(
     monkeypatch.setattr(svc, "forget", forget_after_a_save)
     report = _migrate(svc, build_vault_fixture(tmp_path), **DELETE)
 
-    assert "it changed during the move" in report.source_kept["note"]
+    assert "changed during the move" in report.source_kept["note"]
     assert (report.deleted_source, report.set_aside, report.failed) == (0, {}, 0)
     assert source.read_text(encoding="utf-8").endswith("Added later.\n")
 
@@ -135,7 +136,7 @@ def test_an_edit_of_the_vault_note_during_the_move_keeps_the_original(tmp_path, 
 
     report = _migrate(svc, fixture, refresh=edit_then_refresh, **DELETE)
 
-    assert "the vault note changed during the move" in report.source_kept["note"]
+    assert "changed during the move" in report.source_kept["note"]
     assert "Only copy." in path_of(svc, "note").read_text(encoding="utf-8")
 
 
@@ -250,6 +251,74 @@ def test_a_failed_index_update_puts_the_original_back(tmp_path, svc, monkeypatch
     assert source.read_bytes() == before and not list(source.parent.glob("*.moved-*"))
     with svc._get_db_session() as db:
         assert db.query(MemoryMetadataModel).filter_by(key="note", source_kind="native").count()
+
+
+@pytest.mark.parametrize("taken", [True, False])
+def test_the_way_back_never_overwrites_a_new_file(tmp_path, svc, monkeypatch, taken):  # noqa: F811
+    """A program that ignores the lock can write the note while CAO puts it back."""
+    _store(svc, "note", "Original.")
+    source, link = path_of(svc, "note"), os.link
+    before = source.read_bytes()
+
+    def failing_link(target, name):
+        if not taken:
+            raise PermissionError("no hard links here")
+        source.write_bytes(b"A new note.")
+        link(target, name)
+
+    def disk_full(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "link", failing_link)
+    monkeypatch.setattr(svc, "_update_index", disk_full)
+    report = _migrate(svc, build_vault_fixture(tmp_path), **DELETE)
+
+    [aside] = source.parent.glob("note.md.moved-*")
+    assert aside.read_bytes() == before
+    assert report.errors == {"note": f"disk full. The original is now in {aside}"}
+    assert (source.read_bytes() if taken else source.exists()) == (
+        b"A new note." if taken else False
+    )
+
+
+def test_an_edit_of_the_vault_note_after_it_is_indexed_keeps_the_original(
+    tmp_path, svc, monkeypatch  # noqa: F811
+):
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "Only copy.")
+    vault_note, real = fixture.root / "CAO" / "note.md", svc.forget
+
+    async def forget_after_an_edit(*args, **kwargs):
+        vault_note.write_text(vault_note.read_text().replace("Only copy.", "Edited."))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "forget", forget_after_an_edit)
+    report = _migrate(svc, fixture, **DELETE)
+
+    assert "changed during the move" in report.source_kept["note"]
+    assert path_of(svc, "note").exists() and report.set_aside == {}
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_save_that_waited_while_its_scope_was_mapped_is_refused(tmp_path, monkeypatch, exists):
+    state = lifecycle._lifecycle(tmp_path, monkeypatch)
+    if exists:
+        lifecycle._store(state, "First text.")
+    source = state.service.get_wiki_path("global", None, "migrated")
+    before = source.read_bytes() if exists else None
+    flock = memory_service.fcntl.flock
+
+    def map_the_scope_then_lock(fd, operation):
+        if operation == memory_service.fcntl.LOCK_EX:
+            state.config["value"] = VaultConfig(enabled=True, vaults=[state.vault])
+        return flock(fd, operation)
+
+    monkeypatch.setattr(memory_service.fcntl, "flock", map_the_scope_then_lock)
+    with pytest.raises(ValueError, match="mapped to a vault meanwhile. Save it again"):
+        lifecycle._store(state, "Late text.")
+    assert (source.read_bytes() if source.exists() else None) == before
+
+    assert lifecycle._store(state, "Late text.", key="other").source_kind == "vault"
 
 
 def test_a_move_can_be_rolled_back_after_the_file_is_renamed_back(tmp_path, monkeypatch):

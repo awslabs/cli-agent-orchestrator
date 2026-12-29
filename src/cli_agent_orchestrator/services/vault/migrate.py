@@ -42,7 +42,11 @@ from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
 from cli_agent_orchestrator.services.vault.reconcile import reconcile
 from cli_agent_orchestrator.services.vault.vault_lock import vault_projection_lock
-from cli_agent_orchestrator.services.vault.writer import check_new_note, write_managed_note
+from cli_agent_orchestrator.services.vault.writer import (
+    VaultWriteResult,
+    check_new_note,
+    write_managed_note,
+)
 
 _HISTORY_HEADING = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\r?\n")
 # The lines that CAO writes directly below ``# <key>``. Only ``version`` can repeat.
@@ -260,15 +264,13 @@ def migrate_scope(
 
             report.migrated += 1
             if delete_source:
-                published = _receipt_for(memory_service, receipt_id)
-                if published is None or not _target_matches_migration_baseline(
-                    memory_service, published
-                ):
-                    report.source_kept[row_key] = (
-                        "moved, but the original stays: the vault note changed during the move. "
-                        "Compare the two files."
-                    )
-                    continue
+
+                def unchanged(
+                    note: bytes, sha256: str = native.sha256, copy: VaultWriteResult = write
+                ) -> bool:
+                    vault_note = Path(copy.path).read_bytes()
+                    return (_sha256(note), _sha256(vault_note)) == (sha256, copy.content_sha256)
+
                 try:
                     forgotten = asyncio.run(
                         memory_service.forget(
@@ -276,7 +278,7 @@ def migrate_scope(
                             scope=scope,
                             scope_id=scope_id,
                             target="native",
-                            set_aside_sha256=native.sha256,
+                            set_aside_if=unchanged,
                         )
                     )
                     if forgotten.source_kind != "native":
@@ -285,13 +287,17 @@ def migrate_scope(
                     report.set_aside[row_key] = forgotten.paths[0]
                 except MemoryNoteChangedError:
                     report.source_kept[row_key] = (
-                        "moved, but the original stays: it changed during the move. "
-                        "Copy what is new into the vault note."
+                        "moved, but the original stays: it or the vault note changed during "
+                        "the move. Compare the two files."
                     )
                 except Exception as exc:  # Durable note remains observable as an item failure.
                     report.failed += 1
                     report.errors[row.key] = str(exc)
         return report
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def _validate_delete_options(apply: bool, delete_source: bool, confirm_delete_source: bool) -> None:
@@ -331,7 +337,7 @@ def _read_native_snapshot(
     raw = source.read_bytes()
     return _NativeSnapshot(
         relpath=source.relative_to(memory_base).as_posix(),
-        sha256=hashlib.sha256(raw).hexdigest(),
+        sha256=_sha256(raw),
         text=raw.decode("utf-8"),
     )
 
@@ -348,7 +354,7 @@ def native_snapshot_inconsistency_reason(
         return "native_relpath_invalid"
     if not native_path.is_file():
         return "native_source_missing"
-    if hashlib.sha256(native_path.read_bytes()).hexdigest() != expected_sha256:
+    if _sha256(native_path.read_bytes()) != expected_sha256:
         return "native_snapshot_mismatch"
     return None
 

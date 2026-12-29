@@ -344,7 +344,9 @@ vault access counts reset by design.
 durable receipt. The retained native copy becomes dormant, and only typed
 relationships actually copied into `cao.links` are marked superseded. Text above
 the first dated entry moves too, for example an entry whose date heading somebody
-edited. A linked file is not moved. Migration is a dry-run unless `--apply` is present.
+edited. A linked file is not moved, and neither is a note in a linked folder inside the
+memory folder; they are listed under `errors`. A memory folder that is itself a link
+still works. Migration is a dry-run unless `--apply` is present.
 `--delete-source` additionally requires both `--apply` and
 `--confirm-delete-source`; without both flags, the command refuses before
 migration.
@@ -365,11 +367,15 @@ is, and gets no vault copy, if some of its text or links do not fit or if it has
 do, and the command exits 1. It also exits 1 if a note is listed under `errors`,
 for example because it could not be read. If the original or the vault note changes
 during the move, or if an earlier run already moved the note, the original also stays
-under its old name and is listed under `source_kept`. A dry-run shows the same reasons and
-exits 0. Counters and provider details, such as `access_count`, do not keep a note
+under its old name and is listed under `source_kept`. CAO compares both files once more
+right before it renames the original. An editor that saves in the tiny moment after
+that is not noticed: a change to the original is then in the renamed file. A dry-run
+shows the same reasons and exits 0, except for what only a real run can meet: a change
+during the move, or an error while writing. Counters and provider details, such as `access_count`, do not keep a note
 back; they are only reported. While the scope is mapped to the vault, CAO does not
 show a note that was not moved. Without `--delete-source`, such a note moves in
-part, and its original stays.
+part, and its original stays. A link from a moved note to a note that was not moved is
+kept in the text of the vault note, but it is not active while the scope is mapped.
 
 The receipt binds the exact retained native snapshot to the managed note
 identity. Its published hash is an immutable migration baseline used to prevent
@@ -386,10 +392,11 @@ configuration so that the receipt's exact scope is no longer mapped: repoint or
 remove the mapping for that scope, or disable the vault. Archiving or excluding
 the note, or setting its mapping to `index: false`, does not release the scope
 binding and therefore keeps the native copy hidden. If the note was moved with
-`--delete-source`, rename its `<key>.md.moved-<UTC time>` file back to `<key>.md` and
-run `cao memory repair --apply` first. Note the receipt ID before you rename:
+`--delete-source`, rename its `<key>.md.moved-<UTC time>` file back to `<key>.md`, but
+never over an existing `<key>.md`; compare the two files if there is one. Then run
+`cao memory repair --apply`. Note the receipt ID before you rename:
 `cao memory vault status` lists it with the reason `native_source_missing`, which is
-normal for a note that was set aside. Then run:
+normal for a note that was set aside. After that, run:
 
 ```text
 cao memory vault reconcile --apply
