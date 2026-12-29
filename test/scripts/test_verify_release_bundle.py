@@ -245,7 +245,9 @@ def _extra_commit_that_no_ref_names(jobs: Jobs) -> None:
     _good_release(jobs)
     good = jobs.head()
     header = jobs.bundle.read_bytes().split(b"\n\n", 1)[0]
-    jobs.git("commit", "-q", "--amend", "-m", "hidden", "--author", "x <x@example.invalid>")
+    # The global config is hidden, so a committer must be named; --author names only the author.
+    who = ("-c", "user.name=x", "-c", "user.email=x@example.invalid")
+    jobs.git(*who, "commit", "-q", "--amend", "-m", "hidden", "--author", "x <x@example.invalid>")
     names = f"{good}\n{jobs.head()}\n^{jobs.base}\n"
     pack = subprocess.run(
         ["git", "pack-objects", "--revs", "--stdout", "-q"],
