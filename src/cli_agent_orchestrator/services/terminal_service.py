@@ -317,11 +317,11 @@ _NO_PANE_HOLD = _PaneDialogCheck(held=False)
 # One hold episode is logged when it starts and when it ends; the attempts in
 # between are refused the same way and logged at DEBUG.
 #
-# An episode starts when the check finds a dialog for a terminal not in this
-# set, and ends when a later check for that terminal reads the pane and finds
-# none. A check that could not read the pane, or that did not apply (operator
-# input, another backend), leaves the set alone. Checks run on delivery worker
-# threads, hence the lock. ``dismantle_terminal_runtime`` drops the entry.
+# Only inbox delivery retries a refusal. A one-off assign or handoff must
+# not start a hold episode and silence the next inbox delivery. A later
+# successful check that sees no dialog ends the episode. Failed reads and
+# operator input leave it alone. Delivery workers share the lock below.
+# ``dismantle_terminal_runtime`` drops the entry.
 _pane_check_holding: set[str] = set()
 _pane_check_holding_lock = threading.Lock()
 
@@ -389,11 +389,10 @@ def _check_pane_for_unreported_dialog(
     backstop for a wrong status, and a herdr CLI hiccup must not become an inbox
     that never drains.
 
-    Logging: the first hold of an episode is one INFO line, the holds that
-    follow while the dialog stays open are the same line at DEBUG and come back
-    with ``repeat=True``, and the first successful read that finds no dialog is
-    one INFO line saying the hold was released. See ``_pane_check_holding``. A
-    read that fails neither starts nor ends an episode.
+    Logging: one-off refusals and the first inbox hold log at INFO. Inbox
+    retries log at DEBUG and return ``repeat=True``. The first successful read
+    that finds no dialog logs the release at INFO. A failed read neither
+    starts nor ends an episode.
     """
     # Same provider and input condition as the status guard, by construction.
     if not _dialog_blocks_orchestrated_input(
@@ -435,9 +434,11 @@ def _check_pane_for_unreported_dialog(
                     terminal_id,
                 )
             return _NO_PANE_HOLD
-        with _pane_check_holding_lock:
-            repeat = terminal_id in _pane_check_holding
-            _pane_check_holding.add(terminal_id)
+        repeat = False
+        if orchestration_type == OrchestrationType.SEND_MESSAGE:
+            with _pane_check_holding_lock:
+                repeat = terminal_id in _pane_check_holding
+                _pane_check_holding.add(terminal_id)
         # One line that only this check writes, so a hold by it can be told
         # apart from a hold by the status guard. The pane itself is not logged.
         logger.log(

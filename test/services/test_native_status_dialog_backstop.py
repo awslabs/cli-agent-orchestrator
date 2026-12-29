@@ -1390,6 +1390,25 @@ class TestHoldEpisodeLogging:
         assert _levels(caplog, RELEASED) == []
         assert update.call_args_list[-1] == call(1, MessageStatus.PENDING)
 
+    @pytest.mark.parametrize("one_off", [OrchestrationType.ASSIGN, OrchestrationType.HANDOFF])
+    def test_one_off_refusal_does_not_silence_the_next_inbox_hold(self, one_off, caplog):
+        backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
+        with _inbox(backend) as (service, update), caplog.at_level("DEBUG"):
+            _assert_refused(backend, orchestration_type=one_off)
+            backend.get_history.return_value = DIALOG_PANES[PLAN_APPROVAL]
+            caplog.clear()
+            service.deliver_pending("term-1")
+            for line, level in HOLD_LINES.items():
+                assert _levels(caplog, line) == [level], line
+            assert update.call_args_list[-1] == call(1, MessageStatus.PENDING)
+
+    def test_one_off_refusal_does_not_reset_an_active_inbox_hold(self):
+        backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            assert _refused().repeat_of_logged_hold is False
+            _assert_refused(backend, orchestration_type=OrchestrationType.ASSIGN)
+            assert _refused().repeat_of_logged_hold is True
+
     def test_repeat_holds_log_at_debug_and_are_still_refused_and_left_pending(self, caplog):
         backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
         with _inbox(backend) as (service, update), caplog.at_level("DEBUG"):
