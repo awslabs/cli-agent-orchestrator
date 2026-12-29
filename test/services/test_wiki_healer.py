@@ -432,11 +432,15 @@ class TestContradictionFix:
 
 
 class TestStaleClaimFix:
-    def test_state_history_is_unchanged(self, svc, audit_base):
+    @pytest.mark.parametrize("damage", ["", " "], ids=["readable", "damaged"])
+    def test_state_history_is_unchanged(self, svc, audit_base, damage):
         settings_service.set_memory_setting("state.replace", True)
         _run(svc.store("Was waiting.", scope="global", key="status", kind="state"))
         _store(svc, "status", "Read src/gone.py for the current status.")
         path = svc.get_wiki_path("global", None, "status")
+        text = path.read_text()
+        [marker] = [line for line in text.splitlines() if "cao-state-history" in line]
+        path.write_text(text.replace(marker, marker + damage))
         before = path.read_bytes()
         issues = [
             _make_issue(

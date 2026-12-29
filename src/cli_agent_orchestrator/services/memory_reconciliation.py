@@ -30,6 +30,7 @@ from cli_agent_orchestrator.services.memory_format import (
 from cli_agent_orchestrator.services.memory_kind import read_kind
 from cli_agent_orchestrator.services.memory_state import (
     current_wiki,
+    has_state_archive,
     read_state_topic,
     read_topic,
     section_text,
@@ -654,9 +655,14 @@ class MemoryReconciliationService:
                 identity,
             )
         state = read_state_topic(text)
-        timestamp_texts = (
-            [state.first, section_text(state.live[-1])[0]] if state else _TIMESTAMP_RE.findall(text)
-        )
+        if state is None:
+            timestamp_texts = _TIMESTAMP_RE.findall(text)
+        else:
+            # A hand edit can turn the current heading into plain text. It is no date then.
+            current = section_text(state.live[-1])[0]
+            timestamp_texts = (
+                [state.first, current] if _TIMESTAMP_RE.fullmatch(f"## {current}") else []
+            )
         used_fallback_dates = not timestamp_texts
         if timestamp_texts:
             try:
@@ -697,7 +703,7 @@ class MemoryReconciliationService:
                     identity,
                 )
             loose_timestamps: list[datetime] = []
-            for value in _LOOSE_TIMESTAMP_RE.findall(text):
+            for value in [state.first] if state else _LOOSE_TIMESTAMP_RE.findall(text):
                 try:
                     parsed = datetime.strptime(
                         value if len(value) == 20 else value.replace("Z", ":00Z"),
@@ -1416,8 +1422,11 @@ class MemoryReconciliationService:
         )
 
     @staticmethod
-    def _add_heading_backup_first(topic: _Topic) -> None:
-        """Add one canonical heading after durably preserving the original bytes."""
+    def _add_heading_backup_first(topic: _Topic) -> bool:
+        """Add one canonical heading after durably preserving the original bytes.
+
+        False for a note with a state archive: a heading above the archive would hide it.
+        """
         from cli_agent_orchestrator.services.settings_service import (
             get_approved_note_rulings,
         )
@@ -1433,6 +1442,8 @@ class MemoryReconciliationService:
             )
         path = topic.file_path
         original = read_topic(path)
+        if has_state_archive(original):
+            return False
         backup = path.with_suffix(f"{path.suffix}.bak")
         if backup.exists():
             if read_topic(backup) != original:
@@ -1454,6 +1465,7 @@ class MemoryReconciliationService:
         topic_tmp = path.parent / f".{path.name}.heading.tmp"
         topic_tmp.write_text(rewritten, encoding="utf-8")
         os.replace(str(topic_tmp), str(path))
+        return True
 
     @staticmethod
     def _failed_record(record: RepairRecord, exc: Exception) -> RepairRecord:
@@ -1590,8 +1602,7 @@ class MemoryReconciliationService:
                                 results.append(parsed)
                                 break
                             if add_headings and parsed.used_fallback_dates:
-                                self._add_heading_backup_first(parsed)
-                                added_heading = True
+                                added_heading = self._add_heading_backup_first(parsed)
                                 parsed = self._parse_candidate(candidate, identity_rows)
                                 if isinstance(parsed, RepairRecord):
                                     results.append(parsed)

@@ -1786,6 +1786,14 @@ class MemoryService:
 
             if state_undo is not None and auto_supersede:
                 superseded = [state_undo]
+                await self._record_supersede_history(
+                    "memory_superseded",
+                    key=key,
+                    scope=scope,
+                    scope_id=scope_id,
+                    reason="state_replace",
+                    superseded_by=key,
+                )
 
             # LLM wiki compilation, deferred. A coding-agent CLI cold-starts in
             # tens of seconds — far too slow to block store() — so on an "llm"
@@ -2224,6 +2232,7 @@ class MemoryService:
             }
         index = int(ordinal)
         state_replacement = state is not None and index < state.earlier
+        reason = "state_replace" if state_replacement else "same_key"
         metadata = None
         preamble = text.split("\n## ", 1)[0]
         for _, metadata_match in _version_header_metadata(preamble):
@@ -2335,7 +2344,7 @@ class MemoryService:
                 key=canonical,
                 scope=scope,
                 scope_id=scope_id,
-                reason="same_key",
+                reason=reason,
                 superseded_by=canonical,
             )
             raise
@@ -2344,7 +2353,7 @@ class MemoryService:
             key=canonical,
             scope=scope,
             scope_id=scope_id,
-            reason="same_key",
+            reason=reason,
             superseded_by=canonical,
         )
         return {

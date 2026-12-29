@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from test.fixtures.vault_factory import build_vault_fixture
 
@@ -127,7 +128,22 @@ def test_delete_source_requires_apply_and_second_confirmation(tmp_path, svc) -> 
         _migrate(svc, fixture, apply=True, delete_source=True)
 
 
-def test_retyped_state_history_stays_in_the_native_file(tmp_path, svc) -> None:
+@pytest.mark.parametrize(
+    "pattern, replacement",
+    [
+        (r"$", r""),
+        (r" -->$", r" --> "),
+        (r"(history: \S+) \d+", r"\1 invalid"),
+        (r"(history: \S+) \d+", r"\1 0"),
+        (r"\S+ -->$", r"! -->"),
+        (r"^", r"  "),
+        (r"^", r"## Notes\n"),
+    ],
+    ids=["readable", "space", "count", "zero", "archive", "indent", "heading"],
+)
+def test_retyped_state_history_stays_in_the_native_file(
+    tmp_path, svc, pattern, replacement
+) -> None:
     from cli_agent_orchestrator.services import settings_service
 
     fixture = build_vault_fixture(tmp_path)
@@ -136,6 +152,9 @@ def test_retyped_state_history_stays_in_the_native_file(tmp_path, svc) -> None:
     _store(svc, "status", "Now running.")
     asyncio.run(svc.store("A known fact.", scope="global", key="status", kind="fact"))
     path = svc.get_wiki_path("global", None, "status")
+    text = path.read_text(encoding="utf-8")
+    [marker] = [line for line in text.splitlines() if "cao-state-history" in line]
+    path.write_text(text.replace(marker, re.sub(pattern, replacement, marker)), encoding="utf-8")
     before = path.read_bytes()
     report = _migrate(svc, fixture, apply=True, delete_source=True, confirm_delete_source=True)
     assert report.errors == {"status": "vault migration cannot preserve state history"}

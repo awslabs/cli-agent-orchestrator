@@ -9,6 +9,7 @@ from pathlib import Path
 
 _MARKER = "\n<!-- cao-state-history: "
 _HEADING = "\n## "
+_ANY_MARKER = re.compile(r"^[ \t]*<!--[ \t]*cao-state-history:", re.MULTILINE)
 _DATED_HEADING = re.compile(r"\n## \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\r?(?=\n|$)")
 
 
@@ -107,8 +108,19 @@ def current_wiki(text: str) -> str:
 
 
 def has_state_archive(text: str) -> bool:
-    """Detect the archive marker in the preamble even if its metadata is damaged."""
-    return _MARKER in text.partition(_HEADING)[0]
+    """Detect the archive marker above the first dated entry, even if it is damaged."""
+    return _ANY_MARKER.search(_DATED_HEADING.split(text, 1)[0]) is not None
+
+
+def holds_state_history(text: str) -> bool:
+    """True when the topic archives earlier texts, or has an archive that can't be read."""
+    if not has_state_archive(text):
+        return False
+    state = read_state_topic(text)
+    try:
+        return state is None or bool(state.archived())
+    except (ValueError, RecursionError):
+        return True
 
 
 def read_topic(path: Path) -> str:

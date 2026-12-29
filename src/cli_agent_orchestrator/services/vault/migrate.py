@@ -37,7 +37,7 @@ from cli_agent_orchestrator.services.memory_relationship_service import (
     RelationshipDTO,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
-from cli_agent_orchestrator.services.memory_state import read_state_topic
+from cli_agent_orchestrator.services.memory_state import holds_state_history
 from cli_agent_orchestrator.services.vault.binding import VaultBinding
 from cli_agent_orchestrator.services.vault.config import VaultSpec
 from cli_agent_orchestrator.services.vault.parser import MAX_CAO_LINKS
@@ -141,7 +141,7 @@ def migrate_scope(
                 continue
             if read_kind(native.text) == "state":
                 state_keys.append(row_key)
-            elif (state := read_state_topic(native.text)) and state.earlier:
+            elif holds_state_history(native.text):
                 report.failed += 1
                 report.errors[row_key] = "vault migration cannot preserve state history"
                 continue

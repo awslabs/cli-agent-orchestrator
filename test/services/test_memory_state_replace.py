@@ -40,6 +40,26 @@ def version_from(result):
     return re.search(r"version='([^']+)'", result.superseded[0].undo).group(1)
 
 
+def marker_parts(path):
+    """The marker name and the start of the base64 archive, as they stand in the file."""
+    [archive] = re.findall(r"cao-state-history: [^\n]* (\S{40})\S* -->", path.read_text())
+    return "cao-state-history", archive
+
+
+def damage_marker(path, damage):
+    """Break the archive line by hand and return it as it now stands in the file."""
+    text = path.read_text()
+    [marker] = re.findall(r"(?m)^<!-- cao-state-history: .*$", text)
+    damaged = {
+        "space": marker + " ",
+        "count": re.sub(r"(history: \S+) \d+", r"\1 invalid", marker),
+        "indent": "  " + marker,
+        "heading": "## Notes\n" + marker,
+    }[damage]
+    path.write_text(text.replace(marker, damaged))
+    return damaged
+
+
 def test_state_history_round_trips_opaque_text(service):
     store(service, OLD, kind="state")
     update = store(service, "Now running.")
@@ -57,13 +77,22 @@ def test_state_history_round_trips_opaque_text(service):
 
 def test_state_history_is_outside_current_search_and_show(service, monkeypatch):
     store(service, OLD, kind="state")
-    store(service, "Now running.")
+    saved = store(service, "Now running.")
+    leaks = marker_parts(Path(saved.file_path))
+    searched = []
+    tokenize = service._bm25_tokenize
+    monkeypatch.setattr(
+        service, "_bm25_tokenize", lambda text: searched.append(text) or tokenize(text)
+    )
     for mode in ("metadata", "bm25", "hybrid"):
         assert asyncio.run(service.recall("oldunique", scope="global", search_mode=mode)) == []
+    assert any("Now running." in text for text in searched)
+    assert not any(leak in text for leak in leaks for text in searched)
     monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
     result = CliRunner().invoke(memory_command.memory, ["show", "status", "--scope", "global"])
     assert result.exit_code == 0, result.output
     assert "Now running." in result.output and "oldunique" not in result.output
+    assert not any(leak in result.output for leak in leaks)
 
 
 def test_turning_replace_off_appends_and_keeps_the_archive(service):
@@ -187,6 +216,61 @@ def test_repair_uses_current_state_date_and_size(service):
     assert path.read_bytes() == before
 
 
+@pytest.mark.parametrize("add_headings", [False, True])
+@pytest.mark.parametrize("heading", ["## Status", r"\1 from a hand edit"], ids=["status", "remark"])
+def test_repair_rebuilds_a_state_note_with_an_edited_heading(service, heading, add_headings):
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    first = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    store(service, "Archived.", kind="state", occurred_at=first)
+    saved = store(service, "Current.\n## 1999-01-01T00:00:00Z\nBody heading.")
+    path = Path(saved.file_path)
+    path.write_text(re.sub(r"(?m)^(## \S+)$", heading, path.read_text(), count=1))
+    before = path.read_bytes()
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).delete()
+        db.commit()
+    service.get_index_path("global", None).unlink()
+
+    repair = MemoryReconciliationService(service.base_dir, service._db_engine)
+    report = repair.apply(add_headings=add_headings)
+    assert not report.has_unresolved
+    [record] = report.records
+    assert record.status == "repaired" and record.finding.kind == "fallback_dates"
+    with service._get_db_session() as db:
+        [row] = db.query(MemoryMetadataModel).all()
+        assert row.created_at.replace(tzinfo=timezone.utc) == first
+        changed = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        assert row.updated_at.replace(tzinfo=timezone.utc) == changed
+    [found] = asyncio.run(service.recall("Current", scope="global"))
+    assert found.key == "status"
+    assert path.read_bytes() == before
+    assert [row["content"] for row in history(service)["history"]][1:] == ["Archived."]
+
+
+@pytest.mark.parametrize("damage", ["space", "count", "indent", "heading"])
+def test_add_headings_leaves_a_damaged_archive_in_the_header(service, damage):
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    store(service, "Archived.", kind="state")
+    path = Path(store(service, "Current.").file_path)
+    path.write_text(re.sub(r"(?m)^## \S+$", "## Status", path.read_text(), count=1))
+    damage_marker(path, damage)
+    before = path.read_bytes()
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).delete()
+        db.commit()
+
+    # A heading above the archive would hide it from the compiler and the vault move.
+    repair = MemoryReconciliationService(service.base_dir, service._db_engine)
+    [record] = repair.apply(add_headings=True).records
+    assert record.status == "repaired"
+    assert "heading was added" not in record.finding.message
+    assert path.read_bytes() == before
+
+
 def test_damaged_state_archive_does_not_break_history_export(service, monkeypatch, tmp_path):
     store(service, "Archived.", kind="state")
     saved = store(service, "Current findme.")
@@ -287,6 +371,9 @@ def test_state_current_surfaces_and_history_export(service, monkeypatch, tmp_pat
     [active] = [path for path in files if path.parent.name != "history"]
     [archived] = [path for path in files if path.parent.name == "history"]
     assert "Now running." in active.read_text() and "oldunique" not in active.read_text()
+    # The archive is base64, so its words alone can't show that the raw line leaked.
+    leaks = marker_parts(Path(update.file_path))
+    assert not any(leak in path.read_text() for leak in leaks for path in files)
     assert "oldunique" in archived.read_text()
 
 
@@ -319,6 +406,51 @@ def test_state_store_reply_has_one_line_with_undo(service, monkeypatch):
     version = re.search(r"version='([^']+)'", reply["replacement"])[1]
     assert asyncio.run(service.restore("status", scope="global", version=version))["success"]
     assert history(service)["content"] == "Waiting."
+
+
+def test_replacement_and_undo_write_audit_lines_with_the_same_reason(
+    service, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import audit_log
+
+    monkeypatch.setattr(audit_log, "MEMORY_BASE_DIR", tmp_path / "audit")
+
+    def lines():
+        return re.findall(
+            r"\[(memory_supersede\w+)\].*?reason=(\w+)", audit_log.read_audit_log(), re.S
+        )
+
+    store(service, "Secretly waiting.", kind="state")
+    assert lines() == []
+    update = store(service, "Running.")
+    assert update.superseded[0].reason == "state_replace"
+    assert lines() == [("memory_superseded", "state_replace")]
+    store(service, "Running.")
+    assert len(lines()) == 1
+    asyncio.run(service.restore("status", scope="global", version=version_from(update)))
+    assert lines() == [
+        ("memory_superseded", "state_replace"),
+        ("memory_supersede_undone", "state_replace"),
+    ]
+    assert "Secretly" not in audit_log.read_audit_log()
+
+
+def test_undo_of_ordinary_notes_still_needs_automatic_supersede(service, monkeypatch):
+    settings_service.set_memory_setting("supersede.auto", True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    store(service, "First.", kind="fact")
+    second = store(service, "Second.")
+    path = Path(second.file_path)
+    before = path.read_bytes()
+
+    def undo():
+        return asyncio.run(service.restore("status", scope="global", version=version_from(second)))
+
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "llm")
+    assert undo()["error_kind"] == "llm_mode"
+    settings_service.set_memory_setting("supersede.auto", False)
+    assert undo()["error_kind"] == "disabled"
+    assert path.read_bytes() == before
 
 
 def test_undo_restores_previous_tags_type_and_kind(service):
@@ -356,7 +488,7 @@ def test_state_archive_blocks_both_compile_paths_when_setting_is_off(service, mo
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-@pytest.mark.parametrize("damage", ["space", "count"])
+@pytest.mark.parametrize("damage", ["space", "count", "indent", "heading"])
 def test_damaged_archive_marker_blocks_both_compile_paths(service, monkeypatch, enabled, damage):
     from unittest.mock import Mock
 
@@ -365,16 +497,8 @@ def test_damaged_archive_marker_blocks_both_compile_paths(service, monkeypatch, 
     store(service, "Archived.", kind="state")
     second = store(service, "Current.")
     path = Path(second.file_path)
-    original = path.read_bytes()
-    marker = next(
-        line for line in original.splitlines() if line.startswith(b"<!-- cao-state-history:")
-    )
-    damaged = {
-        "space": marker + b" ",
-        "count": re.sub(rb"(cao-state-history: \S+) \d+", rb"\1 invalid", marker),
-    }[damage]
-    before = original.replace(marker, damaged)
-    path.write_bytes(before)
+    damaged = damage_marker(path, damage)
+    before = path.read_bytes()
     settings_service.set_memory_setting("state.replace", enabled)
 
     compile_article = Mock(side_effect=AssertionError("compiler received a damaged state archive"))
@@ -389,7 +513,7 @@ def test_damaged_archive_marker_blocks_both_compile_paths(service, monkeypatch, 
     store(service, "Now a fact.", kind="fact")
     schedule.assert_not_called()
     appended = path.read_bytes()
-    assert damaged in appended.splitlines()
+    assert damaged in appended.decode()
     assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
     assert path.read_bytes() == appended
     compile_article.assert_not_called()
