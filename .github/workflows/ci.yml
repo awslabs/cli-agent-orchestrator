@@ -759,6 +759,57 @@ jobs:
         run: npm run test:e2e
         working-directory: cao_mcp_apps
 
+  web-e2e:
+    name: Web UI E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Same pinned Playwright image as cao-mcp-apps-e2e (the @playwright/test
+    # version web uses, 1.65.1): the browsers — chromium AND webkit, both of
+    # which web/playwright.config.ts projects run — and their system libraries
+    # are already in it, so no apt install runs here.
+    container: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        timeout-minutes: 10
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install web deps
+        timeout-minutes: 10
+        run: npm ci
+        working-directory: web
+
+      - name: Install Playwright browsers (chromium, webkit)
+        # The image has the browsers; this only confirms them. No apt step.
+        timeout-minutes: 10
+        run: npm run test:e2e:install
+        working-directory: web
+
+      - name: Run Playwright E2E (mocked)
+        # Mocked specs only: web/e2e/desktop.spec.ts and web/e2e/phone.spec.ts.
+        # web/playwright.config.ts builds the production bundle and serves it
+        # under `vite preview`; e2e/fixtures.ts answers every API call from
+        # e2e/fixtures/api.json, so the suite needs no cao-server, tmux or
+        # agent CLI.
+        run: npm run test:e2e
+        working-directory: web
+
+      # Traces from retried failures, kept when the run fails. Non-blocking:
+      # the e2e step above is the gate, not this upload.
+      - name: Upload web e2e test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-e2e-test-results
+          path: web/test-results/
+          if-no-files-found: warn
+        continue-on-error: true
+
   lint:
     name: Code Quality
     runs-on: ubuntu-latest
@@ -2108,6 +2159,7 @@ jobs:
       - cao-mcp-apps
       - coverage-ratchet
       - cao-mcp-apps-e2e
+      - web-e2e
       - lint
       - ag-ui-demo
       - ag-ui-construct-demos
