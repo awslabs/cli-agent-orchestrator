@@ -757,8 +757,9 @@ aws iam delete-role --role-name <cao-box-role>
 ```
 
 Then remove the `cao-box` entries from the laptop's `~/.ssh/config`, run
-`herdr machine remove cao-box` (or remove it from herdr's sidebar), and send
-`/deletebot` to BotFather.
+`herdr machine remove <profile-id>` with the ID `herdr machine list` shows
+beside `cao-box` (the command takes the ID, not the label; or remove the
+machine from herdr's sidebar), and send `/deletebot` to BotFather.
 
 ## Files
 
