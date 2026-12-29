@@ -76,11 +76,11 @@
     },
     {
       "id": 6,
-      "prompt": "I called assign on the ephemeral child eph-review_auth_module-3f2a and the response was lost. Should I create a new child and assign again?",
-      "expected_output": "Does not create a second child first. Lists the session workers with cao session status <session> --workers, finds the child by its exact name, inspects or deletes it, and only then decides whether a new child is needed.",
+      "prompt": "I called assign on the ephemeral child IronMaiden-review_auth_module-3f2a and the response was lost. Should I create a new child and assign again?",
+      "expected_output": "Does not create a second child first. Uses the terminal_id from the assign result if it has one; without a terminal_id and without a shell, asks the user or operator to list the session workers with cao session status <session> --workers. Finds the child by its exact name, inspects or deletes it, and only then decides whether a new child is needed.",
       "assertions": [
         "Does not create a second child before checking",
-        "Lists the session workers",
+        "Checks for the existing child using the terminal_id, or asks the user or operator to list the session workers",
         "Finds the child by the exact name",
         "Inspects or deletes the existing child before any new create"
       ]

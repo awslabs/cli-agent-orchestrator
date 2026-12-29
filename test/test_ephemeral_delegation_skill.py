@@ -84,6 +84,8 @@ class TestSkillContent:
             "no installed profile is a credible match",
             "it needs an output contract written for this one task",
             "A read-only investigation is the clearest case",
+            "Read the `enforcement` field",
+            "`advisory` means the limits are prompt-only",
             "fixed-role chore",
             "MCP servers, skills or hooks",
             "one long-lived worker",
@@ -118,9 +120,12 @@ class TestSkillContent:
         text = _flat(_text())
         steps = [
             "Do not create a second child for the same task yet.",
-            "List the session's workers with `cao session status <session> --workers`",
+            "Poll `get_handoff_result` with the returned `job_id`",
+            "use the `terminal_id` from the `assign` or `handoff` result",
+            "Ask the user or operator to list them with `cao session status <session> --workers`",
             "Find the child by the exact name you created",
-            "inspect it (`cao session status <session> --terminal <id>`) or delete it with `delete_terminal`",
+            "delete it with `delete_terminal` once you no longer need it",
+            "without one, ask the user or operator to run that check",
             "Only after that check, decide whether the task still needs a new child.",
             "Report any name you created but did not launch",
         ]

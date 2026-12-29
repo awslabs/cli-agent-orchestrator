@@ -40,9 +40,12 @@ least one of these holds:
 - no installed profile is a credible match;
 - it needs an output contract written for this one task.
 
-A read-only investigation is the clearest case. On Claude Code, a child granted
-only `fs_read` and `fs_list` cannot write files or run commands, because Claude
-Code refuses native tools outside the recorded list.
+A read-only investigation is the clearest case only when the child's tool list
+is actually enforced. Read the `enforcement` field in the
+`create_ephemeral_agent` response: `hard` means the provider refuses tools
+outside the recorded list, while `advisory` means the limits are prompt-only
+(on Codex the child runs `--yolo` with a shell). Treat any value you do not
+recognize as `advisory`, and do not rely on an advisory child to stay read-only.
 
 **Use an installed profile** when any of these holds:
 
@@ -73,10 +76,15 @@ Call `create_ephemeral_agent` with:
 - `tools`: the fewest tools that do the job, chosen from `fs_read`, `fs_list`,
   `fs_write`, `execute_bash` and `web_fetch`, and never more than you hold
   yourself. Omit `tools` to request `fs_read` and `fs_list`.
+- `provider` (optional): the provider that runs the child, or `auto`. If
+  omitted, the child uses your own provider, which must be in
+  `ephemeral.allowed_providers` (default `["claude_code"]`).
 - `description` (optional, at most 280 characters).
 
 Put the task itself in the `message` of `assign` or `handoff`, not in the brief.
-A decider sees the message but never the brief. Never put credentials or other
+The brief describes the child's role and output contract, while the message
+carries this one task, and keeping task details out of the brief also keeps it
+under the brief size limit. Never put credentials or other
 secrets in the brief, description or purpose.
 
 Do not set `model_tier` or `effort` unless the user or operator asked for them.
@@ -110,8 +118,6 @@ The create response contains the generated `name`, of the form
 - Prefer `handoff`. On success it tears the worker down and releases the name.
 - Use `assign` only for parallel work. Delete the child with `delete_terminal`
   once you have its result.
-- A nonblocking `handoff` leaves the worker alive. Inspect or delete it when you
-  are done.
 
 ## Recovery
 
@@ -121,17 +127,25 @@ idempotency key, and a retried `assign` gets `already_claimed`.
 After a failed or ambiguous `assign` or `handoff`, or a lost response:
 
 1. Do not create a second child for the same task yet.
-2. List the session's workers with `cao session status <session> --workers`.
-   When the session has an ephemeral worker, the table adds an `EPHEMERAL`
-   column with `yes` on those rows, and `--json` marks them
-   `"ephemeral": true`.
-3. Find the child by the exact name you created, shown in the `AGENT` column
-   (`agent_profile` in `--json`).
-4. If it exists, inspect it (`cao session status <session> --terminal <id>`) or
-   delete it with `delete_terminal`. A `handoff` that timed out or whose worker
-   errored leaves a launched worker; handle it the same way.
-5. Only after that check, decide whether the task still needs a new child.
-6. Report any name you created but did not launch, so it can be cleaned up.
+2. If `handoff` returned `pending=True`, the worker may still be running. Poll
+   `get_handoff_result` with the returned `job_id` until it finishes, before you
+   inspect or delete anything.
+3. Otherwise use the `terminal_id` from the `assign` or `handoff` result when
+   you have one. If you have neither a `terminal_id` nor a `job_id`, do not
+   guess: the default supervisor role has no shell, and no MCP tool lists the
+   session's workers. Ask the user or operator to list them with
+   `cao session status <session> --workers`. When the session has an ephemeral
+   worker, the table adds an `EPHEMERAL` column with `yes` on those rows, and
+   `--json` marks them `"ephemeral": true`.
+4. Find the child by the exact name you created, shown in the `AGENT` column
+   (`agent_profile` in `--json`), or by the `terminal_id` you already have.
+5. If it exists, delete it with `delete_terminal` once you no longer need it, or
+   inspect it first. Inspecting with `cao session status <session> --terminal
+   <id>` needs a shell; without one, ask the user or operator to run that check.
+   A `handoff` that timed out or whose worker errored can leave a launched
+   worker; handle it the same way.
+6. Only after that check, decide whether the task still needs a new child.
+7. Report any name you created but did not launch, so it can be cleaned up.
 
 ## Refusals
 
@@ -142,5 +156,18 @@ After a failed or ambiguous `assign` or `handoff`, or a lost response:
 | `tool_exceeds_creator` | Ask for fewer tools, or use an installed profile. |
 | `secret_detected` | Remove the credential-like text. Never retry with it. |
 | `brief_too_large` | Shorten the brief; move task details into the message. |
-| `unknown_ephemeral`, `ephemeral_expired` | The name is gone. Check the worker list before creating a replacement. |
-| `already_claimed` | The name was already launched. Follow Recovery; do not create a second child first. |
+| `unknown_ephemeral`, `ephemeral_expired` | The name is gone. Follow Recovery before creating a replacement. |
+| `already_claimed` | The name was already launched, or its claim is still in progress. Follow Recovery; do not create a second child first. If no worker exists, retry the same name after `claim_lease_seconds`. |
+| `provider_not_allowed` | The provider is not in `ephemeral.allowed_providers`. Set `provider` to an allowed one, or ask the operator. |
+| `provider_unsupported` | That provider cannot run ephemeral agents. Set `provider` explicitly to a supported one. |
+| `max_live_exceeded` | The session is at `ephemeral.max_live_per_session`. Delete finished children, then retry. |
+| `store_busy` | The store lock was busy. Retry the create. |
+| `name_space_exhausted` | No free name was found for this purpose. Retry the create. |
+| `runtime_ephemeral_disabled_in_workflows` | A running workflow step cannot create ephemeral agents unless the operator opted in. Route with `cao-agent-routing`. |
+| `policy_config_error:<key>` | An operator setting is invalid. Stop and report it; do not retry until the operator fixes it. |
+| `claim_expired` | The claim lapsed before the worker was bound, and no terminal was created. Retry the same name if it is pending again; otherwise create a new child. |
+| `policy_changed_since_create:<rule>` | Policy changed after the create and the name was collected. Follow Recovery, then create a new child if one is still needed. |
+| `unexpected_failure` | The launch failed for an unclassified reason. Follow Recovery before creating another child. |
+
+The full list of create and launch refusals is in
+[Ephemeral agents](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/ephemeral-agents.md).
