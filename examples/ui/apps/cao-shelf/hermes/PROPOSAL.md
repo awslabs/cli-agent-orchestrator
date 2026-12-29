@@ -820,7 +820,16 @@ Hermes README has the user's view of it.
   and every socket the dashboard's `/api/ws` gate admits), the same clients the dashboard's auth
   lets reach the REST routes. A launched worker's `worker-adoption` ticket carries only
   `worker:adopt`. The page names no chat, so no session's owner check runs, and Hermes gives the
-  handler no caller identity; the reach is the REST routes' reach.
+  handler no caller identity; the reach is the REST routes' reach. Read at NousResearch/hermes-agent
+  `4f19896848` (and the same at `ac461e61`): `gateway/session_plugin_rpc.py:43-51`
+  (`call_plugin_rpc`: a sessionless call checks `require_serving` and `session:control`, and the
+  handler gets `params` and `session_id` only); `gateway/session_controls.py:265-281`
+  (`AuthorityConnection`: `session:operator` only when `operator=True`);
+  `gateway/run_api.py:671-679` (a redeemed `interactive` ticket is an operator; a
+  `worker-adoption` one is not); `gateway/runtime_bootstrap.py:19` (`worker-adoption` carries
+  only `worker:adopt`); `hermes_cli/web_routers/chat_ws.py:739` (every `/api/ws` socket runs
+  with `operator=True`); `hermes_cli/plugin_rpc.py:35-42` (`register_rpc` takes a name and a
+  handler only).
 - The runtime table moves to `dashboard/runtimes.py`, which `plugin_api.py` loads once per process
   under one fixed module name, so the plugin package and the dashboard API file share one poller
   per data directory. It is not in shelf-core: only the Hermes host uses it.
