@@ -1018,6 +1018,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "lint_enabled": True,
         "learning_enabled": False,
         "store_scope_feedback": {"enabled": False},
+        "store_similar": {"enabled": False},
         "usage_receipt": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
@@ -1157,6 +1158,15 @@ def is_memory_store_scope_feedback_enabled() -> bool:
     """Only a literal opt-in enables additive store reply feedback."""
     try:
         value = get_memory_settings().get("store_scope_feedback", {})
+        return isinstance(value, dict) and value.get("enabled") is True
+    except SettingsUnreadableError:
+        return False
+
+
+def is_memory_store_similar_enabled() -> bool:
+    """Only a literal opt-in lists similar notes in a store reply."""
+    try:
+        value = get_memory_settings().get("store_similar", {})
         return isinstance(value, dict) and value.get("enabled") is True
     except SettingsUnreadableError:
         return False
@@ -1797,6 +1807,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``role_family.enabled`` (bool) — opt-in local role-family memory identity.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
+        ``store_similar.enabled`` (bool) — list similar notes in the reply to a new note.
         ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
@@ -1858,6 +1869,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "role_family.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
+        "store_similar.enabled",
         "usage_receipt.enabled",
     }:
         if not isinstance(value, bool):
@@ -2021,6 +2033,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(feedback, dict):
                 feedback = {}
             memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
+        elif key == "store_similar.enabled":
+            similar = memory.get("store_similar", {})
+            if not isinstance(similar, dict):
+                similar = {}
+            memory["store_similar"] = {**similar, "enabled": coerced}
         elif key == "usage_receipt.enabled":
             usage_receipt = memory.get("usage_receipt", {})
             if not isinstance(usage_receipt, dict):

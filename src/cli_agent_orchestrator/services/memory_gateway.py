@@ -143,7 +143,7 @@ async def store_memory(
             "kind": kind,
         },
     )
-    from cli_agent_orchestrator.models.memory import Memory, SupersededMemory
+    from cli_agent_orchestrator.models.memory import Memory, SimilarMemory, SupersededMemory
 
     memory = Memory.model_validate(payload["memory"])
     if kind is not None and memory.kind != kind:
@@ -153,6 +153,11 @@ async def store_memory(
         memory.superseded = [
             SupersededMemory.model_validate(item) for item in payload["superseded"]
         ]
+    if isinstance(payload.get("similar"), list):
+        try:
+            memory.similar = [SimilarMemory.model_validate(item) for item in payload["similar"]]
+        except ValueError:  # the note is saved; only this advice is unusable
+            logger.warning("Ignoring a malformed list of similar notes from the memory owner")
     return memory
 
 

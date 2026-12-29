@@ -4983,12 +4983,27 @@ def create_inbox_message(
 
 def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
     """Count pending messages grouped by the requested receivers."""
+    return {
+        receiver_id: count
+        for receiver_id, (count, _) in get_pending_inbox_summaries(receiver_ids).items()
+    }
+
+
+def get_pending_inbox_summaries(
+    receiver_ids: List[str],
+) -> Dict[str, Tuple[int, Optional[datetime]]]:
+    """Return each pending count and the oldest creation time in one query."""
     if not receiver_ids:
         return {}
 
     with SessionLocal() as db:
-        counts = (
-            db.query(InboxModel.receiver_id, func.count(InboxModel.id))
+        summaries = (
+            db.query(
+                InboxModel.receiver_id,
+                func.count(InboxModel.id),
+                func.min(InboxModel.created_at, type_=String),
+                func.count(InboxModel.created_at),
+            )
             .filter(
                 InboxModel.status == MessageStatus.PENDING.value,
                 InboxModel.receiver_id.in_(receiver_ids),
@@ -4996,7 +5011,16 @@ def get_pending_inbox_counts(receiver_ids: List[str]) -> Dict[str, int]:
             .group_by(InboxModel.receiver_id)
             .all()
         )
-        return {receiver_id: int(count) for receiver_id, count in counts}
+    result = {}
+    for receiver_id, count, oldest, dated_count in summaries:
+        oldest_at = None
+        if count == dated_count and isinstance(oldest, str):
+            try:
+                oldest_at = as_utc(datetime.fromisoformat(oldest))
+            except ValueError:
+                pass
+        result[receiver_id] = (int(count), oldest_at)
+    return result
 
 
 def _inbox_message_from_row(row: InboxModel) -> InboxMessage:

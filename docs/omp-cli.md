@@ -132,7 +132,7 @@ Screen markers, from OMP 17.2.10 and 18.x fixtures:
 
 | CAO state | OMP 17.2.10 | OMP 18.x |
 | --- | --- | --- |
-| `PROCESSING` | `Working… ⟨esc⟩` or a running-tool indicator | `⎋ Working…` / `⎋ <tool intent>` row, or a spinner status row (`╭── ⠹ 3s > …`, or ` ⠹ 3s > …` with the band composer) |
+| `PROCESSING` | `Working… ⟨esc⟩`, `Working… ⟦esc⟧` or a running-tool indicator | `⎋ Working…` / `⎋ <tool intent>` row, or a spinner status row (`╭── ⠹ 3s > …`, or ` ⠹ 3s > …` with the band composer) |
 | `WAITING_USER_ANSWER` | `Allow tool: <name>` | `Allow tool: <name>` |
 | `ERROR` | active OMP runtime/provider error frame | same |
 | `IDLE` / `COMPLETED` | ready frame; CAO uses dispatch history to distinguish the first ready state from a finished turn | `π >` status row with a `╰─ … ─╯` (box) or bare `╰─` (band) ready frame |
@@ -142,6 +142,23 @@ waiting, error, or processing marker stale. Response extraction uses the final
 rendered assistant block before the ready frame and removes only OMP borders,
 tool cards, advisor chrome, and footer/status rows. Prose such as `Error:`,
 `working`, or `cancel` is retained.
+
+## Inbox recovery
+
+On tmux, OMP can redraw a pasted inbox message and report `PROCESSING`
+before it receives Enter. If the draft is still visible after the
+[confirmation timeout](inbox-delivery.md#submit-confirmation), CAO can
+press Enter again. It never pastes the inbox message a second time.
+
+CAO checks the band or box below the `π` status row. Quoting a timer or
+an interrupt hint such as `⟦esc⟧` in the draft does not count as starting
+a turn. The entire draft must match the text CAO typed, including case
+and punctuation. Whitespace between words can differ.
+
+A wrap inside a word, extra text from an inline suggestion, a collapsed
+attachment such as `📄 #1`, an open picker or an unfamiliar layout can
+prevent a match. Check the live prompt and the last response before
+resending a message.
 
 ## Supervisor and worker workflow
 

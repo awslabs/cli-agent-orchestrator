@@ -1210,6 +1210,7 @@ class MemoryService:
         terminal_context: Optional[dict],
         *,
         _allow_provider_import: bool = False,
+        _exact_key: bool = False,
     ) -> tuple[str, Optional[str], str]:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
@@ -1260,7 +1261,10 @@ class MemoryService:
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
             )
-        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        if key is None:
+            key = self.auto_generate_key(content)
+        elif not (_exact_key and is_cao_key(key)):
+            key = self._sanitize_key(key)
         tags = normalize_memory_tags(tags)
         if (
             not _allow_provider_import
@@ -1287,6 +1291,7 @@ class MemoryService:
         _approved_rule: bool = False,
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
+        _exact_key: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1325,6 +1330,7 @@ class MemoryService:
             tags,
             terminal_context,
             _allow_provider_import=_allow_provider_import,
+            _exact_key=_exact_key,
         )
         approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
         validate_kind(kind)
@@ -2053,7 +2059,7 @@ class MemoryService:
             raise PermissionError(
                 f"caller scope {caller_scope!r} may not write target scope {scope!r}"
             )
-        canonical = self._sanitize_key(key)
+        canonical = self._vault_keys(key)[0]
         self._require_writable_key(canonical)
         scope_id = self.resolve_scope_id(scope, terminal_context)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
@@ -2178,6 +2184,7 @@ class MemoryService:
                 receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
                 _approved_rule=False,
+                _exact_key=True,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
@@ -3347,13 +3354,16 @@ class MemoryService:
         returns None with no differential errors. ALWAYS returns a fresh
         Memory instance (no cache across recalls).
         """
-        try:
-            normalized = self._normalize_key(key)
-        except ValueError:
-            return None
-        if normalized != key:
-            return None
-        sanitised = normalized[:60]
+        if is_cao_key(key):
+            sanitised = key
+        else:
+            try:
+                normalized = self._normalize_key(key)
+            except ValueError:
+                return None
+            if normalized != key:
+                return None
+            sanitised = normalized[:60]
         try:
             wiki_path = self.get_wiki_path(scope, scope_id, sanitised)
         except ValueError:
@@ -3820,7 +3830,7 @@ class MemoryService:
             return None
 
         given_key = key
-        key = self._sanitize_key(key)
+        key = self._vault_keys(key)[0]
         vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
@@ -3881,7 +3891,11 @@ class MemoryService:
                     for indexed_entry in self._parse_index(index_path):
                         indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
                     index_cache[index_path] = indexed
-                entries = index_cache[index_path].get(key, [])
+                entries = [
+                    indexed_entry
+                    for candidate_key in vault_keys
+                    for indexed_entry in index_cache[index_path].get(candidate_key, ())
+                ]
             elif index_entries is not None:
                 entries = index_entries.get(index_path)
                 if entries is None:
@@ -3897,7 +3911,7 @@ class MemoryService:
                         if project_dir.name not in {"global", "federated"}
                         else None
                     )
-                if entry["key"] != key or (scope and entry["scope"] != scope):
+                if entry["key"] not in vault_keys or (scope and entry["scope"] != scope):
                     continue
                 entry_scope_id = entry.get("scope_id")
                 if selected_scope_id is not None and entry_scope_id != selected_scope_id:
@@ -3909,7 +3923,7 @@ class MemoryService:
                 ):
                     continue
                 memory = self._load_related_memory(
-                    key,
+                    entry["key"],
                     entry["scope"],
                     entry_scope_id,
                     count_entries=count_entries,
@@ -4352,7 +4366,7 @@ class MemoryService:
             raise InvalidRelatedArgument("scope")
         if max_chars < 1:
             raise ValueError("max_chars must be at least 1")
-        sanitised = self._sanitize_key(key)
+        sanitised = self._vault_keys(key)[0]
         scopes = (
             [scope]
             if scope is not None
@@ -4602,7 +4616,7 @@ class MemoryService:
             if any(type_ not in VALID_TYPES for type_ in types):
                 raise InvalidRelatedArgument("type")
         try:
-            canonical = self._sanitize_key(key)
+            canonical = self._vault_keys(key)[0]
         except ValueError:
             raise InvalidRelatedArgument("key") from None
         candidate_scopes = (
@@ -6632,9 +6646,8 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        # Never the sanitised form of a valid vault key: that names another note.
-        vault_key = self._vault_keys(key)[0]
-        key = self._sanitize_key(key)
+        # Never the sanitised form of a valid key: that names another note.
+        key = self._vault_keys(key)[0]
         self._require_writable_key(key)
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
@@ -6660,14 +6673,14 @@ class MemoryService:
                 result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
-                    vault_key,
+                    key,
                     binding,
                     vault,
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
                         self._blank_usage_receipts,
-                        (vault_key, binding.scope, binding.scope_id, "vault"),
+                        (key, binding.scope, binding.scope_id, "vault"),
                     )
                 return result
 
@@ -6963,15 +6976,11 @@ class MemoryService:
             if operation_error is None:
                 # Vault notes may be user-authored, so deindexing never unlinks them.
                 # Native peers are CAO-owned and must be removed to avoid leaving an
-                # invisible same-key copy after a vault-bound forget. A key the
-                # sanitiser changes has no native peer; its sanitised form is another note.
+                # invisible same-key copy after a vault-bound forget.
                 try:
-                    if key == self._sanitize_key(key):
-                        native = self._forget_native_memory(
-                            key, binding.scope, scope_id, _lock_held=True
-                        )
-                    else:
-                        native = ForgetResult("absent", "native", None)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__

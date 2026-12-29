@@ -322,7 +322,7 @@ class BaseProvider(ABC):
     # A paste repaint can look like PROCESSING before Enter. If the provider
     # exposes a draft, wait for it to clear. Only retry Enter on a full match.
     # An empty box can mean the agent has already accepted the message. If the
-    # box cannot be read, wait for the direct probe to see activity.
+    # box cannot be read, wait for independent evidence of activity.
     requires_whole_draft_for_inbox: bool = False
 
     # Whether the direct probe's COMPLETED verdict identifies WHICH turn

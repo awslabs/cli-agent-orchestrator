@@ -272,6 +272,9 @@ class InboxService:
         # ends when work is seen (not when messages could not be put back).
         self._unconfirmed_guard = threading.Lock()
         self._unconfirmed: Dict[str, Tuple[datetime, bool]] = {}
+        # When each terminal was last typed into without a submit confirmation
+        # (#1495). Read and written under that terminal's delivery lock.
+        self._typed_unconfirmed_at: Dict[str, float] = {}
 
     def _delivery_lock(self, terminal_id: str) -> threading.Lock:
         with self._delivery_locks_guard:
@@ -382,6 +385,11 @@ class InboxService:
         ``terminal_service``'s own guards see machine-originated input (#896);
         when a plugin registry is supplied the originating sender is threaded
         too, so ``PostSendMessageEvent`` hooks fire with correct attribution.
+
+        Where no submit confirmation runs (the setting off, the herdr TUI
+        backend), a non-eager delivery is also deferred until the terminal shows
+        work on the message typed last, for up to INBOX_SUBMIT_CONFIRM_TIMEOUT
+        (#1495).
 
         ``after_dispatch`` is called exactly once, as soon as the immediate
         dispatch decision is over: right after the paste reached the pane (BEFORE
@@ -499,6 +507,25 @@ class InboxService:
                 return DELIVERY_DEFERRED
             eager = True
 
+        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
+        # Event-inbox backends whose service delivers off the event loop
+        # (herdr-app) run the submit confirmation too. They have no output
+        # generation, so pickup is judged by a transition from the status read
+        # just before each dispatch, as the first-task path does for them
+        # (terminal_service._wait_for_post_dispatch_start).
+        native_confirm = (
+            confirm
+            and get_backend().supports_event_inbox()
+            and get_backend().event_inbox_confirms_submit() is True
+        )
+        # The herdr TUI backend skips the confirmation (see below).
+        will_confirm = native_confirm or (confirm and not get_backend().supports_event_inbox())
+
+        if not eager and not will_confirm and self._own_input_not_started(terminal_id):
+            # The ready status above can be older than the last message: no
+            # confirmation held the lock until the receiver started on it (#1495).
+            return DELIVERY_DEFERRED
+
         if not eager and list_open_message_edges([messages[0].id]):
             # A new question. Whoever waits for the turn before it gets that answer now,
             # while it is still on the screen (#1936). That module imports this one.
@@ -532,7 +559,6 @@ class InboxService:
         #
         # What is typed (#1904) is chosen before the claim: a failure here must
         # not strand a claimed message. It costs only the company or the note.
-        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
         now = _utc_now()
         tag = secrets.token_hex(3)
         batch = messages[:1]
@@ -560,17 +586,6 @@ class InboxService:
         if together:  # cannot fail: ``_next_batch`` made every label already
             combined = "\n".join(m.message for m in batch)
             typed = _batch_text(batch, now, tag)
-
-        # Event-inbox backends whose service delivers off the event loop
-        # (herdr-app) run the submit confirmation too. They have no output
-        # generation, so pickup is judged by a transition from the status read
-        # just before each dispatch, as the first-task path does for them
-        # (terminal_service._wait_for_post_dispatch_start).
-        native_confirm = (
-            confirm
-            and get_backend().supports_event_inbox()
-            and get_backend().event_inbox_confirms_submit() is True
-        )
 
         self.unconfirmed_since()  # this input replaces the one that it asks about
 
@@ -613,6 +628,8 @@ class InboxService:
                     orchestration_type=OrchestrationType.SEND_MESSAGE,
                     **extra,
                 )
+            if not eager and not will_confirm:
+                self._typed_unconfirmed_at[terminal_id] = time.monotonic()
             # Name the trigger when the caller supplied one: an event-driven
             # delivery and a reconciliation-sweep delivery are otherwise
             # indistinguishable here, which is exactly how a dead event path
@@ -644,7 +661,7 @@ class InboxService:
                 # unpicked delivery from forwarding the previous answer, and
                 # its pickup timeout tells the caller if it never starts.
                 if confirm:
-                    if get_backend().supports_event_inbox() and not native_confirm:
+                    if not will_confirm:
                         # The herdr TUI backend pushes live-event delivery
                         # inline on its single asyncio event loop thread
                         # (herdr_inbox_service.py's _event_loop -> _deliver). The
@@ -780,6 +797,22 @@ class InboxService:
         if delivered_count == 0 and requeued_pending:
             return DELIVERY_DEFERRED
         return delivered_count
+
+    def _own_input_not_started(self, terminal_id: str) -> bool:
+        """Whether the terminal may still be about to start on what was typed here unconfirmed.
+
+        False once INBOX_SUBMIT_CONFIRM_TIMEOUT has passed: a lost paste or a
+        swallowed Enter never shows work, and must not block the inbox for good.
+        Only reads, never waits: the herdr TUI backend delivers on its event
+        loop. Caller holds the terminal's delivery lock.
+        """
+        typed_at = self._typed_unconfirmed_at.get(terminal_id)
+        if typed_at is None or status_monitor.started_on_last_input(terminal_id) is not False:
+            return False
+        sent_at = status_monitor.last_input_at(terminal_id)
+        if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
+            return False
+        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
 
     @staticmethod
     def _next_batch(
@@ -1224,7 +1257,7 @@ class InboxService:
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
         probe-capable, and nothing at all otherwise. Providers that opt into
-        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        whole-draft matching allow only a bare Enter and only
         while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a

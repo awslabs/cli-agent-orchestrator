@@ -1,0 +1,3 @@
+╭── π > ⬢ Local Model > 🗑 …omp.sample/fixture ▶─7%─┃100K───╮
+│  Inspect composer width for 界 and emojis and notify     │
+╰─ the maintainer                                         ─╯

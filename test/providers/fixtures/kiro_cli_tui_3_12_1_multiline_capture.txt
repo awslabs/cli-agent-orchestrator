@@ -1,0 +1,54 @@
+kiro-cli chat --agent-engine v2 --trust-all-tools
+
+[37m(00-00-00 0:00:00) <0> [~/project]  [39m
+[36mhost %[39m kiro-cli chat --agent-engine v2 --trust-all-tools
+
+[95m●[39m [1mUsing developer agent[0m
+  Change with [95mkiro-cli settings chat.defaultAgent <agent-name>[39m (default: kiro_default)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  › Reply with exactly the word zebra42 and nothing else.
+
+[38;2;95;215;255m•[39m zebra42
+
+  turn 0.26 credits · session 0.26 credits · 1s
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  › Run the shell command: echo SLEEP-MARK && sleep 8. Then reply with two lines: first line ALPHA7, second line BETA8.
+
+[35m▸[39m ran 1 command                                                                                                                                             9.2s
+
+[38;2;95;215;255m•[39m ALPHA7 BETA8
+
+  turn 0.53 credits · session 0.79 credits · 10s
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  › Reply with a short markdown answer: a heading "Plan", then a 3-item bulleted list (one, two, three), then a final line DONE99. No tools.
+
+[38;2;95;215;255m•[39m [1mPlan[0m
+
+  - one
+  - two
+  - three
+
+  DONE99
+
+  turn 0.26 credits · session 1.05 credits · 1s
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [33mTrust All Tools active, confirmations are off[39m · /quit to exit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;2;95;215;255mdeveloper[39m · auto · [32m◔[39m [32m16%[39m · [32mAuth: ok[39m                                                                   [95m/home/user/project
+
+[39m›  ask a question or describe a task ↵
+
+
+
+
+
+
+
+
+
+
+
+
+
+
