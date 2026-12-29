@@ -117,7 +117,11 @@ cao schedule run daily-standup
 cao schedule remove daily-standup
 ```
 
-`cao schedule run` asks a running `cao-server` for that status, with `CAO_AUTH_LOCAL_TOKEN` from your shell if the server needs a token. It exits with code 1 and keeps the session if it has no complete, usable answer after 30 seconds, or if the session has no terminal record, because another run may be starting it. On Herdr, the server still reports `processing` for 10 seconds after it first sees that the agent is done, so a run in that time is skipped.
+`cao schedule run` asks the `cao-server` at `CAO_API_HOST` and `CAO_API_PORT` for that status, with `CAO_AUTH_LOCAL_TOKEN` from your shell if the server needs a token. If that address refuses the connection, or the server there does not know the agent, the run replaces the session. It exits with code 1 and keeps the session if it has no complete, usable answer after 30 seconds, or if the session has no terminal record, because another run may be starting it.
+
+It also exits with code 1 and keeps the session while the server reports the agent as `unknown` and the agent got its start or its last input less than 430 seconds ago, because it may still be starting. That limit grows with [`provider_init_timeout`](configuration.md#server-server). On tmux the server also reports `unknown` for an agent that `cao schedule run` itself started, so a second run directly after the first one stops too. Wait for the time in the error, or end the session with `cao shutdown --session cao-flow-<name>`.
+
+On Herdr, the server still reports `processing` for 10 seconds after it first sees that an agent it gave the prompt to is done, so a run in that time is skipped.
 
 ## Manage flows over the API
 

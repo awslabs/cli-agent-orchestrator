@@ -3,7 +3,7 @@
 import errno
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -303,7 +303,12 @@ class TestFlowRunAsksServer:
         backend.session_exists.return_value = True
         backend.supports_event_inbox.return_value = False
         monkeypatch.setattr("cli_agent_orchestrator.cli.commands.schedule.init_db", MagicMock())
-        terminals = MagicMock(return_value=[{"id": "ab12cd34"}])
+        row = {
+            "id": "ab12cd34",
+            "agent_profile": "developer",
+            "last_active": datetime.now(timezone.utc) - timedelta(days=1),
+        }
+        terminals = MagicMock(return_value=[row])
         monkeypatch.setattr(
             "cli_agent_orchestrator.cli.commands.schedule.list_current_session_terminals",
             terminals,
@@ -418,6 +423,36 @@ class TestFlowRunAsksServer:
         assert "Session cao-flow-nightly has no terminal record" in result.output
         assert "tmux kill-session -t '=cao-flow-nightly'" in result.output
         previous_run.kill_session.assert_not_called()
+
+    @pytest.mark.parametrize("age, kept", [(0, True), (850, True), (870, False)])
+    def test_run_keeps_an_agent_without_a_status_until_its_start_must_have_ended(
+        self, previous_run, monkeypatch, age, kept
+    ):
+        """The row is written first, and the server says ``unknown`` while the agent starts."""
+        # A profile that allows 200 s for each step of the start, so 860 s for all of it.
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.utils.init_allowance.resolve_init_timeout",
+            lambda profile=None, settings=None: 200 if profile == "developer" else 60,
+        )
+        row = flow_service.list_current_session_terminals.return_value[0]
+        row["last_active"] = datetime.now(timezone.utc) - timedelta(seconds=age)
+        self._answer(monkeypatch, body=b'{"status": "unknown"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert previous_run.kill_session.called != kept
+        assert result.exit_code == int(kept), result.output
+        assert ("it may still be starting" in result.output) == kept
+
+    def test_run_replaces_an_agent_that_finished_quickly(self, previous_run, monkeypatch):
+        row = flow_service.list_current_session_terminals.return_value[0]
+        row["last_active"] = datetime.now(timezone.utc)
+        self._answer(monkeypatch, body=b'{"status": "completed"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        previous_run.kill_session.assert_called_once_with("cao-flow-nightly")
 
     def test_run_stops_when_the_whole_answer_takes_too_long(self, previous_run, monkeypatch):
         """Requests never times out while small pieces of the answer keep arriving."""

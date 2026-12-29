@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from concurrent.futures import Future
+from datetime import datetime, timezone
 from typing import Callable, Optional
 
 import click
@@ -14,6 +15,7 @@ from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import flow_service
 from cli_agent_orchestrator.services.session_service import list_current_session_terminals
 from cli_agent_orchestrator.utils import api_http
+from cli_agent_orchestrator.utils.init_allowance import init_allowance
 
 
 @click.group()
@@ -132,8 +134,8 @@ def _get_within(url: str, seconds: float) -> api_http.Response:
         raise api_http.exceptions.Timeout(f"no complete answer in {seconds} seconds") from e
 
 
-def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
-    """Ask cao-server if the agent in ``terminal_id`` is working.
+def _server_status(flow_name: str, terminal_id: str) -> Optional[TerminalStatus]:
+    """Ask cao-server for the status of ``terminal_id``, ``None`` without a server or a row.
 
     This process never watched that terminal. On tmux its own status monitor reads
     ``unknown``, and on Herdr it can't know that the server still waits for the last output.
@@ -146,9 +148,9 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
             raise ValueError(f"the answer was a redirect (HTTP {response.status_code})")
         not_found = {"detail": f"Terminal '{terminal_id}' not found"}
         if response.status_code == 404 and response.json() == not_found:
-            return False
+            return None
         response.raise_for_status()
-        return TerminalStatus(response.json()["status"]) == TerminalStatus.PROCESSING
+        return TerminalStatus(response.json()["status"])
     except (api_http.exceptions.RequestException, ValueError, KeyError, TypeError) as e:
         # Requests wraps urllib3's connection attempt error in the first argument.
         retry = e.args[0] if isinstance(e, api_http.exceptions.ConnectionError) and e.args else None
@@ -157,7 +159,7 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
             if isinstance(reason, NewConnectionError) and isinstance(
                 reason.__cause__ or reason.__context__, ConnectionRefusedError
             ):
-                return False
+                return None
         raise click.ClickException(
             f"Could not ask cao-server if the flow's last agent (terminal {terminal_id}) is still "
             f"working: {e}. Its session was not replaced. Try again when cao-server answers, or end "
@@ -212,10 +214,21 @@ def run(name: str) -> None:
                 f"it. It was not replaced. Try again, or if it stays like this, end that "
                 f"session: {_end_session_hint(name)}."
             )
-        busy = _server_reports_busy(name, terminal_id)
+        status = _server_status(name, terminal_id)
+        busy = status == TerminalStatus.PROCESSING
         if not busy:
             current = list_current_session_terminals(session_name)
             busy = bool(not current or current[0]["id"] != terminal_id)
+        if not busy and status == TerminalStatus.UNKNOWN:
+            # The row is written before the agent starts, and until then it has no status.
+            age = (datetime.now(timezone.utc) - current[0]["last_active"]).total_seconds()
+            wait = init_allowance(current[0]["agent_profile"]) - int(age)
+            if wait > 0:
+                raise click.ClickException(
+                    f"cao-server has no status for the agent in session {session_name}, so it may "
+                    f"still be starting. It was not replaced. Try again in {wait} seconds, or "
+                    f"first run 'cao shutdown --session {session_name}'."
+                )
         return busy
 
     try:
