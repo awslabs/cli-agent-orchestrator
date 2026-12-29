@@ -70,7 +70,8 @@ export interface PageOwnerValue {
   /** What is typed in the cards (an Ask, an Answer and the prompt it was written for), by route,
    *  CAO address, session and slot: see `useDraft`. */
   drafts: ReadonlyMap<string, Draft>
-  setDraft: (key: string, at: Omit<Draft, 'value'>, update: (prev: string) => string) => void
+  /** `update` gets the draft now and the drafts now (to compare with another of the same card). */
+  setDraft: (key: string, at: Omit<Draft, 'value'>, update: (prev: string, all: ReadonlyMap<string, Draft>) => string) => void
   /** A read of route `route` at CAO address `base` shows the session slots `live`: the drafts of
    *  that route it does not show, or of another address, end (`useKeepDrafts`). */
   keepDrafts: (route: string, base: string, live: ReadonlySet<string>) => void
@@ -180,6 +181,10 @@ export const askSlot = (conductor: string) => JSON.stringify(['ask', conductor])
 export const answerSlot = (terminal: string) => JSON.stringify(['answer', terminal])
 const liveKey = (session: string, slot: string) => JSON.stringify([session, slot])
 
+/** An update of a draft: from the draft now; `peer` reads another draft (`name`) of the same card
+ *  as it is now, under a known route (undefined: the card's own state, which only it knows). */
+export type DraftUpdate = (prev: string, peer?: (name: string) => string) => string
+
 /** A text typed in a card (`name`) for `slot` of `session`, and its setter (a text or an update).
  *  Under a known route it is held by the page owner, as a drawer is (`usePanel`): the card of the
  *  same route, CAO address and session shows it after a switch between one machine and several. It
@@ -187,7 +192,7 @@ const liveKey = (session: string, slot: string) => JSON.stringify([session, slot
  *  with that slot (`useKeepDrafts`): a session that went away, an Answer box whose terminal no
  *  longer waits. Under no known route (a Desktop without the multi-machine door, or no focused
  *  agent): the component's own state, as before the owner. */
-export function useDraft(session: string, slot: string, name: string): [string, (update: string | ((prev: string) => string)) => void] {
+export function useDraft(session: string, slot: string, name: string): [string, (update: string | DraftUpdate) => void] {
   const owner = useContext(PageOwnerContext)
   const scope = useContext(DraftScopeContext)
   const [own, setOwn] = useState('')
@@ -195,12 +200,15 @@ export function useDraft(session: string, slot: string, name: string): [string, 
   const route = scope?.route ?? ''
   const base = scope?.base ?? ''
   const key = JSON.stringify([route, base, session, slot, name])
-  const set = useCallback((update: string | ((prev: string) => string)) => {
+  const set = useCallback((update: string | DraftUpdate) => {
     if (!setDraft) {
-      setOwn(update)
+      setOwn(prev => (typeof update === 'function' ? update(prev) : update))
       return
     }
-    setDraft(key, { route, base, session, slot }, prev => (typeof update === 'function' ? update(prev) : update))
+    // a call that comes after its box went away (a reply after a switch) still sees the drafts now
+    const peer = (all: ReadonlyMap<string, Draft>) => (other: string) =>
+      all.get(JSON.stringify([route, base, session, slot, other]))?.value ?? ''
+    setDraft(key, { route, base, session, slot }, (prev, all) => (typeof update === 'function' ? update(prev, peer(all)) : update))
   }, [setDraft, key, route, base, session, slot])
   return [setDraft ? (owner!.drafts.get(key)?.value ?? '') : own, set]
 }
@@ -276,10 +284,10 @@ export function PageOwner({ children }: { children: ReactNode }) {
       return next
     }), [])
 
-  const setDraft = useCallback((key: string, at: Omit<Draft, 'value'>, update: (prev: string) => string) =>
+  const setDraft = useCallback((key: string, at: Omit<Draft, 'value'>, update: (prev: string, all: ReadonlyMap<string, Draft>) => string) =>
     setDrafts(prev => {
       const was = prev.get(key)?.value ?? ''
-      const value = update(was)
+      const value = update(was, prev)
       if (value === was) return prev
       const next = new Map(prev)
       if (value === '') next.delete(key)

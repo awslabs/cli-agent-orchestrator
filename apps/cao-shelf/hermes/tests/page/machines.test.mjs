@@ -3633,3 +3633,63 @@ test('a slow Ask with no focused agent: the window\'s own machine is known, and 
   assert.equal(actionsOn('local').filter(c => c.method === `${RPC}ask`).length, 1, 'the next Ask goes to the section\'s machine')
   assert.equal(sends.length, 1)
 })
+
+// ------------------------------------------------- a late reply keeps what is typed since
+const ANSWERED = 'helper-a: answered'
+const answerAcross = async (answer, prompt = promptOf(['Deploy? [y/n]'])) => {
+  const machines = { local: { label: 'MacBook', backend: { shelf: () => waitingPay('2.a'), prompt } } }
+  await mount({
+    machines,
+    focused: LOCAL,
+    restRoutes: { 'GET /shelf': () => waitingPay('2.a'), 'GET /terminals/w1/prompt': prompt, 'POST /terminals/w1/answer': answer }
+  })
+  await type(payCard().querySelector(ANSWER_BOX), 'y')
+  await click(buttonIn(payCard(), 'Answer'))
+  machines['vm-1'] = twoMachines()['vm-1']
+  await tick(30000)
+  assert.ok(payCard(section('local')), 'the machines page shows pay')
+  return () => payCard(section('local'))
+}
+
+for (const [outcome, reply, line] of [
+  ['delivered', () => ({ delivered: true }), ANSWERED],
+  ['prompt_changed', () => ({ error: { code: 'prompt_changed', message: 'changed' } }), 'helper-a asks something new. Nothing was sent.'],
+  ['already_answered', () => ({ error: { code: 'already_answered', message: 'answered' } }), 'helper-a was answered moments ago. Nothing was sent.']
+]) {
+  test(`a slow Answer across the switch (${outcome}): text typed in the new box since stays when its reply comes`, async () => {
+    const replied = deferred()
+    const card = await answerAcross(() => replied.promise)
+    assert.equal(card().querySelector(ANSWER_BOX).value, 'y', 'the text on its way')
+    await type(card().querySelector(ANSWER_BOX), 'n, wait')
+    await act(async () => replied.resolve(reply()))
+    await flush()
+    assert.ok(text().includes(line), text())
+    assert.equal(card().querySelector(ANSWER_BOX).value, 'n, wait', 'the old box\'s reply erased text typed in the new one')
+  })
+}
+
+test('a slow Answer across the switch: the text that was sent, still in the new box, is cleared when it is delivered', async () => {
+  const replied = deferred()
+  const card = await answerAcross(() => replied.promise)
+  await act(async () => replied.resolve({ delivered: true }))
+  await flush()
+  assert.ok(text().includes(ANSWERED), text())
+  assert.equal(card().querySelector(ANSWER_BOX).value, '', 'the sent text is offered again')
+})
+
+test('a slow Answer across the switch: the same text typed for a new question stays when the old reply comes', async () => {
+  const replied = deferred()
+  let token = `1:${'a'.repeat(32)}`
+  const prompt = () => ({ ...promptOf(['Deploy? [y/n]'])(), prompt_token: token })
+  const card = await answerAcross(() => replied.promise, prompt)
+  // CAO asks something new: the new box reads it and clears the old question's draft
+  token = `2:${'b'.repeat(32)}`
+  await polls()
+  await tick(10000)
+  assert.equal(card().querySelector(ANSWER_BOX).value, '', 'the old question\'s draft is offered for the new one')
+  assert.ok(text().includes(QUESTION_CHANGED), text())
+  await type(card().querySelector(ANSWER_BOX), 'y')
+  await act(async () => replied.resolve({ error: { code: 'prompt_changed', message: 'changed' } }))
+  await flush()
+  assert.equal(card().querySelector(ANSWER_BOX).value, 'y', 'the old question\'s reply erased the answer to the new one')
+})

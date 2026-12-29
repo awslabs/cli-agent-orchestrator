@@ -91,10 +91,15 @@ export function AnswerBox({ session, terminal, onNotice }: {
     const value = (text || '').trim()
     if (!value || busy || disabledReason || !token || held) return
     setBusy(true)
+    // A reply clears the box only if it still holds what was sent, for the prompt it was sent to: a
+    // reply that comes after a switch between one machine and several (this box gone, the other
+    // kind's box showing the same draft) keeps a text typed there since, and an answer to a newer
+    // question. A suggested answer is sent from its button, not the box: a draft beside it stays.
+    const clearSent = () => setAnswer((now, peer) => (now.trim() === value && (peer ? peer('prompt') : shown.current) === token ? '' : now))
     api.answer(terminal.id, { answer: value, expect_status: 'waiting_user_answer', prompt_token: token })
       .then(() => {
         onNotice(`${terminal.label || terminal.id}: answered`)
-        setAnswer('')
+        clearSent()
         setChanged(false)
         setReads(n => n + 1)
       })
@@ -102,19 +107,17 @@ export function AnswerBox({ session, terminal, onNotice }: {
         const e = err as { error?: { code?: string } }
         const code = e?.error?.code
         if (code === 'prompt_changed') {
-          setAnswer('')
+          clearSent()
           setChanged(true)
           setReads(n => n + 1)
           onNotice(`${terminal.label || terminal.id} asks something new. Nothing was sent.`)
         } else if (resultUnknown(err)) {
-          // it may have been typed (the backend keeps it as answered): read the question again. The
-          // box is cleared only if it still holds what was sent (a suggested answer is sent from
-          // its button, not the box): a draft typed meanwhile, or beside a suggestion, stays
-          setAnswer(now => (now.trim() === value ? '' : now))
+          // it may have been typed (the backend keeps it as answered): read the question again
+          clearSent()
           setReads(n => n + 1)
           onNotice(messageOf(err))
         } else if (code === 'already_answered') {
-          setAnswer('')
+          clearSent()
           setReads(n => n + 1)
           onNotice(`${terminal.label || terminal.id} was answered moments ago. Nothing was sent.`)
         } else {
