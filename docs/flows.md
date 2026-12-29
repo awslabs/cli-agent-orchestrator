@@ -110,7 +110,7 @@ cao schedule list
 cao schedule enable daily-standup
 cao schedule disable daily-standup
 
-# Manually run a flow (ignores schedule)
+# Manually run a flow (ignores schedule; skipped while the server reports the last run's agent as busy)
 cao schedule run daily-standup
 
 # Remove a flow

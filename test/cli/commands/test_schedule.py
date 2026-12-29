@@ -1,14 +1,21 @@
 """Tests for the schedule CLI command (and its deprecated flow alias)."""
 
+import errno
 import re
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import requests
 from click.testing import CliRunner
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
 from cli_agent_orchestrator.cli.commands.schedule import schedule
 from cli_agent_orchestrator.cli.main import cli
+from cli_agent_orchestrator.models.flow import Flow
+from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.services import flow_service
+from cli_agent_orchestrator.utils import api_http
 
 
 class TestFlowGroup:
@@ -268,6 +275,158 @@ class TestFlowRunCommand:
         result = runner.invoke(schedule, ["run", "nonexistent"])
 
         assert result.exit_code != 0
+
+
+def _connection_refused():
+    reason = NewConnectionError(None, "connection refused")
+    reason.__cause__ = ConnectionRefusedError(errno.ECONNREFUSED, "connection refused")
+    return requests.exceptions.ConnectionError(MaxRetryError(None, "/terminals/ab12cd34", reason))
+
+
+class TestFlowRunAsksServer:
+    """A hand run asks cao-server before it replaces the session of the last run."""
+
+    @pytest.fixture
+    def previous_run(self, monkeypatch):
+        """A flow whose session is live and whose agent only cao-server watches."""
+        flow = Flow(
+            name="nightly",
+            file_path="/tmp/nightly.md",
+            schedule="0 9 * * *",
+            agent_profile="developer",
+            provider="mock_cli",
+        )
+        backend = MagicMock()
+        backend.session_exists.return_value = True
+        backend.supports_event_inbox.return_value = False
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.schedule.init_db", MagicMock())
+        terminals = MagicMock(return_value=[{"id": "ab12cd34"}])
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.cli.commands.schedule.list_current_session_terminals",
+            terminals,
+        )
+        for name, value in {
+            "get_flow": MagicMock(return_value=flow),
+            "db_update_flow_run_times": MagicMock(),
+            "_parse_flow_file": MagicMock(return_value=({}, "Do the work.")),
+            "get_backend": MagicMock(return_value=backend),
+            "list_current_session_terminals": terminals,
+            "provider_manager": MagicMock(),
+            "fifo_manager": MagicMock(),
+            "delete_terminals_by_ids": MagicMock(return_value=0),
+            "create_terminal": AsyncMock(return_value=MagicMock(id="ef56ab78")),
+            "send_input": MagicMock(),
+        }.items():
+            monkeypatch.setattr(flow_service, name, value)
+        return backend
+
+    @staticmethod
+    def _answer(monkeypatch, status_code=200, body=b"{}", error=None):
+        response = requests.Response()
+        response.status_code = status_code
+        response._content = body
+        get = MagicMock(return_value=response, side_effect=error)
+        monkeypatch.setattr(api_http, "get", get)
+        return get
+
+    def test_run_keeps_a_session_the_server_reports_as_processing(self, previous_run, monkeypatch):
+        get = self._answer(monkeypatch, body=b'{"status": "processing"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "skipped (session cao-flow-nightly is busy)" in result.output
+        assert get.call_args.args[0].endswith("/terminals/ab12cd34")
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_keeps_a_replacement_session_after_the_status_read(self, previous_run, monkeypatch):
+        get = self._answer(monkeypatch, body=b'{"status": "completed"}')
+
+        def replace_session(*args, **kwargs):
+            flow_service.list_current_session_terminals.return_value = [{"id": "ef56ab78"}]
+            return get.return_value
+
+        get.side_effect = replace_session
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "skipped (session cao-flow-nightly is busy)" in result.output
+        previous_run.kill_session.assert_not_called()
+        flow_service.fifo_manager.stop_reader.assert_not_called()
+
+    def test_run_uses_native_status_without_asking_server(self, previous_run, monkeypatch):
+        previous_run.supports_event_inbox.return_value = True
+        monkeypatch.setattr(
+            flow_service.status_monitor, "get_status", lambda _: TerminalStatus.COMPLETED
+        )
+        get = self._answer(monkeypatch, status_code=500)
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "executed successfully" in result.output
+        get.assert_not_called()
+        previous_run.kill_session.assert_called_once_with("cao-flow-nightly")
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"body": b'{"status": "completed"}'},
+            {"body": b'{"status": "unknown"}'},
+            {"status_code": 404},
+            {"error": _connection_refused()},
+        ],
+        ids=["finished", "not-watched", "not-known", "no-server"],
+    )
+    def test_run_replaces_a_session_nobody_reports_as_busy(self, previous_run, monkeypatch, answer):
+        """These cases preserve the CLI's existing session replacement behavior."""
+        self._answer(monkeypatch, **answer)
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "executed successfully" in result.output
+        previous_run.kill_session.assert_called_once_with("cao-flow-nightly")
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"status_code": 500},
+            {"body": b"not json"},
+            {"body": b"[]"},
+            {"error": requests.exceptions.ReadTimeout("slow")},
+            {"error": requests.exceptions.ConnectTimeout("slow connect")},
+            {
+                "error": requests.exceptions.ConnectionError(
+                    ProtocolError("connection aborted", ConnectionResetError("reset"))
+                )
+            },
+            {"body": b'{"status": null}'},
+            {"body": b'{"status": "other"}'},
+        ],
+        ids=[
+            "server-error",
+            "not-json",
+            "wrong-shape",
+            "read-timeout",
+            "connect-timeout",
+            "connection-reset",
+            "null-status",
+            "unknown-status",
+        ],
+    )
+    def test_run_keeps_the_session_when_the_server_gives_no_answer(
+        self, previous_run, monkeypatch, answer
+    ):
+        self._answer(monkeypatch, **answer)
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 1
+        assert "Its session was not replaced" in result.output
+        assert "cao shutdown --session cao-flow-nightly" in result.output
+        previous_run.kill_session.assert_not_called()
 
 
 class TestFlowDeprecatedAlias:

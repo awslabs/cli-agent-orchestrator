@@ -1,11 +1,17 @@
 """Schedule commands for CLI Agent Orchestrator (scheduled agent flows)."""
 
 import asyncio
+from typing import Callable
 
 import click
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 from cli_agent_orchestrator.clients.database import init_db
+from cli_agent_orchestrator.constants import API_BASE_URL, MCP_REQUEST_TIMEOUT
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import flow_service
+from cli_agent_orchestrator.services.session_service import list_current_session_terminals
+from cli_agent_orchestrator.utils import api_http
 
 
 @click.group()
@@ -94,7 +100,37 @@ def enable(name):
         raise click.ClickException(str(e))
 
 
-async def _run_flow_with_pipeline(name):
+def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
+    """Ask cao-server if the agent in ``terminal_id`` is working.
+
+    This process never watched that terminal, so its own status monitor reads ``unknown``.
+    A refused connection or a 404 permits a local run. Other failed reads stop the run.
+    """
+    try:
+        response = api_http.get(
+            f"{API_BASE_URL}/terminals/{terminal_id}", timeout=MCP_REQUEST_TIMEOUT
+        )
+        if response.status_code == 404:
+            return False
+        response.raise_for_status()
+        return TerminalStatus(response.json()["status"]) == TerminalStatus.PROCESSING
+    except (api_http.exceptions.RequestException, ValueError, KeyError, TypeError) as e:
+        # Requests wraps urllib3's connection attempt error in the first argument.
+        retry = e.args[0] if isinstance(e, api_http.exceptions.ConnectionError) and e.args else None
+        if isinstance(retry, MaxRetryError):
+            reason = retry.reason
+            if isinstance(reason, NewConnectionError) and isinstance(
+                reason.__cause__ or reason.__context__, ConnectionRefusedError
+            ):
+                return False
+        raise click.ClickException(
+            f"Could not ask cao-server if the flow's last agent (terminal {terminal_id}) is still "
+            f"working: {e}. Its session was not replaced. To replace it, first run "
+            f"'cao shutdown --session cao-flow-{flow_name}'."
+        ) from e
+
+
+async def _run_flow_with_pipeline(name: str, is_busy_elsewhere: Callable[[str], bool]) -> bool:
     """Run a flow with the in-process event pipeline bootstrapped.
 
     ``execute_flow`` -> ``create_terminal`` -> ``provider.initialize`` relies on
@@ -112,7 +148,7 @@ async def _run_flow_with_pipeline(name):
     status_task = asyncio.create_task(status_monitor.run())
     log_task = asyncio.create_task(log_writer.run())
     try:
-        return await flow_service.execute_flow(name)
+        return await flow_service.execute_flow(name, is_busy_elsewhere=is_busy_elsewhere)
     finally:
         status_task.cancel()
         log_task.cancel()
@@ -121,16 +157,32 @@ async def _run_flow_with_pipeline(name):
 
 @schedule.command()
 @click.argument("name")
-def run(name):
-    """Manually run a flow."""
+def run(name: str) -> None:
+    """Manually run a flow.
+
+    Skipped if the previous flow session is busy.
+    """
     init_db()
+    busy = False
+    session_name = f"cao-flow-{name}"
+
+    def session_is_busy(terminal_id: str) -> bool:
+        nonlocal busy
+        busy = _server_reports_busy(name, terminal_id)
+        if not busy:
+            current = list_current_session_terminals(session_name)
+            busy = bool(not current or current[0]["id"] != terminal_id)
+        return busy
+
     try:
         # execute_flow is async in the event-driven architecture (it awaits the
         # async create_terminal); drive it to completion from this sync command
         # with the event pipeline bootstrapped (see _run_flow_with_pipeline).
-        executed = asyncio.run(_run_flow_with_pipeline(name))
+        executed = asyncio.run(_run_flow_with_pipeline(name, session_is_busy))
         if executed:
             click.echo(f"Flow '{name}' executed successfully")
+        elif busy:
+            click.echo(f"Flow '{name}' skipped (session {session_name} is busy)")
         else:
             click.echo(f"Flow '{name}' skipped (execute=false)")
     except Exception as e:
