@@ -60,6 +60,8 @@ EXPECTED_PATHS = {
     "/test/test_launch_path_invariant.py",
     "/test/api/test_workflow_authoring_client_auth.py",
     "/test/_support/src_ast.py",
+    "/test/_support/workflow_secrets.py",
+    "/test/scripts/test_release_key_proof.py",
     "/apps/cao-shelf/kiro-crew/ui/vitest.config.ts",
     "/apps/cao-shelf/kiro-crew/ui/eslint.config.js",
     "/apps/cao-shelf/kiro-crew/ui/package.json",
