@@ -4,6 +4,7 @@ The real app, database, inbox, delivery, status and Claude Code detection run. O
 pane and the clock that times a hold are simulated.
 """
 
+import ast
 import asyncio
 import os
 import subprocess
@@ -11,7 +12,7 @@ import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -133,6 +134,7 @@ class TestAHoldThatLasts:
         assert f"{LASTS}10 minutes" in warning
         assert "Look at the pane" in warning
         assert "type into it" in warning
+        assert "wait until CAO reads a screen there without a dialog" in warning
 
         herdr.sweeps(60)
         assert _levels(caplog, LASTS) == ["WARNING"]
@@ -216,6 +218,41 @@ class TestAHoldThatLasts:
         assert _levels(caplog, LASTS) == ["WARNING"]
         # The assigns are lost sends, each logged in full; the retries are repeats.
         assert _levels(caplog, HELD) == ["INFO", "DEBUG"] * 6
+
+    @pytest.mark.parametrize(
+        "status", [TerminalStatus.PROCESSING, TerminalStatus.WAITING_USER_ANSWER]
+    )
+    @pytest.mark.parametrize("screen", [DIALOG, "", RuntimeError("socket closed")])
+    def test_one_warning_while_the_agent_reads_as_busy(self, client, herdr, caplog, status, screen):
+        """No retry gets as far as the pane check then, but each one reads the pane."""
+        _send(client, "first")
+        herdr.sweeps(5)
+        herdr.reports(status)
+        if screen != DIALOG:
+            _unreadable(herdr, screen)
+        herdr.sweeps(4.5)
+        assert _levels(caplog, LASTS) == []
+        herdr.sweeps(0.5)
+        assert _levels(caplog, f"{LASTS}10 minutes") == ["WARNING"]
+        (warning,) = [r.getMessage() for r in caplog.records if LASTS in r.getMessage()]
+        assert ("now cannot be read" in warning) == (screen != DIALOG)
+
+        herdr.sweeps(10)
+        herdr.reports(TerminalStatus.IDLE)
+        herdr.sweeps(10)
+        assert _levels(caplog, LASTS) == ["WARNING"]
+        assert herdr.typed == []
+        assert _statuses() == [MessageStatus.PENDING]
+
+    def test_no_warning_for_a_hold_that_keeps_no_message_back(
+        self, client, herdr, caplog, monkeypatch
+    ):
+        """A refused direct input is not retried, so nothing waits for its hold to end."""
+        monkeypatch.setattr(ts, "INBOX_HOLD_WARNING_MINUTES", 0.5)
+        _refused_input(client, "send_message")
+        herdr.now += 60
+        ts.end_pane_hold_if_clear(WORKER)
+        assert _levels(caplog, LASTS) == []
 
     def test_the_minutes_can_be_changed(self, client, herdr, caplog, monkeypatch):
         monkeypatch.setattr(ts, "INBOX_HOLD_WARNING_MINUTES", 2.5, raising=False)
@@ -385,6 +422,224 @@ class TestAHungReadInTheEventReader:
         asyncio.run(go())
 
 
+def _swept(status: TerminalStatus):
+    def check(client, herdr) -> None:
+        herdr.reports(status)
+        herdr.sweeps(0.5)
+
+    return check
+
+
+def _working_event(backend: str):
+    def check(client, herdr) -> None:
+        async def read_one_event() -> None:
+            service, event = _event_reader(backend, MagicMock(return_value=0))
+            await event(WORKER, "working")
+            await service._hold_checks.drain()
+
+        herdr.reports(TerminalStatus.PROCESSING)
+        asyncio.run(read_one_event())
+
+    return check
+
+
+def _refused_by_status(kind: str):
+    """Other input that is refused because herdr does report the newer dialog."""
+
+    def check(client, herdr) -> None:
+        herdr.reports(TerminalStatus.WAITING_USER_ANSWER)
+        if kind == "bare Enter":
+            _press_enter_again()
+            return
+        params = {"sender_id": SENDER, "message": "other", "orchestration_type": kind}
+        reply = client.post(f"/terminals/{WORKER}/input", params=params)
+        assert reply.status_code == 409, reply.text
+        assert "Use answer_user_prompt" in reply.json()["detail"]
+
+    return check
+
+
+def _inbox_attempt_that_sees_only_the_status(client, herdr) -> None:
+    """The inbox's readiness check reads the status; the pane read after it finds nothing."""
+    herdr.reports(TerminalStatus.WAITING_USER_ANSWER)
+    herdr.shows("")
+    herdr.sweeps(0.5)
+    herdr.shows(DIALOG)
+
+
+def _status_shown_by_the_api(client, herdr) -> None:
+    herdr.reports(TerminalStatus.WAITING_USER_ANSWER)
+    assert client.get(f"/terminals/{WORKER}").json()["status"] == "waiting_user_answer"
+
+
+def _status_observation(client, herdr) -> None:
+    herdr.reports(TerminalStatus.WAITING_USER_ANSWER)
+    observed = ts.status_monitor.status_observation(WORKER)
+    assert observed.status == TerminalStatus.WAITING_USER_ANSWER
+
+
+def _direct_status_probe(client, herdr) -> None:
+    herdr.reports(TerminalStatus.WAITING_USER_ANSWER)
+    assert ts._worker_is_started_direct(WORKER, ts.provider_manager.get_provider(WORKER))
+
+
+def _composer_read(client, herdr) -> None:
+    assert READ_COMPOSER(WORKER) is None
+
+
+def _blocked_event(backend: str):
+    def check(client, herdr) -> None:
+        async def read_one_event() -> None:
+            _, event = _event_reader(backend, MagicMock(return_value=0))
+            await event(WORKER, "blocked")
+
+        asyncio.run(read_one_event())
+
+    return check
+
+
+def _blocked_when_herdr_connects(client, herdr) -> None:
+    service, _ = _event_reader("herdr", MagicMock(return_value=0))
+    pane = {"pane_id": f"pane-{WORKER}", "agent_status": "blocked"}
+    service._fetch_snapshot = lambda: {"panes": [pane]}
+    asyncio.run(service._deliver_settled_panes())
+
+
+def _kiro_permission_prompt(client, herdr) -> None:
+    service = HerdrInboxService(socket_path="/nonexistent", delivery_callback=MagicMock())
+    service.register_terminal(WORKER, "pane", is_kiro=True)
+    service._working_since[WORKER] = 0
+    screen = subprocess.CompletedProcess([], 0, stdout="Yes  No  Always allow", stderr="")
+    with patch("subprocess.run", return_value=screen):
+        asyncio.run(service.check_kiro_supplements())
+    service._delivery_callback.assert_called_once()
+
+
+# The tests below replace it to put a draft in the input box.
+READ_COMPOSER = ts._capture_current_composer_region
+
+# Every way CAO can learn of a dialog without the ready-status pane check. The readers that
+# only call ``StatusMonitor.get_status`` are one way, whoever calls it.
+OTHER_CHECKS = {
+    "sweep, WAITING_USER_ANSWER, no pane text": _inbox_attempt_that_sees_only_the_status,
+    "GET /terminals/{id}": _status_shown_by_the_api,
+    "status observation": _status_observation,
+    "direct status probe": _direct_status_probe,
+    "composer read": _composer_read,
+    "blocked event, herdr": _blocked_event("herdr"),
+    "blocked event, herdr-app": _blocked_event("herdr-app"),
+    "blocked when herdr connects": _blocked_when_herdr_connects,
+    "kiro permission prompt": _kiro_permission_prompt,
+    "sweep, PROCESSING": _swept(TerminalStatus.PROCESSING),
+    "sweep, WAITING_USER_ANSWER": _swept(TerminalStatus.WAITING_USER_ANSWER),
+    "working event, herdr": _working_event("herdr"),
+    "working event, herdr-app": _working_event("herdr-app"),
+    "assign refused by status": _refused_by_status("assign"),
+    "bare Enter refused by status": _refused_by_status("bare Enter"),
+}
+INPUTS = ["assign", "handoff", "send_message", "inbox delivery", "bare Enter"]
+
+
+def _press_enter_again() -> None:
+    """The recovery of a typed message whose Enter was lost."""
+    ts.redeliver_dropped_message_with_boundary(
+        WORKER,
+        "in the box",
+        1,
+        ts.provider_manager.get_provider(WORKER),
+        full_resend_requires_composer_evidence=True,
+        orchestration_type=OrchestrationType.SEND_MESSAGE,
+    )
+
+
+@pytest.mark.parametrize(
+    "other, kind",
+    [
+        (other, kind)
+        for other in OTHER_CHECKS
+        for kind in INPUTS
+        # A sweep waits for the delivery lock, so it cannot run during an inbox delivery.
+        if not (other.startswith("sweep") and kind == "inbox delivery")
+    ],
+)
+def test_no_input_when_any_other_check_found_a_newer_dialog_during_its_read(
+    client, herdr, caplog, monkeypatch, other, kind
+):
+    """The input's own read returns an older, clear screen after the other check is done."""
+    enters: list = []
+    monkeypatch.setattr(ts, "_capture_current_composer_region", lambda *_a, **_k: "in the box")
+    monkeypatch.setattr(ts, "send_special_key", lambda _tid, key: enters.append(key))
+    _send(client, "first")
+    other_check_done = []
+
+    def slow_read(*_args, **_kwargs):
+        herdr.backend.get_history.side_effect = None
+        herdr.shows(DIALOG)
+        OTHER_CHECKS[other](client, herdr)
+        other_check_done.append(True)
+        return READY
+
+    herdr.backend.get_history.side_effect = slow_read
+    if kind == "inbox delivery":
+        herdr.sweeps(0.5)
+    elif kind == "bare Enter":
+        _press_enter_again()
+    else:
+        _refused_input(client, kind)
+    assert other_check_done == [True]
+    assert herdr.typed == []
+    assert enters == []
+    assert _statuses() == [MessageStatus.PENDING]
+    assert _levels(caplog, RELEASED) == []
+
+    # The next clear read that no other check overlaps ends the hold.
+    herdr.shows(READY)
+    herdr.reports(TerminalStatus.IDLE)
+    herdr.sweeps(0.5)
+    assert _levels(caplog, RELEASED) == ["INFO"]
+    assert len(herdr.typed) == 1 and "first" in herdr.typed[0]
+
+
+# Every function in the source that reads a status or a screen for a dialog itself, instead of
+# asking ``StatusMonitor.get_status``. A new one must call ``note_dialog_sighting`` (and join
+# OTHER_CHECKS), or have a reason here why no hold can be on.
+DIALOG_READERS = {
+    ("services/terminal_service.py", "_screen_shows_dialog"): "counts",
+    ("services/terminal_service.py", "_worker_is_started_direct"): "counts",
+    ("services/status_monitor.py", "get_status"): "counts",
+    ("services/status_monitor.py", "_detect_status"): "tmux output pipeline",
+    ("services/status_monitor.py", "_detect_screen"): "tmux output pipeline",
+    ("services/status_monitor.py", "_fresh_capture_pane_status"): "tmux only",
+    ("services/status_monitor.py", "seed_from_viewport"): "tmux only",
+    ("providers/base.py", "_resolve_native_status"): "part of provider.get_status",
+}
+DIALOG_READS = {
+    "shows_user_answer_dialog",
+    "get_native_status",
+    "get_status_from_screen",
+    "probe_stale_processing_capture",
+}
+
+
+def test_no_reader_of_dialogs_is_unknown():
+    root = Path(ts.__file__).parent.parent
+    found = set()
+    for path in root.rglob("*.py"):
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for call in ast.walk(function):
+                if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)):
+                    continue
+                owner = getattr(call.func.value, "id", None)
+                # Inside a provider, self.<read> is a part of that provider's own answer.
+                if (call.func.attr in DIALOG_READS and owner != "self") or (
+                    call.func.attr == "get_status" and owner not in ("self", "status_monitor")
+                ):
+                    found.add((path.relative_to(root).as_posix(), function.name))
+    assert found == set(DIALOG_READERS)
+
+
 class TestTwoDialogsWithWorkBetweenThem:
     """The message stays queued throughout, so no delivery reads the clear screen (#2126)."""
 
@@ -464,12 +719,114 @@ class TestTwoDialogsWithWorkBetweenThem:
                 f"/terminals/{WORKER}/input",
                 params={"message": "x", "orchestration_type": "handoff"},
             )
-            assert reply.status_code == 200, reply.text
+            # The clear screen it read is older than the dialog the sweep found.
+            assert reply.status_code == 409, reply.text
+            assert herdr.typed == []
         else:
             ts.end_pane_hold_if_clear(WORKER)
         assert herdr.backend.get_history.side_effect is None
         assert _levels(caplog, RELEASED) == ["INFO"]
         assert WORKER in ts._pane_check_holding
+
+    @pytest.mark.parametrize("seen_by", ["inbox", "assign"])
+    def test_a_slow_read_does_not_end_a_hold_that_a_newer_dialog_joined(
+        self, client, herdr, caplog, seen_by
+    ):
+        """No check saw the clear screen in between, so it is still the same hold."""
+        _send(client, "first")
+
+        def slow_read(*_args, **_kwargs):
+            herdr.backend.get_history.side_effect = None
+            _asks(herdr)
+            if seen_by == "inbox":
+                herdr.sweeps(0.5)
+            else:
+                _refused_input(client, "assign")
+            return READY
+
+        herdr.backend.get_history.side_effect = slow_read
+        ts.end_pane_hold_if_clear(WORKER)
+        assert _levels(caplog, RELEASED) == []
+
+        # So a failed read is still not typed into the newer dialog.
+        _unreadable(herdr, "")
+        herdr.sweeps(0.5)
+        assert herdr.typed == []
+
+        herdr.backend.get_history.side_effect = None
+        herdr.shows(READY)
+        herdr.sweeps(0.5)
+        assert _levels(caplog, RELEASED) == ["INFO"]
+        assert len(herdr.typed) == 1
+
+    @pytest.mark.parametrize("kind", ["assign", "handoff", "send_message"])
+    @pytest.mark.parametrize("held_before", [True, False])
+    def test_input_is_refused_when_a_newer_dialog_was_seen_during_its_read(
+        self, client, herdr, caplog, kind, held_before
+    ):
+        """The input's own read returns an older, clear screen; a sweep reads the dialog."""
+        if held_before:
+            _send(client, "first")
+        else:
+            herdr.reports(TerminalStatus.PROCESSING)  # queued, with no hold yet
+            _send(client, "first")
+            herdr.reports(TerminalStatus.IDLE)
+            assert WORKER not in ts._pane_check_holding
+        read_started, sweep_done = threading.Event(), threading.Event()
+        replies = []
+
+        def slow_read(*_args, **_kwargs):
+            herdr.backend.get_history.side_effect = None
+            read_started.set()
+            assert sweep_done.wait(30)
+            return READY
+
+        def post() -> None:
+            replies.append(
+                client.post(
+                    f"/terminals/{WORKER}/input",
+                    params={
+                        "sender_id": SENDER,
+                        "message": "DIRECT-MUST-NOT-TYPE",
+                        "orchestration_type": kind,
+                    },
+                )
+            )
+
+        herdr.backend.get_history.side_effect = slow_read
+        direct = threading.Thread(target=post)
+        direct.start()
+        try:
+            assert read_started.wait(10)
+            herdr.sweeps(0.5)
+        finally:
+            sweep_done.set()
+            direct.join(30)
+        (reply,) = replies
+        assert reply.status_code == 409, reply.text
+        assert "a dialog is open on screen" in reply.json()["detail"]
+        assert herdr.typed == []
+        assert _statuses() == [MessageStatus.PENDING]
+        assert _levels(caplog, RELEASED) == []
+
+        # The refusal is no sighting of its own: the next clear read ends the hold.
+        herdr.shows(READY)
+        herdr.sweeps(0.5)
+        assert _levels(caplog, RELEASED) == ["INFO"]
+        assert len(herdr.typed) == 1 and "first" in herdr.typed[0]
+
+    def test_input_is_refused_when_the_newer_dialog_joined_an_expired_hold(self, client, herdr):
+        _refused_input(client, "send_message")
+        herdr.now += 121
+
+        def slow_read(*_args, **_kwargs):
+            herdr.backend.get_history.side_effect = None
+            _refused_input(client, "assign")
+            return READY
+
+        herdr.backend.get_history.side_effect = slow_read
+        _refused_input(client, "handoff")
+        assert herdr.typed == []
 
     def test_an_unreadable_pane_does_not_end_a_hold(self, client, herdr, caplog):
         _send(client, "first")
@@ -481,6 +838,85 @@ class TestTwoDialogsWithWorkBetweenThem:
         _asks(herdr)
         herdr.sweeps(0.5)
         assert _levels(caplog, HELD) == ["INFO", "DEBUG"]
+
+
+def _unreadable(herdr, failure, takes: float = 0) -> None:
+    """Fail the pane check's read (the visible screen) until ``side_effect`` is reset."""
+
+    def read(*_args, **kwargs):
+        if not kwargs.get("visible_only"):
+            return DIALOG
+        herdr.now += takes
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    herdr.backend.get_history.side_effect = read
+
+
+@pytest.mark.parametrize("failure", ["", RuntimeError("herdr command timed out")])
+class TestAPaneThatCannotBeRead:
+    """While a hold is on, the last good read showed a dialog, so nothing is typed blind."""
+
+    def test_nothing_is_typed_while_a_hold_is_on(self, client, herdr, caplog, failure):
+        _send(client, "first")
+        herdr.sweeps(5)
+        _unreadable(herdr, failure)
+        herdr.sweeps(0.5)
+        assert herdr.typed == []
+        assert _statuses() == [MessageStatus.PENDING]
+
+        # The same hold goes on, and ends when a read shows that the dialog is gone.
+        herdr.backend.get_history.side_effect = None
+        herdr.sweeps(5)
+        assert _levels(caplog, HELD).count("INFO") == 1
+        assert _levels(caplog, LASTS) == ["WARNING"]
+        herdr.shows(READY)
+        herdr.sweeps(0.5)
+        assert _levels(caplog, RELEASED) == ["INFO"]
+        assert len(herdr.typed) == 1
+        assert _statuses() == [MessageStatus.DELIVERED]
+
+    @pytest.mark.parametrize("kind", ["assign", "handoff", "send_message"])
+    def test_other_input_is_refused_too(self, client, herdr, failure, kind):
+        _send(client, "first")
+        _unreadable(herdr, failure)
+        reply = client.post(
+            f"/terminals/{WORKER}/input",
+            params={"sender_id": SENDER, "message": "x", "orchestration_type": kind},
+        )
+        assert reply.status_code == 409, reply.text
+        assert "cannot read the pane now" in reply.json()["detail"]
+        assert herdr.typed == []
+
+    def test_the_warning_says_that_the_pane_cannot_be_read(self, client, herdr, caplog, failure):
+        _send(client, "first")
+        _unreadable(herdr, failure)
+        herdr.sweeps(60)
+        assert herdr.typed == []
+        (warning,) = [r.getMessage() for r in caplog.records if LASTS in r.getMessage()]
+        assert "now cannot be read" in warning
+        assert "the hold ends after a good read" in warning
+
+    def test_a_read_that_hangs_past_the_stale_window_is_held(self, client, herdr, failure):
+        """The hold was on when the read began. An assign is not a retry, so it can expire."""
+        _send(client, "first")
+        _unreadable(herdr, failure, takes=125)
+        reply = client.post(
+            f"/terminals/{WORKER}/input",
+            params={"sender_id": SENDER, "message": "x", "orchestration_type": "assign"},
+        )
+        assert reply.status_code == 409, reply.text
+        assert herdr.typed == []
+
+    @pytest.mark.parametrize("before", ["no hold", "expired hold"])
+    def test_with_no_hold_on_it_is_typed_on_herdrs_status(self, client, herdr, failure, before):
+        if before == "expired hold":
+            _refused_input(client, "send_message")
+            herdr.now += 121
+        _unreadable(herdr, failure)
+        assert _send(client, "first")["delivery"] == "delivered"
+        assert len(herdr.typed) == 1
 
 
 class TestARefusalNobodyRetries:

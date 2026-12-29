@@ -1501,20 +1501,22 @@ class TestHoldEpisodeLogging:
         [RuntimeError("herdr pane read: socket closed"), "", None],
         ids=["raises", "empty", "not-text"],
     )
-    def test_failed_pane_read_neither_ends_nor_restarts_an_episode(self, unreadable, caplog):
+    def test_failed_pane_read_in_an_episode_is_still_held(self, unreadable, caplog):
         backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)
         with _terminal(_claude(), backend), caplog.at_level("DEBUG"):
             assert _refused().repeat_of_logged_hold is False
             caplog.clear()
 
-            # The read fails: delivery goes ahead on the backend's status, as it
-            # always did, and the episode is left exactly as it was.
+            # The read fails: the last good one showed a dialog, so nothing is typed,
+            # and the episode goes on.
             _make_screen_unreadable(backend, unreadable)
-            ts.dispatch_input("term-1", MESSAGE, orchestration_type=OrchestrationType.SEND_MESSAGE)
-            backend.send_keys.assert_called_once()
-            assert _levels(caplog, UNREADABLE) == ["WARNING"]
+            refusal = _refused()
+            assert refusal.repeat_of_logged_hold is True
+            assert "cannot read the pane now" in str(refusal)
+            backend.send_keys.assert_not_called()
+            assert _levels(caplog, UNREADABLE) == []
             assert _levels(caplog, RELEASED) == []
-            assert _levels(caplog, HELD) == []
+            assert _levels(caplog, HELD) == ["DEBUG"]
             assert set(ts._pane_check_holding) == {"term-1"}
 
             # The dialog is readable again: the same episode, so a repeat.
@@ -1622,6 +1624,39 @@ class TestHoldEpisodeLogging:
         assert _levels(caplog, "skipping the bare-Enter re-submit") == ["WARNING", "WARNING"]
         # The check's own line follows the episode: the dispatch above started it.
         assert _levels(caplog, HELD) == ["INFO", "DEBUG", "DEBUG"]
+
+    def test_no_bare_enter_when_a_newer_dialog_was_seen_during_its_read(self, caplog):
+        """Its own read returns an older, clear screen; another check reads the dialog."""
+        provider = _claude()
+        backend = _backend(DIALOG_PANES[REVIEW_PAGE_NAMED], native=TerminalStatus.IDLE)
+        enters: List[str] = []
+
+        def slow_read(*_args: Any, **_kwargs: Any) -> str:
+            backend.get_history.side_effect = None
+            _refused()
+            return READY_PANES["herdr_idle"]
+
+        with (
+            _terminal(provider, backend, status=TerminalStatus.IDLE),
+            patch.object(ts, "_capture_current_composer_region", return_value=MESSAGE),
+            patch.object(ts, "send_special_key", side_effect=lambda _tid, key: enters.append(key)),
+            caplog.at_level("DEBUG"),
+        ):
+            _refused()
+            backend.get_history.side_effect = slow_read
+            result = ts.redeliver_dropped_message_with_boundary(
+                "term-1",
+                MESSAGE,
+                1,
+                provider,
+                full_resend_requires_composer_evidence=True,
+                orchestration_type=OrchestrationType.SEND_MESSAGE,
+            )
+        assert backend.get_history.side_effect is None, "the pane check did not read the pane"
+        assert enters == []
+        assert result == (False, None)
+        assert _levels(caplog, "skipping the bare-Enter re-submit") == ["WARNING"]
+        assert _levels(caplog, RELEASED) == []
 
     def test_teardown_forgets_the_terminal(self, monkeypatch):
         backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=TerminalStatus.IDLE)

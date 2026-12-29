@@ -94,6 +94,12 @@ def _note_activity(terminal_id: str) -> None:
     status_monitor.note_native_activity(terminal_id)
 
 
+def _note_dialog(terminal_id: str) -> None:
+    from cli_agent_orchestrator.services.terminal_service import note_dialog_sighting
+
+    note_dialog_sighting(terminal_id)
+
+
 def _rows_by_session() -> Dict[str, List[Dict[str, Any]]]:
     from cli_agent_orchestrator.clients.database import list_all_terminals
 
@@ -300,6 +306,8 @@ class HerdrAppInboxService:
         if state in ("working", "blocked"):
             self._cancel_settle(tid)
             _note_activity(tid)
+        if state == "blocked":
+            _note_dialog(tid)  # for the terminal's pane-check hold (#2126)
         mapped = HC_STATUS_TO_TERMINAL_STATUS.get(state) if isinstance(state, str) else None
         if mapped is not None:
             with self._state_lock:

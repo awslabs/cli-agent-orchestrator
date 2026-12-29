@@ -1448,12 +1448,22 @@ class HerdrInboxService:
         The delegation callback only forwards a terminal that has shown work
         on its last input (``StatusMonitor.started_on_last_input``). On herdr
         that evidence exists only here, in herdr's own agent_status reports.
+
+        ``blocked`` is also a dialog sighting for the terminal's pane-check hold (#2126).
         """
         if agent_status not in ("working", "blocked"):
             return
         from cli_agent_orchestrator.services.status_monitor import status_monitor
 
         status_monitor.note_native_activity(terminal_id)
+        if agent_status == "blocked":
+            HerdrInboxService._note_dialog(terminal_id)
+
+    @staticmethod
+    def _note_dialog(terminal_id: str) -> None:
+        from cli_agent_orchestrator.services.terminal_service import note_dialog_sighting
+
+        note_dialog_sighting(terminal_id)
 
     def _label_still_live(self, window_name: str) -> Optional[bool]:
         """Return tab liveness, or None when Herdr cannot establish it.
@@ -1876,6 +1886,7 @@ class HerdrInboxService:
                     f"Kiro permission prompt detected for {terminal_id} "
                     f"(working for {working_duration:.0f}s)"
                 )
+                self._note_dialog(terminal_id)
                 self._deliver(terminal_id, source="kiro-supplement")
                 # Reset the timer so we don't spam
                 self._working_since[terminal_id] = now

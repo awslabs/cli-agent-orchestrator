@@ -157,7 +157,10 @@ were not run in this check.
   **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
   show this hold; the server log has `Native-status pane check held input to <terminal>`, and
   one WARNING once it has lasted 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`).
-  **Fix:** Look at the pane and type into it to clear the dialog. CAO never delivers on a timeout.
+  While the hold is on, a failed pane read keeps it on.
+  **Fix:** Look at the pane and type into it to clear the dialog. CAO does not deliver a held
+  message because time has passed. With no hold on, a pane that cannot be read does not stop a
+  delivery ([inbox-delivery.md](../inbox-delivery.md#standard-delivery)).
 - **Symptom:** Calling `read_inbox` without `mark_read` still causes the same message to
   be typed into the pane later.
   **Cause:** Reading is non-destructive and leaves messages `PENDING`; only a second
