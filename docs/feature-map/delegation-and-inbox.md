@@ -129,6 +129,10 @@ were not run in this check.
 
 ## What usually lies
 
+- **A refused assign or handoff is not retried.** On herdr, a dialog can block
+  input even when the terminal reports idle. The first blocked inbox delivery
+  still logs at normal levels after a one-off refusal. Only inbox retries
+  drop to DEBUG while the dialog stays open. See [inbox delivery](../inbox-delivery.md).
 - **A fresh `PROCESSING` status can come from a draft redraw.** On tmux,
   [Kimi Code](../inbox-delivery.md#unconfirmed-kimi-code-messages) and
   [Oh My Pi](../omp-cli.md#inbox-recovery) can still be waiting for Enter.
