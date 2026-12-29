@@ -155,6 +155,11 @@ it with `CAO_LOG_LEVEL` set to `DEBUG` for this rehearsal.
 - For a managed service, obtain the operator's exact unit or job name, user or
   system scope, and stop and start commands. List the startup edits for the
   operator to make in step 5.
+- Ask now if a herdr client on another machine will attach to the TUI
+  session. If it will, the client starts the TUI server over SSH in step 5.
+  Record the client, its SSH host for the server, the label and the session
+  name as the start, and `kill -TERM <PID from step 5>` on the server host as
+  the stop.
 - Record the original commands and startup configuration for Undo. A new
   server has no prior process to stop. If switching this dedicated server to
   tmux later, record the tmux start command with the original PATH and
@@ -356,11 +361,11 @@ command, and accepted one run by systemd or under `setsid`. `herdr --remote` was
 not tested with those.
 
 > **User step.** For that case, the user runs these on the client instead, and
-> the client starts the TUI server over SSH. Add this start, and
-> `kill -TERM <that PID>` on the server host as its stop, to the Step 2 plan
-> and get consent first. If you already started the server for this setup,
-> stop it first. On the server host, `check_free_herdr_socket "$TUI_SOCKET_PATH"`
-> must pass.
+> the client starts the TUI server over SSH. The Step 2 plan must already
+> name this start, and `kill -TERM <that PID>` on the server host as its stop.
+> If it does not, add them and get consent again first. If you already
+> started the server for this setup, stop it first. On the server host,
+> `check_free_herdr_socket "$TUI_SOCKET_PATH"` must pass.
 >
 > ```bash
 > ssh '<ssh-host>' 'command -v herdr && herdr --version'
@@ -376,6 +381,10 @@ not tested with those.
 > Observed on herdr 0.9.5, this starts the session's server and saves the
 > machine. If it offers to stop or restart a remote server, answer No and stop
 > for the operator; the socket was not free.
+>
+> Run `herdr machine list` on the client. Record the new entry's profile ID
+> (the first field, 32 hexadecimal characters) with its label, SSH host and
+> session. Step 8 removes the machine by that ID.
 >
 > On the server host, find the PID holding `$TUI_SOCKET_PATH` open:
 >
@@ -804,7 +813,8 @@ and ask the operator before stopping any process.
 > absence before stopping the core.
 >
 > If Step 5 saved the TUI session as a machine, match that entry in
-> `herdr machine list` on the client or stop for the operator. Remove it by its
+> `herdr machine list` on the client by the profile ID, label, SSH host and
+> session recorded in Step 5, or stop for the operator. Remove it by its
 > profile ID and confirm absence before stopping the TUI server (untested: a
 > saved machine left in place may reconnect and start the server again).
 >
