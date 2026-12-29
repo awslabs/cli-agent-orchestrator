@@ -82,6 +82,8 @@ jobs:
           --requested-bump "$REQUESTED_BUMP"
 
   release:
+    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
+    # `jobs:` here, with test/_support/release_key_pins.py; not the scripts the steps run.
     needs: preflight
     if: >-
       github.repository == 'awslabs/cli-agent-orchestrator' &&
@@ -147,7 +149,7 @@ jobs:
         run: python scripts/release_commit.py --version "$VERSION"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: v${{ steps.bump.outputs.version }}
           generate_release_notes: true

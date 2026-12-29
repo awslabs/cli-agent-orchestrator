@@ -29,6 +29,16 @@ SECRETS_CONTEXT = re.compile(CONTEXT, re.IGNORECASE)
 # comment for PyYAML only.
 YAML_1_1_LINE_BREAKS = re.compile("[\x85\u2028\u2029]")
 
+# What the YAML 1.2 core schema reads as a number: octal, hex, infinity, not-a-number,
+# and then the decimal forms, which are the only ones that can print back unchanged.
+YAML_1_2_NUMBER = re.compile(
+    r"0o[0-7]+|0x[0-9a-fA-F]+|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN)"
+    r"|(?P<decimal>[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?)"
+)
+# The other plain scalars that GitHub does not pass on as written. It reads these as
+# `true`, `false` or nothing. Plain `true` and `false` come back unchanged.
+YAML_1_2_RESPELLED = frozenset({"True", "TRUE", "False", "FALSE", "~", "null", "Null", "NULL"})
+
 
 class WorkflowError(ValueError):
     """A workflow uses YAML that these checks refuse to interpret."""
@@ -93,6 +103,37 @@ def load_workflow(text: str, source: str = "workflow") -> dict[str, Any]:
     if not isinstance(jobs, dict) or not all(isinstance(job, dict) for job in jobs.values()):
         raise WorkflowError(f"{source}: `jobs` is not a mapping of mappings")
     return document
+
+
+def _changes_as_a_number(text: str) -> bool:
+    """Whether YAML 1.2 reads this plain scalar as a number that prints as other text.
+
+    GitHub prints a number with 15 significant digits. An exponent is refused even if it
+    would come back, because its spelling differs between GitHub's parsers, and so is
+    ``-0``, which not every one of them prints with its sign.
+    """
+    number = YAML_1_2_NUMBER.fullmatch(text)
+    if not number:
+        return False
+    if not number["decimal"] or "e" in text.lower() or text == "-0":
+        return True
+    return format(float(text), ".15g") != text
+
+
+def plain_values_that_change(text: str) -> list[str]:
+    """Plain numbers, booleans and nulls that GitHub does not pass on as they are written.
+
+    ``load_workflow`` gives the string ``3.10`` for both ``3.10`` and ``'3.10'``, but
+    GitHub reads the first as the number 3.1. In the same way it reads plain ``True`` as
+    ``true``, and plain ``~`` as nothing. Keys count too. Each is returned with its line.
+    """
+    return [
+        f"line {event.start_mark.line + 1}: {event.value}"
+        for event in yaml.parse(text, Loader=_WorkflowLoader)
+        if isinstance(event, yaml.ScalarEvent)
+        and event.style is None
+        and (event.value in YAML_1_2_RESPELLED or _changes_as_a_number(event.value))
+    ]
 
 
 def strings(node: Any) -> Iterator[str]:
@@ -179,7 +220,11 @@ def wholesale_secret_reads(text: str, source: str = "workflow") -> list[str]:
     It reads this one file: not the workflows or actions it calls, and not other
     contexts that carry a credential, such as ``github.token``.
     """
-    document = load_workflow(text, source)
+    return wholesale_secret_reads_in(load_workflow(text, source))
+
+
+def wholesale_secret_reads_in(document: dict[str, Any]) -> list[str]:
+    """``wholesale_secret_reads`` for a workflow that ``load_workflow`` already parsed."""
     found = []
     for name, job in (document.get("jobs") or {}).items():
         for key, value in job.items():
