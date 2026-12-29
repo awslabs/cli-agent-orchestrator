@@ -396,7 +396,8 @@ def test_an_emoji_mark_is_not_a_word():
 
 
 def test_words_are_not_cut_at_their_vowel_signs():
-    # The Tamil and Hindi signs here are spacing marks (Mc), the Thai one is not (Mn)
+    # The Tamil word has a spacing mark (Mc) and a nonspacing one (Mn), the Hindi
+    # word a spacing one, the Thai word two nonspacing ones.
     assert _tokens("செய் काम ที่") == {"செய்", "काम", "ที่"}
 
 
