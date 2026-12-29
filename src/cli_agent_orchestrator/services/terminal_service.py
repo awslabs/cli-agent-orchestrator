@@ -4617,17 +4617,22 @@ def terminal_input_refusal(
     again, and a row that now records a passed check is accepted, as any
     verified row is; otherwise a delivery racing the record would fail for good.
 
-    Never decides on the failure's ``exception_type``, ``kind`` or
-    ``untrusted_runtime``; ``kind`` only names the failure in the message.
-    Other providers are not gated here. Reads the fallback sidecar and, on the
-    permanent path, the row, so it is blocking I/O: async callers to_thread it.
+    A failure with ``untrusted_runtime`` True refuses input even on a verified
+    row (#1133): CAO condemned that runtime, and a creator from a version whose
+    record was not conditional can still write True on the row afterwards. The
+    field only ever refuses; without it, an unverified row is refused all the same.
+
+    Never decides on the failure's ``exception_type`` or ``kind``; ``kind`` only
+    names the failure in the message. Other providers are not gated here. Reads
+    the fallback sidecar and, on the permanent path, the row, so it is blocking
+    I/O: async callers to_thread it.
     """
     if metadata.get("provider") != ProviderType.KIRO_CLI.value:
         return None
     verified = metadata.get("identity_verified")
-    if verified is True:
-        return None
     failure = get_deferred_init_failure(terminal_id, metadata.get("deferred_init_failure"))
+    if verified is True and not _condemns_runtime(failure):
+        return None
     if failure is None:
         # Grandfathering is for v2 rows older than the column. No v3 row can
         # predate it (v3 never launched before #1167), so an unset value on a
@@ -4652,8 +4657,16 @@ def terminal_input_refusal(
     )
 
 
+def _condemns_runtime(failure: Any) -> bool:
+    """Whether a deferred-init failure says that CAO does not trust the runtime."""
+    return isinstance(failure, dict) and failure.get("untrusted_runtime") is True
+
+
 def _identity_verified_now(terminal_id: str) -> bool:
-    """True when a fresh read of the row records a passed Kiro identity check (#1074)."""
+    """True when a fresh read of the row records a passed Kiro identity check (#1074).
+
+    A row whose runtime was condemned does not count (#1133).
+    """
     try:
         fresh = get_terminal_metadata(terminal_id)
     except Exception as exc:  # noqa: BLE001 - an unread row is not trust
@@ -4661,7 +4674,13 @@ def _identity_verified_now(terminal_id: str) -> bool:
             "Terminal %s: could not re-read its row before refusing input: %s", terminal_id, exc
         )
         return False
-    return fresh is not None and fresh.get("identity_verified") is True
+    return (
+        fresh is not None
+        and fresh.get("identity_verified") is True
+        and not _condemns_runtime(
+            get_deferred_init_failure(terminal_id, fresh.get("deferred_init_failure"))
+        )
+    )
 
 
 def _delete_deferred_failure_fallback(terminal_id: str) -> None:
@@ -5310,7 +5329,7 @@ def _recover_stranded_kiro_identity_check(terminal_id: str) -> None:
     failure = metadata.get("deferred_init_failure")
     # A failure that condemned the runtime, whose window close did not finish: a
     # restart in between, or a close that could not be confirmed.
-    resume = isinstance(failure, dict) and failure.get("untrusted_runtime") is True
+    resume = _condemns_runtime(failure)
     if not resume:
         delivery = metadata.get("initial_delivery")
         if (
@@ -5739,7 +5758,8 @@ def _persist_deferred_init_failure(
     """Persist one server-owned deferred-init failure outside consumer metadata.
 
     ``untrusted_runtime`` records the reclaim decision (#1074) for clients; the
-    input gate reads the terminal's ``identity_verified``, never this field.
+    input gate reads the terminal's ``identity_verified``, and refuses a runtime
+    this field condemns even when that reads True (#1133).
     ``rule`` is a Kiro refusal's machine string when the failure was one.
     """
 

@@ -1241,13 +1241,27 @@ class TestThePayloadIsNotTheGate:
 
         _refused(tid)
 
-    def test_a_verified_row_accepts_input_whatever_its_payload_says(self, pane):
+    @pytest.mark.parametrize("payload", [{}, {"untrusted_runtime": False}])
+    def test_a_verified_row_accepts_input_unless_its_runtime_was_condemned(self, pane, payload):
         tid = _row(identity_verified=True)
         assert update_terminal_deferred_init_failure(
-            tid, {"phase": "deferred_init", "kind": "task_not_started", "untrusted_runtime": True}
+            tid, {"phase": "deferred_init", "kind": "task_not_started", **payload}
         )
 
         _types(tid, pane.backend)
+
+    def test_a_condemned_runtime_is_refused_even_on_a_verified_row(self, pane):
+        """An older creator's unconditional record can land after the sweep's claim (#1133)."""
+        tid = _row(identity_verified=True)
+        assert update_terminal_deferred_init_failure(
+            tid, {"phase": "deferred_init", "kind": "interrupted_init", "untrusted_runtime": True}
+        )
+
+        _refused(tid)
+        # A caller whose read predates the record gets the same answer from the re-read.
+        stale = {**terminal_service.get_terminal_metadata(tid), "identity_verified": False}
+        assert terminal_service.terminal_input_refusal(tid, stale) is not None
+        assert _typed(pane.backend) == []
 
 
 class TestTheRecordAndItsFailures:
