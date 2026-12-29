@@ -90,13 +90,13 @@ def assert_pinned(actual, expected):
 
 def write_pins(target):
     with tempfile.TemporaryDirectory() as off, tempfile.TemporaryDirectory() as on:
-        base = probe(Path(off).resolve(), {})
-        tasks = probe(Path(on).resolve(), {"tasks": {"enabled": True}})
-    when = {line: "tasks-on" for line in tool_hashes(tasks["tools"])}
-    for line in tool_hashes(base["tools"]):
+        tasks_off = probe(Path(off).resolve(), {})
+        tasks_on = probe(Path(on).resolve(), {"tasks": {"enabled": True}})
+    when = {line: "tasks-on" for line in tool_hashes(tasks_on["tools"])}
+    for line in tool_hashes(tasks_off["tools"]):
         when[line] = "always" if line in when else "tasks-off"
     lines = sorted("{0} {2} {1}".format(*line.split(" "), mode) for line, mode in when.items())
-    (target / CONFIG_PIN).write_bytes(base["config"].encode())
+    (target / CONFIG_PIN).write_bytes(tasks_off["config"].encode())
     (target / TOOLS_PIN).write_text("".join(f"{line}\n" for line in lines))
 
 
@@ -125,13 +125,13 @@ def disabled_output(tmp_path_factory, request):
     return tasks_enabled, probe(tmp_path_factory.mktemp("backlog-defaults").resolve(), settings)
 
 
-def test_disabled_config_output_is_byte_identical_to_base(disabled_output):
+def test_disabled_config_output_matches_the_pin(disabled_output):
     _, output = disabled_output
     pinned = (PINS / CONFIG_PIN).read_bytes().decode()
     assert_pinned(output["config"].split("\n"), pinned.split("\n"))
 
 
-def test_disabled_mcp_descriptions_are_byte_identical_to_base(disabled_output):
+def test_disabled_mcp_descriptions_match_the_pins(disabled_output):
     tasks_enabled, output = disabled_output
     assert_tools_pinned(output["tools"], tasks_enabled)
 

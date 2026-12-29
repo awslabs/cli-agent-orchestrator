@@ -67,10 +67,15 @@ class ConfigStore:
 
     ``CAO_SHELF_CAO_URL`` is honoured only when ``KIROCREW_SPAWNED`` is unset (tests and the dev
     harness); inside Kiro Crew the environment is fixed by the gateway and the setting is the file.
+    With ``once`` (the ``loopback_numbers`` host option), a ``localhost`` address is resolved once
+    per process when it is checked (``validate_cao_url``); off, on every check, as Kiro Crew's.
     """
 
-    def __init__(self, path: Path, environ: Optional[Mapping[str, str]] = None) -> None:
+    def __init__(
+        self, path: Path, environ: Optional[Mapping[str, str]] = None, *, once: bool = False
+    ) -> None:
         self._path = path
+        self._once = once
         self._lock = threading.Lock()
         env = environ if environ is not None else os.environ
         self._env_url = env.get(ENV_CAO_URL) if "KIROCREW_SPAWNED" not in env else None
@@ -84,7 +89,9 @@ class ConfigStore:
                 checked = validate_object(
                     {k: v for k, v in stored.items() if k in SPEC}, SPEC, "config file"
                 )
-                checked["cao_url"] = validate_cao_url(checked.get("cao_url", values["cao_url"]))
+                checked["cao_url"] = validate_cao_url(
+                    checked.get("cao_url", values["cao_url"]), once=self._once
+                )
                 values.update(checked)
         except (OSError, ValueError, ShelfError):
             values = dict(DEFAULTS)  # a missing or damaged file means defaults
@@ -97,7 +104,7 @@ class ConfigStore:
             out = dict(self._values)
         if self._env_url:
             try:
-                out["cao_url"] = validate_cao_url(self._env_url)
+                out["cao_url"] = validate_cao_url(self._env_url, once=self._once)
             except ShelfError:
                 pass
         return out
@@ -107,7 +114,7 @@ class ConfigStore:
         refused and nothing is saved."""
         checked = validate_object(dict(body), SPEC, "config")
         if "cao_url" in checked:
-            checked["cao_url"] = validate_cao_url(checked["cao_url"])
+            checked["cao_url"] = validate_cao_url(checked["cao_url"], once=self._once)
         with self._lock:
             merged = {**self._values, **checked}
             if merged["warm_hours"] >= merged["stale_hours"]:

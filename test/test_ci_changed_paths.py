@@ -270,7 +270,8 @@ def test_non_pr_events_select_all_without_diff(
     monkeypatch.setattr(ci_changed_paths.subprocess, "check_output", unexpected_diff)
     ci_changed_paths.main()
     assert output.read_text().splitlines() == [
-        f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)
+        *(f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)),
+        f"unit_matrix={json.dumps(ci_changed_paths.unit_matrix(True))}",
     ]
 
 
@@ -686,6 +687,31 @@ def test_a_docs_only_pull_request_emits_python_false(
     )
     ci_changed_paths.main()
     assert "python=false\n" in output.read_text()
+    assert f"unit_matrix={json.dumps(ci_changed_paths.unit_matrix(False))}\n" in output.read_text()
+
+
+def test_the_unit_matrix_has_one_leg_per_version_and_keeps_the_check_names():
+    """One part per version: the jobs stay `Unit Tests (3.11)` and `Unit Tests (3.12)`."""
+    assert ci_changed_paths.unit_matrix(True) == {
+        "include": [
+            {"python-version": "3.11", "part": "1/1", "label": "3.11"},
+            {"python-version": "3.12", "part": "1/1", "label": "3.12"},
+        ]
+    }
+    assert ci_changed_paths.unit_matrix(False) == {
+        "include": [{"python-version": "3.12", "part": "1/1", "label": "3.12"}]
+    }
+
+
+def test_three_parts_split_only_the_leg_they_are_set_for(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(ci_changed_paths.UNIT_TEST_PARTS, "3.12", 3)
+    legs = ci_changed_paths.unit_matrix(True)["include"]
+    assert [(leg["part"], leg["label"]) for leg in legs] == [
+        ("1/1", "3.11"),
+        ("1/3", "3.12, part 1 of 3"),
+        ("2/3", "3.12, part 2 of 3"),
+        ("3/3", "3.12, part 3 of 3"),
+    ]
 
 
 _REPO = Path(__file__).resolve().parents[1]

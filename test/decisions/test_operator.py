@@ -346,8 +346,6 @@ def test_decision_catalog_help_and_group_order():
 
     text = (ROOT / "tui/src/catalog.rs").read_text()
     rows = re.findall(r"CommandId::Decisions\w+ => Command \{(.*?)\n        \},", text, re.S)
-    # Twelve `cao decisions` leaves, and #1199's three `cao decisions match` leaves.
-    assert len(rows) == 15
     for row in rows:
         parent = re.search(r'parent: Some\("([^"]+)"\)', row).group(1)
         leaf = re.search(r'leaf_name: "([^"]+)"', row).group(1)
@@ -373,6 +371,7 @@ def test_decision_catalog_help_and_group_order():
         "DecisionsTier",
         "DecisionsTune",
     ]
+    assert len(rows) == len(expected)
     assert [name for name in names if name.startswith("Decisions")] == expected
     assert (
         names.index("ConfigSet")

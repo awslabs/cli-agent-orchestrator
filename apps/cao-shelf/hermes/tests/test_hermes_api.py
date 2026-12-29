@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,10 @@ DASHBOARD = Path(__file__).resolve().parents[1] / "dashboard"
 sys.path.insert(0, str(DASHBOARD))
 
 import plugin_api  # noqa: E402
+
+# the shared schemas as the Hermes host widens them (shelf-core/tests, ``validate_hermes``)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shelf-core" / "tests"))
+import cao_shelf_support as sup  # noqa: E402
 
 
 @pytest.fixture
@@ -56,6 +61,27 @@ def test_shelf_reports_cao_down_without_inventing_sessions(client):
     assert body["cao"]["error"]["code"] in {"cao_unreachable", "cao_timeout"}
     assert body["sessions"] == []
     assert set(body["counts"]["by_tier"]) == {"needs_you", "live", "parked", "stale"}
+
+
+def test_the_shelf_route_names_this_backends_clock_as_it_answers(client):
+    """``served_at`` (ms) on each REST shelf answer, full or unchanged, as on the RPC door: the
+    page's Start anyway mark (Copilot 5065981858). Only the shelf route: the other answers are
+    main's, and ``served_profile`` stays the RPC door's."""
+    before = int(time.time() * 1000)
+    full = client.get("/api/plugins/cao-shelf/shelf").json()
+    stub = client.get("/api/plugins/cao-shelf/shelf", params={"since": full["revision"]}).json()
+    after = time.time() * 1000
+    assert before <= full["served_at"] <= stub["served_at"] <= after
+    assert isinstance(full["served_at"], int) and isinstance(stub["served_at"], int)
+    sup.validate_hermes("shelf.schema.json", full)
+    assert stub["unchanged"] is True
+    sup.validate_hermes("shelf.schema.json", stub, "unchanged")
+    assert "served_profile" not in full and "served_profile" not in stub
+    for path in ("/config", "/status", "/profiles", "/history"):
+        assert "served_at" not in client.get(f"/api/plugins/cao-shelf{path}").json(), path
+    # the shared schema, Kiro Crew's, has no such field
+    with pytest.raises(Exception, match="served_at"):
+        sup.validate("shelf.schema.json", full)
 
 
 def test_config_refuses_a_non_loopback_cao(client):
@@ -393,9 +419,118 @@ def test_each_profile_data_directory_keeps_its_own_runtime(tmp_path, monkeypatch
             monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(a))  # back to A, no reset in between
             assert client.get("/api/plugins/cao-shelf/config").json()["poll_seconds"] == 7
         assert (a / "config.json").is_file() and (b / "config.json").is_file()
-        pollers = [built[2] for built in plugin_api._built.values()]
+        pollers = [built[2] for built in plugin_api._runtimes.RUNTIMES.values()]
         assert len(pollers) == 2
     finally:
         plugin_api.reset_runtime_for_tests()
-    assert plugin_api._built == {}
+    assert plugin_api._runtimes.RUNTIMES == {}
     assert not any(p.running() for p in pollers)
+
+
+def test_the_hermes_host_turns_every_host_option_on(client):
+    """The Hermes host is the one that turns shelf-core's host options on (cao_shelf/options.py);
+    Kiro Crew's server turns none on. Its runtime (REST routes and plugin RPC alike) gets them: the
+    poller, the actions, and the CAO clients' loopback numbers."""
+    from cao_shelf.options import HostOptions
+
+    every = {name: True for name in HostOptions.__dataclass_fields__}
+    assert plugin_api.OPTIONS == HostOptions(**every)
+    _, _, poller, actions = plugin_api.runtime()
+    assert poller._options is plugin_api.OPTIONS
+    assert actions._options is plugin_api.OPTIONS
+    handlers = [type(h).__name__ for h in poller.client()._opener.handlers]
+    assert "_NumberedHandler" in handlers
+    writer = actions._writer()
+    assert "_NumberedHandler" in [type(h).__name__ for h in writer._opener.handlers]
+    # the shelf answer is main's: no read says it is complete (the page ends no Start on a read)
+    poller.tick()
+    assert "complete" not in client.get("/api/plugins/cao-shelf/shelf").json()
+
+
+def test_kiro_crews_server_turns_no_host_option_on(tmp_path):
+    """The other host: http.App passes no options, so its runtime is main's."""
+    from cao_shelf.http import App
+    from cao_shelf.options import DEFAULTS
+
+    app = App(tmp_path / "data", "s" * 32, environ={})
+    assert app.poller._options == DEFAULTS and app.actions._options == DEFAULTS
+    assert not any(DEFAULTS.__dict__.values())
+    handlers = [type(h).__name__ for h in app.poller.client()._opener.handlers]
+    assert "_LoopbackHandler" in handlers and "_NumberedHandler" not in handlers
+
+
+def test_the_hermes_host_times_a_writes_deadlines_on_a_clock_that_counts_a_suspend(client):
+    """Copilot 5071889853: the Hermes runtime's actions and CAO writers check a write's deadline on
+    the clock of its expiry (``served.monotonic``), which on this platform counts a suspend."""
+    from cao_shelf import served
+
+    _, _, _, actions = plugin_api.runtime()
+    assert actions._monotonic is served.monotonic
+    assert actions._writer().monotonic is served.monotonic
+    clock = {"linux": "CLOCK_BOOTTIME", "darwin": "CLOCK_MONOTONIC"}.get(sys.platform)
+    if clock is None:
+        assert served._CLOCK is time.monotonic
+    else:
+        assert served._CLOCK.func is time.clock_gettime
+        assert served._CLOCK.args == (getattr(time, clock),)
+
+
+def test_kiro_crews_server_keeps_time_monotonic_for_its_deadlines(tmp_path):
+    """The other host keeps ``time.monotonic`` exactly, as on ``main``."""
+    from cao_shelf.http import App
+
+    app = App(tmp_path / "data", "s" * 32, environ={})
+    assert app.actions._monotonic is time.monotonic
+    assert app.actions._writer().monotonic is time.monotonic
+
+
+def test_a_localhost_override_is_resolved_once_by_the_hermes_settings(
+    tmp_path, monkeypatch, closed_cao_url
+):
+    """Copilot 5065350421: with ``CAO_SHELF_CAO_URL=http://localhost:...`` every settings read
+    (each poll, each Ask's checks) validates the override. The Hermes host resolves localhost once
+    per process (``loopback_numbers``), its settings reads too, so none of them waits on the
+    resolver again."""
+    from cao_shelf import cao
+
+    port = closed_cao_url.rsplit(":", 1)[1]
+    monkeypatch.setenv("CAO_SHELF_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CAO_SHELF_CAO_URL", f"http://localhost:{port}")
+    monkeypatch.delenv("KIROCREW_SPAWNED", raising=False)
+    monkeypatch.setattr(cao, "_RESOLVED", {})
+    asked = []
+    real = socket.getaddrinfo
+
+    def counting(host, *args, **kwargs):
+        if str(host).lower() == "localhost":
+            asked.append(host)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(port)))]
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", counting)
+    plugin_api.reset_runtime_for_tests()
+    try:
+        config, _, poller, _ = plugin_api.runtime()
+        for _ in range(3):
+            assert config.get()["cao_url"] == f"http://localhost:{port}"
+        poller.tick()
+        assert len(asked) == 1, asked
+    finally:
+        plugin_api.reset_runtime_for_tests()
+
+
+def test_kiro_crews_settings_resolve_a_localhost_override_on_each_read(tmp_path, monkeypatch):
+    """The other host: ``ConfigStore`` without ``once`` resolves on each read, as on main."""
+    from cao_shelf.config import ConfigStore
+
+    asked = []
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, *a, **k: asked.append(host)
+        or [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 9889))],
+    )
+    store = ConfigStore(tmp_path / "config.json", {"CAO_SHELF_CAO_URL": "http://localhost:9889"})
+    store.get()
+    store.get()
+    assert asked == ["localhost", "localhost"]
