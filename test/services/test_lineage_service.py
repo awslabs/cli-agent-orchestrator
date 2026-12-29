@@ -42,28 +42,33 @@ class _Team:
         parent: Optional[str] = None,
         primitive: Optional[str] = None,
         run_id: Optional[str] = None,
+        root_reason: str = "operator",
         edge: bool = True,
         row: bool = True,
     ) -> Tuple[str, int]:
-        """One launch. ``parent`` is a terminal id, resolved to its newest open launch."""
+        """One launch. ``parent`` is a terminal id, resolved to its newest open launch.
+
+        With no ``parent`` and no ``run_id`` the launch is a root, for ``root_reason``.
+        """
         terminal_id = terminal_id or next(self._ids)
         if row:
             database.create_terminal(terminal_id, "cao-team", f"w-{terminal_id}", "kiro_cli")
         spawn_edge = None
         if edge:
+            reason: Optional[str] = None
             if parent is not None:
-                source, root_reason = "caller", None
+                source = "caller"
                 parent_launch_id = database.get_spawn_parent_info(parent).launch_id
             elif run_id is not None:
-                source, root_reason, parent_launch_id = "workflow_run", None, None
+                source, parent_launch_id = "workflow_run", None
             else:
-                source, root_reason, parent_launch_id = "root", "operator", None
+                source, reason, parent_launch_id = "root", root_reason, None
             spawn_edge = SpawnEdgeInput(
                 primitive=primitive or ("handoff" if parent else "operator_launch"),
                 parent_source=source,
                 parent_terminal_id=parent,
                 parent_launch_id=parent_launch_id,
-                root_reason=root_reason,
+                root_reason=reason,
                 run_id=run_id,
                 trace_id="trace",
                 span_id=f"span-{terminal_id}",
@@ -170,6 +175,18 @@ class TestTree:
             "kiro_cli",
             "cao-team",
         )
+        child = result["nodes"][1]
+        assert (root["root_reason"], child["root_reason"]) == ("operator", None)
+
+    def test_a_root_whose_parent_was_never_recorded_says_so(self, team):
+        """A handoff root with ``root_reason`` ``unknown`` is not an operator launch."""
+        terminal_id, launch = team.launch(primitive="handoff", root_reason="unknown")
+        worker = _by_id(walk_lineage(terminal_id))[f"launch:{launch}"]
+        assert (worker["parent_id"], worker["parent_source"], worker["root_reason"]) == (
+            None,
+            "root",
+            "unknown",
+        )
 
     def test_neither_direction_returns_the_root_alone(self, team):
         sup, sup_launch = team.launch()
@@ -257,7 +274,7 @@ class TestLaunchIdentity:
 
 
 class TestUnresolvedParents:
-    """Point b: a parent that cannot be resolved is a node of its own, and the walk stops."""
+    """Point b: a parent terminal with no recorded launch is a node of its own."""
 
     def test_a_parent_with_no_open_launch_is_unknown(self, team):
         parent, _ = team.launch()
@@ -282,37 +299,69 @@ class TestUnresolvedParents:
         assert f"launch:{child_launch}" not in _by_id(walk_lineage(parent))
         assert walk_lineage(parent)["root"] == f"launch:{later_launch}"
 
-    @pytest.mark.parametrize("how", ["pruned", "never_recorded"])
-    def test_a_parent_launch_with_no_edge_is_missing(self, team, how):
-        parent, parent_launch = team.launch(edge=how == "pruned")
+
+class TestLaunchesWithNoEdge:
+    """A launch whose own edge is gone is still that launch, with ``has_edge`` false."""
+
+    def test_a_parent_whose_edge_was_pruned_is_still_that_launch_and_the_walk_stops(self, team):
+        top, _ = team.launch()
+        parent, parent_launch = team.launch(parent=top)
         child, child_launch = team.launch(parent=parent)
-        if how == "pruned":
-            _drop_edge(parent_launch)
+        _drop_edge(parent_launch)
 
         result = walk_lineage(child)
 
-        stub_id = f"unresolved:launch:{parent_launch}"
         assert _shape(result) == [
-            (stub_id, None, -1),
-            (f"launch:{child_launch}", stub_id, 0),
+            (f"launch:{parent_launch}", None, -1),
+            (f"launch:{child_launch}", f"launch:{parent_launch}", 0),
         ]
-        stub = result["nodes"][0]
-        assert (stub["reason"], stub["terminal_id"], stub["launch_id"]) == (
-            "missing",
+        node = result["nodes"][0]
+        assert (node["kind"], node["has_edge"], node["terminal_id"], node["alive"]) == (
+            "launch",
+            False,
             parent,
-            parent_launch,
+            True,
         )
+        assert (node["primitive"], node["target_name"]) == (None, "developer")
+        assert result["truncated"] is False
 
-    def test_a_root_with_no_edge_still_finds_its_children(self, team):
-        """A launch recorded before ``spawn_edges`` existed: no parent, children found."""
+    def test_a_launch_recorded_before_spawn_edges_has_one_id_from_either_side(self, team):
         parent, parent_launch = team.launch(edge=False)
-        _, child_launch = team.launch(parent=parent)
+        child, child_launch = team.launch(parent=parent)
 
-        result = walk_lineage(parent)
+        from_child = _by_id(walk_lineage(child))[f"launch:{parent_launch}"]
+        from_parent = walk_lineage(parent)
+        root = _by_id(from_parent)[from_parent["root"]]
 
-        root = _by_id(result)[f"launch:{parent_launch}"]
-        assert (root["has_edge"], root["primitive"], root["parent_id"]) == (False, None, None)
-        assert _shape(result)[1] == (f"launch:{child_launch}", f"launch:{parent_launch}", 1)
+        assert from_parent["root"] == f"launch:{parent_launch}"
+        for node in (from_child, root):
+            assert (node["kind"], node["has_edge"], node["parent_id"], node["alive"]) == (
+                "launch",
+                False,
+                None,
+                True,
+            )
+        assert _shape(from_parent)[1] == (f"launch:{child_launch}", f"launch:{parent_launch}", 1)
+
+    def test_a_parent_launch_with_no_record_keeps_the_terminal_its_child_names(self, team):
+        """Launch records are never deleted. If one is gone anyway, keep what the child knows."""
+        parent, parent_launch = team.launch()
+        child, _ = team.launch(parent=parent)
+        _drop_edge(parent_launch)
+        with database.SessionLocal() as db:
+            db.query(database.LaunchRecordModel).filter(
+                database.LaunchRecordModel.id == parent_launch
+            ).delete()
+            db.commit()
+
+        node = _by_id(walk_lineage(child))[f"launch:{parent_launch}"]
+
+        assert (node["terminal_id"], node["has_edge"], node["alive"], node["target_name"]) == (
+            parent,
+            False,
+            False,
+            None,
+        )
 
 
 class TestRunNodes:

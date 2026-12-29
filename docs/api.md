@@ -682,19 +682,25 @@ apply to its kind is `null`:
 - `level`: `0` at the root, `1` for its children and `-1` for its parent.
 - `kind`, one of:
   - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
-    `primitive` (a value of `SPAWN_PRIMITIVES`), `parent_source`,
-    `session_name`, `target_name`, `provider`, `started_at`, `ended_at`,
-    `end_reason`, `alive` and `has_edge`. `has_edge` is `false` for a launch
-    recorded before `spawn_edges` existed, whose own parent is not known.
+    `primitive`, `parent_source`, `root_reason`, `session_name`,
+    `target_name`, `provider`, `started_at`, `ended_at`, `end_reason`,
+    `alive` and `has_edge`. `primitive` says how the launch was started, one
+    of the values in [section 4.3 of the design](design/data-foundation-p0.md#43-primitive).
+    `root_reason` says why a launch with no parent is a root (`operator`,
+    `scheduled_flow`, `remote_inbound` or `unknown`), and is `null` for a
+    launch that has a parent.
   - `run`: the workflow run that a step hangs under when no terminal started
     it, with `run_id`.
-  - `unresolved`: a parent that cannot be resolved, with whichever of
-    `terminal_id` and `launch_id` is known. `reason` is `unknown` when the
-    child's edge names a parent terminal but no parent launch: the parent had
-    no open launch when the child was created. It is `missing` when the edge
-    names a parent launch whose own edge is gone: pruned after
-    `data_foundation.spawn_edges.retention_days`, or recorded before
-    `spawn_edges` existed. The walk up stops there.
+  - `unresolved`: a parent terminal with no recorded launch, with
+    `terminal_id` and `reason` `unknown`. The child's edge names the terminal
+    but no launch, because the parent had no open launch when the child was
+    created. The walk up stops there.
+
+A launch with no edge of its own has `has_edge` `false`: its edge was pruned
+after `data_foundation.spawn_edges.retention_days`, or it was recorded before
+`spawn_edges` existed. It is still a `launch` node with the same `id` from
+every starting point, but its own parent is not known, so the walk up stops at
+it.
 
 Nodes are keyed on the launch, never on the terminal id, because a later agent
 can reuse a terminal id. A child is matched on its parent's launch. `alive` is

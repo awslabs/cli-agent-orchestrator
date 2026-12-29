@@ -13,11 +13,14 @@ The rules are the ones agreed on #1667:
   never attached to another launch of the same terminal id.
 - ``alive`` is true only for a launch that has not ended, whose terminal row
   exists, and that is the newest open launch of its terminal id.
-- A parent that cannot be resolved is an ``unresolved`` node, and the walk up
-  stops there. Its ``reason`` is ``unknown`` when the child's edge names a parent
-  terminal but no parent launch (the parent had no open launch when the child
-  was created). It is ``missing`` when the edge names a parent launch whose own
-  edge is gone (pruned by retention, or recorded before ``spawn_edges`` existed).
+- A launch with no edge of its own (pruned by retention, or recorded before
+  ``spawn_edges`` existed) is still that launch, with ``has_edge`` false, so one
+  launch has one id from every starting point. Its own parent is not known, so
+  the walk up stops there.
+- A parent terminal with no recorded launch is an ``unresolved`` node with
+  ``reason`` ``unknown``, and the walk up stops there. The child's edge names the
+  terminal but no launch, because the parent had no open launch when the child
+  was created.
 - A launch whose parent is a workflow run (``parent_source`` ``workflow_run``)
   hangs under a ``run`` node for that run.
 - Every primitive in ``SPAWN_PRIMITIVES`` is walked the same way.
@@ -50,6 +53,7 @@ NODE_KEYS = (
     "run_id",
     "primitive",
     "parent_source",
+    "root_reason",
     "session_name",
     "target_name",
     "provider",
@@ -116,14 +120,24 @@ class _Walk:
         self.levels: Dict[int, int] = {}
         self.parents: Dict[int, Optional[str]] = {}
         self.edges: Dict[int, Optional[Dict[str, Any]]] = {}
+        #: The terminal id a child's edge names for a parent launch, used only when
+        #: neither the launch record nor the launch's own edge says it.
+        self.terminal_hints: Dict[int, Optional[str]] = {}
         #: ``run`` and ``unresolved`` nodes, keyed on their id.
         self.others: Dict[str, Dict[str, Any]] = {}
         self.truncated = False
 
-    def add(self, launch_id: int, level: int, edge: Optional[Dict[str, Any]]) -> None:
+    def add(
+        self,
+        launch_id: int,
+        level: int,
+        edge: Optional[Dict[str, Any]],
+        terminal_hint: Optional[str] = None,
+    ) -> None:
         self.levels[launch_id] = level
         self.parents.setdefault(launch_id, None)
         self.edges[launch_id] = edge
+        self.terminal_hints[launch_id] = terminal_hint
 
     def add_other(self, child: int, node: Dict[str, Any]) -> None:
         self.others[node["id"]] = node
@@ -176,20 +190,12 @@ def _walk_up(walk: _Walk, root: int, depth: int) -> None:
             # Only bad data has a cycle; stop rather than link a node to itself.
             return
         parent_edge = database.get_spawn_edges_for_launches([key]).get(key)
-        if parent_edge is None:
-            walk.add_other(
-                current,
-                _other_node(
-                    "unresolved",
-                    level,
-                    launch_id=key,
-                    terminal_id=None if edge is None else edge["parent_terminal_id"],
-                    reason="missing",
-                ),
-            )
-            return
-        walk.add(key, level, parent_edge)
+        hint = None if edge is None else edge["parent_terminal_id"]
+        walk.add(key, level, parent_edge, terminal_hint=hint)
         walk.parents[current] = _launch_node_id(key)
+        if parent_edge is None:
+            # Pruned, or recorded before spawn_edges existed: its own parent is not known.
+            return
         current = key
     if _parent_of(walk.edges[current]) is not None:
         walk.truncated = True
@@ -243,8 +249,10 @@ def _launch_node(
     edge = walk.edges[launch_id]
     if record is not None:
         terminal_id: Optional[str] = str(record["terminal_id"])
+    elif edge is not None:
+        terminal_id = str(edge["terminal_id"])
     else:
-        terminal_id = None if edge is None else str(edge["terminal_id"])
+        terminal_id = walk.terminal_hints.get(launch_id)
     alive = (
         record is not None
         and record["ended_at"] is None
@@ -267,6 +275,7 @@ def _launch_node(
             run_id=edge["run_id"],
             primitive=edge["primitive"],
             parent_source=edge["parent_source"],
+            root_reason=edge["root_reason"],
             session_name=edge["session_name"],
         )
     if record is not None:
@@ -282,11 +291,9 @@ def _launch_node(
 
 
 def _other_node(kind: str, level: int, **values: Any) -> Dict[str, Any]:
-    """A ``run`` node, keyed on its run id, or an ``unresolved`` one, keyed on what is known."""
+    """A ``run`` node, keyed on its run id, or an ``unresolved`` one, keyed on its terminal id."""
     if kind == "run":
         node_id = f"run:{values['run_id']}"
-    elif values.get("launch_id") is not None:
-        node_id = f"unresolved:launch:{values['launch_id']}"
     else:
         node_id = f"unresolved:terminal:{values['terminal_id']}"
     node = dict.fromkeys(NODE_KEYS)

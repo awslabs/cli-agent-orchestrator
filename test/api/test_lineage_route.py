@@ -79,6 +79,10 @@ class TestLineageRoute:
         assert f"launch:{_launch_of(helper.id)}" not in {node["id"] for node in body["nodes"]}
         by_terminal = {node["terminal_id"]: node for node in body["nodes"]}
         assert by_terminal[worker.id]["parent_source"] == "caller"
+        assert (by_terminal[sup.id]["root_reason"], by_terminal[worker.id]["root_reason"]) == (
+            "operator",
+            None,
+        )
         assert all(node["alive"] is True for node in body["nodes"])
 
     @pytest.mark.asyncio
@@ -146,6 +150,15 @@ class TestLineageRoute:
         resp = api_client.get("/terminals/deadbeef/lineage")
         assert resp.status_code == 404
         assert "deadbeef" in resp.json()["detail"]
+
+    def test_a_read_failure_is_500_never_404(self, api_client, isolated_memory_db, monkeypatch):
+        def unreadable(*_args, **_kwargs):
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(database, "get_newest_open_launch_ids", unreadable)
+        resp = api_client.get("/terminals/deadbeef/lineage")
+        assert resp.status_code == 500
+        assert resp.json()["detail"] == "Failed to read lineage: database is locked"
 
     @pytest.mark.parametrize(
         "path",
