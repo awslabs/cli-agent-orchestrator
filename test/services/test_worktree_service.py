@@ -459,8 +459,8 @@ class TestParseWorktreePath:
         )
 
     def test_resolves_the_innermost_worktree_under_nesting(self) -> None:
-        # A worktree-backed supervisor (terminal A) spawning a worktree-backed
-        # worker (terminal B) nests B's worktree under A's:
+        # Older versions nested the worktree of a worker (terminal B) under
+        # that of the worktree-backed supervisor that started it (terminal A):
         # <repo_root>/.cao/worktrees/A/.cao/worktrees/B. `rfind` (last
         # marker occurrence) must resolve to B's own (repo_root, terminal_id)
         # -- repo_root being A's worktree root -- not fail to parse (`find`,
