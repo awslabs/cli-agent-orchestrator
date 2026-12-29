@@ -1287,11 +1287,13 @@ async def send_message(
     The call waits for the outcome of the immediate delivery attempt, up to
     45 seconds, and returns it as ``delivery``:
     - ``delivered``: the message reached the receiver's terminal.
-    - ``queued``: the receiver was busy, or older messages were ahead; it is
+    - ``queued``: the receiver was busy, a person typed there, or older messages were ahead; it is
       delivered later. If that later delivery fails, you get a
       ``[CAO delivery failed]`` message.
     - ``in_progress``: the attempt was still running when the wait ended. A
       later failure reaches you as a ``[CAO delivery failed]`` message.
+      For ``queued`` or ``in_progress`` messages, if the receiver is removed
+      before delivery, the message can fail without a notice.
     - ``failed`` (``success`` false, ``error`` set): nothing was typed and the
       server will not retry. Send the message again later.
     - ``uncertain`` (``success`` false, ``error`` set): the failure came while
@@ -2462,6 +2464,7 @@ async def memory_store(
     from cli_agent_orchestrator.services.memory_gateway import remote_memory_url, store_memory
     from cli_agent_orchestrator.services.memory_kind import validate_kind
     from cli_agent_orchestrator.services.memory_service import MemoryService
+    from cli_agent_orchestrator.services.memory_similar import find_similar
     from cli_agent_orchestrator.services.settings_service import (
         is_memory_enabled,
         is_memory_store_scope_feedback_enabled,
@@ -2486,7 +2489,8 @@ async def memory_store(
                 terminal_context=terminal_context,
             )
         else:
-            memory = await MemoryService().store(
+            service = MemoryService()
+            memory = await service.store(
                 content=content,
                 scope=scope,
                 memory_type=memory_type,
@@ -2495,6 +2499,7 @@ async def memory_store(
                 kind=kind,
                 terminal_context=terminal_context,
             )
+            memory.similar = await find_similar(service, memory, terminal_context)
         result = {
             "success": True,
             "key": memory.key,
@@ -2509,6 +2514,8 @@ async def memory_store(
             result["requested_key"] = key
         if memory.superseded:
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+        if memory.similar:
+            result["similar"] = [item.model_dump(mode="json") for item in memory.similar]
         if is_memory_store_scope_feedback_enabled():
             try:
                 from cli_agent_orchestrator.services.memory_scope_feedback import (

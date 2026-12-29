@@ -36,6 +36,7 @@ memory.receipt.enabled = false
 memory.relationships.content_links = false
 memory.role_family.enabled = false
 memory.store_scope_feedback.enabled = false
+memory.store_similar.enabled = false
 memory.supersede.auto = false
 memory.usage_receipt.enabled = false
 network.allowed_hosts = []

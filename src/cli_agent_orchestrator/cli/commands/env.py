@@ -4,6 +4,7 @@ import click
 
 from cli_agent_orchestrator.constants import CAO_ENV_FILE
 from cli_agent_orchestrator.utils.env import (
+    check_env_key,
     list_env_vars,
     load_env_vars,
     set_env_var,
@@ -24,6 +25,10 @@ def env(ctx: click.Context) -> None:
 @click.argument("value")
 def env_set(key: str, value: str) -> None:
     """Set a managed environment variable."""
+    try:
+        check_env_key(key)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="KEY") from exc
     set_env_var(key, value)
     click.echo(f"✓ Set {key} in {CAO_ENV_FILE}")
 

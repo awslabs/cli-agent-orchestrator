@@ -5,7 +5,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import tarfile
@@ -14,6 +13,8 @@ from pathlib import Path
 import pytest
 import yaml
 from packaging.version import Version
+
+from scripts import ci_changed_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location(
@@ -390,11 +391,12 @@ def test_real_trivy_keeps_dev_only_packages_in_published_inventory(repository, t
 def test_real_inventory_regression_has_a_required_scanner_in_ci():
     ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
     job = ci["jobs"]["test"]
-    # The matrix is a fromJSON(... && '[...]' || '[...]') expression (#1726):
-    # every branch must hold 3.12, the leg that runs the Trivy regression.
-    branches = re.findall(r"'(\[[^']*\])'", job["strategy"]["matrix"]["python-version"])
-    assert len(branches) == 2
-    assert all("3.12" in json.loads(branch) for branch in branches)
+    # The matrix comes from ci_changed_paths.py (#1726): with and without the 3.11
+    # leg it must hold 3.12, the leg that runs the Trivy regression.
+    assert job["strategy"]["matrix"] == "${{ fromJSON(needs.changed-paths.outputs.unit_matrix) }}"
+    for python_changed in (True, False):
+        legs = ci_changed_paths.unit_matrix(python_changed)["include"]
+        assert "3.12" in [leg["python-version"] for leg in legs]
     setup = next(
         step for step in job["steps"] if step.get("uses", "") == "./.github/actions/install-trivy"
     )

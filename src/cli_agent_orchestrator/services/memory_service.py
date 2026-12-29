@@ -1210,6 +1210,7 @@ class MemoryService:
         terminal_context: Optional[dict],
         *,
         _allow_provider_import: bool = False,
+        _exact_key: bool = False,
     ) -> tuple[str, Optional[str], str]:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
@@ -1260,7 +1261,10 @@ class MemoryService:
                 "Cannot store agent-scoped memory without an agent "
                 "profile. Pass terminal_context with 'agent_profile' set."
             )
-        key = self.auto_generate_key(content) if key is None else self._sanitize_key(key)
+        if key is None:
+            key = self.auto_generate_key(content)
+        elif not (_exact_key and is_cao_key(key)):
+            key = self._sanitize_key(key)
         tags = normalize_memory_tags(tags)
         if (
             not _allow_provider_import
@@ -1287,6 +1291,7 @@ class MemoryService:
         _approved_rule: bool = False,
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
+        _exact_key: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1325,6 +1330,7 @@ class MemoryService:
             tags,
             terminal_context,
             _allow_provider_import=_allow_provider_import,
+            _exact_key=_exact_key,
         )
         approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
         validate_kind(kind)
@@ -2053,7 +2059,7 @@ class MemoryService:
             raise PermissionError(
                 f"caller scope {caller_scope!r} may not write target scope {scope!r}"
             )
-        canonical = self._sanitize_key(key)
+        canonical = self._vault_keys(key)[0]
         self._require_writable_key(canonical)
         scope_id = self.resolve_scope_id(scope, terminal_context)
         from cli_agent_orchestrator.services.settings_service import get_vault_config
@@ -2178,6 +2184,7 @@ class MemoryService:
                 receipt_source_verified=receipt_source_verified,
                 _restore_expected_content=text,
                 _approved_rule=False,
+                _exact_key=True,
             )
         except MemoryRestoreConflict:
             if _conflict_retries > 0:
@@ -3347,13 +3354,16 @@ class MemoryService:
         returns None with no differential errors. ALWAYS returns a fresh
         Memory instance (no cache across recalls).
         """
-        try:
-            normalized = self._normalize_key(key)
-        except ValueError:
-            return None
-        if normalized != key:
-            return None
-        sanitised = normalized[:60]
+        if is_cao_key(key):
+            sanitised = key
+        else:
+            try:
+                normalized = self._normalize_key(key)
+            except ValueError:
+                return None
+            if normalized != key:
+                return None
+            sanitised = normalized[:60]
         try:
             wiki_path = self.get_wiki_path(scope, scope_id, sanitised)
         except ValueError:
@@ -3796,6 +3806,129 @@ class MemoryService:
     # Recall
     # -------------------------------------------------------------------------
 
+    def _exact_native_note_files(
+        self,
+        given_key: str,
+        scope: Optional[str],
+        selected_scope_id: Optional[str],
+        search_dirs: list[Path],
+        vault_config: Any,
+        private_scope_ids: Any,
+    ) -> list[tuple[Path, str, Optional[str]]]:
+        """Native note files whose file name is exactly given_key, with scope and scope id.
+
+        The one exact-key resolver for hand-made note files, shared by the
+        exact-key read and by forget. Recall lists a hand-made note file under
+        its file name, for example Old_Note or my--key. The index lookup only
+        knows the sanitised key, so without this a read or a forget of that
+        name reaches the note stored under the sanitised key, or nothing. The
+        name is only compared with the files in each scope directory; it is
+        never joined into a path unless it is a single safe path component.
+        Symlinked note files and scope directories are skipped, and the
+        vault-mapped and private-scope visibility checks apply.
+        """
+        try:
+            validate_path_component(given_key, "key")
+        except ValueError:
+            return []
+        found: list[tuple[Path, str, Optional[str]]] = []
+        for project_dir in search_dirs:
+            wiki_root = project_dir / "wiki"
+            if not wiki_root.is_dir():
+                continue
+            for scope_dir in sorted(wiki_root.iterdir()):
+                if not scope_dir.is_dir() or scope_dir.is_symlink():
+                    continue
+                file_scope = scope_dir.name
+                if file_scope not in {item.value for item in MemoryScope}:
+                    continue
+                if scope is not None and file_scope != scope:
+                    continue
+                note_dirs: list[tuple[Path, Optional[str]]]
+                if file_scope in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):
+                    note_dirs = [
+                        (child, child.name)
+                        for child in sorted(scope_dir.iterdir())
+                        if child.is_dir() and not child.is_symlink()
+                    ]
+                else:
+                    project_scope_id: Optional[str] = (
+                        project_dir.name
+                        if file_scope == MemoryScope.PROJECT.value and project_dir.name != "global"
+                        else None
+                    )
+                    note_dirs = [(scope_dir, project_scope_id)]
+                for note_dir, entry_scope_id in note_dirs:
+                    if selected_scope_id is not None and entry_scope_id != selected_scope_id:
+                        continue
+                    if self._native_entry_is_vault_mapped(file_scope, entry_scope_id, vault_config):
+                        continue
+                    if not self._private_scope_is_visible(
+                        file_scope, entry_scope_id, private_scope_ids
+                    ):
+                        continue
+                    try:
+                        names = {child.name for child in note_dir.iterdir()}
+                    except OSError:
+                        continue
+                    if f"{given_key}.md" not in names:
+                        continue
+                    note = note_dir / f"{given_key}.md"
+                    if note.is_symlink() or not note.is_file():
+                        continue
+                    try:
+                        resolved = Path(os.path.realpath(str(note)))
+                        if not str(resolved).startswith(os.path.realpath(str(note_dir)) + os.sep):
+                            continue
+                    except OSError:
+                        continue
+                    found.append((resolved, file_scope, entry_scope_id))
+        return found
+
+    def _exact_native_note_matches(
+        self,
+        given_key: str,
+        scope: Optional[str],
+        selected_scope_id: Optional[str],
+        search_dirs: list[Path],
+        vault_config: Any,
+        private_scope_ids: Any,
+        *,
+        count_entries: bool = False,
+        include_history: bool = False,
+    ) -> list[Memory]:
+        """Read the notes that _exact_native_note_files resolves for given_key."""
+        found: list[Memory] = []
+        for resolved, file_scope, entry_scope_id in self._exact_native_note_files(
+            given_key,
+            scope,
+            selected_scope_id,
+            search_dirs,
+            vault_config,
+            private_scope_ids,
+        ):
+            try:
+                content = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                continue
+            memory = self._parse_wiki_file(
+                resolved,
+                content,
+                {
+                    "key": given_key,
+                    "scope": file_scope,
+                    "scope_id": entry_scope_id,
+                    "memory_type": "",
+                    "tags": "",
+                },
+                count_entries=count_entries,
+            )
+            if memory is not None:
+                if include_history:
+                    memory._history_source = content
+                found.append(memory)
+        return found
+
     async def read_exact_key(
         self,
         key: str,
@@ -3820,7 +3953,7 @@ class MemoryService:
             return None
 
         given_key = key
-        key = self._sanitize_key(key)
+        key = self._vault_keys(key)[0]
         vault_keys = self._vault_keys(given_key)
         terminal_id = (terminal_context or {}).get("terminal_id")
         policy = _resolve_injection_policy(
@@ -3881,7 +4014,11 @@ class MemoryService:
                     for indexed_entry in self._parse_index(index_path):
                         indexed.setdefault(indexed_entry["key"], []).append(indexed_entry)
                     index_cache[index_path] = indexed
-                entries = index_cache[index_path].get(key, [])
+                entries = [
+                    indexed_entry
+                    for candidate_key in vault_keys
+                    for indexed_entry in index_cache[index_path].get(candidate_key, ())
+                ]
             elif index_entries is not None:
                 entries = index_entries.get(index_path)
                 if entries is None:
@@ -3897,7 +4034,7 @@ class MemoryService:
                         if project_dir.name not in {"global", "federated"}
                         else None
                     )
-                if entry["key"] != key or (scope and entry["scope"] != scope):
+                if entry["key"] not in vault_keys or (scope and entry["scope"] != scope):
                     continue
                 entry_scope_id = entry.get("scope_id")
                 if selected_scope_id is not None and entry_scope_id != selected_scope_id:
@@ -3909,7 +4046,7 @@ class MemoryService:
                 ):
                     continue
                 memory = self._load_related_memory(
-                    key,
+                    entry["key"],
                     entry["scope"],
                     entry_scope_id,
                     count_entries=count_entries,
@@ -3953,6 +4090,21 @@ class MemoryService:
             ):
                 results.append(memory)
 
+        if given_key != self._sanitize_key(given_key):
+            exact_native = self._exact_native_note_matches(
+                given_key,
+                scope,
+                selected_scope_id,
+                search_dirs,
+                vault_config,
+                private_scope_ids,
+                count_entries=count_entries,
+                include_history=include_history,
+            )
+            if exact_native:
+                # A note filed under the given name wins over the note stored
+                # under the sanitised name, which is a different note.
+                results = exact_native + [memory for memory in results if memory.key == given_key]
         results = _prefer_given_key(results, given_key)
         results.sort(key=lambda memory: memory.updated_at, reverse=True)
         if not scope:
@@ -4352,7 +4504,7 @@ class MemoryService:
             raise InvalidRelatedArgument("scope")
         if max_chars < 1:
             raise ValueError("max_chars must be at least 1")
-        sanitised = self._sanitize_key(key)
+        sanitised = self._vault_keys(key)[0]
         scopes = (
             [scope]
             if scope is not None
@@ -4602,7 +4754,7 @@ class MemoryService:
             if any(type_ not in VALID_TYPES for type_ in types):
                 raise InvalidRelatedArgument("type")
         try:
-            canonical = self._sanitize_key(key)
+            canonical = self._vault_keys(key)[0]
         except ValueError:
             raise InvalidRelatedArgument("key") from None
         candidate_scopes = (
@@ -6632,15 +6784,24 @@ class MemoryService:
         if not _is_memory_enabled():
             raise MemoryDisabledError(MEMORY_DISABLED_MESSAGE)
 
-        # Never the sanitised form of a valid vault key: that names another note.
-        vault_key = self._vault_keys(key)[0]
-        key = self._sanitize_key(key)
-        self._require_writable_key(key)
+        given_key = key
+        # Never the sanitised form of a valid key: that names another note.
+        key = self._vault_keys(key)[0]
+        ruling_refusal: Optional[ValueError] = None
+        try:
+            self._require_writable_key(key)
+        except ValueError as exc:
+            # A hand-made note filed under the given name is a different note, so
+            # a refusal that names the resolved key is decided after that lookup.
+            if given_key == self._sanitize_key(given_key):
+                raise
+            ruling_refusal = exc
         if scope_id is None:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
             raise ValueError(f"unsupported forget target: {target!r}")
 
+        vault_config = None
         if target == "binding":
             from cli_agent_orchestrator.services.settings_service import get_vault_config
             from cli_agent_orchestrator.services.vault.binding import resolve
@@ -6654,32 +6815,51 @@ class MemoryService:
                 )
                 if vault is None:
                     raise ValueError(f"vault binding references unknown vault {binding.vault_id!r}")
+                if ruling_refusal is not None:
+                    raise ruling_refusal
                 # Cancellation after dispatch means outcome unknown. The
                 # thread-confined worker still commits or fails atomically and
                 # releases the lock before it exits.
                 result = await _offload_vault_projection(
                     vault,
                     self._deindex_vault_memory,
-                    vault_key,
+                    key,
                     binding,
                     vault,
                 )
                 if result.action == "absent":
                     await asyncio.to_thread(
                         self._blank_usage_receipts,
-                        (vault_key, binding.scope, binding.scope_id, "vault"),
+                        (key, binding.scope, binding.scope_id, "vault"),
                     )
                 return result
 
-        self.get_wiki_path(scope, scope_id, key)  # refuses a bad identity before the thread
+        # A hand-made note filed under the given name wins over the note stored
+        # under the sanitised name, which is a different note.
+        native_key = (
+            self._exact_native_forget_key(
+                given_key,
+                scope,
+                scope_id,
+                vault_owned_hidden=target == "binding",
+                vault_config=vault_config,
+            )
+            or key
+        )
+        if native_key != key:
+            self._require_writable_key(native_key)
+        elif ruling_refusal is not None:
+            raise ruling_refusal
+
+        self.get_wiki_path(scope, scope_id, native_key)  # refuses a bad identity before the thread
 
         def forget_and_blank() -> ForgetResult:
             # One thread for both, so a cancelled caller cannot blank before the delete.
             try:
-                return self._forget_native_memory(key, scope, scope_id)
+                return self._forget_native_memory(native_key, scope, scope_id)
             finally:
                 # Also when a step after the file's removal failed.
-                self._blank_usage_receipts((key, scope, scope_id, "native"))
+                self._blank_usage_receipts((native_key, scope, scope_id, "native"))
 
         return await asyncio.to_thread(forget_and_blank)
 
@@ -6770,6 +6950,89 @@ class MemoryService:
         with _topic_lock(wiki_path):
             self._require_writable_key(key)
             return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+
+    def _exact_native_forget_key(
+        self,
+        given_key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        vault_owned_hidden: bool = True,
+        vault_config: Any = None,
+    ) -> Optional[str]:
+        """The key forget removes for given_key: the exact hand-made file name, else None.
+
+        Uses the same exact-key resolver as the exact-key read, so
+        forget("Old_Note") removes Old_Note.md whenever a read of "Old_Note"
+        opens it, and never the note stored under the sanitised key oldnote.
+        Returns None when sanitising leaves the key unchanged or no hand-made
+        note in this scope carries exactly that file name; forget then uses
+        the sanitised key as before. Like the read, a vault-mapped scope hides
+        its retained native files. The scope id is already the one this forget
+        targets, so no other private scope is searched. An explicit native
+        target (vault_owned_hidden=False) still removes the retained native
+        file, as it does for the sanitised key.
+        """
+        if given_key == self._sanitize_key(given_key):
+            return None
+        # forget loads the vault config before it gets here, and a load failure
+        # raises there, so this helper uses that config instead of loading again.
+        if not vault_owned_hidden:
+            vault_config = None
+        project_dir = self._get_project_dir(scope, scope_id)
+        try:
+            validate_path_component(given_key, "key")
+        except ValueError:
+            return None
+        if project_dir.exists():
+            try:
+                target = Path(os.path.realpath(str(self.get_wiki_path(scope, scope_id, given_key))))
+            except ValueError:
+                return None
+            matches = self._exact_native_note_files(
+                given_key,
+                scope,
+                scope_id,
+                [project_dir],
+                vault_config,
+                {},
+            )
+            if any(path == target for path, _scope, _scope_id in matches):
+                return given_key
+
+        # Reads also open hand-made notes in legacy cwd-hash folders. Never fall
+        # back to deleting a different note under the sanitised key in that case.
+        if scope == MemoryScope.PROJECT.value and scope_id:
+            from cli_agent_orchestrator.clients.database import list_aliases_for_project
+
+            alias_dirs: list[Path] = []
+            for alias in list_aliases_for_project(scope_id):
+                if alias.get("kind") != "cwd_hash":
+                    continue
+                try:
+                    alias_dir = Path(
+                        safe_join_under_base(
+                            str(self.base_dir), alias["alias"], description="alias"
+                        )
+                    )
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if alias_dir != project_dir and alias_dir.exists() and alias_dir not in alias_dirs:
+                    alias_dirs.append(alias_dir)
+            if alias_dirs and self._exact_native_note_matches(
+                given_key,
+                scope,
+                None,
+                alias_dirs,
+                vault_config,
+                {},
+            ):
+                raise ValueError(
+                    f"{given_key} is a hand-made note in a legacy project alias folder. "
+                    f"No note was deleted. To remove the note stored under the sanitised key, "
+                    f"use {self._sanitize_key(given_key)!r}."
+                )
+        return None
 
     def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:
         """Whether an index line or a row forget removes still names the note. Reads only.
@@ -6963,15 +7226,11 @@ class MemoryService:
             if operation_error is None:
                 # Vault notes may be user-authored, so deindexing never unlinks them.
                 # Native peers are CAO-owned and must be removed to avoid leaving an
-                # invisible same-key copy after a vault-bound forget. A key the
-                # sanitiser changes has no native peer; its sanitised form is another note.
+                # invisible same-key copy after a vault-bound forget.
                 try:
-                    if key == self._sanitize_key(key):
-                        native = self._forget_native_memory(
-                            key, binding.scope, scope_id, _lock_held=True
-                        )
-                    else:
-                        native = ForgetResult("absent", "native", None)
+                    native = self._forget_native_memory(
+                        key, binding.scope, scope_id, _lock_held=True
+                    )
                 except Exception as exc:
                     operation_error = exc
                     operation_traceback = exc.__traceback__
@@ -7013,6 +7272,10 @@ class MemoryService:
         turn a successful forget into an exception, since the file and metadata
         row are already gone by this point.
         """
+        if not is_cao_key(key) and key != self._sanitize_key(key):
+            # A hand-made note name such as ``Old_Note`` is stored as given, but the
+            # purge matches the sanitised form, which names a different note.
+            return
         try:
             from cli_agent_orchestrator.services.memory_relationship_service import (
                 MemoryRelationshipService,
@@ -7149,7 +7412,11 @@ class MemoryService:
                         # share index.md with global, so the scope_id must match the
                         # caller's. Project entries already live in a per-project
                         # directory and global has no scope_id by design.
-                        if scope_val in (MemoryScope.SESSION.value, MemoryScope.AGENT.value):
+                        # subset-ok: only session and agent scopes embed scope_id in shared index.md
+                        if scope_val in (
+                            MemoryScope.SESSION.value,
+                            MemoryScope.AGENT.value,
+                        ):
                             if entry.get("scope_id") != scope_id:
                                 continue
                         scope_entries.append((native_wiki_dir, wiki_resolved, entry))

@@ -70,7 +70,7 @@ With `CAO_PYTE_STATUS` on (the default), these patterns run against the pyte-ren
 ? for shortcuts            <model>
 ```
 
-Response extraction returns the text between the last echoed `> <query>` line and the next full-width separator, with TUI chrome filtered out: banner, separators, footer, tips, spinner, tool-call lines (`●  …`), and the collapsed-thought header (`▸ Thought for …`) together with the single auto-generated title line that follows it.
+Response extraction returns the text between the last echoed `> <query>` line and the next full-width separator, with TUI chrome filtered out: banner, separators, footer, tips, spinner, tool-call lines (`●  …`), and the collapsed-thought header (`▸ Thought for …`) together with the single auto-generated title line that follows it. The two-space margin is removed; indentation and blank lines inside the response are kept.
 
 ## MCP Servers
 

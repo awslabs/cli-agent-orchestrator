@@ -442,6 +442,46 @@ def validate(schema_file: str, instance: Any, defn: Optional[str] = None) -> Non
     jsonschema.Draft202012Validator(schema, registry=schema_registry()).validate(instance)
 
 
+# What the Hermes host's answers add to the shared schemas, which are Kiro Crew's (its page types
+# are generated from them): api-contract.md, "Hermes only". ``validate_hermes`` checks a Hermes
+# answer against the shared schemas widened by exactly these.
+HERMES_ERROR_CODES = ("runtime_elsewhere", "result_unknown", "wrong_profile", "request_expired")
+HERMES_STOP_OUTCOMES = ("unknown",)
+# the backend's clock as it answered (ms): on every RPC answer, and on the REST shelf route's
+# answers (the page's Start anyway mark; ``served.stamped``)
+HERMES_SERVED_AT = {"type": "integer", "minimum": 0}
+
+
+def hermes_schemas() -> Dict[str, Any]:
+    """The shared schemas, by file name, widened by the Hermes host's additions."""
+    docs = {path.name: load(path) for path in sorted(SCHEMAS.glob("*.json"))}
+    docs["errors.schema.json"]["$defs"]["error"]["properties"]["code"]["enum"] += list(
+        HERMES_ERROR_CODES
+    )
+    shelf = docs["shelf.schema.json"]
+    for answer in (shelf, shelf["$defs"]["unchanged"]):
+        answer["properties"]["served_at"] = dict(HERMES_SERVED_AT)
+    stop = docs["actions.schema.json"]["$defs"]["StopExecuteResponse"]
+    stop["properties"]["results"]["items"]["properties"]["outcome"]["enum"] += list(
+        HERMES_STOP_OUTCOMES
+    )
+    return docs
+
+
+def validate_hermes(schema_file: str, instance: Any, defn: Optional[str] = None) -> None:
+    """``validate``, against the schemas as the Hermes host widens them (``hermes_schemas``)."""
+    import jsonschema
+    from referencing import Registry, Resource
+
+    docs = hermes_schemas()
+    registry = Registry().with_resources(
+        [(doc["$id"], Resource.from_contents(doc)) for doc in docs.values()]
+    )
+    doc = docs[schema_file]
+    schema: Any = doc if defn is None else {"$ref": f"{doc['$id']}#/$defs/{defn}"}
+    jsonschema.Draft202012Validator(schema, registry=registry).validate(instance)
+
+
 class Reply:
     def __init__(self, status: int, raw: bytes, headers: Dict[str, str]) -> None:
         self.status = status
@@ -530,17 +570,33 @@ from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import DEFAULTS  # noqa: E402
 from cao_shelf.ledger import Ledger  # noqa: E402
+from cao_shelf.options import DEFAULTS as NO_OPTIONS  # noqa: E402
+from cao_shelf.options import HostOptions  # noqa: E402
 from cao_shelf.poller import Poller  # noqa: E402
+
+# Every host option on, as the Hermes host turns them on (hermes/dashboard/plugin_api.py: OPTIONS,
+# which a Hermes test holds equal to this). The tests of the Hermes-only behaviour use it.
+HERMES_OPTIONS = HostOptions(
+    result_unknown=True,
+    write_bounds=True,
+    loopback_numbers=True,
+)
 
 
 class ActionsRig:
     """Poller and Actions on a fake clock over ``FakeCao`` with no sockets."""
 
     def __init__(
-        self, tmp: Path, day: str = "busy", settings: Optional[Dict[str, Any]] = None
+        self,
+        tmp: Path,
+        day: str = "busy",
+        settings: Optional[Dict[str, Any]] = None,
+        options: HostOptions = NO_OPTIONS,
     ) -> None:
         self.cao = FakeCao(day)
         self.now = clock_of(day).timestamp()
+        # the monotonic clock of the actions' own budgets, apart from the wall clock above
+        self.mono = 1000.0
         self.settings: Dict[str, Any] = dict(DEFAULTS, **(settings or {}))
         self.opener = FakeOpener(self.cao)
         self.poller = Poller(
@@ -548,12 +604,15 @@ class ActionsRig:
             lambda: self.settings,
             Ledger(tmp / "ledger.json", enabled=False),
             clock=lambda: self.now,
+            options=options,
         )
         self.actions = Actions(
             self.poller,
             lambda: self.settings,
             lambda url, obs: CaoWriter(url, self.opener, observer=obs),
             clock=lambda: self.now,
+            monotonic=lambda: self.mono,
+            options=options,
         )
 
     def warm(self, ticks: int = 6) -> "ActionsRig":

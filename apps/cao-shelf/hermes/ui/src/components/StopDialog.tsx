@@ -1,9 +1,12 @@
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@hermes/plugin-sdk'
-import { useState } from 'react'
-import { OUTCOME } from 'shelf-core-ui/logic/stops'
+import { useId, useState } from 'react'
+import { MACHINE_TEXT } from '../shared/machines'
+import { OUTCOME } from '../shared/stops'
 import type { Session } from 'shelf-core-ui/types'
 import { messageOf } from '../api'
 import { useShelfCtx } from '../context'
+import { useHoldPage } from '../owner'
+import { resultUnknown } from '../rpc'
 
 interface PlanSession {
   name: string
@@ -12,19 +15,42 @@ interface PlanSession {
   terminals: Array<{ role: string; label?: string; id: string; status: string }>
 }
 
-export function StopDialog({ session, plan, onClose, onNotice }: {
+/** A Stop whose plan is still being read: says so, and Cancel ends the operation (nothing was
+ *  stopped: a plan only reads). */
+export function StopPlanning({ session, onCancel }: { session: Session; onCancel: () => void }) {
+  return (
+    <Dialog open={true} onOpenChange={(open: boolean) => { if (!open) onCancel() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Stop {session.name}?</DialogTitle>
+          <DialogDescription>{MACHINE_TEXT.planning}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" onClick={onCancel}>Cancel</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** `off`: why its machine takes no stop now (the page owner's view of the route it opened on; null:
+ *  it does). The one-machine page passes none, as before. */
+export function StopDialog({ session, plan, onClose, onNotice, off = null }: {
   session: Session
   plan: Record<string, unknown>
   onClose: () => void
   onNotice: (msg: string) => void
+  off?: string | null
 }) {
+  useHoldPage()
   const { api } = useShelfCtx()
   const row = ((plan.sessions as PlanSession[] | undefined) || []).find(s => s.name === session.name)
   const [busy, setBusy] = useState(false)
   const needAck = Boolean(row && row.working)
   const [ack, setAck] = useState(false)
+  const offId = useId()
   const confirm = () => {
-    if (!row || (needAck && !ack)) return
+    if (!row || (needAck && !ack) || off) return
     setBusy(true)
     api.stopExecute({
       plan_id: plan.plan_id as string,
@@ -40,7 +66,10 @@ export function StopDialog({ session, plan, onClose, onNotice }: {
         onNotice(`${session.name}: ${said}${one?.message ? ` (${one.message})` : ''}`)
         onClose()
       })
-      .catch(err => onNotice(messageOf(err)))
+      .catch(err => {
+        onNotice(messageOf(err))
+        if (resultUnknown(err)) onClose() // it may have stopped: no blind second press
+      })
       .finally(() => setBusy(false))
   }
   const terminals = (row && row.terminals) || []
@@ -74,11 +103,16 @@ export function StopDialog({ session, plan, onClose, onNotice }: {
             <span>I understand this throws away work in progress.</span>
           </label>
         ) : null}
+        {/* why Stop is off, as text: a disabled button cannot take the focus, so its title alone is
+            not read to a keyboard user, and the section that said it may be gone (Copilot 5064862723) */}
+        {off ? <div id={offId} className="text-(--ui-text-secondary)" data-testid="stop-off">{off}</div> : null}
         <DialogFooter>
           <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
           <Button
             variant="destructive"
-            disabled={busy || !row || (needAck && !ack)}
+            disabled={busy || !row || (needAck && !ack) || Boolean(off)}
+            title={off || undefined}
+            aria-describedby={off ? offId : undefined}
             onClick={confirm}
           >
             Stop session

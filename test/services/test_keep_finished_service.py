@@ -7,6 +7,8 @@ reads are doubles.
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import timedelta
 from test.fixtures.app_state import app_state_items
 from test.services.test_ephemeral_bind import (  # noqa: F401
@@ -18,6 +20,7 @@ from test.services.test_ephemeral_bind import (  # noqa: F401
 )
 from test.services.test_ephemeral_claim import NOW, claimed_store  # noqa: F401
 from test.services.test_ephemeral_service import CALLER, create_store  # noqa: F401
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +29,7 @@ from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.services import keep_service, terminal_service
+from cli_agent_orchestrator.services.inbox_service import inbox_service
 
 SESSION = "cao-session"
 
@@ -286,14 +290,14 @@ def test_an_eviction_whose_teardown_is_deferred_is_not_reported_as_torn_down(kee
     assert _kept_ids() == ["a0000002"]
 
 
-def test_an_eviction_that_started_working_is_left_running_and_said_so(keep, monkeypatch):
+def test_an_eviction_that_started_working_is_not_torn_down_and_said_so(keep, monkeypatch):
     keep.setting(max_per_session=1)
     _fill(keep, ["a0000001"])
     reads = iter([TerminalStatus.IDLE, TerminalStatus.PROCESSING])
     monkeypatch.setattr(keep_service.status_monitor, "get_status", lambda tid: next(reads))
     _child("a0000002")
     outcome = keep_service.keep_finished("a0000002", reason="handoff")
-    assert "started working again, so it was left running" in outcome.note
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
     assert database.get_terminal_metadata("a0000001") is not None
     assert keep.calls == []
 
@@ -306,8 +310,29 @@ def test_teardown_oldest_with_every_kept_child_busy_does_not_keep_the_new_one(ke
     )
     _child("a0000003")
     outcome = keep_service.keep_finished("a0000003", reason="handoff")
-    assert outcome.kept is False and "none of them is idle" in outcome.note
+    assert outcome.kept is False
+    assert "too few of them could be closed just now" in outcome.note
     assert _kept_ids() == ["a0000001", "a0000002"]
+
+
+@pytest.mark.parametrize(
+    "cap, evicted, sentence",
+    [
+        (1, (), "too few of them could be closed just now."),
+        (2, ("a0000002",), "=2, the kept agent a0000002 is no longer kept and was torn down."),
+    ],
+    ids=["nobody-goes", "the-next-one-goes"],
+)
+def test_an_idle_child_whose_lock_is_held_is_skipped(keep, cap, evicted, sentence):
+    """A check holds the lock too, so the note calls the first child neither busy nor evicted."""
+    keep.setting(max_per_session=cap)
+    _fill(keep, ["a0000001", "a0000002"][:cap])
+    _child("a0000003")
+    with inbox_service.hold_delivery_if_idle("a0000001"):
+        outcome = keep_service.keep_finished("a0000003", reason="handoff")
+    assert outcome.evicted == evicted
+    assert outcome.note.endswith(sentence)
+    assert _kept_ids()[0] == "a0000001"
 
 
 def test_the_cap_is_per_session(keep):
@@ -847,3 +872,155 @@ def test_eviction_of_an_already_gone_victim_needs_no_operator_delete(keep, monke
     assert "operator delete is required" not in caplog.text
     assert database.get_terminal_metadata("a0000001") is None
     assert _kept_ids() == ["a0000002"]
+
+
+# --- A message for a kept child ------------------------------------------------------------
+
+
+def _window_ends(k):
+    k.clock[0] = NOW + timedelta(hours=2)
+    keep_service.reap()
+
+
+def _another_child_is_kept(k):
+    keep_service.keep_finished("a0000003", reason="handoff")
+
+
+def _cap_is_lowered(k):
+    k.setting(max_per_session=1)
+    keep_service.reap()
+
+
+@pytest.mark.parametrize("close", [_window_ends, _another_child_is_kept, _cap_is_lowered])
+def test_a_kept_child_closes_only_after_its_message_was_typed(keep, monkeypatch, close):
+    """The three ways in which CAO closes a kept child by itself, with the real delivery."""
+    keep.setting(max_per_session=2)
+    _fill(keep, ["a0000001", "a0000002"])
+    _child("a0000003")
+    keep.statuses["a0000002"] = TerminalStatus.PROCESSING  # only the first one may go
+    database.create_inbox_message(CALLER, "a0000001", "a follow-up")
+    close(keep)
+    assert _kept_ids() == ["a0000001", "a0000002"]
+
+    # While it is typed, the message is DELIVERED and the status still shows the old turn.
+    monkeypatch.setattr(terminal_service, "dispatch_input", lambda *a, **k: close(keep))
+    monkeypatch.setattr(inbox_service, "_confirm_submitted", lambda *a, **k: True)
+    assert inbox_service.deliver_pending("a0000001") == 1
+    assert _kept_ids() == ["a0000001", "a0000002"]
+    assert keep.calls == []
+
+    locked = []
+    monkeypatch.setattr(
+        terminal_service,
+        "exit_terminal_cli",
+        lambda tid: locked.append(inbox_service._delivery_lock(tid).locked()),
+    )
+    close(keep)
+    assert database.get_terminal_metadata("a0000001") is None
+    assert locked == [True]  # no message can be typed into a child that closes
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_message_after_the_choice_leaves_the_evicted_child_running(keep, monkeypatch, typed):
+    """The mark is removed first, so the outcome is the one of a child that started to work."""
+    keep.setting(max_per_session=1)
+    _fill(keep, ["a0000001"])
+    _child("a0000002")
+    real = database.mark_terminal_kept
+    with ExitStack() as delivery:
+
+        def mark(*args, **kwargs):
+            if typed:  # what a running delivery holds
+                delivery.enter_context(inbox_service.hold_delivery_if_idle("a0000001"))
+            else:
+                database.create_inbox_message(CALLER, "a0000001", "a follow-up")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(database, "mark_terminal_kept", mark)
+        outcome = keep_service.keep_finished("a0000002", reason="handoff")
+    assert outcome.evicted == ("a0000001",)
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
+    assert database.get_terminal_metadata("a0000001") is not None
+    assert keep.calls == []
+
+
+def test_a_child_that_the_expiry_pass_is_closing_is_not_called_running(keep, monkeypatch, caplog):
+    """The pass holds the lock and closes the child, while the new keep removes its mark."""
+    keep.setting(max_per_session=1)
+    _fill(keep, ["a0000001"])
+    _child("a0000002")
+    keep.clock[0] = NOW + timedelta(hours=2)
+    closing, answered = Event(), Event()
+    real = database.mark_terminal_kept
+    passes = []
+
+    def exit_cli(tid):
+        closing.set()
+        assert answered.wait(5)
+
+    def mark(*args, **kwargs):
+        passes.append(pool.submit(keep_service.reap))
+        assert closing.wait(5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(terminal_service, "exit_terminal_cli", exit_cli)
+    monkeypatch.setattr(database, "mark_terminal_kept", mark)
+    with ThreadPoolExecutor() as pool:
+        outcome = keep_service.keep_finished("a0000002", reason="handoff")
+        answered.set()
+        assert passes[0].result(5) == {"expired": 1}
+    assert outcome.evicted == ("a0000001",)
+    assert "it may be in use or closing already, so it was not torn down here" in outcome.note
+    assert "a0000001 may be in use or closing already; not torn down for the cap" in caplog.text
+    assert database.get_terminal_metadata("a0000001") is None
+
+
+def test_a_child_whose_delivery_ends_during_a_pass_gets_a_new_window(keep, monkeypatch):
+    """Only a status that is read under the delivery lock says what the child does now."""
+    keep.setting(idle_window_minutes=10)
+    _fill(keep, ["a0000001"])
+    real = inbox_service.hold_delivery_if_idle
+
+    def reap_at(minute):
+        keep.clock[0] = NOW + timedelta(minutes=minute)
+        counts = keep_service.reap()
+        row = database.get_kept_terminal("a0000001")
+        return counts, row and row["kept_until"] - NOW
+
+    def the_delivery_ends(tid):
+        keep.statuses[tid] = TerminalStatus.PROCESSING
+        return real(tid)
+
+    with real("a0000001"):  # a delivery runs, and the status still shows the turn before it
+        assert reap_at(10) == ({"in_use": 1}, timedelta(minutes=10))
+    with monkeypatch.context() as pass_:
+        pass_.setattr(inbox_service, "hold_delivery_if_idle", the_delivery_ends)
+        assert reap_at(11) == ({"busy": 1}, timedelta(minutes=21))
+    keep.statuses["a0000001"] = TerminalStatus.IDLE
+    assert reap_at(20) == ({}, timedelta(minutes=21))
+    assert reap_at(21) == ({"expired": 1}, None)
+
+
+@pytest.mark.parametrize("status,outcome", [(None, "expired"), (TerminalStatus.UNKNOWN, "in_use")])
+def test_a_message_keeps_a_child_only_if_its_status_can_be_read(keep, monkeypatch, status, outcome):
+    """``unknown`` is a status that CAO can read. Only a failed read lets the child go."""
+    keep.setting(idle_window_minutes=1)
+    _fill(keep, ["a0000001"])
+    database.create_inbox_message(CALLER, "a0000001", "a follow-up")
+
+    def read(tid):
+        if status is None:
+            raise RuntimeError("unreadable")
+        return status
+
+    monkeypatch.setattr(keep_service.status_monitor, "get_status", read)
+    keep.clock[0] = NOW + timedelta(minutes=2)
+    assert keep_service.reap() == {outcome: 1}
+
+
+def test_an_agents_delete_of_an_idle_child_with_a_message_is_no_cancellation(keep):
+    """A message is no work: the child is kept, as it was before."""
+    keep.setting()
+    _child("a0000001")
+    database.create_inbox_message(CALLER, "a0000001", "a follow-up")
+    assert keep_service.keep_finished("a0000001", reason="delete_terminal").kept is True
