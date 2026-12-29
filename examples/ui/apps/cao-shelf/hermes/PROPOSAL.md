@@ -27,8 +27,9 @@ changed so far:
 
 `model_honored` flows from CAO through `Actions.start()` and the relay Start
 path to the dialog, which warns when CAO did not apply the requested model.
-Every Hermes claim cites a file and line, or the command that confirmed it. A file of this repository
-that changes often is cited by function name instead, so the citation does not go stale.
+Every Hermes claim cites a file and a symbol or line, or the command that confirmed it. A file of
+this repository that changes often is cited by a symbol (a function, class or constant) instead
+of a line, so the citation does not go stale.
 
 **Targets.** Hermes Agent v1.0.3 (confirmed: `hermes --version` → `v1.0.3+158.g851cb2d`).
 CAO **2.5.4 and current main.** shelf-core **0.2.0** (`apps/cao-shelf/shelf-core/`).
