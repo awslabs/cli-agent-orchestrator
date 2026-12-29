@@ -95,6 +95,126 @@ In GitHub: **Settings → Environments**.
   `proof` in `release-key-proof.yml` (the check in section 5, which pushes nothing). All
   three run from `main`. No other job may declare `release-deploy`: an environment's
   secrets go to every job that declares it, whether or not the job names the key.
+  How the tests hold these jobs to that, how the push is made and what is checked before it:
+  [How the release key is guarded](#how-the-release-key-is-guarded).
+- **Deployment branches and tags:** must be set to selected branches and tags, with the
+  branch `main` and nothing else. A job that declares the environment on any other ref is
+  then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
+  uses the workflow files of the commit the tag names, so a `v*` rule would hand the key to
+  whatever workflow sits on any commit someone tags. This is why the repin is a workflow of
+  its own: `workflow_run` always runs the copy on `main`, while `publish-to-pypi.yml` runs
+  from the tag.
+
+  No test can see this setting. To check it, a repository admin opens **Settings →
+  Environments → `release-deploy`** and reads the list under "Deployment branches and
+  tags". It must hold one branch rule, `main`, and no tag rule. Remove anything else: no job
+  that uses the key needs another ref.
+- **Required reviewers:** none. The weekly release runs unattended, and the PyPI upload
+  keeps its own reviewer gate on `pypi`.
+- **Secret `RELEASE_DEPLOY_KEY`:** the private half of a write-enabled deploy key. Both
+  rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
+  `main` with no PR and no review. Keep it only here. Never add a repository or
+  organization secret of the same name: any workflow run in the repository could read it, a
+  workflow pushed on a branch included.
+- **Rotating the key** (a repository admin):
+  1. Create a new SSH key pair and add its public half as a deploy key with write access.
+  2. Put the private half in the environment's `RELEASE_DEPLOY_KEY` secret, then delete your
+     own copy. `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` shows
+     the secret's name and update time, never its value.
+  3. Run the strict proof in section 5. It must start after that update time, because a job
+     reads its secrets when it starts, and it must be green.
+  4. Delete the old deploy key and run the strict proof again. With the old key gone, green
+     means the environment holds the new one.
+
+  If the old key may have leaked, delete the old deploy key first. A release or repin then
+  fails until the new key is in place.
+
+Create the environment here before anything runs against it. A job that names an
+environment which does not exist makes GitHub create it, with no rules and no secrets. The
+job then runs on any ref, without the key.
+
+### 3. Protect the release tags
+
+In GitHub: **Settings → Rules → Rulesets**, the tag ruleset **`protect-release-tags`**:
+- **Target:** tags matching `refs/tags/v*`.
+- **Rules:** restrict creations, restrict updates, restrict deletions, block force pushes.
+- **Bypass list:** deploy keys (`release.yml` pushes the release commit and its tag in one
+  atomic push with the release key), repository admins, and maintainers (read 2026-11-27).
+  Anyone else with write access cannot create, move or delete a `v*` tag.
+
+The `pypi` environment admits `v*` tags, and a publish runs from the tag it is dispatched
+on, so the ruleset is what keeps a release tag on the commit `release.yml` (or a
+maintainer) put it on. The remedies under "Troubleshooting" that delete and re-create a
+tag need someone on the bypass list.
+
+### 4. Verify Web UI build works in CI
+
+Nothing to configure — the `build` job runs `npm ci && npm run build` in `web/`
+and copies `web/dist/` into `src/cli_agent_orchestrator/web_ui/` before `uv build`.
+The wheel artifact includes this per `[tool.hatch.build].artifacts` in
+`pyproject.toml`.
+
+### 5. Check the release deploy key
+
+`push-release` in `release.yml` and `push-repin` in `repin-agent-plugin.yml` push to `main` with the
+deploy key in `RELEASE_DEPLOY_KEY`. `push-release` pushes the version bump and tag with it
+before the GitHub Release exists. `push-repin` first uses the key after the PyPI upload.
+The repin job can be the first to use a key that does not work: when the release's tag was
+not cut by `release.yml`, or when the key or its deploy key entry changed between the
+release and repin runs. In those cases, the problem shows only after the release is out.
+
+To check the key with nothing at stake, run **Release key proof**
+(`release-key-proof.yml`) from `main`, with its strict input:
+
+```bash
+gh workflow run release-key-proof.yml --ref main -f require_environment_source=true
+```
+
+Its key job is laid out as the ones that push a release and a repin: it checks out the commit,
+downloads a bundle, checks it as a release, and pushes through the same script, key file and
+pinned host keys. The bundle holds a next patch release that a job without the key builds, and the
+push is a dry run, so nothing lands. Run it each time the key, the environment,
+`scripts/with_deploy_key.sh`, `scripts/verify_release_bundle.py` or
+`scripts/github_known_hosts` is created or changed, before the next release. The
+environment must exist first (section 2).
+
+A green strict run means that the environment holds a key that can push to this repository,
+that the host key GitHub answered with is one of the pinned ones, and that a good bundle passes
+the check. It does not show that the rulesets on `main` and on `v*` tags let the key through,
+because a dry run stops before GitHub applies them. It also does not run the check for a repin
+(`verify_release_bundle.py repin`), the push of a repin (`push_repin.py`) or the push of a
+release (`release_commit.py push`, which sends the commit and the tag together). Only the tests
+cover those three before a real run. A red
+one says which job failed:
+
+- **Is the key visible outside the environment** (`source`): a repository or organization secret named `RELEASE_DEPLOY_KEY`
+  exists. Delete it, and run the proof again. If it held a deploy key that still works,
+  treat that key as leaked and rotate it ("Rotating the key", section 2).
+- **Build a bundle to check** (`build-bundle`): this job has no key, so the key is not the
+  problem. Its log says which command failed.
+- **Push with the release key (dry run)** (`proof`): if the step "Check the bundle" failed, its
+  log says what the check refused, and the key was not used. If the log says
+  `Host key verification failed`, update the pinned host keys ("GitHub's host keys",
+  under [How the release key is guarded](#how-the-release-key-is-guarded)).
+  Otherwise check first that the environment admits `main` ("Deployment branches
+  and tags", section 2). If it does, the environment secret is missing or does not work, so
+  put in a new key ("Rotating the key", section 2).
+
+The `source` job is there because a job in an environment gets the repository or
+organization secret of the same name when the environment has none, and cannot tell which
+it got. So the `source` job runs outside the environment and reports whether such a secret is
+visible. Without the strict input it only warns, and a green run then shows that a key
+works, not that the environment holds it.
+
+---
+
+## How the release key is guarded
+
+The design behind the `release-deploy` environment and the three jobs that declare it:
+`push-release`, `push-repin` and `proof`. To set the environment up, see
+[section 2 of the setup](#2-configure-github-environments).
+
+- **What the tests check:**
   `test/scripts/test_publish_chain.py` walks every workflow file and checks three things:
   - these three jobs are the only ones that declare the environment;
   - every environment is a literal name, not an expression;
@@ -222,115 +342,9 @@ In GitHub: **Settings → Environments**.
      `test_the_pinned_host_keys_are_the_ones_github_publishes` in
      `test/scripts/test_with_deploy_key.py`. The test fails if a key and its fingerprint
      disagree.
-  3. Merge that in a reviewed PR, run the proof in section 5, then run the release or repin
+  3. Merge that in a reviewed PR, run the proof in
+     [section 5 of the setup](#5-check-the-release-deploy-key), then run the release or repin
      again.
-- **Deployment branches and tags:** must be set to selected branches and tags, with the
-  branch `main` and nothing else. A job that declares the environment on any other ref is
-  then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
-  uses the workflow files of the commit the tag names, so a `v*` rule would hand the key to
-  whatever workflow sits on any commit someone tags. This is why the repin is a workflow of
-  its own: `workflow_run` always runs the copy on `main`, while `publish-to-pypi.yml` runs
-  from the tag.
-
-  No test can see this setting. To check it, a repository admin opens **Settings →
-  Environments → `release-deploy`** and reads the list under "Deployment branches and
-  tags". It must hold one branch rule, `main`, and no tag rule. Remove anything else: no job
-  that uses the key needs another ref.
-- **Required reviewers:** none. The weekly release runs unattended, and the PyPI upload
-  keeps its own reviewer gate on `pypi`.
-- **Secret `RELEASE_DEPLOY_KEY`:** the private half of a write-enabled deploy key. Both
-  rulesets on `main` list deploy keys as an `always` bypass actor, so this key pushes to
-  `main` with no PR and no review. Keep it only here. Never add a repository or
-  organization secret of the same name: any workflow run in the repository could read it, a
-  workflow pushed on a branch included.
-- **Rotating the key** (a repository admin):
-  1. Create a new SSH key pair and add its public half as a deploy key with write access.
-  2. Put the private half in the environment's `RELEASE_DEPLOY_KEY` secret, then delete your
-     own copy. `gh secret list --env release-deploy -R awslabs/cli-agent-orchestrator` shows
-     the secret's name and update time, never its value.
-  3. Run the strict proof in section 5. It must start after that update time, because a job
-     reads its secrets when it starts, and it must be green.
-  4. Delete the old deploy key and run the strict proof again. With the old key gone, green
-     means the environment holds the new one.
-
-  If the old key may have leaked, delete the old deploy key first. A release or repin then
-  fails until the new key is in place.
-
-Create the environment here before anything runs against it. A job that names an
-environment which does not exist makes GitHub create it, with no rules and no secrets. The
-job then runs on any ref, without the key.
-
-### 3. Protect the release tags
-
-In GitHub: **Settings → Rules → Rulesets**, the tag ruleset **`protect-release-tags`**:
-- **Target:** tags matching `refs/tags/v*`.
-- **Rules:** restrict creations, restrict updates, restrict deletions, block force pushes.
-- **Bypass list:** deploy keys (`release.yml` pushes the release commit and its tag in one
-  atomic push with the release key), repository admins, and maintainers (read 2026-11-27).
-  Anyone else with write access cannot create, move or delete a `v*` tag.
-
-The `pypi` environment admits `v*` tags, and a publish runs from the tag it is dispatched
-on, so the ruleset is what keeps a release tag on the commit `release.yml` (or a
-maintainer) put it on. The remedies under "Troubleshooting" that delete and re-create a
-tag need someone on the bypass list.
-
-### 4. Verify Web UI build works in CI
-
-Nothing to configure — the `build` job runs `npm ci && npm run build` in `web/`
-and copies `web/dist/` into `src/cli_agent_orchestrator/web_ui/` before `uv build`.
-The wheel artifact includes this per `[tool.hatch.build].artifacts` in
-`pyproject.toml`.
-
-### 5. Check the release deploy key
-
-`push-release` in `release.yml` and `push-repin` in `repin-agent-plugin.yml` push to `main` with the
-deploy key in `RELEASE_DEPLOY_KEY`. `push-release` pushes the version bump and tag with it
-before the GitHub Release exists. `push-repin` first uses the key after the PyPI upload.
-The repin job can be the first to use a key that does not work: when the release's tag was
-not cut by `release.yml`, or when the key or its deploy key entry changed between the
-release and repin runs. In those cases, the problem shows only after the release is out.
-
-To check the key with nothing at stake, run **Release key proof**
-(`release-key-proof.yml`) from `main`, with its strict input:
-
-```bash
-gh workflow run release-key-proof.yml --ref main -f require_environment_source=true
-```
-
-Its key job is laid out as the ones that push a release and a repin: it checks out the commit,
-downloads a bundle, checks it as a release, and pushes through the same script, key file and
-pinned host keys. The bundle holds a next patch release that a job without the key builds, and the
-push is a dry run, so nothing lands. Run it each time the key, the environment,
-`scripts/with_deploy_key.sh`, `scripts/verify_release_bundle.py` or
-`scripts/github_known_hosts` is created or changed, before the next release. The
-environment must exist first (section 2).
-
-A green strict run means that the environment holds a key that can push to this repository,
-that the host key GitHub answered with is one of the pinned ones, and that a good bundle passes
-the check. It does not show that the rulesets on `main` and on `v*` tags let the key through,
-because a dry run stops before GitHub applies them. It also does not run the check for a repin
-(`verify_release_bundle.py repin`), the push of a repin (`push_repin.py`) or the push of a
-release (`release_commit.py push`, which sends the commit and the tag together). Only the tests
-cover those three before a real run. A red
-one says which job failed:
-
-- **Is the key visible outside the environment** (`source`): a repository or organization secret named `RELEASE_DEPLOY_KEY`
-  exists. Delete it, and run the proof again. If it held a deploy key that still works,
-  treat that key as leaked and rotate it ("Rotating the key", section 2).
-- **Build a bundle to check** (`build-bundle`): this job has no key, so the key is not the
-  problem. Its log says which command failed.
-- **Push with the release key (dry run)** (`proof`): if the step "Check the bundle" failed, its
-  log says what the check refused, and the key was not used. If the log says
-  `Host key verification failed`, update the pinned host keys ("GitHub's host keys",
-  section 2). Otherwise check first that the environment admits `main` ("Deployment branches
-  and tags", section 2). If it does, the environment secret is missing or does not work, so
-  put in a new key ("Rotating the key", section 2).
-
-The `source` job is there because a job in an environment gets the repository or
-organization secret of the same name when the environment has none, and cannot tell which
-it got. So the `source` job runs outside the environment and reports whether such a secret is
-visible. Without the strict input it only warns, and a green run then shows that a key
-works, not that the environment holds it.
 
 ---
 
