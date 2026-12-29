@@ -319,8 +319,9 @@ def _install_skill_folder(source_dir: Path, force: bool = False) -> Path:
                 if staged_dir.exists():
                     if os.path.lexists(replaced):
                         if not touched and not isinstance(exc, FileExistsError):
-                            # Ctrl+C right after the `mkdir` leaves this run's empty folder.
-                            with contextlib.suppress(OSError):
+                            # Ctrl+C right after the `mkdir` leaves this run's empty folder. A
+                            # second one here must not stop the way back of the old skill.
+                            with contextlib.suppress(OSError, KeyboardInterrupt):
                                 destination_dir.rmdir()
                         if not touched and os.path.lexists(destination_dir):
                             raise RuntimeError(

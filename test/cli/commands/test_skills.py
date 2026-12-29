@@ -715,6 +715,40 @@ class TestSkillsAddCommand:
         assert "Installed description" in (kept / "SKILL.md").read_text()
         assert (kept / "references" / "notes.md").read_text() == "installed notes"
 
+    def test_add_force_restores_the_installed_skill_after_a_second_ctrl_c(
+        self, runner, tmp_path, monkeypatch
+    ):
+        """The way back first removes an empty folder, and Ctrl+C there should not end it."""
+        skill_store = tmp_path / "skill-store"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.skills.SKILLS_DIR", skill_store)
+        installed_dir = skill_store / "python-testing"
+        _create_skill(installed_dir, "python-testing", "Installed description")
+        source_dir = tmp_path / "python-testing"
+        _create_skill(source_dir, "python-testing", "New description")
+        real_rename, real_rmdir = Path.rename, Path.rmdir
+        interrupted = []
+
+        def interrupt_before_the_new(self, target):
+            if target == installed_dir and self.name == "new":
+                interrupted.append("rename")
+                raise KeyboardInterrupt
+            return real_rename(self, target)
+
+        def interrupt_in_the_store(self):
+            if self == installed_dir:
+                interrupted.append("rmdir")
+                raise KeyboardInterrupt
+            real_rmdir(self)
+
+        monkeypatch.setattr(Path, "rename", interrupt_before_the_new)
+        monkeypatch.setattr(Path, "rmdir", interrupt_in_the_store)
+        result = runner.invoke(skills, ["add", str(source_dir), "--force"])
+
+        assert interrupted == ["rename", "rmdir"]
+        assert result.exit_code != 0
+        assert "Installed description" in (installed_dir / "SKILL.md").read_text()
+        assert not list(tmp_path.glob(".skill.*"))
+
     def test_add_force_gives_no_recovery_advice_when_the_old_skill_is_back(
         self, runner, tmp_path, monkeypatch
     ):
