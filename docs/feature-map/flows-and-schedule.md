@@ -1,6 +1,6 @@
 # flows-and-schedule
 
-Code citations in this entry were checked against commit `5d731c5b2d99ded0cebeaa6b03f36247b91e11f0` with this change applied on top.
+Code citations in this entry were checked against commit `5d731c5b2d99ded0cebeaa6b03f36247b91e11f0` with #2148 applied on top.
 
 A flow is a saved prompt that CAO gives to a new agent on a cron schedule. The CLI and the
 server can both run one, and they don't behave the same, which is where most of the

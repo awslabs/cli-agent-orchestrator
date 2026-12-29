@@ -127,8 +127,8 @@ def _server_reports_busy(flow_name: str, terminal_id: str) -> bool:
                 return False
         raise click.ClickException(
             f"Could not ask cao-server if the flow's last agent (terminal {terminal_id}) is still "
-            f"working: {e}. Its session was not replaced. To replace it, first run "
-            f"'cao shutdown --session cao-flow-{flow_name}'."
+            f"working: {e}. Its session was not replaced. Try again when cao-server answers, or end "
+            f"that session without it: \"tmux kill-session -t '=cao-flow-{flow_name}'\"."
         ) from e
 
 

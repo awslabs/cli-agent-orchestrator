@@ -355,6 +355,25 @@ class TestFlowRunAsksServer:
         previous_run.kill_session.assert_not_called()
         flow_service.fifo_manager.stop_reader.assert_not_called()
 
+    def test_run_keeps_the_session_when_its_terminal_is_gone_after_the_status_read(
+        self, previous_run, monkeypatch
+    ):
+        """An empty second list proves nothing about the session, so it stays."""
+        get = self._answer(monkeypatch, body=b'{"status": "completed"}')
+
+        def lose_the_row(*args, **kwargs):
+            flow_service.list_current_session_terminals.return_value = []
+            return get.return_value
+
+        get.side_effect = lose_the_row
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "skipped (session cao-flow-nightly is busy)" in result.output
+        previous_run.kill_session.assert_not_called()
+        flow_service.fifo_manager.stop_reader.assert_not_called()
+
     def test_run_uses_native_status_without_asking_server(self, previous_run, monkeypatch):
         previous_run.supports_event_inbox.return_value = True
         monkeypatch.setattr(
@@ -429,7 +448,7 @@ class TestFlowRunAsksServer:
 
         assert result.exit_code == 1
         assert "Its session was not replaced" in result.output
-        assert "cao shutdown --session cao-flow-nightly" in result.output
+        assert "tmux kill-session -t '=cao-flow-nightly'" in result.output
         previous_run.kill_session.assert_not_called()
 
 
