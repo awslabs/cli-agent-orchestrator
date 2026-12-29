@@ -929,6 +929,9 @@ function routeKey(machine) {
   const r = machine.route;
   return JSON.stringify([machine.id, r?.connectionId ?? null, r?.profile ?? null, r?.targetProfile ?? null]);
 }
+function placeKey(connectionId, profile) {
+  return JSON.stringify([connectionId, profile]);
+}
 function readKey(machines, target) {
   if (target.connectionId === null || target.profile === null) return null;
   const m = (machines ?? []).find((x) => x.id === target.connectionId);
@@ -1244,31 +1247,6 @@ function PageOwner({ children }) {
     return true;
   }, [setOp]);
   const closeStop = useCallback(() => setOp(null), [setOp]);
-  const moveScope = useCallback((from, to) => {
-    if (current2.current?.key === from) setOp({ ...current2.current, key: to });
-    setPanels((prev) => {
-      const held = [...prev].filter((k) => k.startsWith(`${from}
-`));
-      if (!held.length) return prev;
-      const next = new Set(prev);
-      for (const k of held) {
-        next.delete(k);
-        next.add(`${to}${k.slice(from.length)}`);
-      }
-      return next;
-    });
-    setDrafts((prev) => {
-      if (![...prev.values()].some((d) => d.route === from)) return prev;
-      const next = new Map([...prev].filter(([, d]) => d.route !== from));
-      for (const [key, d] of prev) {
-        if (d.route !== from) continue;
-        const [, ...rest] = JSON.parse(key);
-        const moved = JSON.stringify([to, ...rest]);
-        if (!next.has(moved)) next.set(moved, { ...d, route: to });
-      }
-      return next;
-    });
-  }, [setOp]);
   const value = useMemo(() => ({
     notice,
     announce: setNotice,
@@ -1289,9 +1267,8 @@ function PageOwner({ children }) {
     setDraft,
     keepDrafts,
     asking: pendingAsks,
-    setAsking,
-    moveScope
-  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking, moveScope]);
+    setAsking
+  }), [notice, reasons, report, holds, hold, beginStop, stop, tiers, toggleTier, panels, setPanel, roster, setRoster, onRoster, drafts, setDraft, keepDrafts, pendingAsks, setAsking]);
   const stopApi = stop?.api ?? null;
   const stopCtx = useMemo(() => stopApi ? {
     api: stopApi,
@@ -1879,6 +1856,13 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
   const view = machineView(machine, shelf, enabled && error !== held.error ? error : null);
   const { id, label } = machine;
   useEffect(() => onReason(routeKey2, view.disabledReason), [routeKey2, view.disabledReason, onReason]);
+  const place = machine.route ? placeKey(machine.route.connectionId, machine.route.profile) : "";
+  useEffect(() => {
+    if (place) onReason(place, view.disabledReason);
+  }, [place, view.disabledReason, onReason]);
+  useEffect(() => () => {
+    if (place) onReason(place, void 0);
+  }, [place, onReason]);
   useEffect(() => {
     onRefresh?.(routeKey2, refresh);
     return () => onRefresh?.(routeKey2, void 0);
@@ -1889,7 +1873,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
   useEffect(() => retainRoute(getHost(), retained), [retained]);
   const cards = shelf && view.showSessions ? shelf : null;
   const now = useShelfNow(cards ? cards.generated_at : void 0, receivedAt);
-  useKeepDrafts(routeKey2, cards);
+  useKeepDrafts(place || null, cards);
   const announce = useCallback((msg) => onNotice(machineNotice(label, msg)), [label, onNotice]);
   const ctx = useMemo(() => api ? {
     api,
@@ -1922,7 +1906,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
     ] }),
     /* @__PURE__ */ jsx(StartHold, { connection: machine.route?.connectionId ?? id, id }),
     shelf && shelf.stale_snapshot && shelf.last_good_at && view.showSessions ? /* @__PURE__ */ jsx("div", { className: "text-(--ui-text-secondary)", children: MACHINE_TEXT.lastRead }) : null,
-    ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: routeKey2, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
+    ctx && cards ? /* @__PURE__ */ jsx(SectionContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(StopScopeContext.Provider, { value: sectionValue, children: /* @__PURE__ */ jsx(PanelScopeContext.Provider, { value: place, children: /* @__PURE__ */ jsxs(ShelfContext.Provider, { value: ctx, children: [
       /* @__PURE__ */ jsx(CaoScope, { base: cards.cao.base_url, children: groups ? tierItems(cards).filter(([tier]) => tiers[tier]).map(([tier, tierLabel]) => {
         const rows = groups[tier];
         if (!rows.length) return null;
@@ -2461,10 +2445,9 @@ const hostTimer = {
 const ONE_PAGE = "\none-machine page";
 const LOCAL = "\nthe page's machine";
 const READ_AT = /* @__PURE__ */ new WeakMap();
-const restScope = (at) => JSON.stringify(["rest", at.connectionId, at.profile]);
 const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
 function ShelfPage({ door, machines, others = [] }) {
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, moveScope } = useOwner();
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner();
   useStarts();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
@@ -2505,12 +2488,9 @@ ${readProfile ?? ""}
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt);
   const cardsOff = readMoved ? pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved : null;
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null;
-  const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null;
-  const panelScope = readRoute ?? pendingScope ?? "";
-  const stopKey = readRoute ?? pendingScope ?? ONE_PAGE;
-  useLayoutEffect(() => {
-    if (readRoute && pendingScope) moveScope(pendingScope, readRoute);
-  }, [readRoute, pendingScope, moveScope]);
+  const place = readAt && readAt.connectionId !== null && readAt.profile !== null ? placeKey(readAt.connectionId, readAt.profile) : null;
+  const panelScope = place ?? "";
+  const stopKey = place ?? ONE_PAGE;
   const [historyOpen, toggleHistory] = usePanel("all-history", panelScope);
   const stopScope = useMemo(() => door ? { key: stopKey, label: "", gone: MACHINE_TEXT.routeMoved } : null, [door, stopKey]);
   const loadError = error ? error.message : "";
@@ -2534,6 +2514,12 @@ ${readProfile ?? ""}
   useEffect(() => () => {
     if (door) report(stopKey, void 0);
   }, [door, stopKey, report]);
+  useEffect(() => {
+    if (readRoute) report(readRoute, routeReason);
+  }, [readRoute, routeReason, report]);
+  useEffect(() => () => {
+    if (readRoute) report(readRoute, void 0);
+  }, [readRoute, report]);
   const ctx = useMemo(() => ({
     api: cardApi,
     disabledReason: disabledReason ?? cardsOff,
