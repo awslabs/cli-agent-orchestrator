@@ -17,11 +17,15 @@ So a held lock proves a live creator, and a lock that can be taken proves there
 is none.
 
 That holds only where ``flock`` really excludes. Some mounts accept the call and
-lock nothing, so before a process trusts any lock in the folder, a short-lived
-child process must be refused a lock that it holds itself. That is done once per
-folder and process. It says nothing about other hosts: where several share the
-folder and each keeps its locks to itself, the test passes. So the CAO home should
-be on a local file system.
+lock nothing, so before a process trusts any lock in the folder, it locks a test
+file and starts a short-lived child, which must be refused that lock. That is done
+once per folder and process. It says nothing about other hosts: where several share
+the folder and each keeps its locks to itself, the test passes. So the CAO home
+should be on a local file system.
+
+It says nothing about two descriptors in one process either. Where locks belong to
+the process, a second one is not refused, and closing it drops the lock. So this
+module never opens the file of a terminal that this process has locked already.
 
 A missing file proves nothing (the creator may run a CAO version without this
 module), so :func:`try_take` reports it apart from a free lock. For the same
@@ -35,6 +39,7 @@ and must be regular files that this user owns.
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import logging
 import os
@@ -114,9 +119,12 @@ class InitLock:
                 _unlink(_file_name(self.terminal_id), fd)
         finally:
             os.close(fd)
+            _forget_locked_here(self.terminal_id)
 
 
 _held: Dict[str, InitLock] = {}
+# Every terminal whose file this process has open to lock it, by ``acquire`` or ``try_take``.
+_locked_here: Set[str] = set()
 _held_guard = threading.Lock()
 
 # Folders, as (device, inode), whose locks this process has seen exclude another one.
@@ -220,6 +228,25 @@ def _open_and_lock(name: str, *, create: bool) -> int:
         os.close(dir_fd)
 
 
+def _lock_terminal(terminal_id: str, *, create: bool) -> InitLock:
+    """:func:`_open_and_lock` for a terminal, which this process must not have locked yet."""
+    name = _file_name(terminal_id)
+    with _held_guard:
+        if terminal_id in _locked_here:
+            raise BlockingIOError(errno.EWOULDBLOCK, f"this process has init lock {name} already")
+        _locked_here.add(terminal_id)
+    try:
+        return InitLock(terminal_id, _open_and_lock(name, create=create))
+    except BaseException:
+        _forget_locked_here(terminal_id)
+        raise
+
+
+def _forget_locked_here(terminal_id: str) -> None:
+    with _held_guard:
+        _locked_here.discard(terminal_id)
+
+
 def _lock_file(name: str, dir_fd: int, *, create: bool) -> int:
     fd = os.open(name, _FILE_FLAGS | (os.O_CREAT if create else 0), 0o600, dir_fd=dir_fd)
     try:
@@ -284,9 +311,9 @@ def acquire(terminal_id: str) -> None:
     write a row that a sweep would then judge without evidence. That includes a
     folder where locks are not proven to exclude (:class:`InitLockUnprovenError`).
     """
-    name = _file_name(terminal_id)
+    _file_name(terminal_id)  # refuse a bad id before anything is created
     INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = InitLock(terminal_id, _open_and_lock(name, create=True))
+    lock = _lock_terminal(terminal_id, create=True)
     with _held_guard:
         _held[terminal_id] = lock
 
@@ -312,12 +339,11 @@ def release(terminal_id: str, *, remove: bool = False) -> None:
 def try_take(terminal_id: str) -> Tuple[InitLockState, Optional[InitLock]]:
     """Take a terminal's init lock if its creator is gone. Never waits for it, creates it or raises.
 
+    A lock that this process holds reads ``HELD`` whatever the file system does.
     The second item is the held lock for ``TAKEN`` and ``None`` otherwise.
     """
     try:
-        return InitLockState.TAKEN, InitLock(
-            terminal_id, _open_and_lock(_file_name(terminal_id), create=False)
-        )
+        return InitLockState.TAKEN, _lock_terminal(terminal_id, create=False)
     except BlockingIOError:
         return InitLockState.HELD, None
     except FileNotFoundError:

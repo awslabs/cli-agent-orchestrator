@@ -1168,6 +1168,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.setattr(init_lock, "INIT_LOCK_DIR", tmp_path / "init-locks")
     # A new folder can get the inode of a deleted one that an earlier test proved.
     monkeypatch.setattr(init_lock, "_proven", set())
+    monkeypatch.setattr(init_lock, "_locked_here", set())
 
     # server.py defaults sender_id to "supervisor" when unset
     monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)

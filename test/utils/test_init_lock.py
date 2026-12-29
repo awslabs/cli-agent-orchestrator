@@ -108,7 +108,8 @@ def test_a_restrictive_umask_leaves_a_file_that_can_be_judged_later(lock_dir):
 def test_a_lock_that_does_not_exclude_is_never_trusted(lock_dir, monkeypatch):
     """This process locks nothing, so the real child gets the lock, as on such a mount."""
     init_lock.acquire(TID)
-    init_lock._proven.clear()  # as in another process
+    init_lock._proven.clear()  # as in another process,
+    init_lock._locked_here.clear()  # which does not hold the lock
     monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
     assert _state() is InitLockState.UNKNOWN, "held by a live creator, on a no-op flock"
     with pytest.raises(init_lock.InitLockUnprovenError, match="a second process could lock"):
@@ -320,3 +321,50 @@ def test_prune_removes_only_old_free_settled_files(lock_dir):
 
 def test_prune_without_a_directory_is_a_no_op():
     assert init_lock.prune(lambda _: True) == 0
+
+
+@pytest.fixture
+def per_process_locks(lock_dir, monkeypatch):
+    """A file system whose locks belong to the process, as ``lockf`` locks do.
+
+    A second descriptor in this process is not refused, and closing it drops the lock.
+    """
+    monkeypatch.setattr(init_lock.fcntl, "flock", init_lock.fcntl.lockf)
+    monkeypatch.setattr(
+        init_lock, "_SELF_TEST_CHILD", init_lock._SELF_TEST_CHILD.replace(".flock(", ".lockf(")
+    )
+
+
+def _another_process_gets(path: Path) -> bool:
+    code = "import fcntl, sys; fcntl.lockf(open(sys.argv[1], 'r+'), fcntl.LOCK_EX | fcntl.LOCK_NB)"
+    child = subprocess.run([sys.executable, "-c", code, str(path)], capture_output=True)
+    assert child.returncode == 0 or b"BlockingIOError" in child.stderr, child.stderr
+    return child.returncode == 0
+
+
+@pytest.mark.usefixtures("per_process_locks")
+def test_looking_at_an_own_lock_neither_takes_nor_drops_it(lock_dir):
+    init_lock.acquire(TID)
+    assert init_lock.probe(TID) is InitLockState.HELD
+    assert _state() is InitLockState.HELD
+    with pytest.raises(BlockingIOError):
+        init_lock.acquire(TID)
+    os.utime(lock_dir / f"{TID}.lock", (0, 0))
+    assert init_lock.prune(lambda _: True) == 0
+    assert init_lock.is_held_here(TID)
+    assert not _another_process_gets(lock_dir / f"{TID}.lock"), "the creator still holds it"
+    init_lock.release(TID)
+    assert _another_process_gets(lock_dir / f"{TID}.lock")
+
+
+@pytest.mark.usefixtures("per_process_locks")
+def test_looking_at_a_lock_that_a_sweep_took_does_not_drop_it(lock_dir):
+    init_lock.acquire(TID)
+    init_lock.release(TID)
+    state, lock = init_lock.try_take(TID)
+    assert state is InitLockState.TAKEN
+    assert init_lock.probe(TID) is InitLockState.HELD
+    assert not init_lock.is_held_here(TID), "only a create counts"
+    assert not _another_process_gets(lock_dir / f"{TID}.lock")
+    lock.release()
+    assert init_lock.probe(TID) is InitLockState.TAKEN
