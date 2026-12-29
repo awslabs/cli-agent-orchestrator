@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -67,6 +69,20 @@ def test_release_with_remove_unlinks_the_file(lock_dir):
     assert os.listdir(lock_dir) == []
 
 
+def test_removal_spares_a_file_that_replaced_the_locked_one(lock_dir):
+    """The new file is another process's lock: removing it would free its terminal."""
+    path = lock_dir / f"{TID}.lock"
+    init_lock.acquire(TID)
+    path.unlink()
+    other = init_lock._open_and_lock(path.name, create=True)
+    try:
+        init_lock.release(TID, remove=True)
+        assert os.path.samestat(os.fstat(other), path.stat())
+        assert _state() is InitLockState.HELD
+    finally:
+        os.close(other)
+
+
 def test_owner_only_permissions_whatever_the_umask(lock_dir):
     old = os.umask(0)
     try:
@@ -105,6 +121,60 @@ def test_prepare_leaves_an_empty_folder(lock_dir):
     init_lock.prepare()
     assert os.listdir(lock_dir) == []
     assert stat.S_IMODE(lock_dir.stat().st_mode) == 0o700
+
+
+def test_self_tests_in_two_processes_at_once_do_not_fail_each_other(lock_dir):
+    script = (
+        "import sys; from pathlib import Path; from cli_agent_orchestrator.utils import init_lock\n"
+        "init_lock.INIT_LOCK_DIR = Path(sys.argv[1])\n"
+        "print('ready', flush=True); sys.stdin.readline()\n"
+        "for _ in range(400): init_lock.prepare()\n"
+    )
+    source = str(Path(init_lock.__file__).resolve().parents[2])
+    env = dict(os.environ, CAO_HOME_DIR=str(lock_dir.parent), PYTHONPATH=source)
+    peers = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, str(lock_dir)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+        )
+        for _ in range(2)
+    ]
+    try:
+        for peer in peers:
+            assert peer.stdout.readline() == "ready\n"
+        for peer in peers:
+            peer.stdin.write("go\n")
+            peer.stdin.flush()
+        for peer in peers:
+            _, errors = peer.communicate(timeout=60)
+            assert peer.returncode == 0, errors
+    finally:
+        for peer in peers:
+            if peer.poll() is None:
+                peer.kill()
+                peer.communicate()
+    assert os.listdir(lock_dir) == []
+
+
+def test_a_failed_self_test_leaves_no_file(lock_dir, monkeypatch):
+    monkeypatch.setattr(init_lock.fcntl, "flock", lambda fd, op: None)
+    with pytest.raises(init_lock.InitLockUnprovenError):
+        init_lock.prepare()
+    assert os.listdir(lock_dir) == []
+
+
+def test_prune_removes_old_self_test_files_only(lock_dir):
+    init_lock.prepare()
+    old = time.time() - init_lock.PRUNE_MIN_AGE_SECONDS - 60
+    for name in (".self-test.1.old", ".self-test.2.new"):
+        (lock_dir / name).touch()
+    os.utime(lock_dir / ".self-test.1.old", (old, old))
+    assert init_lock.prune(lambda _: pytest.fail("a self-test is not a terminal")) == 1
+    assert os.listdir(lock_dir) == [".self-test.2.new"]
 
 
 def test_probe_leaves_the_lock_free_and_the_file_in_place(lock_dir):

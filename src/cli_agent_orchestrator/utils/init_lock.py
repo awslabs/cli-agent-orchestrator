@@ -37,6 +37,7 @@ import fcntl
 import logging
 import os
 import re
+import secrets
 import stat
 import threading
 import time
@@ -57,8 +58,8 @@ INIT_LOCK_DIR: Path = CAO_HOME_DIR / "init-locks"
 PRUNE_MIN_AGE_SECONDS = 24 * 60 * 60
 
 _SUFFIX = ".lock"
-# The dot keeps it apart from every terminal's file.
-_SELF_TEST_NAME = ".self-test"
+# The dot keeps these apart from every terminal's file.
+_SELF_TEST_PREFIX = ".self-test."
 # O_NONBLOCK: a FIFO planted at the path must not hang the open.
 _FILE_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 # CAO's own ids are 8 hex characters. This accepts any plain token, and nothing
@@ -93,7 +94,7 @@ class InitLock:
             return
         try:
             if remove:
-                _unlink(_file_name(self.terminal_id))
+                _unlink(_file_name(self.terminal_id), fd)
         finally:
             os.close(fd)
 
@@ -141,10 +142,11 @@ def _require_exclusion(name: str, dir_fd: int) -> None:
     )
 
 
-def _open_and_lock(name: str, *, create: bool) -> int:
+def _open_and_lock(name: str, *, create: bool, remove_unproven: bool = False) -> int:
     """Return a locked descriptor. ``BlockingIOError`` means another holder.
 
     ``FileNotFoundError`` means only that the folder is good and the file absent.
+    ``remove_unproven`` is for a file that no other process can know about.
     """
     try:
         dir_fd = _open_dir()
@@ -164,7 +166,12 @@ def _open_and_lock(name: str, *, create: bool) -> int:
             if os.fstat(fd).st_nlink != 1:
                 # Removed between the open and the lock: this inode guards nothing.
                 raise OSError(f"init lock {name} was removed or linked while it was opened")
-            _require_exclusion(name, dir_fd)
+            try:
+                _require_exclusion(name, dir_fd)
+            except InitLockUnprovenError:
+                if remove_unproven:
+                    _unlink(name, fd)
+                raise
         except BaseException:
             os.close(fd)
             raise
@@ -173,11 +180,20 @@ def _open_and_lock(name: str, *, create: bool) -> int:
     return fd
 
 
-def _unlink(name: str) -> None:
-    """Best effort: a file left behind is harmless, and ``prune`` retries it."""
+def _unlink(name: str, fd: int) -> None:
+    """Remove ``name`` while it is still the file locked as ``fd``.
+
+    A path that was replaced may be another process's lock, so it stays. Best
+    effort: a file left behind is harmless, and ``prune`` retries it.
+    """
     try:
         dir_fd = _open_dir()
         try:
+            if not os.path.samestat(
+                os.fstat(fd), os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            ):
+                logger.warning("Left the init lock %s in place: it was replaced", name)
+                return
             os.unlink(name, dir_fd=dir_fd)
         finally:
             os.close(dir_fd)
@@ -191,12 +207,13 @@ def prepare() -> None:
     """Create the lock folder and prove that a lock in it excludes, or raise ``OSError``.
 
     A sweep calls this first. If it raises, no lock state means anything, not even
-    a missing file.
+    a missing file. The file is new each time, so two processes can test at once.
     """
     INIT_LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = _open_and_lock(_SELF_TEST_NAME, create=True)
+    name = f"{_SELF_TEST_PREFIX}{os.getpid()}.{secrets.token_hex(4)}"
+    fd = _open_and_lock(name, create=True, remove_unproven=True)
     try:
-        _unlink(_SELF_TEST_NAME)
+        _unlink(name, fd)
     finally:
         os.close(fd)
 
@@ -262,7 +279,8 @@ def probe(terminal_id: str) -> InitLockState:
 def prune(is_settled: Callable[[str], bool]) -> int:
     """Remove old files whose lock is free and whose terminal ``is_settled``.
 
-    Returns how many were removed. A file that cannot be judged is kept.
+    Also removes old self-test files, which a killed sweep leaves. Returns how many
+    files were removed. A file that cannot be judged is kept.
     """
     try:
         dir_fd = _open_dir()
@@ -270,21 +288,38 @@ def prune(is_settled: Callable[[str], bool]) -> int:
         return 0
     cutoff = time.time() - PRUNE_MIN_AGE_SECONDS
     candidates = []
+    self_tests = []
     try:
         for name in os.listdir(dir_fd):
             terminal_id = name.removesuffix(_SUFFIX)
-            if terminal_id == name or not _SAFE_TERMINAL_ID.fullmatch(terminal_id):
+            is_self_test = name.startswith(_SELF_TEST_PREFIX)
+            if not is_self_test and (
+                terminal_id == name or not _SAFE_TERMINAL_ID.fullmatch(terminal_id)
+            ):
                 continue
             try:
                 modified = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mtime
             except OSError:
                 continue
             if modified < cutoff:
-                candidates.append(terminal_id)
+                if is_self_test:
+                    self_tests.append(name)
+                else:
+                    candidates.append(terminal_id)
     finally:
         os.close(dir_fd)
 
     removed = 0
+    for name in self_tests:
+        try:
+            fd = _open_and_lock(name, create=False)
+        except OSError:
+            continue
+        try:
+            _unlink(name, fd)
+            removed += 1
+        finally:
+            os.close(fd)
     for terminal_id in candidates:
         _, lock = try_take(terminal_id)
         if lock is None:
