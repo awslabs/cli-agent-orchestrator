@@ -1667,7 +1667,9 @@ class MemoryService:
                     metadata = self._render_version_metadata(
                         version, old_type, old_tags, previous_kind
                     )
-                    header += f"\n<!-- memory-version: {metadata} -->"
+                    # Only the text replaced last can be restored, so older lines have no use.
+                    header = _strip_version_preamble(header + "\n## ").removesuffix("\n## ")
+                    header = f"{header.rstrip()}\n<!-- memory-version: {metadata} -->"
                     if replace_state:
                         state_undo = SupersededMemory(
                             key=key,
