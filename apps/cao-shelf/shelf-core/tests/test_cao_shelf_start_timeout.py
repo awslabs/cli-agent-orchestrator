@@ -351,3 +351,63 @@ def test_other_texts_are_not_provider_not_ready(tmp_path: Path, detail: str) -> 
     _refuse(rig, 400, detail)
     e = _start_error(rig)
     assert e.detail["reason"] == "unknown"
+
+
+# ----------------------------------------------- pr-review F1 on #2048: a keyed replay's 424
+def _replay_detail(cause: BaseException, retained: bool) -> str:
+    """The 424 detail CAO sends for a keyed replay of a Start whose first try failed: the message
+    its raise site builds (``terminal_service._failed_replay_error``)."""
+    from unittest import mock
+
+    from cli_agent_orchestrator.services import terminal_service
+
+    found: Dict[str, Any] = (
+        {"return_value": {"id": "ab12cd34"}} if retained else {"side_effect": ValueError("gone")}
+    )
+    with mock.patch.object(terminal_service, "get_terminal", **found):
+        detail: str = terminal_service._failed_replay_error(
+            "ab12cd34", "replay-key-0123456789", cause
+        ).detail
+    return detail
+
+
+@pytest.mark.parametrize("retained", [False, True])
+@pytest.mark.parametrize(
+    "cause, reason",
+    [
+        (TimeoutError("Claude Code initialization timed out after 60s"), "provider_not_ready"),
+        (TimeoutError(KIRO), "provider_not_ready"),
+        (TimeoutError("Shell initialization timed out after 60s"), "provider_not_ready"),
+        (ValueError("Unknown provider type: imaginary_cli"), "provider_invalid"),
+    ],
+)
+def test_a_keyed_replay_of_a_failed_start_says_the_first_cause(
+    tmp_path: Path, cause: BaseException, reason: str, retained: bool
+) -> None:
+    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    detail = _replay_detail(cause, retained)
+    assert detail.startswith("terminal 'ab12cd34' for idempotency_key 'replay-key-0123456789' ")
+    assert ("retained" in detail) is retained
+    _refuse(rig, 424, detail)
+    e = _start_error(rig)
+    assert e.code == "cao_error"
+    assert e.detail == {"cao_status": 424, "reason": reason}
+    assert "ab12cd34" not in e.message and "replay-key" not in e.message
+
+
+def test_a_replay_of_an_unknown_cause_stays_unknown(tmp_path: Path) -> None:
+    rig = _rig(tmp_path)
+    _refuse(rig, 424, _replay_detail(RuntimeError("tmux went away"), retained=False))
+    assert _start_error(rig).detail == {"cao_status": 424, "reason": "unknown"}
+
+
+def test_a_replay_prefix_inside_another_detail_is_not_cut(tmp_path: Path) -> None:
+    """Only CAO's prefix at the start is cut: a detail that holds it further on is read whole."""
+    rig = _rig(tmp_path)
+    _refuse(
+        rig,
+        400,
+        "Working directory x: terminal 'ab12cd34' for idempotency_key 'replay-key-0123456789' "
+        "failed to initialize: Unknown provider type: imaginary_cli",
+    )
+    assert _start_error(rig).detail["reason"] == "directory_missing"

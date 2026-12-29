@@ -341,6 +341,29 @@ _RE_INIT_TIMEOUT = re.compile(
 # or "{T:g}s"), antigravity_cli.py:793, qwen_cli.py:415 ("10 seconds")
 _RE_SHELL_TIMEOUT = re.compile(_INIT_FAILED_PREFIX + "Shell initialization" + _AFTER + "$")
 
+# A Start sent again with the key of one whose CLI failed to start: CAO answers 424 with the first
+# try's cause after a fixed prefix, and a fixed suffix when it kept the terminal's record
+# (services/terminal_service.py ``_failed_replay_error``). Both are cut, so the cause is read as on
+# the first try. CAO formats the terminal id and the key with ``!r``; neither can hold a quote.
+_RE_REPLAY_PREFIX = re.compile(
+    r"^terminal '[A-Za-z0-9_-]+' for idempotency_key '[A-Za-z0-9_-]+' failed to initialize: "
+)
+_REPLAY_RETAINED_SUFFIX = (
+    "; its terminal record was retained because provider cleanup was deferred: delete it using "
+    "this terminal_id"
+)
+
+
+def _replayed_cause(cao_detail: str) -> str:
+    """The first try's cause in a keyed replay's 424 detail; any other detail as it is."""
+    replay = _RE_REPLAY_PREFIX.match(cao_detail)
+    if not replay:
+        return cao_detail
+    cause = cao_detail[replay.end() :]
+    if cause.endswith(_REPLAY_RETAINED_SUFFIX):
+        cause = cause[: -len(_REPLAY_RETAINED_SUFFIX)]
+    return cause
+
 
 def _not_ready_message(provider: str, follows_limit: bool, init_timeout: Optional[int]) -> str:
     if not follows_limit:
@@ -367,6 +390,7 @@ def _classify_start_error(
     cao_detail = extract_cao_detail(cao_body)
     if not isinstance(cao_detail, str) or not cao_detail:
         return "unknown", _GENERIC_START_MESSAGE
+    cao_detail = _replayed_cause(cao_detail)
 
     if _RE_NAME_TAKEN.search(cao_detail):
         return "name_taken", "A session with that name already exists."
