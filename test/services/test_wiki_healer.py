@@ -1177,6 +1177,31 @@ class TestNoteLock:
         assert action.description.startswith(f"{gone} ")
         assert svc.get_wiki_path("global", None, "older").exists()
 
+    @pytest.mark.parametrize("loser", ["older", "Old.Note"])
+    def test_loser_is_kept_if_the_winner_is_saved_meanwhile(
+        self, svc, audit_base, monkeypatch, loser
+    ):
+        """The new text of the winner may no longer contradict the loser."""
+        issue = _older_and_newer(svc)
+        if loser != "older":  # a row whose key no note can have
+            with svc._get_db_session() as db:
+                db.query(MemoryMetadataModel).filter_by(key="older").update(
+                    {"key": loser, "updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
+                )
+                db.commit()
+            issue = dataclasses.replace(issue, key=loser)
+        savers = _save_when_heal_calls(monkeypatch, wiki_healer, "is_cao_key", svc, "newer")
+
+        [action] = _apply(svc, issue)
+        _finish(savers)
+
+        assert (action.status, action.related_key) == ("skipped", loser)
+        assert action.description.startswith("newer changed ")
+        assert _row(svc, loser) is not None
+        assert svc.get_wiki_path("global", None, "older").exists()
+        assert "NEW TEXT" in svc.get_wiki_path("global", None, "newer").read_text()
+        assert "[contradiction_resolved]" not in _read_audit(audit_base)
+
     @pytest.mark.parametrize("indexed", [False, True])
     def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base, indexed):
         """The report and the audit name the index entry only if there was one."""

@@ -534,22 +534,23 @@ async def _heal_contradiction(
             loser_path = _note_path(svc, scope, scope_id, loser_key)
         except ValueError as e:
             loser_path, no_file = None, str(e)  # only its row and index line go
-        if loser_path is not None:
-            why = _lock_note(loser_path, db)
-            if not why:
-                loser_now = getattr(_read(loser_key), "updated_at", None)
-                if loser_now != seen[loser_key]:
-                    why = f"{loser_key} changed while heal was reading it; not healed"
-                elif _read(winner_key) is None:
-                    why = f"{winner_key} was deleted while heal was reading it; not healed"
-            if why:
-                return HealAction(
-                    "contradiction_resolved",
-                    winner_key,
-                    related_key=loser_key,
-                    status="skipped",
-                    description=why,
-                )
+        why = _lock_note(loser_path, db) if loser_path is not None else None
+        if not why:
+            winner_now = _read(winner_key)
+            if getattr(_read(loser_key), "updated_at", None) != seen[loser_key]:
+                why = f"{loser_key} changed while heal was reading it; not healed"
+            elif winner_now is None:
+                why = f"{winner_key} was deleted while heal was reading it; not healed"
+            elif winner_now.updated_at != seen[winner_key]:
+                why = f"{winner_key} changed while heal was reading it; not healed"
+        if why:
+            return HealAction(
+                "contradiction_resolved",
+                winner_key,
+                related_key=loser_key,
+                status="skipped",
+                description=why,
+            )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
         _note_removed(db, loser_key)
