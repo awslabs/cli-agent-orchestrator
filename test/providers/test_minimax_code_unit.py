@@ -445,6 +445,20 @@ Done."""
     assert make_provider(agent_profile=None).extract_last_message_from_script(output) == answer
 
 
+def test_extract_last_message_leaves_out_tool_rows_drawn_at_the_answer_margin():
+    output = """\
+ › Send the result.
+ ● Done:
+   └── result.txt
+   Called cao_mcp_server.send_message
+   ├ Tool returned successfully
+   └ Completed in 2s · ⚡ 42.5 tok/s
+"""
+    assert make_provider(agent_profile=None).extract_last_message_from_script(output) == (
+        "Done:\n└── result.txt"
+    )
+
+
 @pytest.mark.parametrize("output", ["Message · Enter send", "●   \n└ Completed in 1s"])
 def test_extract_last_message_rejects_missing_or_empty_response(output: str):
     with pytest.raises(ValueError, match="No MiniMax Code final response found"):
