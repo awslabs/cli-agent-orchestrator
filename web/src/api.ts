@@ -1258,8 +1258,9 @@ export const api = {
     fetchJSON<Terminal>(`/terminals/${encodeURIComponent(id)}`),
   getTerminalOutput: (id: string, mode: 'full' | 'last' = 'full') =>
     fetchJSON<{ output: string; mode: string }>(`/terminals/${id}/output?mode=${mode}`),
+  /** Text that a person typed. Only this function sets allow_failed_turn; no automation may call it. */
   sendInput: (id: string, message: string, refuseIfWaiting = false) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST' }),
+    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}&allow_failed_turn=true`, { method: 'POST' }),
   getPromptOptions: (id: string) =>
     fetchJSON<{ answers: string[]; prompt_digest?: string; server_run_id?: string }>(`/terminals/${encodeURIComponent(id)}/answer-options`),
   answerPrompt: (id: string, action: ({ answer: string } | { key: string }) & { prompt_digest?: string; server_run_id?: string }, statusGeneration: number) =>

@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -108,9 +109,11 @@ _TURN_ACTIVITY_PATTERN = re.compile(
 # by OMP 18.8.7+ on each state change while stdout is a TTY: idle, working,
 # blocked, done, error or clear. Escape stripping removes it, so it is read from
 # raw chunks.
-_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]7501;state=([a-z]+)[^\x07\x1b]*(?:\x07|\x1b\\)")
+_PROGRAM_STATUS_PATTERN = re.compile(r"\x1b\]7501;state=([a-z]+)([^\x07\x1b]*)(?:\x07|\x1b\\)")
 _OSC_START = "\x1b]"
 _OSC_CARRY_MAX = 4096
+# Bounds the wait for the turn of a message sent after a failed turn, as Vibe's does.
+_RETRY_TURN_TIMEOUT_S = 15.0
 
 
 _TOOL_BORDER_PATTERN = re.compile(r"^[╭╰├│].*[╮╯┤│]$|^─{20,}$")
@@ -147,6 +150,8 @@ class OmpProvider(BaseProvider):
 
     supports_screen_detection = True
     supports_direct_status_probe = False
+    # Not ``bun``, which the npm package may show: it is a general runtime with a REPL.
+    foreground_commands = frozenset({"omp"})
     # _ready_status_for reports PROCESSING even for the paste before Enter.
     requires_whole_draft_for_inbox = True
 
@@ -171,6 +176,9 @@ class OmpProvider(BaseProvider):
         self._turn_activity_seen = False
         self._dispatch_recorded = False
         self._program_status: Optional[str] = None
+        self._own_error_reported = False
+        # When a message was sent after a failed turn; see _program_status_verdict.
+        self._retry_since: Optional[float] = None
         self._osc_carry = ""
 
     @property
@@ -180,6 +188,14 @@ class OmpProvider(BaseProvider):
     @property
     def blocks_orchestrated_input_while_waiting_user_answer(self) -> bool:
         return True
+
+    @property
+    def error_is_failed_turn(self) -> bool:
+        """True while OMP's own ``error`` report is the latest news of a CLI CAO saw start.
+
+        A new message, any later report and an exit to the shell end it.
+        """
+        return self._own_error_reported and bool(self.shell_baseline)
 
     async def initialize(self) -> bool:
         """Start OMP and wait for its first ready state."""
@@ -373,6 +389,8 @@ class OmpProvider(BaseProvider):
                 self.session_name, self.window_name
             )
             if current_cmd == self.shell_baseline:
+                # The report was a CLI's that is gone; the next one must send its own.
+                self._own_error_reported = False
                 return TerminalStatus.ERROR
 
         screen = self._get_screen_status(clean)
@@ -387,6 +405,11 @@ class OmpProvider(BaseProvider):
 
     def _program_status_verdict(self) -> Optional[TerminalStatus]:
         """Map the latest OSC 7501 report onto CAO's lifecycle, if OMP sent one."""
+        if self._retry_since is not None:
+            # A message sent after a failed turn. Until OMP reports its turn, the last
+            # report is the failed turn's; without a bound, a swallowed paste would
+            # read PROCESSING forever.
+            return TerminalStatus.ERROR if self._retry_overdue() else TerminalStatus.PROCESSING
         state = self._program_status
         if state is None or state == "clear":
             return None
@@ -576,10 +599,39 @@ class OmpProvider(BaseProvider):
         self._turn_activity_seen = False
         self._dispatch_recorded = False
         self._program_status = None
+        self._own_error_reported = False
+        self._end_retry()
         self._osc_carry = ""
+
+    def _end_retry(self) -> None:
+        """End the wait that :meth:`mark_failed_turn_retry` starts.
+
+        A turn report, a ready report after the timeout and cleanup end it. The timeout alone
+        does not: ERROR stays the verdict, and a caller that drops it must not stop the
+        re-check. The next message starts it again, as the last report is still the old one.
+        """
+        self._retry_since = None
+        self.status_recheck_on_empty_buffer = False
+
+    def _retry_overdue(self) -> bool:
+        """Whether the wait for a retried turn has run out."""
+        return (
+            self._retry_since is not None
+            and time.monotonic() - self._retry_since >= _RETRY_TURN_TIMEOUT_S
+        )
+
+    def mark_failed_turn_retry(self) -> None:
+        """Start the bounded wait for the turn of a message sent after a failed turn."""
+        self.mark_input_received()
+        self._retry_since = time.monotonic()
+        # The bound must also expire on a silent pane.
+        self.status_recheck_on_empty_buffer = True
 
     def mark_input_received(self) -> None:
         super().mark_input_received()
+        if self._retry_since is not None:
+            self._retry_since = time.monotonic()
+        self._own_error_reported = False
         self._turns += 1
         self._awaiting_turn = True
         self._turn_activity_seen = False
@@ -594,10 +646,26 @@ class OmpProvider(BaseProvider):
         """
         data = self._osc_carry + chunk
         reports = _PROGRAM_STATUS_PATTERN.findall(data)
+        states = [state for state, _ in reports]
         if reports:
-            self._program_status = reports[-1]
-        if self._awaiting_turn and not self._turn_activity_seen:
-            self._turn_activity_seen = "working" in reports or bool(
+            self._program_status = states[-1]
+            # Before startup ends and after cleanup, an exit is not looked for.
+            self._own_error_reported = self._initialized and self._is_error_report_from(
+                "omp", *reports[-1]
+            )
+        if self._retry_since is not None:
+            # Only a report shows the retried turn: a drawn spinner can come before it, while
+            # the last report is still the failed turn's. The turn can fail or ask at once.
+            # OMP reports ``idle`` as it accepts a paste, so ``idle`` and ``done`` count only
+            # once the wait has run out: then they lift ERROR, as after any failed turn.
+            ends = {"working", "error", "blocked"}
+            if self._retry_overdue():
+                ends |= {"idle", "done"}
+            if ends.intersection(states):
+                self._end_retry()
+                self._turn_activity_seen = True
+        elif self._awaiting_turn and not self._turn_activity_seen:
+            self._turn_activity_seen = "working" in states or bool(
                 _ACTIVITY_CANDIDATE.search(data)
                 and _TURN_ACTIVITY_PATTERN.search(strip_terminal_escapes(data))
             )

@@ -190,10 +190,45 @@ what ran when CAO sent the message:
   no new output (`status_recheck_on_empty_buffer`), so the previous turn's
   answer is never read as the answer to this message.
 
-CAO sends no input to a terminal in `ERROR`. To recover, attach to the
-terminal's tmux session (see the [tmux guide](tmux.md)) and submit the message
-in Vibe's input box, or start another turn there. The status stays `ERROR`
-while that turn works, because a `working` report does not replace it (see
+After a failed turn, Vibe reports `error` and still runs. CAO then types a
+message from the web dashboard if all of the conditions below hold. The dashboard
+asks for this with `allow_failed_turn=true` on `POST /terminals/<terminal-id>/input`,
+and nothing else in CAO sets it. The parameter is for a person's direct send: an
+agent-side caller must not set it. CAO cannot check that: any client with write
+scope can set it. With an `orchestration_type` or a `sender_id` it has no effect.
+
+- The latest report is `error` with `app=vibe`, and CAO received it after it
+  finished starting the CLI, or after the last `cao-server` restart. A
+  report restored from the log does not count.
+- CAO has not seen the pane back at its shell since that report. CAO looks for the
+  shell only when new output arrives or while the status is `PROCESSING`. If the CLI
+  exits and a new process named `vibe` or `vibe-rs` takes the pane before such a
+  check, the old report still counts, and the text goes to that process, never to
+  the shell.
+- tmux names the pane's foreground process exactly `vibe` or `vibe-rs`.
+
+A send whose write to tmux fails also uses up the exception for that failed turn.
+
+All other text sends are refused in `ERROR`. Special keys, such as those from
+`POST /terminals/<terminal-id>/key`, are not refused.
+
+- `assign`, `handoff` and CAO's own exit command are refused.
+- A queued inbox message waits while the terminal reads `ERROR`. If the turn fails
+  after the inbox read the status and before it types, the message is marked
+  `FAILED` and is not sent again.
+- `cao worker send`, the terminal UI, the `answer_user_prompt` MCP tool and an API
+  request without `allow_failed_turn=true` are refused.
+- `cao session send` checks the status itself and sends only to a terminal in
+  `IDLE` or `COMPLETED`.
+
+A message that starts no turn within 15 seconds reads `ERROR` again, as above. That
+`ERROR` is not a failed turn, so CAO refuses the next message too. A later `done`
+report lifts it.
+
+When CAO refuses and Vibe still runs, attach to the terminal's tmux session (see
+the [tmux guide](tmux.md)) and submit the message in Vibe's input box, or start
+another turn there. The status stays `ERROR` while that turn works, because a
+`working` report does not replace it (see
 [Known limitations](#known-limitations)); Vibe's `blocked`, `error` or `done`
 report does.
 

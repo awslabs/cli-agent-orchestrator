@@ -337,10 +337,22 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `blocked` or `error` within 15 seconds (a swallowed Enter), the status reads
   `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
   turn's answer is never read as this message's. CAO sends no input to a terminal in
-  `error`: submit the message or start a turn in the tmux pane
+  this `error`: submit the message or start a turn in the tmux pane
   ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
   `error` or `done` (next entry). A message sent during a running turn keeps that
   turn's status ([vibe-cli.md](../vibe-cli.md#status)).
+- **`error` does not always mean that the CLI is gone.** `dispatch_input` refuses text in
+  `error`, with one exception: `POST /terminals/<terminal-id>/input` with
+  `allow_failed_turn=true` and neither an `orchestration_type` nor a `sender_id`, when
+  OMP or Vibe itself reported a failed turn
+  (`BaseProvider.error_is_failed_turn`) and the foreground process is in the provider's
+  `foreground_commands`. Only the web dashboard sets the parameter; it is for a
+  person's direct send, and an agent-side caller must not set it. Any client
+  with write scope can. The log names the foreground process that was refused.
+  `assign`, `handoff`, the inbox and `/exit` stay refused, and `cao session send`
+  refuses in the client. Special keys are not refused. An inbox message waits, but it
+  is marked `FAILED` if the turn fails between the inbox's status read and the send. Details:
+  [omp-cli.md](../omp-cli.md), [vibe-cli.md](../vibe-cli.md#status).
 - **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
   message, `StatusMonitor._apply_detection_locked` does not let a `working` report
   replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`

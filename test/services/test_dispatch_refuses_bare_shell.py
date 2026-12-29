@@ -333,6 +333,21 @@ class TestDeferredInitTearsDownAnExitedProvider:
         assert deferred.surface.await_args.kwargs["kind"] == "provider_exited"
 
     @pytest.mark.asyncio
+    async def test_failed_turn_before_the_first_task_is_torn_down_too(self, deferred):
+        """A first task is not a direct send: a provider-reported failed turn still fails fast."""
+        deferred.provider.error_is_failed_turn = True
+        deferred.provider.foreground_commands = frozenset({"kiro-cli"})
+        deferred.backend.get_pane_current_command.return_value = "kiro-cli"
+        deferred.status_monitor.get_status.return_value = TerminalStatus.ERROR
+
+        await terminal_service._schedule_deferred_init(
+            deferred.provider, "1e293d67", TASK, None, None
+        )
+
+        deferred.backend.send_keys.assert_not_called()
+        assert deferred.surface.await_args.kwargs["kind"] == "provider_exited"
+
+    @pytest.mark.asyncio
     async def test_a_real_prompt_is_still_left_alive(self, deferred):
         """The WAITING_USER_ANSWER branch is untouched: a parked worker is kept for the operator."""
         deferred.provider.blocks_orchestrated_input_while_waiting_user_answer = True
