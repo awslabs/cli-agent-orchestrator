@@ -5723,10 +5723,17 @@ def create_delegation_edge(
     source: EdgeSource,
     reason: EdgeReason = EdgeReason.NO_CALLBACK,
     message_id: Optional[int] = None,
+    *,
+    once: bool = False,
 ) -> DelegationEdge:
     """Insert an edge caller -> worker: OPEN and unarmed, unless its task was faster.
 
     What is already stored about the task or message counts (``_take_over``).
+    With ``once``, the pair's oldest edge of this source, open or closed, is returned if there
+    is one, and nothing is stored: creates repeated at the same time all get the same edge,
+    and only the one that closes it sends a notice. A retry after a refused commit relies on
+    the engine's ``RollbackOnFailedCommitConnection``: without it, the retry can find the
+    refused row and return an edge that is not stored.
     """
     with SessionLocal() as db:
         row = DelegationEdgeModel(
@@ -5768,6 +5775,26 @@ def create_delegation_edge(
                     db.add(row)
                     db.flush()
                     row.receipt_after_id = -1
+        if once:
+            # The insert above holds the write lock, so no other create can add one in between.
+            # Not a unique index: older databases can already hold duplicates. Those stay.
+            # ``handle_task_never_delivered`` closes the unarmed ones with one notice, except
+            # one with a reply in flight, which its reply settles. Armed ones stay for the forward.
+            first = (
+                db.query(DelegationEdgeModel)
+                .filter(
+                    DelegationEdgeModel.caller_id == caller_id,
+                    DelegationEdgeModel.worker_id == worker_id,
+                    DelegationEdgeModel.source == source.value,
+                    DelegationEdgeModel.id != row.id,
+                )
+                .order_by(DelegationEdgeModel.id)
+                .first()
+            )
+            if first is not None:
+                existing = _edge_from_row(first)
+                db.rollback()
+                return existing
         _take_over(db, row)
         edge = _edge_from_row(row)
         db.commit()

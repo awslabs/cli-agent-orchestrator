@@ -986,15 +986,17 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
     For the restart recovery: the task was accepted but cao-server restarted
     before it was delivered, or before a failure after it was typed was
     reported (``initial_delivery.typed``), so its edges would never be armed. Each caller is
-    sent a ``[CAO delivery failed]`` notice, queued in the commit that closes
-    its edge. At startup ``registry`` is omitted because the plugin registry and
+    sent one ``[CAO delivery failed]`` notice, queued in the commit that closes
+    its edges. At startup ``registry`` is omitted because the plugin registry and
     status consumers do not exist yet, so the inbox reconciliation sweep delivers
     it later. When called from a live route (e.g. a keyed replay after restart
-    recovery), passing ``registry`` starts delivery immediately.
+    recovery), passing ``registry`` starts delivery immediately. An edge with a
+    reply in flight is left to that reply's delivery outcome (design D8).
 
     Returns the number of callers told.
     """
-    edges = list_unarmed_assign_edges(worker_id)
+    # A marked edge cannot be claimed. As a caller's first edge, it would keep the others open.
+    edges = [e for e in list_unarmed_assign_edges(worker_id) if e.reply_message_id is None]
     if not edges:
         return 0
     worker = get_terminal_metadata(worker_id) or {}
@@ -1010,7 +1012,8 @@ def handle_task_never_delivered(worker_id: str, *, registry: PluginRegistry | No
     else:
         typed = delivery is not None
     text = build_task_not_delivered_message(worker_id, worker.get("agent_profile"), typed=typed)
-    told = [e for e in edges if _close_and_notify(e, EdgeState.WORKER_ENDED, worker_id, text)]
+    # Older databases can hold several such edges for one caller: it is still told once.
+    told = _close_and_notify_once(edges, EdgeState.WORKER_ENDED, worker_id, lambda _edge: text)
     refresh_waiting_labels(edge.caller_id for edge in told)
     if registry is not None:
         for edge in told:
