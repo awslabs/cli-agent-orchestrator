@@ -16,7 +16,7 @@ from cli_agent_orchestrator.constants import SECURITY_PROMPT
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
-from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile
+from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.atomic_file import (
     locked_atomic_rewrite,
     locked_atomic_rewrite_or_delete,
@@ -125,9 +125,16 @@ class DevinCliProvider(BaseProvider):
             return self._cached_profile
 
         try:
-            self._cached_profile = _with_plugin_mcp(
-                load_agent_profile(self._agent_profile), "devin_cli"
-            )
+            # Reserved ephemeral names live only in the integrity-checked live
+            # store; ``load_agent_profile`` reads the installed stores and
+            # would reject them. Plugin MCP augmentation applies to installed
+            # profiles only — an ephemeral profile is self-contained (same
+            # routing as claude_code/codex).
+            profile, source = agent_profiles.load_launch_profile(self._agent_profile)
+            if source == agent_profiles.ProfileSource.EPHEMERAL:
+                self._cached_profile = profile
+            else:
+                self._cached_profile = _with_plugin_mcp(profile, "devin_cli")
         except Exception as e:
             logger.warning(
                 "Failed to load agent profile '%s': %s",

@@ -493,7 +493,11 @@ class TestTheLaunchCommandCarriesThePluginServer:
 
         workdir = tmp_path / "repo"
         workdir.mkdir()
-        monkeypatch.setattr(mod, "load_agent_profile", lambda _name: _profile_stub())
+        monkeypatch.setattr(
+            mod.agent_profiles,
+            "load_launch_profile",
+            lambda _name: (_profile_stub(), mod.agent_profiles.ProfileSource.INSTALLED),
+        )
         monkeypatch.setattr(mod.DevinCliProvider, "_terminal_workdir", lambda self: workdir)
 
         provider = mod.DevinCliProvider("tid-devin", "sess", "win", "worker")

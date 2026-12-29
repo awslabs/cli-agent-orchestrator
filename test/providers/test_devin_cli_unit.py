@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.providers.devin_cli import DevinCliProvider
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -291,8 +292,8 @@ class TestDevinCliToolRestrictions:
         mock_profile.model = None
 
         with patch(
-            "cli_agent_orchestrator.providers.devin_cli.load_agent_profile",
-            return_value=mock_profile,
+            "cli_agent_orchestrator.providers.devin_cli.agent_profiles.load_launch_profile",
+            return_value=(mock_profile, agent_profiles.ProfileSource.INSTALLED),
         ):
             provider = DevinCliProvider(
                 "test1234",
@@ -513,8 +514,8 @@ class TestDevinCliMcpDelivery:
         mock_profile.model = None
 
         with patch(
-            "cli_agent_orchestrator.providers.devin_cli.load_agent_profile",
-            return_value=mock_profile,
+            "cli_agent_orchestrator.providers.devin_cli.agent_profiles.load_launch_profile",
+            return_value=(mock_profile, agent_profiles.ProfileSource.INSTALLED),
         ):
             provider._build_command()
 
@@ -693,3 +694,52 @@ class TestDevinCliMcpRestartReconstruction:
 
         servers = json.loads(config_path.read_text())["mcpServers"]
         assert servers == {"user-server": {"command": "mine"}}
+
+
+class TestDevinCliLaunchProfileRouting:
+    """Profile loading goes through ``load_launch_profile`` (ephemeral-aware)."""
+
+    def test_ephemeral_profile_is_used_without_plugin_mcp_augmentation(self, monkeypatch):
+        """Ephemeral profiles are self-contained; plugin MCP applies to installed only."""
+        mock_profile = MagicMock()
+        mock_profile.system_prompt = ""
+        mock_profile.mcpServers = None
+        mock_profile.container = None
+        mock_profile.model = None
+
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.devin_cli.agent_profiles.load_launch_profile",
+            lambda _name: (mock_profile, agent_profiles.ProfileSource.EPHEMERAL),
+        )
+        calls = []
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.devin_cli._with_plugin_mcp",
+            lambda profile, key: calls.append((profile, key)) or profile,
+        )
+
+        provider = DevinCliProvider("t-eph", "sess", "win", agent_profile="eph-name")
+        provider._load_profile()
+
+        assert calls == []
+
+    def test_installed_profile_is_augmented_with_plugin_mcp(self, monkeypatch):
+        mock_profile = MagicMock()
+        mock_profile.system_prompt = ""
+        mock_profile.mcpServers = None
+        mock_profile.container = None
+        mock_profile.model = None
+
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.devin_cli.agent_profiles.load_launch_profile",
+            lambda _name: (mock_profile, agent_profiles.ProfileSource.INSTALLED),
+        )
+        calls = []
+        monkeypatch.setattr(
+            "cli_agent_orchestrator.providers.devin_cli._with_plugin_mcp",
+            lambda profile, key: calls.append((profile, key)) or profile,
+        )
+
+        provider = DevinCliProvider("t-inst", "sess", "win", agent_profile="worker")
+        provider._load_profile()
+
+        assert calls == [(mock_profile, "devin_cli")]
