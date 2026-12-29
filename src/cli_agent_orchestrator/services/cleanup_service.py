@@ -655,7 +655,8 @@ def _forget_sync(
     # (topic, then index). A busy topic can wait until the next cleanup.
     if scope in ("session", "agent") and not scope_id:
         return False
-    if not _is_memory_enabled() or key != memory_service._sanitize_key(key):
+    # As in forget(): a valid key such as ``my--key`` is taken as stored, never sanitised.
+    if not _is_memory_enabled() or key != memory_service._vault_keys(key)[0]:
         return False
     wiki_path = memory_service.get_wiki_path(scope, scope_id, key)
     index = memory_service.get_index_path(scope, scope_id)
