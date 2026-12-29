@@ -185,6 +185,7 @@ from cli_agent_orchestrator.services import (
     ephemeral_service,
     flow_service,
     keep_service,
+    lineage_service,
     manifest_freeze,
     secret_gate,
     session_service,
@@ -6526,6 +6527,54 @@ async def list_terminal_siblings(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to list siblings: {str(e)}",
+        )
+
+
+@app.get("/terminals/{terminal_id}/lineage")
+async def get_terminal_lineage(
+    terminal_id: TerminalId,
+    up: bool = Query(
+        default=True, description="Include the launch that started this one, its parent, and so on."
+    ),
+    down: bool = Query(
+        default=True,
+        description="Include the launches this one started, their children, and so on.",
+    ),
+    depth: int = Query(
+        default=lineage_service.DEFAULT_DEPTH,
+        ge=1,
+        le=lineage_service.MAX_DEPTH,
+        description="How many levels to walk in each direction.",
+    ),
+    _scopes: List[str] = Depends(require_any_scope(SCOPE_READ, SCOPE_WRITE, SCOPE_ADMIN)),
+) -> Dict[str, Any]:
+    """Who started this agent, and whom it started (issue #1667, P0-1).
+
+    Reads the ``spawn_edges`` lineage through ``lineage_service.walk_lineage``,
+    which in-process callers use directly. Nodes are launches, keyed on the launch
+    and never on the reusable terminal id, plus a ``run`` node for a workflow run
+    that started a step and an ``unresolved`` node for a parent terminal that the
+    child's edge names without a launch. ``truncated`` is true when ``depth`` or
+    the node cap left a node out.
+
+    The root is the terminal id's newest open launch, or its newest launch when
+    none is open, so an agent that has ended still shows its team. 404 only when
+    the terminal id has no launch record. Content-free: ids, labels and times. Read
+    scope, like ``GET /journal``.
+    """
+    try:
+        return await asyncio.to_thread(
+            lineage_service.walk_lineage, terminal_id, up=up, down=down, depth=depth
+        )
+    except lineage_service.LineageNotFound:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No launch is recorded for terminal {terminal_id}",
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to read lineage: {str(e)}",
         )
 
 
