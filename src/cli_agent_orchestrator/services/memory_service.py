@@ -6980,22 +6980,58 @@ class MemoryService:
         if not vault_owned_hidden:
             vault_config = None
         project_dir = self._get_project_dir(scope, scope_id)
-        if not project_dir.exists():
-            return None
         try:
-            target = Path(os.path.realpath(str(self.get_wiki_path(scope, scope_id, given_key))))
+            validate_path_component(given_key, "key")
         except ValueError:
             return None
-        matches = self._exact_native_note_files(
-            given_key,
-            scope,
-            scope_id,
-            [project_dir],
-            vault_config,
-            {},
-        )
-        if any(path == target for path, _scope, _scope_id in matches):
-            return given_key
+        if project_dir.exists():
+            try:
+                target = Path(os.path.realpath(str(self.get_wiki_path(scope, scope_id, given_key))))
+            except ValueError:
+                return None
+            matches = self._exact_native_note_files(
+                given_key,
+                scope,
+                scope_id,
+                [project_dir],
+                vault_config,
+                {},
+            )
+            if any(path == target for path, _scope, _scope_id in matches):
+                return given_key
+
+        # Reads also open hand-made notes in legacy cwd-hash folders. Never fall
+        # back to deleting a different note under the sanitised key in that case.
+        if scope == MemoryScope.PROJECT.value and scope_id:
+            from cli_agent_orchestrator.clients.database import list_aliases_for_project
+
+            alias_dirs: list[Path] = []
+            for alias in list_aliases_for_project(scope_id):
+                if alias.get("kind") != "cwd_hash":
+                    continue
+                try:
+                    alias_dir = Path(
+                        safe_join_under_base(
+                            str(self.base_dir), alias["alias"], description="alias"
+                        )
+                    )
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if alias_dir != project_dir and alias_dir.exists() and alias_dir not in alias_dirs:
+                    alias_dirs.append(alias_dir)
+            if alias_dirs and self._exact_native_note_matches(
+                given_key,
+                scope,
+                None,
+                alias_dirs,
+                vault_config,
+                {},
+            ):
+                raise ValueError(
+                    f"{given_key} is a hand-made note in a legacy project alias folder. "
+                    f"No note was deleted. To remove the note stored under the sanitised key, "
+                    f"use {self._sanitize_key(given_key)!r}."
+                )
         return None
 
     def _native_note_is_named(self, key: str, scope: str, scope_id: Optional[str]) -> bool:

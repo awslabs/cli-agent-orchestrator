@@ -308,6 +308,65 @@ def test_project_scope_hand_made_note_opens_and_forgets_by_its_file_name(tmp_pat
     assert (project_dir / "oldnote.md").exists()
 
 
+@pytest.mark.parametrize("canonical_exists", [True, False])
+def test_project_forget_refuses_when_hand_made_note_is_in_legacy_alias(
+    tmp_path, monkeypatch, canonical_exists
+):
+    import shutil
+
+    from cli_agent_orchestrator.clients import database
+
+    svc = MemoryService(base_dir=tmp_path / "memory")
+    cwd = tmp_path / "project"
+    cwd.mkdir()
+    ctx = {"caller_scope": "project", "cwd": str(cwd)}
+    asyncio.run(
+        svc.store(
+            content="project text",
+            scope="project",
+            memory_type="reference",
+            key="oldnote",
+            terminal_context=ctx,
+        )
+    )
+    project_id = svc.resolve_scope_id("project", ctx)
+    legacy_id = "legacy123456"
+    monkeypatch.setattr(
+        database,
+        "list_aliases_for_project",
+        lambda pid: (
+            [{"project_id": pid, "alias": legacy_id, "kind": "cwd_hash"}]
+            if pid == project_id
+            else []
+        ),
+    )
+    project_dir = svc.base_dir / str(project_id) / "wiki" / "project"
+    legacy_dir = svc.base_dir / legacy_id / "wiki" / "project"
+    legacy_dir.mkdir(parents=True)
+    _hand_copy(project_dir, "oldnote.md", "Old_Note.md", "project text", "legacy hand note")
+    shutil.move(str(project_dir / "Old_Note.md"), str(legacy_dir / "Old_Note.md"))
+    if not canonical_exists:
+        shutil.rmtree(svc.base_dir / str(project_id))
+
+    result = asyncio.run(svc.get_memory("Old_Note", scope="project", terminal_context=ctx))
+    assert result["key"] == "Old_Note"
+    assert "legacy hand note" in result["content"]
+
+    with pytest.raises(ValueError, match="legacy project alias folder"):
+        asyncio.run(svc.forget("Old_Note", scope="project", terminal_context=ctx))
+
+    assert (legacy_dir / "Old_Note.md").exists()
+    if canonical_exists:
+        assert "project text" in (project_dir / "oldnote.md").read_text(encoding="utf-8")
+        # Forgetting the sanitised note under its own key is still allowed.
+        removed = asyncio.run(svc.forget("oldnote", scope="project", terminal_context=ctx))
+        assert removed.action == "deleted"
+        assert not (project_dir / "oldnote.md").exists()
+        assert (legacy_dir / "Old_Note.md").exists()
+    else:
+        assert not (svc.base_dir / str(project_id)).exists()
+
+
 def test_vault_mapped_scope_hides_a_retained_hand_made_native_note(notes, tmp_path, monkeypatch):
     from cli_agent_orchestrator.services import settings_service
     from cli_agent_orchestrator.services.vault.config import (
