@@ -697,13 +697,15 @@ def test_a_stop_that_reaches_its_expiry_between_sessions_stops_no_more(tmp_path:
     assert len(rig.cao.deletes()) == 1
 
 
-@pytest.mark.parametrize("call", ["get_session", "delete_session"])
+@pytest.mark.parametrize("call", ["get_session", "delete_session", "after get_session"])
 def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
     tmp_path: Path, call: str
 ) -> None:
     """Copilot 5064659207: a pause of 60 s after the room of a stop's read, or of its DELETE, was
     given. The expiry carried by the call refuses it: no DELETE, and that session and the ones
-    after it are "not stopped". A session whose read was refused is still in the plan."""
+    after it are "not stopped". pr-review F2 at cb5c176e: nothing was sent for that session, so
+    it is still in the plan whether its read or its DELETE was refused, and "Try again" with the
+    same plan stops it."""
     rig = ActionsRig(tmp_path, "quiet", options=HERMES_OPTIONS).warm()
     names = rig.add_stale(2)
     body = planned(rig, names)
@@ -711,13 +713,18 @@ def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
 
     def writer() -> Any:
         w = real()
-        send = getattr(w, call)
+        method = call.split()[-1]
+        send = getattr(w, method)
 
         def paused(name: str, **kw: Any) -> Any:
+            if call.startswith("after"):  # the read ends in time; the DELETE's room is not there
+                got = send(name, **kw)
+                rig.mono += 60
+                return got
             rig.mono += 60
             return send(name, **kw)
 
-        setattr(w, call, paused)
+        setattr(w, method, paused)
         return w
 
     rig.actions._writer = writer  # type: ignore[method-assign]
@@ -726,7 +733,10 @@ def test_a_stop_paused_after_its_room_sends_nothing_for_that_session(
     assert outcomes == [("failed", actions.STOP_EXPIRED_MESSAGE)] * 2
     assert rig.cao.deletes() == []
     plan = rig.actions._plans[body["plan_id"]]
-    assert (names[0] in plan.consumed) is (call == "delete_session")
+    assert not plan.consumed, "a session with nothing sent was left used in the plan"
+    rig.actions._writer = real  # type: ignore[method-assign]
+    again = rig.actions.stop_execute(body, expiry=rig.mono + 40)
+    assert [r["outcome"] for r in again["results"]] == ["stopped", "stopped"]
 
 
 def test_the_wait_for_another_stop_ends_by_the_expiry(tmp_path: Path) -> None:

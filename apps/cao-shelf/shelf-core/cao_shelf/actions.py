@@ -1016,8 +1016,9 @@ class Actions:
         expiry: Optional[float] = None,
     ) -> Tuple[str, Optional[str], bool]:
         """One session: ``(outcome, message, halt)``. Sends a DELETE only after every check. With
-        an ``expiry``, a read or a stop that cannot end by it raises ``request_expired`` instead
-        (the read before the plan is used: the session can be stopped with this plan again)."""
+        an ``expiry``, a read or a stop that cannot end by it raises ``request_expired`` instead;
+        nothing was sent for the session then, so the plan is not used for it and the session can
+        be stopped with this plan again."""
         name = item["name"]
         reading = self._room(expiry)
         with self._lock:
@@ -1044,11 +1045,15 @@ class Actions:
             return "skipped_changed", "the session was active since the plan", False
         if facts["working"] and not (item.get("acknowledge_working") and plan.scope == "named"):
             return "skipped_working", "the session is working or waiting for an answer", False
-        stopping = self._room(expiry)  # raised: the session is not stopped, nothing is sent
         try:
+            stopping = self._room(expiry)  # raised: the session is not stopped, nothing is sent
             writer.delete_session(cao_session_name(name), **_bound(stopping))
         except RequestExpired:
-            raise  # its connect ended after the expiry: not sent, as above
+            # no time for the DELETE, or its connect ended after the expiry: not sent, so the
+            # plan is not used for it ("Try again" with the same plan), as after a refused read
+            with self._lock:
+                plan.consumed.discard(name)
+            raise
         except ShelfError as err:
             if err.code == "not_found":
                 return "not_found", "the session is already gone", False

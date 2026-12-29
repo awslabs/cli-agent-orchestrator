@@ -123,7 +123,7 @@ the 24 s check budgets below, counts the suspend. Kiro Crew's server keeps `time
 | An Ask's CAO call up to and including its inbox post, or an answer's or a Start's next CAO call, that cannot end by the deadline | `409 request_expired` | nothing |
 | An Ask whose delivery read, after the inbox post, cannot end by the deadline | `200`, `accepted: true`, `delivery: "unknown"` | the message (it is in the conductor's inbox) |
 | A stop or a stop plan with no room for its first CAO call, or a stop whose wait for another stop left no room (checked once it holds the lock) | `409 request_expired`, no results, nothing of the plan used | nothing |
-| A stop that has started and has no room for its next session | those sessions `failed` (`not stopped: ...`) | the stops before |
+| A stop that has started and has no room for its next session (its read or its `DELETE`) | those sessions `failed` (`not stopped: ...`); they are still in the plan, so the same plan can stop them again | the stops before |
 | The deadline passes after part of a request went out, or a send runs out of time (a read timeout after the send) | an Ask, an Answer or a Start: `502 result_unknown`. A stop: `200`, that session's outcome `unknown`, and the sessions after it `failed` (`not attempted: CAO stopped answering`). An Ask's delivery read: `200`, `delivery: "unknown"`, as in the row above | part of that request may have |
 
 **The per-call bounds.**
