@@ -45,6 +45,10 @@ from cli_agent_orchestrator.services.vault.vault_lock import vault_projection_lo
 from cli_agent_orchestrator.services.vault.writer import write_managed_note
 
 _HISTORY_HEADING = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\n")
+# The lines that CAO writes above the first entry of a native note, below ``# <key>``.
+_HEADER_LINE = re.compile(
+    r"<!-- (?:id|cao-kind|cao-compiled|memory-version|source-provider): (?:(?!-->).)* -->"
+)
 _LOSSY_FIELDS = (
     "access_count",
     "last_accessed_at",
@@ -189,6 +193,7 @@ def migrate_scope(
                 links = [item[1] for item in paired_links]
                 body, history_loss = _native_history(
                     native.text,
+                    key=row_key,
                     max_body_bytes=vault.max_note_bytes - vault.max_frontmatter_bytes,
                 )
             except Exception as exc:
@@ -307,7 +312,19 @@ def native_snapshot_inconsistency_reason(
     return None
 
 
-def _native_history(text: str, *, max_body_bytes: int) -> tuple[str, int]:
+def _text_above_history(text: str, key: str) -> str:
+    """The text above the first dated entry, without the header lines of CAO.
+
+    A person can write there, or edit the heading of an entry so that it is no date any more.
+    """
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if line.strip() not in ("", f"# {key}") and not _HEADER_LINE.fullmatch(line.strip()):
+            return "".join(lines[index:])
+    return ""
+
+
+def _native_history(text: str, *, key: str, max_body_bytes: int) -> tuple[str, int]:
     """Return native append-only history, reporting complete sections that do not fit."""
     starts = [match.start() for match in _HISTORY_HEADING.finditer(text)]
     if not starts:
@@ -316,6 +333,9 @@ def _native_history(text: str, *, max_body_bytes: int) -> tuple[str, int]:
         text[start : starts[index + 1] if index + 1 < len(starts) else len(text)]
         for index, start in enumerate(starts)
     ]
+    above = _text_above_history(text[: starts[0]], key)
+    if above:
+        sections.insert(0, above)
     kept: list[str] = []
     used = 0
     for section in sections:

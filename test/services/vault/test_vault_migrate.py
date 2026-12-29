@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from test.fixtures.vault_factory import build_vault_fixture
 
@@ -183,6 +184,73 @@ def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(
     assert double.read_text(encoding="utf-8") == set_kind(double_text, kind)
     migrated = fixture.root / "CAO" / "my-key.md"
     assert "single hyphen" in migrated.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("delete_source", [False, True])
+@pytest.mark.parametrize(
+    "heading, edited",
+    [
+        (r"^## (\S+)$", r"## \1 checked by hand"),
+        (r"^## (\S+)$", r"## Overview"),
+        (r"^## (\S+)$", r"Read this first.\n\n## \1"),
+    ],
+    ids=["remark", "renamed", "text-above"],
+)
+def test_text_above_the_first_dated_entry_moves_too(
+    tmp_path, svc, heading, edited, delete_source
+) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "edited", "First text.")
+    source = svc.get_wiki_path("global", None, "edited")
+    text = re.sub(heading, edited, source.read_text(encoding="utf-8"), count=1, flags=re.M)
+    source.write_text(text, encoding="utf-8")
+    _store(svc, "edited", "Second text.")
+    authored = source.read_text(encoding="utf-8").split("-->\n", 1)[1].lstrip("\n")
+    assert authored.startswith(("## ", "Read this first."))
+
+    report = _migrate(
+        svc, fixture, apply=True, delete_source=delete_source, confirm_delete_source=delete_source
+    )
+
+    assert (report.migrated, report.failed, report.lossy_fields) == (1, 0, {})
+    moved = (fixture.root / "CAO" / "edited.md").read_text(encoding="utf-8")
+    assert moved.endswith(authored)
+    assert "First text." in moved and "Second text." in moved
+    assert source.exists() is not delete_source
+
+
+def test_header_lines_of_cao_do_not_move(tmp_path, svc) -> None:
+    """Pins the note body as it was before text above the first entry moved too."""
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "plain", "Only text.")
+    source = svc.get_wiki_path("global", None, "plain")
+    header, entries = source.read_text(encoding="utf-8").split("-->\n", 1)
+    source.write_text(
+        header
+        + "-->\n<!-- cao-kind: fact -->\n"
+        + '<!-- memory-version: {"version":"v","type":"reference","tags":""} -->\n'
+        + "<!-- source-provider: claude_code -->\n"
+        + "<!-- cao-compiled: 2026-01-01T00:00:00Z entries=1 -->\n"
+        + entries,
+        encoding="utf-8",
+    )
+
+    assert _migrate(svc, fixture, apply=True).migrated == 1
+
+    moved = (fixture.root / "CAO" / "plain.md").read_text(encoding="utf-8")
+    assert "<!--" not in moved and "# plain\n" not in moved
+    assert moved.endswith(entries.lstrip("\n"))
+
+
+def test_text_above_the_first_entry_that_does_not_fit_is_a_named_loss(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "long", "Second text.")
+    source = svc.get_wiki_path("global", None, "long")
+    above = "-->\n\n" + "a" * (fixture.vault.max_note_bytes + 1) + "\n"
+    text = source.read_text(encoding="utf-8")
+    source.write_text(text.replace("-->\n", above, 1), encoding="utf-8")
+
+    assert _migrate(svc, fixture).lossy_fields["long"]["append_only_section_history"] == 2
 
 
 def test_delete_source_targets_native_memory_not_the_new_vault_note(

@@ -342,8 +342,9 @@ vault access counts reset by design.
 
 `migrate` copies one native memory scope into the managed folder and records a
 durable receipt. The retained native copy becomes dormant, and only typed
-relationships actually copied into `cao.links` are marked superseded. Migration
-is a dry-run unless `--apply` is present. `--delete-source` retains its separate
+relationships actually copied into `cao.links` are marked superseded. Text above
+the first dated entry moves too, for example an entry whose date heading somebody
+edited. Migration is a dry-run unless `--apply` is present. `--delete-source` retains its separate
 destructive behavior and additionally requires both `--apply` and
 `--confirm-delete-source`; without both flags, the command refuses before
 migration.
