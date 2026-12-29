@@ -16,6 +16,8 @@ session-store retention facts, which were checked against commits
 `5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
 subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
 which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
+The failed-turn entries under `omp` and `vibe` were checked against the change that
+added them (pull request #2171).
 
 ## What exists
 
@@ -312,6 +314,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [inbox recovery](../omp-cli.md#inbox-recovery) checks the current band or
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
+- **`error` can mean a failed turn while OMP still runs.** CAO then types a person's
+  direct send from the web dashboard, and refuses other text. The rule is the same as
+  for Vibe: see "`error` does not always mean that the CLI is gone" under
+  [vibe](#vibe). For OMP, the foreground process must be named exactly `omp`. If OMP
+  reports no turn within 15 seconds of that send, the status reads `error` again and
+  CAO refuses the next message ([omp-cli.md](../omp-cli.md)).
 
 ## vibe
 
