@@ -7914,13 +7914,20 @@ def dispatch_input(
         # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
         # notify_input_sent re-checks that PROCESSING with the provider, which must already
         # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        #
+        # A terminal that is still PROCESSING can end that turn while this message is typed.
+        # The monitor is told when the Enter is due, so that it does not take the old turn's
+        # end for this message's (#2140).
+        busy: dict[str, Any] = {}
+        if provider is not None and current_status == TerminalStatus.PROCESSING:
+            busy = {"busy_submit_delay": provider.paste_submit_delay}
         mark_first = False
         if provider is not None and provider.assume_processing_on_dispatch is True:
             mark_first = True
             _mark_dispatched(provider, redelivery)
-            status_monitor.notify_input_sent(terminal_id, assume_processing=True)
+            status_monitor.notify_input_sent(terminal_id, assume_processing=True, **busy)
         else:
-            status_monitor.notify_input_sent(terminal_id)
+            status_monitor.notify_input_sent(terminal_id, **busy)
 
         # Clear ONLY the rolling byte buffer BEFORE sending keys, so stale idle
         # prompts from BEFORE the input can't trigger a false COMPLETED
