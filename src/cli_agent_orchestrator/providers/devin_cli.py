@@ -472,6 +472,8 @@ class DevinCliProvider(BaseProvider):
                 # into this pass so overwritten operator entries are restored
                 # rather than dropped, and consume the sidecars afterwards.
                 combined = dict(owned)
+                orphan_owned_docs: list = []
+                orphan_record_count = 0
                 for other in config_path.parent.glob("mcp_config.local.cao-*.json"):
                     if other == self._mcp_sidecar_path():
                         continue
@@ -479,10 +481,20 @@ class DevinCliProvider(BaseProvider):
                         doc = json.loads(other.read_text(encoding="utf-8"))
                     except (OSError, json.JSONDecodeError):
                         continue
+                    if not isinstance(doc, dict):
+                        continue
+                    owned_doc = doc.get("owned")
+                    if owned_doc is not None and not isinstance(owned_doc, dict):
+                        # Structurally corrupt: nothing usable here, but do not
+                        # consume what cannot be interpreted — skip it entirely
+                        # rather than crash the cleanup pass.
+                        continue
+                    owned_doc = owned_doc or {}
+                    orphan_owned_docs.append(owned_doc)
                     if doc.get("file_preexisted") is False:
                         cao_born = True
                     merged = False
-                    for name, record in (doc.get("owned") or {}).items():
+                    for name, record in owned_doc.items():
                         if name in combined or not isinstance(record, dict):
                             continue
                         if "written" not in record:
@@ -490,11 +502,36 @@ class DevinCliProvider(BaseProvider):
                         prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
                         combined[name] = (record["written"], prior)
                         merged = True
-                    if merged or not (doc.get("owned") or {}):
+                        orphan_record_count += 1
+                    if merged or not owned_doc:
                         # Consume even a mergeless sidecar: its entries either
                         # matched another terminal's records already or it
                         # owned nothing — either way it is dead state.
                         orphan_sidecars.append(other)
+                # Chain restoration: when terminal B overwrote the entry
+                # terminal A had written, B's record names A's entry as its
+                # prior — and restoring A's entry would recreate a dead
+                # terminal's cruft while losing the pre-CAO operator entry
+                # that A itself overwrote. Follow the chain through every
+                # orphan record until the prior is no longer a CAO-written
+                # entry. Bounded by the number of records so corrupted
+                # sidecars with cyclic priors cannot loop forever.
+                for _ in range(orphan_record_count + len(owned) + 1):
+                    extended = False
+                    for owned_doc in orphan_owned_docs:
+                        for name, record in owned_doc.items():
+                            if name not in combined or not isinstance(record, dict):
+                                continue
+                            if "written" not in record:
+                                continue
+                            cur_written, cur_prior = combined[name]
+                            if cur_prior is _PRIOR_ABSENT or cur_prior != record["written"]:
+                                continue
+                            prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
+                            combined[name] = (cur_written, prior)
+                            extended = True
+                    if not extended:
+                        break
                 for name, (written, prior) in combined.items():
                     if servers.get(name) != written:
                         continue

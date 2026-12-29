@@ -559,7 +559,13 @@ class TestDevinCliMcpSiblingRegistry:
         provider, workdir = self._provider_in(
             tmp_path,
             monkeypatch,
-            [{"id": "term-a", "working_directory": str(tmp_path / "repo"), "provider": "devin_cli"}],
+            [
+                {
+                    "id": "term-a",
+                    "working_directory": str(tmp_path / "repo"),
+                    "provider": "devin_cli",
+                }
+            ],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
 
@@ -573,7 +579,13 @@ class TestDevinCliMcpSiblingRegistry:
         provider, workdir = self._provider_in(
             tmp_path,
             monkeypatch,
-            [{"id": "term-a", "working_directory": str(tmp_path / "repo"), "provider": "devin_cli"}],
+            [
+                {
+                    "id": "term-a",
+                    "working_directory": str(tmp_path / "repo"),
+                    "provider": "devin_cli",
+                }
+            ],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
         config_path.parent.mkdir(parents=True)
@@ -799,6 +811,44 @@ class TestDevinCliMcpOwnershipReconciliation:
 
         assert not config_path.exists()
         assert not sidecar_a.exists()
+
+    def test_orphan_chain_restores_the_original_operator_entry(self, tmp_path, monkeypatch):
+        provider_a, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        operator_entry = {"type": "stdio", "command": "operator"}
+        config_path.write_text(json.dumps({"mcpServers": {"tools": operator_entry}}))
+
+        # term-a overwrites the operator entry; term-b overwrites term-a's.
+        provider_a._deliver_mcp_servers({"tools": {"type": "stdio", "command": "a"}})
+        provider_b, _ = self._provider_in(tmp_path, monkeypatch, "term-b")
+        provider_b._deliver_mcp_servers({"tools": {"type": "stdio", "command": "b"}})
+
+        # term-a dies while the sibling lives: orphan sidecar. term-b is the
+        # last to close — the restore must follow the chain past term-a's
+        # entry back to the operator's, not pop it as CAO-owned cruft.
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: True)
+        provider_a.cleanup()
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider_b.cleanup()
+
+        data = json.loads(config_path.read_text())
+        assert data["mcpServers"]["tools"] == operator_entry
+
+    def test_a_structurally_corrupt_orphan_sidecar_does_not_crash_cleanup(
+        self, tmp_path, monkeypatch
+    ):
+        provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        corrupt = workdir / ".devin" / "mcp_config.local.cao-term-dead.json"
+        corrupt.write_text(json.dumps({"owned": ["not-a-dict"]}))
+
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider.cleanup()  # must not raise
+
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        assert not config_path.exists()
+        assert corrupt.exists()  # uninterpretable state is left in place
 
     def test_failed_sidecar_write_fails_the_delivery(self, tmp_path, monkeypatch):
         provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
