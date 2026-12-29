@@ -50,7 +50,8 @@ first.
   Claude Code session after `/clear`, or one whose `CLAUDE_CONFIG_DIR` differs from the
   server's. `input_tokens` excludes cached input, which has its own two columns.
   Launches that ended inside the retention window (90 days) are read after a server start,
-  so rows can appear for launches older than this feature.
+  so rows can appear for launches older than this feature. A transcript that can't be read
+  is logged once as `Usage read failed` and retried on every pass.
   Tests: `test/services/test_usage_reader.py`.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed

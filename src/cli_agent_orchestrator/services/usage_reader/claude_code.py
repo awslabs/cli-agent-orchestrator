@@ -12,7 +12,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from cli_agent_orchestrator.services.usage_reader.base import (
     ReadResult,
@@ -41,10 +41,11 @@ def session_files(transcript: Path) -> List[Path]:
     return [path for path in (transcript, *sorted(subagents.glob("**/*.jsonl"))) if path.is_file()]
 
 
-def read(path: Path, offset: int, since: datetime, until: Optional[datetime]) -> ReadResult:
-    """Fold the usage lines after ``offset`` whose timestamp is in ``[since, until)``.
+def read(path: Path, offset: int, owns: Callable[[datetime], bool], before: datetime) -> ReadResult:
+    """Fold the usage lines after ``offset`` whose timestamp ``owns`` accepts.
 
-    A last line without its newline is left for the next read. A line that can't
+    Stops at the first usage line written at or after ``before`` and leaves it for
+    the next read: who owns it may not be known yet. A last line without its newline is left for the next read. A line that can't
     be used is skipped and counted, never raised.
     """
     rows: Dict[str, UsageRow] = {}
@@ -62,9 +63,12 @@ def read(path: Path, offset: int, since: datetime, until: Optional[datetime]) ->
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 malformed += 1
                 continue
-            if row is None or row.observed_at < since:
+            if row is None:
                 continue
-            if until is not None and row.observed_at >= until:
+            if row.observed_at >= before:
+                offset -= len(line)
+                break
+            if not owns(row.observed_at):
                 continue
             first = rows.get(row.request_key)
             rows[row.request_key] = first.merged(row) if first else row

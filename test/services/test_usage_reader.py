@@ -5,8 +5,10 @@ The transcripts are made up here, in the line structure Claude Code 2.1.x writes
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.services import data_foundation
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.services.usage_reader.base import TokenCounts
-from cli_agent_orchestrator.services.usage_reader.service import UsagePoller
+from cli_agent_orchestrator.services.usage_reader.service import UsagePoller, usage_poll_daemon
 
 SESSION = "11111111-2222-4333-8444-555555555555"
 SECRET = "do-not-store-this"
@@ -231,6 +233,48 @@ class TestWhichLaunch:
         assert database.list_agent_usage(first) == []
         assert len(database.list_agent_usage(second)) == 1
 
+    def test_a_live_launch_counts_again_after_a_later_one_ends(self, projects):
+        first = _launch("aaaa0001")
+        second = _launch("aaaa0002", at=START + timedelta(minutes=10))
+        _stamp(second, ended_at=START + timedelta(minutes=20))
+        _append(
+            projects / f"{SESSION}.jsonl",
+            _line("msg_1", minutes=5),
+            _line("msg_2", minutes=15),
+            _line("msg_3", minutes=25),
+        )
+        UsagePoller().run_once()
+        assert [r["request_key"] for r in database.list_agent_usage(first)] == ["msg_1", "msg_3"]
+        assert [r["request_key"] for r in database.list_agent_usage(second)] == ["msg_2"]
+
+    def test_a_session_resumed_during_a_pass_counts_once(self, projects, monkeypatch):
+        from cli_agent_orchestrator.services.usage_reader import claude_code
+
+        def minutes_from_start(at):
+            return (at - START).total_seconds() / 60
+
+        first = _launch("aaaa0001")
+        path = projects / f"{SESSION}.jsonl"
+        _append(path, _line("msg_1", minutes=5))
+        real = claude_code.index_transcripts
+        resumed = []
+
+        def index():
+            # Runs after the pass has listed the launches.
+            if not resumed:
+                database.finalize_launch_records(["aaaa0001"], "deleted")
+                now = datetime.now(timezone.utc)
+                resumed.append(_launch("aaaa0002", at=now))
+                _append(path, _line("msg_2", minutes=minutes_from_start(now)))
+            return real()
+
+        monkeypatch.setattr(claude_code, "index_transcripts", index)
+        poller = UsagePoller()
+        for _ in range(2):
+            poller.run_once()
+        assert [r["request_key"] for r in database.list_agent_usage(first)] == ["msg_1"]
+        assert [r["request_key"] for r in database.list_agent_usage(resumed[0])] == ["msg_2"]
+
     def test_subagents_count_and_a_copied_request_counts_once(self, projects):
         launch = _launch()
         folder = projects / SESSION / "subagents"
@@ -309,6 +353,78 @@ class TestWhichLaunch:
         monkeypatch.setattr(claude_code, "read", read)
         UsagePoller().run_once()
         assert [r["launch_id"] for r in database.list_agent_usage()] == [good]
+
+    def test_an_unreadable_file_is_retried_alone_and_logged_once(
+        self, projects, monkeypatch, caplog
+    ):
+        from cli_agent_orchestrator.services.usage_reader import claude_code
+
+        now = datetime.now(timezone.utc)
+        ended = _launch("aaaa0001")
+        _stamp(ended, ended_at=now - timedelta(minutes=30))
+        folder = projects / SESSION / "subagents"
+        _append(projects / f"{SESSION}.jsonl", _line("msg_1"))
+        _append(folder / "agent-a.jsonl", _line("msg_2"))
+        _append(folder / "agent-b.jsonl", _line("msg_3"))
+        other = _launch("aaaa0002", session="other")
+        _stamp(other, ended_at=now - timedelta(minutes=30))
+        _append(projects / "other.jsonl", _line("msg_4"))
+        real_read, real_files = claude_code.read, claude_code.session_files
+        blocked, looked_at = [True], []
+
+        def read(path, *args):
+            if blocked and path.stem == "agent-a":
+                raise PermissionError(path)
+            return real_read(path, *args)
+
+        def session_files(transcript):
+            looked_at.append(transcript.stem)
+            return real_files(transcript)
+
+        monkeypatch.setattr(claude_code, "read", read)
+        monkeypatch.setattr(claude_code, "session_files", session_files)
+        poller = UsagePoller()
+        for _ in range(2):
+            poller.run_once()
+        keys = [r["request_key"] for r in database.list_agent_usage(ended)]
+        assert keys == ["msg_1", "msg_3"]
+        assert looked_at == [SESSION, "other", SESSION]
+        assert caplog.text.count("Usage read failed") == 1
+
+        blocked.clear()
+        for _ in range(2):
+            poller.run_once()
+        assert len(database.list_agent_usage(ended)) == 3
+        assert looked_at == [SESSION, "other", SESSION, SESSION]
+
+    def test_cancelling_the_daemon_stops_the_pass_and_waits_for_it(self, projects, monkeypatch):
+        from cli_agent_orchestrator.services.usage_reader import claude_code
+
+        _launch()
+        _append(projects / f"{SESSION}.jsonl", _line("msg_1"))
+        _append(projects / SESSION / "subagents" / "agent-a.jsonl", _line("msg_2"))
+        reading, release = threading.Event(), threading.Event()
+        real = claude_code.read
+
+        def read(*args):
+            reading.set()
+            assert release.wait(10)
+            return real(*args)
+
+        monkeypatch.setattr(claude_code, "read", read)
+
+        async def scenario():
+            task = asyncio.create_task(usage_poll_daemon())
+            assert await asyncio.to_thread(reading.wait, 10)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            waited = not task.done()
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            return waited, [r["request_key"] for r in database.list_agent_usage()]
+
+        assert asyncio.run(scenario()) == (True, ["msg_1"])
 
 
 class TestSettingsAndStore:

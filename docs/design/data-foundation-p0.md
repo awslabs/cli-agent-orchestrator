@@ -487,10 +487,11 @@ Codex, the price table, the cost column and the OTel output are not built. `cost
 |---|---|---|
 | The slug rule and dedupe on `message.id` are unconfirmed | The reader still matches on the session id, whatever the folder. `message.id` is enough for tokens | No session id was in two folders. All 646 multi-line responses repeated identical usage |
 | `INSERT OR IGNORE` on `(launch_id, request_key)` | A later line of a stored request adds its tool calls to the row; `source_offset` stops a line from counting twice | A response's tool calls are spread over its lines. The first lines held 220 of 1,125 |
-| Read a launch from `MAX(source_offset)`, else from the start | Also only lines inside the launch's own time window | A resumed launch shares the transcript, so it would claim the earlier launch's usage |
+| Read a launch from `MAX(source_offset)`, else from the start | Also only lines inside the launch's own time window. While two launches of a session run, the later one owns the lines; the earlier one owns them again once it ends | A resumed launch shares the transcript, so it would claim the earlier launch's usage |
+| Shutdown not mentioned | Cancelling the poller stops the pass before its next file and waits for it | The pass must not write after the server lock is released |
 | One transcript per launch | Also `<session-id>/subagents/**/*.jsonl`, with one offset per file | Subagents write their own files. A request copied into a second file counts once, and the main transcript wins |
 | Retention deletes rows by `created_at` | By the launch's `ended_at`, all rows of a launch together | The rows hold the read position. Deleting some while the launch is still read would bring them back |
 | A final read hooked into teardown | Each pass also covers launches that ended since the last one; after a server start, all that ended inside the retention window | The transcript outlives the terminal, so teardown stays unchanged and a crash loses nothing |
 | `<synthetic>` messages not mentioned | Skipped | They are Claude Code's own messages, not model requests |
 
-Known gap: `/clear` starts a new session id that CAO does not know, so usage after it is not read.
+Known gaps: when two launches of one session run at the same time, usage is credited by time, not by which of them made the request. `/clear` starts a new session id that CAO does not know, so usage after it is not read.

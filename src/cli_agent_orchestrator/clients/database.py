@@ -6,6 +6,7 @@ import os
 import uuid
 from dataclasses import asdict, fields
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -40,7 +41,6 @@ from sqlalchemy import (
     func,
     literal_column,
     or_,
-    select,
     text,
 )
 from sqlalchemy.exc import SQLAlchemyError
@@ -661,7 +661,7 @@ class LaunchRecordModel(Base):
         Index("ix_launch_records_terminal_id", "terminal_id"),
         Index("ix_launch_records_created_at", "created_at"),
         Index("ix_launch_records_ended_at", "ended_at"),
-        # list_usage_launches looks up the next launch of a session.
+        # list_usage_launches looks up the other launches of a session.
         Index("ix_launch_records_provider_session", "provider", "provider_session_id"),
         {"sqlite_autoincrement": True},
     )
@@ -782,14 +782,26 @@ class AgentUsageModel(Base):
 
 
 class UsageLaunch(NamedTuple):
-    """A launch whose transcript may hold usage, and the time window that is its own."""
+    """A launch whose transcript may hold usage, and the times that are its own."""
 
     launch_id: int
     terminal_id: str
     provider: str
     provider_session_id: str
     since: datetime
-    until: Optional[datetime]
+    ended_at: Optional[datetime]
+    # Start and end of each later launch of the same session.
+    later: Tuple[Tuple[datetime, Optional[datetime]], ...]
+
+    def owns(self, at: datetime) -> bool:
+        """Whether a line written at ``at`` belongs to this launch."""
+        return _within(at, self.since, self.ended_at) and not any(
+            _within(at, start, end) for start, end in self.later
+        )
+
+
+def _within(at: datetime, start: datetime, end: Optional[datetime]) -> bool:
+    return start <= at and (end is None or at < end)
 
 
 class SpawnEdgeInput(NamedTuple):
@@ -1058,24 +1070,22 @@ def _add_launch_record(
 def list_usage_launches(provider: str, ended_since: datetime) -> List[UsageLaunch]:
     """Launches of ``provider`` that are open or ended at/after ``ended_since``. May raise.
 
-    A resumed launch shares its transcript with the launch before it. The window
-    of each runs from its own start to its end, or to the start of the next launch
-    of that session if that is earlier, so no line belongs to two launches.
+    A resumed launch shares its transcript with the launches before it. While two
+    of them run, the later one owns the lines, and the earlier one owns them again
+    once the later one ends. So no line belongs to two launches.
     """
     with SessionLocal() as db:
-        later = aliased(LaunchRecordModel)
-        next_start = (
-            select(func.min(later.created_at))
-            .where(
-                later.provider == LaunchRecordModel.provider,
-                later.provider_session_id == LaunchRecordModel.provider_session_id,
-                later.id > LaunchRecordModel.id,
+        other = aliased(LaunchRecordModel)
+        pairs = (
+            db.query(LaunchRecordModel, other)
+            .outerjoin(
+                other,
+                and_(
+                    other.provider == LaunchRecordModel.provider,
+                    other.provider_session_id == LaunchRecordModel.provider_session_id,
+                    other.id != LaunchRecordModel.id,
+                ),
             )
-            .correlate(LaunchRecordModel)
-            .scalar_subquery()
-        )
-        rows = (
-            db.query(LaunchRecordModel, next_start)
             .filter(
                 LaunchRecordModel.provider == provider,
                 LaunchRecordModel.provider_session_id.isnot(None),
@@ -1084,20 +1094,24 @@ def list_usage_launches(provider: str, ended_since: datetime) -> List[UsageLaunc
                     LaunchRecordModel.ended_at >= ended_since,
                 ),
             )
-            .order_by(LaunchRecordModel.id.asc())
+            .order_by(LaunchRecordModel.id.asc(), other.id.asc())
             .all()
         )
-        return [
-            UsageLaunch(
-                launch_id=record.id,
-                terminal_id=record.terminal_id,
-                provider=record.provider,
-                provider_session_id=record.provider_session_id,
-                since=record.created_at,
-                until=min((t for t in (record.ended_at, following) if t is not None), default=None),
+        launches = []
+        for record, group in groupby(pairs, key=lambda pair: pair[0]):
+            others = [o for _, o in group if o is not None]
+            launches.append(
+                UsageLaunch(
+                    launch_id=record.id,
+                    terminal_id=record.terminal_id,
+                    provider=record.provider,
+                    provider_session_id=record.provider_session_id,
+                    since=record.created_at,
+                    ended_at=record.ended_at,
+                    later=tuple((o.created_at, o.ended_at) for o in others if o.id > record.id),
+                )
             )
-            for record, following in rows
-        ]
+        return launches
 
 
 def get_usage_offsets(launch_id: int) -> Dict[str, int]:
