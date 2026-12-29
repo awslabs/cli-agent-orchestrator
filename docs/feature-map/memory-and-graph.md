@@ -87,7 +87,7 @@ Tags:    (none)
 
 The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key from `memory.injection.note_rulings` to unpin it.
 
-With `memory.state.replace=true` in the isolated home, save two bodies to the same state key. Check that `cao memory show` displays the second body and `memory_get(include_history=true)` returns both. Apply the returned MCP undo call and verify `show` displays the first body again.
+Set `memory.state.replace=true` in the isolated home and restart the MCP server, which registers `memory_restore` only at startup. Then save two bodies to the same key with the MCP tool `memory_store` and `kind="state"`; the `cao memory store` command prints no undo call. Check that `cao memory show` displays the second body and `memory_get(include_history=true)` returns both. Apply the undo call from the second reply and verify `show` displays the first body again.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

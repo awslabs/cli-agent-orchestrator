@@ -1828,6 +1828,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``parser.lenient`` (bool) — parse valid native topics without canonical timestamps.
         ``recall.v2_fields`` (bool) — add recall dates, match reason, status, and history count.
         ``relationships.content_links`` (bool) — parse authored links into relationship edges.
+        ``state.replace`` (bool) — replace the current text of a state note and keep its history.
         ``supersede.auto`` (bool) — report same-key replacements with a version-pinned undo hint.
         ``entities.enabled`` (bool) — opt into the native memory entity map.
         ``dream.retention_days`` (int, 0..365000) — retain isolated dream staging runs.

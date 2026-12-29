@@ -418,9 +418,10 @@ history entry or undo hint. Turning the setting off resumes appending and
 preserves the archive.
 
 If a hand edit to an older visible entry shifts a saved boundary, CAO recovers
-entries from dated headings. If the current text contains a line shaped like a
-dated heading, only the text after the last such line appears as current and the
-preceding text remains in history.
+entries from dated headings. Only then does a line shaped like a dated heading
+also split the current text: the text after the last such line appears as
+current and the preceding text remains in history. Without such an edit, text
+with dated lines stays whole.
 
 Upgrade all writers before enabling replacement. An older CAO can damage the
 archive or append directly to the current entry. After such an append, the new
@@ -854,8 +855,8 @@ hidden or resurrected by this feature.
 
 Every supersede and every undo writes one line to the memory audit log
 (`logs/memory/<date>.md`): `memory_superseded` or `memory_supersede_undone`,
-with the key, scope, reason and superseding key. The line never contains note
-content.
+with the key, scope, reason and superseding key. A replaced state note and its
+undo use the reason `state_replace`. The line never contains note content.
 
 `memory.supersede.auto` defaults to `false`. Before you turn it on, set
 `memory.compile_mode` to `append` (its default is `llm`). In `llm` mode the
@@ -1247,7 +1248,7 @@ canonical heading, so both use the newest merged entry timestamp.
 existing database dates, or file modification time as fallbacks. The default dry-run and
 ordinary `--apply` do not alter topic content. Adding `--add-headings` with `--apply` writes
 the original to a sibling `.md.bak` file before adding the canonical heading; repeating the
-command is idempotent.
+command is idempotent. A note with archived state history gets no added heading.
 
 Because newly visible notes join recall, the default recency-ranked keyword results may
 shift. A later memory-v2 phase adds BM25 as the default ranking mode.
