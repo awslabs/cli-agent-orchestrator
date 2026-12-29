@@ -99,9 +99,10 @@ fi
 
 ## Run only when there is news
 
-A flow's `script` checks for changes before CAO starts an agent. Make it executable
-and print one JSON object. On `{"execute": false, "output": {}}`, CAO skips the
-launch and advances the schedule. Relative `script` paths start at the flow file's directory.
+A flow's `script` checks for changes before CAO starts an agent. Make it
+executable and have it print one JSON object within 30 seconds. On
+`{"execute": false, "output": {}}`, CAO skips the launch and advances the
+schedule. Relative `script` paths start at the flow file's directory.
 
 Keep `cao-server` running with `python3` and Claude Code on its `PATH`. Save
 `report-news.md` and `check-news.py` in the same directory.
@@ -143,6 +144,15 @@ print(json.dumps({"execute": bool(output), "output": output}))
 Publish items in order (`1.txt`, `2.txt`, and so on). Rename each finished
 file into place and keep it unchanged. An item stays due until the cursor records it.
 
+On a tick with news, CAO can close the previous flow session, including its
+workers. It skips the launch if the first terminal reports `processing`. An
+idle supervisor with active workers or an agent waiting for your answer can
+still be closed. Use this flow for work one agent can finish in one turn.
+
+If the agent stops before writing the cursor, another tick can start a new
+billable agent for the same item. Check `cao schedule list` and the reports.
+To stop a flow that keeps retrying, run `cao schedule disable report-news`.
+
 ```bash
 mkdir -p news
 printf '%s\n' 'The weekly report is ready.' > news/1.tmp
@@ -152,17 +162,7 @@ cao install developer --provider claude_code
 cao schedule add report-news.md
 ```
 
-### Use the same check with an existing terminal
-
-Run the script from your timer and end the tick on `execute: false`. On `true`,
-send the item path and number to the idle agent using `POST /terminals/{terminal_id}/input`
-with the `message` query parameter. Keep one item in flight and advance the
-cursor after the agent acknowledges it.
-
-An empty CAO inbox already returns without typing. A worker's automatic
-reply can still wake its caller when the worker finishes or fails to pick up
-the task. Set `expect_callback: false` on `assign` only when the caller can
-continue without a reply. [Inbox delivery](inbox-delivery.md)
+For a long-running watcher, [use this guard with a timer that sends to an existing terminal](#use-the-same-check-with-an-existing-terminal).
 
 ## Flow commands
 
@@ -252,3 +252,37 @@ own `cao workflow approve <plan_id>` once `workflow.require_approval` is enabled
 The example also bounds its own noise: notifications are grouped into epochs with
 a 90-day re-entry cooldown and lifetime caps, so a permanently stale PR receives a
 small constant number of comments rather than one per run forever.
+
+## Use the same check with an existing terminal
+
+Save `wake-agent.py` beside `check-news.py` and run `chmod +x wake-agent.py`.
+Use `cao session list` to find the session name and its first terminal ID.
+With `cao` on the timer's `PATH`, run `./wake-agent.py "$session" "$terminal_id"`
+with those values. Use one timer for the queue and keep its ticks from overlapping.
+Disable `report-news` if it is registered for the same queue.
+
+The script sends only when there is news and the terminal reports `idle` or
+`completed`. When the terminal is busy, the CLI returns an error and the item
+stays due. The agent writes the report, then updates the cursor. A send alone
+leaves the cursor at the last reported item.
+
+```python
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+session, terminal = sys.argv[1:]
+guard = Path(__file__).resolve().with_name("check-news.py")
+check = json.loads(subprocess.check_output([str(guard)], text=True))
+if check["execute"]:
+    item = check["output"]
+    message = (
+        f"Read {item['item']} and write a short report to {item['item']}.report.md. "
+        f"Write {item['number']} to a temporary file beside {item['cursor']}, "
+        f"then rename it over {item['cursor']}."
+    )
+    command = ["cao", "session", "send", session, message, "--terminal", terminal, "--async"]
+    sys.exit(subprocess.run(command).returncode)
+```

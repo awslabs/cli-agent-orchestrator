@@ -7,11 +7,15 @@ another turn even when there is nothing to do.
 
 ## Keep context ready for an hour
 
-Use Claude Code's one-hour prompt cache when the same conversation often
-resumes after the five-minute cache expires and before an hour has passed.
-The longer cache costs more to write. Choose `5m` for short-lived workers or
-turns that usually come within five minutes or at least an hour apart. Cache
-hits also need a matching prompt prefix.
+With a Claude subscription, Claude Code already requests an hour for the
+main conversation within your plan's included usage. Each model has its own
+cache, so switching models makes the next request read the conversation again.
+[Claude Code prompt caching](https://code.claude.com/docs/en/prompt-caching)
+
+On usage-based billing, a longer cache write costs more. Choose `1h` when the
+same conversation often resumes after five minutes and before an hour. Choose
+`5m` for short-lived workers or when turns usually come within five minutes or
+at least an hour apart.
 
 For Claude Code 2.1.242 or later, add this to the profile's front matter. It
 applies to the main conversation on the next launch.
@@ -21,8 +25,8 @@ claudeConfig:
   prompt_cache_ttl: 1h
 ```
 
-For a server default, put `"claude_prompt_cache_ttl": "1h"` in the `server`
-object in `settings.json`. The profile takes precedence. [Server settings](configuration.md#server-server)
+For a server default, run `cao config set server.claude_prompt_cache_ttl 1h`.
+A profile value takes precedence. [Server settings](configuration.md#server-server)
 
 ## Wake an agent only when there is news
 
@@ -30,22 +34,59 @@ Check for changes before each scheduled launch or input to an existing terminal.
 
 ## Start a fresh conversation in the same terminal
 
-1. Pause the timer. Let the current turn and expected worker replies finish.
-2. Ask the agent to save the goal, open work, blockers, and next action in a
-   handover file. Verify the file and wait for an empty, ready input box.
-3. Send `/clear` for Claude Code or `/new` for Codex as the `message` query
-   parameter of `POST /terminals/{terminal_id}/input`. Success confirms dispatch.
-   Check the pane for a fresh conversation in the same terminal. If needed,
-   run the command in the provider UI. [Claude Code commands](https://code.claude.com/docs/en/commands) · [Codex commands](https://developers.openai.com/codex/cli/slash-commands)
-4. Ask the agent to read the handover by absolute path and confirm the next
-   action. Then resume the timer.
+1. Pause the timer and other senders. Let the current turn finish and all
+   expected worker replies arrive. Keep senders paused until the handover is
+   loaded into the fresh conversation.
+2. Set `session` and `terminal_id` from `cao session list`. Check the inbox
+   before saving the handover. Use a bearer header if your server requires one. [API authentication](configuration.md#auth-auth--env-var-only)
 
-Use `/compact` in either provider to keep a summary of the conversation.
+   ```bash
+   api_url="http://${CAO_API_HOST:-127.0.0.1}:${CAO_API_PORT:-9889}"
+   curl -fsS -w '\n' "$api_url/terminals/$terminal_id/inbox/messages?order=desc&limit=5"
+   curl -fsS -w '\n' "$api_url/terminals/$terminal_id/inbox/messages?status=pending&limit=1"
+   ```
+
+   If either request fails, resolve the error before continuing. Let the agent
+   finish pending work. When the pending query returns `[]` and the pane is
+   ready, note the latest message ID.
+3. Ask for a handover through CAO, then read the file yourself. CAO can prepend
+   memory notes to its first send to a terminal, including after a restart.
+   Send the handover request before any slash command so the notes go with the request.
+
+   ```bash
+   cao session send "$session" "Save the goal, open work, blockers, and next action to /absolute/path/handover.md" --terminal "$terminal_id"
+   ```
+
+4. Repeat the inbox checks. If a new message arrived or one is pending,
+   let the agent finish the work and repeat steps 2–4. Check for an empty,
+   ready input box before resetting.
+5. Send `/clear` for Claude Code or `/new` for Codex. The CLI checks for
+   `idle` or `completed` in a separate request before dispatch.
+
+   ```bash
+   cao session send "$session" "/clear" --terminal "$terminal_id" --async
+   ```
+
+   Check the pane for a fresh conversation in the same terminal. If the
+   command did not run, repeat step 4 before entering it in the provider UI.
+   If Codex offers a checkout choice, choose the current directory. [Claude Code commands](https://code.claude.com/docs/en/commands) · [Codex commands](https://developers.openai.com/codex/cli/slash-commands)
+6. Ask the agent to read the handover by absolute path and confirm the next
+   action. Then resume the timer and other senders.
+
+Use `/resume` to reopen the previous conversation or `/compact` to keep a
+summary of the current conversation.
 
 ## Limit how much context the agent carries
 
 Set `claudeConfig.auto_compact_tokens` for Claude Code or
-`codexConfig.model_auto_compact_token_limit` for Codex. The provider summarizes
-older context at the limit. This can reduce input tokens on later turns, and
-compaction can use tokens itself. The summary can omit details such as old tool
-results or a decision. Save those details in a file. [Profile reference](agent-profile.md#cache-lifetime-and-compaction)
+`codexConfig.model_auto_compact_token_limit` for Codex. For example, use this
+in a Claude Code profile. The minimum is 100,000 tokens. [Profile reference](agent-profile.md#cache-lifetime-and-compaction)
+
+```yaml
+claudeConfig:
+  auto_compact_tokens: 200000
+```
+
+The provider summarizes older context to reduce the input on later turns.
+Compaction can use tokens itself. The summary can omit details such as old tool
+results or a decision. Save those details in a file.
