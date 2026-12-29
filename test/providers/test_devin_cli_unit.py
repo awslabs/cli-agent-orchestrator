@@ -640,7 +640,13 @@ class TestDevinCliMcpSiblingRegistry:
         provider, workdir = self._provider_in(
             tmp_path,
             monkeypatch,
-            [{"id": "term-b", "working_directory": str(tmp_path / "elsewhere")}],
+            [
+                {
+                    "id": "term-b",
+                    "working_directory": str(tmp_path / "elsewhere"),
+                    "provider": "devin_cli",
+                }
+            ],
         )
         config_path = workdir / ".devin" / "mcp_config.local.json"
 
@@ -849,6 +855,27 @@ class TestDevinCliMcpOwnershipReconciliation:
         config_path = workdir / ".devin" / "mcp_config.local.json"
         assert not config_path.exists()
         assert corrupt.exists()  # uninterpretable state is left in place
+
+    def test_a_terminal_that_never_delivered_still_reconciles_orphans(self, tmp_path, monkeypatch):
+        """The last Devin terminal standing reconciles even with nothing of its own."""
+        provider_a, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        sidecar_a = workdir / ".devin" / "mcp_config.local.cao-term-a.json"
+
+        provider_a._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        # term-a defers to the live sibling term-b and is then deleted.
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: True)
+        provider_a.cleanup()
+        assert sidecar_a.exists()
+
+        # term-b never delivered any MCP servers of its own — but as the last
+        # Devin terminal in the workdir it is the only one left to reconcile.
+        provider_b, _ = self._provider_in(tmp_path, monkeypatch, "term-b")
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider_b.cleanup()
+
+        assert not config_path.exists()
+        assert not sidecar_a.exists()
 
     def test_failed_sidecar_write_fails_the_delivery(self, tmp_path, monkeypatch):
         provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")

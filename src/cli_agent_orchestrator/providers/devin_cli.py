@@ -395,8 +395,16 @@ class DevinCliProvider(BaseProvider):
 
             terminals = _db.list_all_terminals()
         except Exception as exc:
-            logger.debug("Could not list terminals for %s: %s", self.terminal_id, exc)
-            return False
+            # Fail closed: a lookup that cannot prove the absence of siblings
+            # must not let cleanup treat live siblings' sidecars as orphaned —
+            # that would remove entries still being served and destroy the
+            # ownership records needed to restore overwritten operator entries.
+            logger.warning(
+                "Could not list terminals for %s, assuming siblings exist: %s",
+                self.terminal_id,
+                exc,
+            )
+            return True
         target = str(workdir)
         # Rows are keyed by ``id`` (the TerminalModel primary key), not
         # ``terminal_id`` — list_all_terminals() has no ``terminal_id`` key, so
@@ -426,18 +434,19 @@ class DevinCliProvider(BaseProvider):
         # A reconstructed post-restart instance carries no in-memory state;
         # the ownership sidecar written at delivery is its restart-safe copy.
         self._restore_mcp_ownership_from_sidecar()
-        config_path = self._mcp_config_path
+        # The config path is deterministic per working directory — derive it
+        # even when this terminal never delivered MCP servers. A terminal with
+        # no servers of its own can still be the last Devin terminal standing
+        # in the workdir, and then it is the only one left to reconcile the
+        # orphaned ownership of terminals that deferred their cleanup to it.
+        config_path = self._mcp_config_path or (
+            self._terminal_workdir() / ".devin" / "mcp_config.local.json"
+        )
         owned = self._mcp_owned_servers
         file_preexisted = self._mcp_file_preexisted
+        delivered = bool(owned)
         self._mcp_config_path = None
         self._mcp_owned_servers = {}
-        if config_path is None or not owned:
-            # Nothing to clean — any sidecar left behind is useless state.
-            try:
-                self._mcp_sidecar_path().unlink(missing_ok=True)
-            except OSError:
-                pass
-            return None
         try:
             mutated = False
             sibling_blocked = False
@@ -447,7 +456,9 @@ class DevinCliProvider(BaseProvider):
             # decided by its FIRST writer: a later terminal always finds it
             # already there. Reconciliation therefore propagates the flag —
             # any consumed sidecar with preexisted=False proves CAO ancestry.
-            cao_born = not file_preexisted
+            # A terminal that never delivered has no evidence of its own; the
+            # default stays conservative (do not delete) in that case.
+            cao_born = delivered and not file_preexisted
 
             def compute(existing_text: str) -> str:
                 nonlocal mutated, sibling_blocked, cao_born
@@ -464,6 +475,7 @@ class DevinCliProvider(BaseProvider):
                 if self._has_live_siblings(config_path.parent.parent):
                     sibling_blocked = True
                     return existing_text
+
                 # Reconcile orphaned ownership sidecars: with no live Devin
                 # sibling in this workdir, any other sidecar belongs to a
                 # terminal that is already gone — deleted while a sibling was
@@ -471,9 +483,20 @@ class DevinCliProvider(BaseProvider):
                 # Their entries are served by nobody now; fold their ownership
                 # into this pass so overwritten operator entries are restored
                 # rather than dropped, and consume the sidecars afterwards.
-                combined = dict(owned)
-                orphan_owned_docs: list = []
-                orphan_record_count = 0
+                def collect(records_by_name: dict, records) -> None:
+                    for name, record in records.items():
+                        # In-memory ownership is a (written, prior) tuple;
+                        # sidecar JSON carries {"written": ..., "prior": ...}.
+                        if isinstance(record, (tuple, list)) and len(record) == 2:
+                            records_by_name.setdefault(name, []).append((record[0], record[1]))
+                            continue
+                        if not isinstance(record, dict) or "written" not in record:
+                            continue
+                        prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
+                        records_by_name.setdefault(name, []).append((record["written"], prior))
+
+                records_by_name: dict = {}
+                collect(records_by_name, owned)
                 for other in config_path.parent.glob("mcp_config.local.cao-*.json"):
                     if other == self._mcp_sidecar_path():
                         continue
@@ -490,51 +513,39 @@ class DevinCliProvider(BaseProvider):
                         # corrupt state: skip it entirely rather than crash
                         # the pass or consume what cannot be interpreted.
                         continue
-                    orphan_owned_docs.append(owned_doc)
-                    orphan_record_count += len(owned_doc)
+                    collect(records_by_name, owned_doc)
                     if doc.get("file_preexisted") is False:
                         cao_born = True
-                    merged = False
-                    for name, record in owned_doc.items():
-                        if name in combined or not isinstance(record, dict):
-                            continue
-                        if "written" not in record:
-                            continue
-                        prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
-                        combined[name] = (record["written"], prior)
-                        merged = True
-                    if merged or not owned_doc:
-                        # Consume even a mergeless sidecar: its entries either
-                        # matched another terminal's records already or it
-                        # owned nothing — either way it is dead state.
-                        orphan_sidecars.append(other)
-                # Chain restoration: when terminal B overwrote the entry
-                # terminal A had written, B's record names A's entry as its
-                # prior — and restoring A's entry would recreate a dead
-                # terminal's cruft while losing the pre-CAO operator entry
-                # that A itself overwrote. Follow the chain through every
-                # orphan record until the prior is no longer a CAO-written
-                # entry. Bounded by the number of records so corrupted
+                    # Every validated orphan is dead state once this pass
+                    # completes: its records either applied, matched another
+                    # terminal's, or no longer describe the file. Corrupt
+                    # sidecars above are the only ones left in place.
+                    orphan_sidecars.append(other)
+                # Restoration starts from whichever record describes the
+                # CURRENT file entry — a later terminal's overwrite makes the
+                # earlier records stale, and restoring those would resurrect
+                # dead terminals' cruft. The overwrite chain is then followed
+                # backwards: when the recorded prior is itself an entry some
+                # other terminal wrote, that terminal's record names the
+                # deeper prior, until the chain bottoms out at the pre-CAO
+                # operator entry (restored) or at nothing (entry removed).
+                # The descent is bounded by the record count so corrupted
                 # sidecars with cyclic priors cannot loop forever.
-                for _ in range(orphan_record_count + len(owned) + 1):
-                    extended = False
-                    for owned_doc in orphan_owned_docs:
-                        for name, record in owned_doc.items():
-                            if name not in combined or not isinstance(record, dict):
-                                continue
-                            if "written" not in record:
-                                continue
-                            cur_written, cur_prior = combined[name]
-                            if cur_prior is _PRIOR_ABSENT or cur_prior != record["written"]:
-                                continue
-                            prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
-                            combined[name] = (cur_written, prior)
-                            extended = True
-                    if not extended:
-                        break
-                for name, (written, prior) in combined.items():
-                    if servers.get(name) != written:
+                for name, records in records_by_name.items():
+                    current = servers.get(name)
+                    match = next((r for r in records if r[0] == current), None)
+                    if match is None:
+                        # Not ours anymore — either never written by CAO or
+                        # rewritten since delivery. Left alone either way.
                         continue
+                    prior = match[1]
+                    for _ in range(len(records)):
+                        if prior is _PRIOR_ABSENT:
+                            break
+                        deeper = next((r for r in records if r[0] == prior), None)
+                        if deeper is None:
+                            break
+                        prior = deeper[1]
                     mutated = True
                     if prior is _PRIOR_ABSENT or self._is_cao_owned_entry(prior):
                         servers.pop(name, None)

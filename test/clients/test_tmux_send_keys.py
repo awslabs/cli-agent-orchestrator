@@ -1,5 +1,6 @@
 """Tests for TmuxClient.send_keys paste-buffer implementation."""
 
+import subprocess
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -17,6 +18,10 @@ def client():
 def mock_subprocess():
     with patch("cli_agent_orchestrator.clients.tmux.subprocess") as mock:
         mock.run.return_value = None
+        # The module under test catches subprocess.CalledProcessError — the
+        # mock must expose the real exception class or the except clause
+        # itself raises TypeError.
+        mock.CalledProcessError = subprocess.CalledProcessError
         yield mock
 
 
@@ -235,6 +240,59 @@ class TestSendKeys:
         literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
         assert len(literal_calls) > 1
         assert "".join(c[0][0][-1] for c in literal_calls) == msg
+
+    def test_literal_path_escapes_a_trailing_semicolon(self, client, mock_subprocess):
+        """tmux drops an unescaped ``;`` at the end of a command token.
+
+        The escape is one backslash before the trailing semicolon — tmux
+        consumes exactly one backslash there, so a payload already ending in
+        ``\\;`` must gain one too.
+        """
+        client.send_keys("sess", "win", "hello;", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert literal_calls[-1][0][0][-1] == "hello\\;"
+
+        mock_subprocess.reset_mock()
+        client.send_keys("sess", "win", "a\\;", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert literal_calls[-1][0][0][-1] == "a\\\\;"
+
+    def test_literal_path_mid_token_semicolons_pass_through(self, client, mock_subprocess):
+        """Only the token-final semicolon is special to tmux."""
+        client.send_keys("sess", "win", "he;llo;z", use_paste_buffer=False)
+        literal_calls = [c for c in payload_calls(mock_subprocess) if c[0][0][2] == "-l"]
+        assert "".join(c[0][0][-1] for c in literal_calls) == "he;llo;z"
+
+    def test_literal_path_failure_redacts_the_payload(self, client, mock_subprocess):
+        """A failing literal send-keys re-raises without the payload in argv.
+
+        dispatch_input logs exceptions at ERROR — an argv carrying the message
+        chunk would leak user input into the log (CWE-532).
+        """
+        literal_count = [0]
+
+        def fail_on_second_chunk(cmd, **kwargs):
+            if "-l" in cmd:
+                literal_count[0] += 1
+                if literal_count[0] == 2:
+                    raise subprocess.CalledProcessError(1, cmd)
+            return MagicMock()
+
+        mock_subprocess.run.side_effect = fail_on_second_chunk
+
+        secret = "s3cr3t-payload " * 600  # multi-chunk so a later chunk fails
+        with pytest.raises(subprocess.CalledProcessError) as excinfo:
+            client.send_keys("sess", "win", secret, use_paste_buffer=False, enter_count=0)
+
+        err = excinfo.value
+        assert err.returncode == 1
+        assert secret[:100] not in str(err.cmd)
+        assert secret[:100] not in str(err)
+        assert any("<" in str(arg) and "chars>" in str(arg) for arg in err.cmd)
+        # Later chunks and any Enter submission never happen after the failure.
+        assert literal_count[0] == 2
+        sent = [c for c in mock_subprocess.run.call_args_list if c[0][0][-1] == "C-m"]
+        assert not sent
 
     def test_literal_path_fires_pre_write_hook_before_the_first_write(
         self, client, mock_subprocess

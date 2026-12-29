@@ -680,17 +680,37 @@ def _command_inside_pty_proxy(pane_pid: int) -> Optional[str]:
 _SEND_KEYS_LITERAL_CHUNK_BYTES = 8000
 
 
+def _escape_tmux_token_tail(chunk: str) -> str:
+    """Backslash-escape a trailing semicolon so tmux delivers it literally.
+
+    tmux command parsing treats a ``;`` at the END of a command token as a
+    command separator — it is dropped instead of reaching the pane — unless
+    the character before it is a backslash, in which case exactly one
+    backslash is consumed and the semicolon passes through. Mid-token
+    semicolons and trailing backslashes are never special. Inserting one
+    backslash before a trailing ``;`` is therefore always correct: an
+    unescaped terminator becomes escaped, and an already-escaped one gains
+    the backslash tmux is about to consume.
+    """
+    if chunk.endswith(";"):
+        return chunk[:-1] + "\\;"
+    return chunk
+
+
 def _literal_key_chunks(text: str, limit: int = _SEND_KEYS_LITERAL_CHUNK_BYTES):
     """Yield ``text`` in slices whose UTF-8 encoding stays under ``limit`` bytes.
 
     ``send-keys -l`` cannot split a multi-byte character across two invocations,
     so chunks are cut on character boundaries rather than at a raw byte offset.
+    One byte of headroom covers the worst-case tail escaping applied at send
+    time (a single backslash before a trailing semicolon).
     """
+    half = max(1, limit - 1)
     start = 0
     size = 0
     for i, ch in enumerate(text):
         width = len(ch.encode("utf-8"))
-        if size + width > limit:
+        if size + width > half:
             yield text[start:i]
             start, size = i, 0
         size += width
@@ -2122,13 +2142,14 @@ class TmuxClient:
             # literal chunk, or the first submitting Enter when the payload
             # is empty.
             writes_anything = bool(chunks) or enter_count > 0
-            hook_pending = pre_write_hook is not None and writes_anything
+            pending_hook = pre_write_hook if writes_anything else None
             for chunk in chunks:
-                if hook_pending:
+                if pending_hook is not None:
                     # The first chunk is the first write — the hook fires
                     # immediately before it, never a submit_delay early.
-                    pre_write_hook()
-                    hook_pending = False
+                    pending_hook()
+                    pending_hook = None
+                chunk = _escape_tmux_token_tail(chunk)
                 try:
                     subprocess.run(
                         ["tmux", "send-keys", "-l", "-t", target, "--", chunk],
@@ -2152,10 +2173,10 @@ class TmuxClient:
             if enter_count > 0:
                 time.sleep(submit_delay)
             for i in range(enter_count):
-                if hook_pending:
+                if pending_hook is not None:
                     # Empty payload: the first C-m is the first write.
-                    pre_write_hook()
-                    hook_pending = False
+                    pending_hook()
+                    pending_hook = None
                 if i > 0:
                     time.sleep(0.1)
                 # Re-cancel right before each submitting Enter: a wheel scroll
