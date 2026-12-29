@@ -1113,7 +1113,8 @@ def test_output_during_every_read_does_not_lose_the_end():
         assert bench.published == ["completed"]
 
 
-def test_the_last_reading_counts_when_output_lands_during_every_read():
+@pytest.mark.parametrize("last", ["completed", "error", "waiting_user_answer"])
+def test_the_last_reading_counts_when_output_lands_during_every_read(last):
     with _busy_bench(timers=True) as bench:
         _start_turn(bench)
         bench.send("second message")
@@ -1121,14 +1122,14 @@ def test_the_last_reading_counts_when_output_lands_during_every_read():
         bench.monitor._process_chunk(TID, "idle ")
         bench.loop.run_for(1.0)
         with patch.object(bench.monitor, "_schedule_raw_detection"):
-            bench.monitor._process_chunk(TID, "completed ")
+            bench.monitor._process_chunk(TID, f"{last} ")
 
             def output() -> None:
-                bench.monitor._process_chunk(TID, "completed ")
+                bench.monitor._process_chunk(TID, f"{last} ")
 
             with _during_the_read(bench, output, times=1000):
                 bench.loop.run_for(SETTLED)
-        assert bench.published == ["completed"]
+        assert bench.published == [last]
 
 
 def test_the_latest_of_two_ready_readings_is_the_one_applied():

@@ -1075,9 +1075,6 @@ class StatusMonitor:
             return
         if not last_try:
             return
-        if detected in _STICKY_READY_STATUSES - _TURN_END_STATUSES:  # never held
-            self._apply_detection(terminal_id, detected, running_turn=turn)
-            return
         with self._lock:
             if turn.ended_at is None or turn.verdict is None:
                 return  # a new turn was seen meanwhile
