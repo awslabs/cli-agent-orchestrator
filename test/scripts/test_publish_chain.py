@@ -331,12 +331,12 @@ class TestTheTraceGate:
         assert runs == (environment in (None, "release")), scenario
 
     def test_release_yml_runs_the_same_trace_gate_before_it_tags(self):
-        steps = RELEASE["jobs"]["release"]["steps"]
+        steps = RELEASE["jobs"]["prepare-release"]["steps"]
         (step,) = _trace_steps(steps)
         assert step["run"].strip() == TRACE_GATE
         assert "if" not in step, "the pre-tag gate must run on every release run"
         names = [s.get("name", "") for s in steps]
-        tag = next(i for i, n in enumerate(names) if n.startswith("Commit, tag and push"))
+        tag = next(i for i, n in enumerate(names) if n.startswith("Commit and tag"))
         assert steps.index(step) < tag
 
 
@@ -347,11 +347,15 @@ class TestTheTraceGate:
 RELEASE = _load("release.yml")
 RELEASE_TEXT = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
+RELEASE_JOBS = {"preflight", "prepare-release", "push-release", "github-release"}
+
 #: Every action release.yml may use. A new one (a "workflow-dispatch" action, say) has to be
 #: added here on purpose, in review.
 RELEASE_ACTIONS = {
     "actions/checkout",
     "actions/setup-python",
+    "actions/upload-artifact",
+    "actions/download-artifact",
     "astral-sh/setup-uv",
     "softprops/action-gh-release",
 }
@@ -409,8 +413,8 @@ class TestNoJobCanDispatchAWorkflow:
         }
         assert used == RELEASE_ACTIONS
 
-    def test_the_jobs_are_exactly_preflight_and_release(self):
-        assert set(RELEASE["jobs"]) == {"preflight", "release"}
+    def test_the_jobs_are_exactly_the_known_ones(self):
+        assert set(RELEASE["jobs"]) == RELEASE_JOBS
 
     def test_no_new_secret_is_introduced(self):
         assert secret_names(RELEASE_TEXT) == {"release_deploy_key"}
@@ -462,8 +466,8 @@ def test_every_release_deploy_key_reader_uses_the_release_deploy_environment(wor
 @pytest.mark.parametrize(
     ("workflow", "expected_jobs"),
     [
-        ("release.yml", {"release"}),
-        ("repin-agent-plugin.yml", {"regenerate-agent-plugin"}),
+        ("release.yml", {"push-release"}),
+        ("repin-agent-plugin.yml", {"push-repin"}),
         ("release-key-proof.yml", {"proof", "source"}),
     ],
 )
@@ -485,9 +489,9 @@ def _declarers(environment: str) -> set:
 #: the declarers ARE the jobs that get the environment's key (review on #1460, F5). Add a job
 #: here only on purpose.
 RELEASE_DEPLOY_JOBS = {
-    ("release.yml", "release"),
-    ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
-    # Started by hand; checks out with the key and does a dry-run push (#1526).
+    ("release.yml", "push-release"),
+    ("repin-agent-plugin.yml", "push-repin"),
+    # Started by hand; does a dry-run push with the key (#1526).
     ("release-key-proof.yml", "proof"),
 }
 
@@ -533,7 +537,12 @@ def test_the_tag_dispatched_publish_never_names_the_key_or_its_environment():
 # --------------------------------------------------------------------------------------
 
 REPIN = _load("repin-agent-plugin.yml")
-REPIN_ACTIONS = {"actions/checkout", "astral-sh/setup-uv"}
+REPIN_ACTIONS = {
+    "actions/checkout",
+    "actions/upload-artifact",
+    "actions/download-artifact",
+    "astral-sh/setup-uv",
+}
 
 
 def _gate_script() -> str:
@@ -550,8 +559,8 @@ class TestTheRepinRunsFromMain:
             "workflow_dispatch": "",
         }
 
-    def test_the_jobs_are_the_gate_and_the_repin(self):
-        assert set(REPIN["jobs"]) == {"published", "regenerate-agent-plugin"}
+    def test_the_jobs_are_the_gate_the_repin_and_its_push(self):
+        assert set(REPIN["jobs"]) == {"published", "regenerate-agent-plugin", "push-repin"}
 
     def test_the_gate_output_reaches_the_repin_job(self):
         gate = REPIN["jobs"]["published"]
@@ -603,13 +612,14 @@ class TestTheRepinRunsFromMain:
         )
         assert "workflow_run.repository" not in yaml.safe_dump(REPIN["jobs"]["published"])
 
-    def test_the_key_job_reads_nothing_of_the_triggering_run(self):
-        job = REPIN["jobs"]["regenerate-agent-plugin"]
+    @pytest.mark.parametrize("name", ["regenerate-agent-plugin", "push-repin"])
+    def test_the_repin_jobs_read_nothing_of_the_triggering_run(self, name):
+        job = REPIN["jobs"][name]
         dumped = yaml.safe_dump(job)
         assert "workflow_run" not in dumped
         assert "github.event" not in dumped
 
-    def test_the_key_job_runs_only_when_the_gate_says_published(self):
+    def test_the_repin_runs_only_when_the_gate_says_published(self):
         job = REPIN["jobs"]["regenerate-agent-plugin"]
         assert job["needs"] == "published"
         assert job["if"] == "needs.published.outputs.published == 'true'"
@@ -618,20 +628,66 @@ class TestTheRepinRunsFromMain:
                 "github.repository": "awslabs/cli-agent-orchestrator",
                 "needs.published.outputs.published": published,
             }
-            assert simulate(REPIN, context)["regenerate-agent-plugin"] == expected
+            context["needs.regenerate-agent-plugin.outputs.committed"] = "true"
+            results = simulate(REPIN, context)
+            assert results["regenerate-agent-plugin"] == results["push-repin"] == expected
 
-    def test_the_key_job_checks_out_main_and_pushes_only_to_main(self):
-        steps = REPIN["jobs"]["regenerate-agent-plugin"]["steps"]
-        (checkout,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")]
-        assert checkout["with"]["ref"] == "main"
-        assert checkout["with"]["ssh-key"] == "${{ secrets.RELEASE_DEPLOY_KEY }}"
+    @pytest.mark.parametrize("committed", ["", None])
+    def test_the_key_job_is_skipped_when_there_is_nothing_to_push(self, committed):
+        context = {
+            "github.repository": "awslabs/cli-agent-orchestrator",
+            "needs.published.outputs.published": "true",
+            "needs.regenerate-agent-plugin.outputs.committed": committed,
+        }
+        assert simulate(REPIN, context)["push-repin"] == "skipped"
+
+    def test_the_key_job_is_skipped_when_the_regeneration_fails(self):
+        context = {
+            "github.repository": "awslabs/cli-agent-orchestrator",
+            "needs.published.outputs.published": "true",
+            "needs.regenerate-agent-plugin.outputs.committed": "true",
+        }
+        results = simulate(REPIN, context, {"regenerate-agent-plugin": "failure"})
+        assert results["push-repin"] == "skipped"
+
+    def test_both_jobs_check_out_the_event_sha_and_only_the_key_job_pushes(self):
+        """`github.sha` is the head of `main` on both triggers (the gate refuses other refs)."""
+        jobs = REPIN["jobs"]
+        for name in ("regenerate-agent-plugin", "push-repin"):
+            checkout = jobs[name]["steps"][0]
+            assert checkout["uses"].startswith("actions/checkout@")
+            assert checkout["with"]["ref"] == "${{ github.sha }}"
+            assert "ssh-key" not in checkout["with"]
         pushes = [
-            line.strip()
-            for step in steps
-            for line in str(step.get("run", "")).splitlines()
-            if "git push" in line
+            (name, step["run"])
+            for name, job in jobs.items()
+            for step in job["steps"]
+            if "git push" in str(step.get("run", ""))
         ]
-        assert pushes == ["git push origin HEAD:main"]
+        push = (
+            "bash scripts/with_deploy_key.sh git push --atomic "
+            '--force-with-lease="refs/heads/main:${GITHUB_SHA:?}" '
+            '"$REMOTE" "${COMMIT:?}:refs/heads/main"'
+        )
+        assert pushes == [("push-repin", push)]
+
+    def test_the_key_job_needs_a_commit_that_passed_the_strict_check(self):
+        """The strict pin check needs uv, so it runs before the hand-off, not after the push."""
+        job = REPIN["jobs"]["regenerate-agent-plugin"]
+        steps = job["steps"]
+        (commit,) = [s for s in steps if s.get("id") == "commit"]
+        # Set only after `git commit`: with nothing to commit there is nothing to push.
+        assert commit["run"].rstrip().endswith('echo "committed=true" >> "$GITHUB_OUTPUT"')
+        assert commit["run"].count("committed=true") == 1
+        assert job["outputs"]["committed"] == "${{ steps.commit.outputs.committed }}"
+        (check,) = [s for s in steps if "--require-current-pin" in str(s.get("run", ""))]
+        (bundle,) = [s for s in steps if "git bundle create" in str(s.get("run", ""))]
+        assert steps.index(commit) < steps.index(check) < steps.index(bundle)
+        assert "if" not in check, "it also runs when there was nothing to commit"
+        assert bundle["if"] == "steps.commit.outputs.committed == 'true'"
+        assert REPIN["jobs"]["push-repin"]["if"] == (
+            "needs.regenerate-agent-plugin.outputs.committed == 'true'"
+        )
 
     def test_only_the_known_actions_are_used(self):
         used = {
@@ -647,7 +703,7 @@ class TestTheRepinRunsFromMain:
         assert secret_names(text) == {"release_deploy_key"}
 
     def test_two_repins_never_run_at_once(self):
-        assert REPIN["jobs"]["regenerate-agent-plugin"]["concurrency"] == {
+        assert REPIN["jobs"]["push-repin"]["concurrency"] == {
             "group": "repin-agent-plugin",
             "cancel-in-progress": "false",
         }
@@ -657,10 +713,11 @@ class TestTheRepinRunsFromMain:
         queues. At workflow level every Publish to PyPI completion queued, so a TestPyPI run
         finishing behind a real publish replaced that publish's pending repin, then decided
         `published=false`: no repin, only a cancelled run (review on #1460, F2). On the key
-        job only runs whose gate said `published` queue, and each repins `main`'s own
-        version, so one that replaces another loses nothing."""
+        job only runs that have a repin to push queue, and a newer one repins the same or a
+        later version, so one that replaces another loses nothing."""
         assert "concurrency" not in REPIN
         assert "concurrency" not in REPIN["jobs"]["published"]
+        assert "concurrency" not in REPIN["jobs"]["regenerate-agent-plugin"]
 
 
 # --------------------------------------------------------------------------------------
@@ -842,18 +899,22 @@ class TestTheGateScriptRuns:
 
 
 class TestReleaseCheckoutPinsTheEventSha:
-    """Review on #652, Note 1: the `release` job's checkout has no `ref:`, so it checks out
-    the same commit (`github.sha`) `preflight` already validated CI for. `release` is a
+    """Review on #652, Note 1: `prepare-release`'s checkout has no `ref:`, so it checks out
+    the same commit (`github.sha`) `preflight` already validated CI for. It is a
     SEPARATE job that can start minutes after `preflight`, and an explicit `ref: main` would
     re-resolve main's CURRENT tip at that later checkout time, releasing a commit `preflight`
-    never checked. Passes all other tests silently; only this one pins it."""
+    never checked. `push-release` names `github.sha` itself."""
 
     def test_the_release_checkout_has_no_ref_override(self):
-        steps = RELEASE["jobs"]["release"]["steps"]
+        steps = RELEASE["jobs"]["prepare-release"]["steps"]
         (checkout,) = [s for s in steps if str(s.get("uses", "")).startswith("actions/checkout")]
         assert "ref" not in (
             checkout.get("with") or {}
         ), "an explicit ref re-resolves at checkout time, after preflight already ran"
+
+    def test_the_push_checkout_names_the_event_sha(self):
+        steps = RELEASE["jobs"]["push-release"]["steps"]
+        assert steps[0]["with"]["ref"] == "${{ github.sha }}"
 
     def test_the_preflight_checkout_also_has_no_ref_override(self):
         steps = RELEASE["jobs"]["preflight"]["steps"]
@@ -863,12 +924,24 @@ class TestReleaseCheckoutPinsTheEventSha:
 
 class TestBothEventsStopAtTheGitHubRelease:
     @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
-    def test_a_release_runs_preflight_and_release_only(self, event):
-        assert _ran(simulate(RELEASE, release_context(event))) == {"preflight", "release"}
+    def test_a_release_runs_the_four_jobs(self, event):
+        assert _ran(simulate(RELEASE, release_context(event))) == RELEASE_JOBS
 
     def test_nothing_runs_past_a_declined_preflight(self):
         results = simulate(RELEASE, release_context("schedule", should_release="false"))
-        assert results["release"] == "skipped"
+        assert _ran(results) == {"preflight"}
+
+    @pytest.mark.parametrize(
+        ("failed", "ran"),
+        [
+            ("prepare-release", {"preflight", "prepare-release"}),
+            ("push-release", {"preflight", "prepare-release", "push-release"}),
+        ],
+    )
+    def test_nothing_runs_past_a_failed_job(self, failed, ran):
+        """No key job without a bundle, and no GitHub Release without a pushed tag."""
+        results = simulate(RELEASE, release_context("schedule"), {failed: "failure"})
+        assert _ran(results) == ran
 
     def test_a_fork_does_nothing(self):
         context = release_context("schedule")
@@ -876,7 +949,7 @@ class TestBothEventsStopAtTheGitHubRelease:
         assert _ran(simulate(RELEASE, context)) == set()
 
     def test_the_summary_tells_both_events_how_to_publish(self):
-        steps = RELEASE["jobs"]["release"]["steps"]
+        steps = RELEASE["jobs"]["github-release"]["steps"]
         (step,) = [s for s in steps if s.get("name") == "Say how this release reaches PyPI"]
         assert "if" not in step, "the scheduled run needs the same instructions"
         run = step["run"]
@@ -884,8 +957,8 @@ class TestBothEventsStopAtTheGitHubRelease:
             assert phrase in run, phrase
         assert "Another maintainer approves the PyPI step." in run
         assert "${{" not in run
-        assert step["env"]["VERSION"] == "${{ steps.bump.outputs.version }}"
-        assert steps.index(step) == len(steps) - 1, "it is the release job's last step"
+        assert step["env"]["VERSION"] == "${{ needs.prepare-release.outputs.version }}"
+        assert steps.index(step) == len(steps) - 1, "it is the run's last step"
 
 
 def _iter_ifs(workflow: Mapping[str, Any]) -> Iterable[str]:

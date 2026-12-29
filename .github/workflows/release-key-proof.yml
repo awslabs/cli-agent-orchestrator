@@ -3,15 +3,18 @@ name: Release key proof
 # Proves that the `release-deploy` environment hands a job a working
 # RELEASE_DEPLOY_KEY, without cutting a release.
 #
-# Why it exists: release.yml checks out with the key, then pushes the version bump
-# and tag with it before the GitHub Release exists. repin-agent-plugin.yml first
-# uses the key after the PyPI upload. The repin job can be the first to use a key
+# Why it exists: release.yml pushes the version bump and tag with the key before the
+# GitHub Release exists. repin-agent-plugin.yml first uses the key after the PyPI
+# upload. The repin job can be the first to use a key
 # that does not work: when the release's tag was not cut by release.yml, or when the
 # key or its deploy key entry changed between the release and repin runs.
 # In those cases, the problem shows only after the release is out. The `proof` job
 # finds it with nothing at stake.
 #
-# It reads the remote and does a dry-run push. It pushes nothing. The
+# The `proof` job is laid out as the key jobs of both of those are: a checkout of this commit,
+# a bundle that a job without the key made, the bundle check, and a push through
+# scripts/with_deploy_key.sh with the same env, key file and pinned host keys. Here the push
+# is a dry run and the bundle holds a next patch release that never happens. It pushes nothing. The
 # environment must already exist (docs/RELEASING.md, "Configure GitHub
 # Environments"): GitHub creates a missing environment on first use, with no
 # rules and no secrets, and the run would then pass on a secret from outside it.
@@ -69,48 +72,82 @@ jobs:
           fi
           echo "::warning::$message"
 
-  proof:
-    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
-    # `jobs:` here, with test/_support/release_key_pins.py; not the scripts the steps run.
-    name: Check out with the release key
+  # Makes the bundle the way prepare-release in release.yml does, for the next patch version,
+  # which is what the check expects. Only pyproject.toml changes. The commit and its tag exist
+  # only in this job and in the bundle.
+  build-bundle:
+    name: Build a bundle to check
     if: github.repository == 'awslabs/cli-agent-orchestrator'
-    needs: source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      base_sha: ${{ github.sha }}
+      version: ${{ steps.commit.outputs.version }}
+    steps:
+      # One commit and no tags, so a tag that already has this version cannot get in the way.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Commit and bundle a release that never happens
+        id: commit
+        run: |
+          version=$(PYTHONPATH=scripts python3 -c 'import bump_version as b; print(b.bump("patch", b.get_version()))')
+          sed -i "s/^version = .*/version = \"$version\"/" pyproject.toml
+          python3 scripts/release_commit.py commit --version "$version"
+          git bundle create "$RUNNER_TEMP/release.bundle" "$GITHUB_SHA..HEAD" "refs/tags/v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release.bundle
+          if-no-files-found: error
+          retention-days: 1
+
+  proof:
+    # test/scripts/test_release_key_proof.py compares every job in this file, and everything
+    # outside `jobs:`, with test/_support/release_key_pins.py, and limits what a job with the
+    # key may run even when that copy is updated.
+    name: Push with the release key (dry run)
+    if: github.repository == 'awslabs/cli-agent-orchestrator'
+    needs: [source, build-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release-deploy
     steps:
-      # Without this, an empty secret makes the checkout fall back to the
-      # workflow token over HTTPS, and every later step would pass without
-      # the key being used at all.
-      - name: The environment provides the key
-        env:
-          KEY_PRESENT: ${{ secrets.RELEASE_DEPLOY_KEY != '' }}
-        run: |
-          if [ "$KEY_PRESENT" != "true" ]; then
-            echo "::error::RELEASE_DEPLOY_KEY is empty in the release-deploy environment"
-            exit 1
-          fi
-
-      # The key stays configured for the steps below (the default,
-      # persist-credentials: true): they are what uses it. No step here prints
-      # git config or uploads the workspace, and none should be added.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: The checkout used SSH
-        run: |
-          url="$(git remote get-url origin)"
-          case "$url" in
-            git@github.com:*) echo "origin is $url" ;;
-            *) echo "::error::origin is $url, not an SSH remote; the key was not used"; exit 1 ;;
-          esac
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle
 
-      - name: The key can read the repository
-        run: git ls-remote --exit-code origin refs/heads/main
+      - name: Check the bundle
+        id: verify
+        env:
+          BASE_SHA: ${{ needs.build-bundle.outputs.base_sha }}
+          VERSION: ${{ needs.build-bundle.outputs.version }}
+          BUMP: patch
+        run: >-
+          python3 scripts/verify_release_bundle.py release
+          --bundle "$RUNNER_TEMP/release-bundle/release.bundle"
+          --base "$BASE_SHA" --version "$VERSION" --bump "$BUMP"
 
       # A push opens the remote's receive side, which GitHub refuses for a
       # read-only deploy key. --dry-run stops before anything is sent, and the
-      # branch named here is never created.
+      # branch named here is never created. If the environment has no key,
+      # with_deploy_key.sh says so and stops.
       - name: The key can write (dry run, nothing is pushed)
-        run: git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          REMOTE: git@github.com:${{ github.repository }}.git
+          COMMIT: ${{ steps.verify.outputs.commit }}
+        run: >-
+          bash scripts/with_deploy_key.sh
+          git push --dry-run "$REMOTE" "${COMMIT:?}:refs/heads/release-key-proof-dry-run"

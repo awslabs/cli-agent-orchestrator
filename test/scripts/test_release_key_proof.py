@@ -1,15 +1,21 @@
 """What can use ``RELEASE_DEPLOY_KEY``, in every workflow file.
 
-The key can push to ``main`` past branch protection. Three jobs get it: ``release``
-in release.yml, ``regenerate-agent-plugin`` in repin-agent-plugin.yml, and ``proof``
+The key can push to ``main`` past branch protection. Three jobs get it: ``push-release``
+in release.yml, ``push-repin`` in repin-agent-plugin.yml, and ``proof``
 in release-key-proof.yml, which only proves that the key works and pushes nothing. A
 fourth, ``source`` in release-key-proof.yml, learns only whether a secret of that name
 is visible outside the ``release-deploy`` environment.
 
-Each of those jobs, and everything outside ``jobs`` in their three files, must equal the
+Each of the three runs nothing that another job produced or changed. It checks out the
+event's commit, downloads a git bundle, checks it with ``scripts/verify_release_bundle.py``,
+and pushes through ``scripts/with_deploy_key.sh``. Only that last step gets the key.
+
+Each of the four, and everything outside ``jobs`` in their three files, must equal the
 reviewed copy in ``test/_support/release_key_pins.py``. The other guards cover what a
 copy cannot: jobs that have none, and rules about the key that still hold when a copy
-is updated. None of them reads the scripts that the jobs run.
+is updated. Of the scripts that the jobs run, they read only with_deploy_key.sh, and only for
+the line that removes the key. test_with_deploy_key.py, test_verify_release_bundle.py and
+test_release_handoff.py run them.
 """
 
 from __future__ import annotations
@@ -19,7 +25,12 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from test._support.release_key_pins import JOB_PINS, WORKFLOW_PINS, assert_matches_pin
+from test._support.release_key_pins import (
+    JOB_PINS,
+    KEY_JOB_ACTIONS,
+    WORKFLOW_PINS,
+    assert_matches_pin,
+)
 from test._support.workflow_secrets import (
     WorkflowError,
     load_workflow,
@@ -30,7 +41,7 @@ from test._support.workflow_secrets import (
     wholesale_secret_reads,
     wholesale_secret_reads_in,
 )
-from typing import Any, Callable, Dict, Set, Tuple
+from typing import Any, Callable, Dict, List, Set, Tuple
 
 import pytest
 import yaml
@@ -46,13 +57,50 @@ KEY_NAME = re.compile(r"release_deploy_key", re.IGNORECASE)
 # inside ``${{ }}``, in any spacing or case, is a new use.
 KEY_VALUE = "${{ secrets.RELEASE_DEPLOY_KEY }}"
 KEY_IS_SET = "${{ secrets.RELEASE_DEPLOY_KEY != '' }}"
-THE_PUSH = "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run"
+WITH_KEY = "bash scripts/with_deploy_key.sh "
+THE_PUSH = (
+    f'{WITH_KEY}git push --dry-run "$REMOTE" ' '"${COMMIT:?}:refs/heads/release-key-proof-dry-run"'
+)
+# Every command that may run with the key.
+KEY_COMMANDS = {
+    THE_PUSH,
+    f"{WITH_KEY}python3 scripts/release_commit.py push "
+    '--version "$VERSION" --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"',
+    f'{WITH_KEY}git push --atomic --force-with-lease="refs/heads/main:${{GITHUB_SHA:?}}" '
+    '"$REMOTE" "${COMMIT:?}:refs/heads/main"',
+}
+CHECK = "python3 scripts/verify_release_bundle.py "
+# Every other command that a job with the key may run.
+CHECK_COMMANDS = {
+    f'{CHECK}release --bundle "$RUNNER_TEMP/release-bundle/release.bundle" '
+    '--base "$BASE_SHA" --version "$VERSION" --bump "$BUMP"',
+    f'{CHECK}repin --bundle "$RUNNER_TEMP/repin-bundle/repin.bundle" --base "$BASE_SHA"',
+}
+# Every key that a job with the key may have, and that its steps may have. Left out, among
+# others: `env` and `defaults` on the job, `shell` and `working-directory` on a step.
+KEY_JOB_KEYS = {
+    *("name", "needs", "if", "concurrency", "runs-on", "timeout-minutes"),
+    *("environment", "permissions", "steps"),
+}
+KEY_STEP_KEYS = {"name", "id", "uses", "with", "env", "run"}
+# So no other repository, server, folder or submodule.
+KEY_CHECKOUT_INPUTS = {"ref", "fetch-depth", "persist-credentials"}
+# Every variable that a workflow file may set for a job with the key: in a step, and for
+# every job in the file. Bash, Python and git each run code that some other names point to.
+KEY_STEP_ENV = {"BASE_SHA", "VERSION", "BUMP", "DEPLOY_KEY", "REMOTE", "COMMIT"}
+KEY_FILE_ENV = {"UV_LOCKED"}
+PREFLIGHT_BUMP = "${{ needs.preflight.outputs.bump }}"
+CHECKED_COMMIT = "${{ steps.verify.outputs.commit }}"
+EVENT_COMMIT = "${{ github.sha }}"
+KEY_SCRIPT = REPO_ROOT / "scripts" / "with_deploy_key.sh"
+KEY_TRAP = "trap 'rm -f -- \"$key_file\"' EXIT"
+# Reads only whether the secret is set, outside the environment.
+SOURCE = (PROOF_FILE, "source")
 READERS: Set[Tuple[str, str]] = {
-    ("release.yml", "release"),
-    ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
+    ("release.yml", "push-release"),
+    ("repin-agent-plugin.yml", "push-repin"),
     (PROOF_FILE, "proof"),
-    # Reads only whether the secret is set, outside the environment.
-    (PROOF_FILE, "source"),
+    SOURCE,
 }
 
 
@@ -447,7 +495,8 @@ def test_key_expressions_see_past_a_quoted_brace_pair():
 
 @dataclass
 class Tree:
-    """What the guards read: the workflows, the composite actions and the reviewed copies.
+    """What the guards read: the workflows, the composite actions, the reviewed copies and
+    the script that holds the key.
 
     ``texts`` holds the workflows as written, for what parsing drops. Only a variant that
     is about the text keeps it in step with ``workflows``.
@@ -458,6 +507,7 @@ class Tree:
     actions: Dict[str, str]
     job_pins: Dict[Tuple[str, str], Dict[str, Any]]
     workflow_pins: Dict[str, Dict[str, Any]]
+    key_script: str
 
     def job(self, file: str, name: str) -> Dict[str, Any]:
         return self.workflows[file]["jobs"][name]
@@ -469,6 +519,11 @@ class Tree:
             for name in _key_readers(document)
         }
 
+    def key_jobs(self) -> List[Tuple[str, Dict[str, Any]]]:
+        """Each job that may get the key itself, with a name for messages."""
+        found = sorted(self.readers() - {SOURCE})
+        return [(f"{file}: job {name!r}", self.job(file, name)) for file, name in found]
+
     def key_file_texts(self) -> Dict[str, str]:
         """The text of each file that holds a job with a reviewed copy, or needs one."""
         files = {file for file, _ in self.readers() | set(self.job_pins)}
@@ -476,7 +531,8 @@ class Tree:
 
     def accept_as_reviewed(self) -> None:
         """Update every reviewed copy to match the workflows, as a PR author could."""
-        self.job_pins = {key: deepcopy(self.job(*key)) for key in self.readers()}
+        pinned = self.readers() | set(self.job_pins)
+        self.job_pins = {key: deepcopy(self.job(*key)) for key in pinned}
         self.workflow_pins = {
             file: deepcopy(_outside_jobs(self.workflows[file])) for file, _ in self.readers()
         }
@@ -499,11 +555,13 @@ def _tree_on_disk() -> Tree:
         actions={str(p): p.read_text(encoding="utf-8") for p in actions},
         job_pins=JOB_PINS,
         workflow_pins=WORKFLOW_PINS,
+        key_script=KEY_SCRIPT.read_text(encoding="utf-8"),
     )
 
 
 def _reviewed_tree() -> Tree:
-    """The reviewed copies alone, as workflows and as pins, for a test to change.
+    """The reviewed copies alone, as workflows and as pins, for a test to change. The key
+    script has no copy, so it comes from disk.
 
     The variants start here and not from disk, so that an unreviewed change on disk
     fails only the guards it breaks, and not every variant as well.
@@ -519,7 +577,8 @@ def _reviewed_tree() -> Tree:
         file: yaml.safe_dump(document, default_style='"', width=float("inf"))
         for file, document in workflows.items()
     }
-    return Tree(texts, workflows, {}, deepcopy(JOB_PINS), deepcopy(WORKFLOW_PINS))
+    script = KEY_SCRIPT.read_text(encoding="utf-8")
+    return Tree(texts, workflows, {}, deepcopy(JOB_PINS), deepcopy(WORKFLOW_PINS), script)
 
 
 def every_job_that_names_the_key_is_its_reviewed_copy(tree: Tree) -> None:
@@ -563,36 +622,188 @@ def the_known_jobs_are_the_only_ones_that_name_the_key(tree: Tree) -> None:
     assert tree.readers() == READERS
 
 
-def the_key_goes_only_to_checkout_and_only_in_the_environment(tree: Tree) -> None:
+def _key_steps(job: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The steps that get the key itself, as ``DEPLOY_KEY`` in their own ``env``."""
+    return [
+        step
+        for step in job.get("steps", [])
+        if (step.get("env") or {}).get("DEPLOY_KEY") == KEY_VALUE
+    ]
+
+
+def the_key_goes_only_to_the_env_of_the_one_step_that_pushes(tree: Tree) -> None:
     """Holds for the reviewed copies too: updating one does not allow a second use.
 
-    A job in ``release-deploy`` gives the key to one checkout, as ``ssh-key``. Any other
-    job gives it to none. Apart from that, a step's ``env`` may ask whether it is set.
+    A job in ``release-deploy`` gives the key to one step, as ``DEPLOY_KEY``, and that step
+    runs one of KEY_COMMANDS. Any other job gives it to none, and there a step's ``env`` may
+    ask whether it is set. A checkout input or job-level ``env`` is another use.
     """
     for file, name in sorted(tree.readers()):
         job = tree.job(file, name)
-        checkouts = 0
         other_uses = _key_expressions({k: v for k, v in job.items() if k != "steps"})
         for step in job.get("steps", []):
-            rest = dict(step)
-            inputs = dict(step.get("with") or {})
-            if (
-                str(step.get("uses", "")).startswith("actions/checkout@")
-                and inputs.get("ssh-key") == KEY_VALUE
-            ):
-                checkouts += 1
-                del inputs["ssh-key"]
-            rest["with"] = inputs
-            env = step.get("env") or {}
-            rest["env"] = {k: v for k, v in env.items() if v != KEY_IS_SET}
-            other_uses += _key_expressions(rest)
+            env = dict(step.get("env") or {})
+            if env.get("DEPLOY_KEY") == KEY_VALUE:
+                del env["DEPLOY_KEY"]
+            if job.get("environment") != "release-deploy":
+                env = {k: v for k, v in env.items() if v != KEY_IS_SET}
+            other_uses += _key_expressions({**step, "env": env})
         where = f"{file}: job {name!r}"
-        assert other_uses == [], f"{where} uses the key outside checkout's ssh-key: {other_uses}"
+        assert other_uses == [], f"{where} uses the key outside the push step's env: {other_uses}"
+        runs = [str(step.get("run", "")).strip() for step in _key_steps(job)]
         allowed = 1 if job.get("environment") == "release-deploy" else 0
-        assert checkouts == allowed, (
-            f"{where} gives the key to {checkouts} checkout steps, not {allowed} "
+        assert len(runs) == allowed, (
+            f"{where} gives the key to {len(runs)} steps, not {allowed} "
             f"(environment: {job.get('environment')!r})"
         )
+        assert set(runs) <= KEY_COMMANDS, f"{where} runs another command with the key: {runs}"
+
+
+def no_checkout_in_a_key_job_leaves_credentials_behind(tree: Tree) -> None:
+    """Holds for the reviewed copies too. By default checkout leaves the workflow token, or
+    the key it is given, in git config for every later step.
+    """
+    for file, name in sorted(tree.readers()):
+        for step in tree.job(file, name).get("steps", []):
+            if str(step.get("uses", "")).lower().startswith("actions/checkout@"):
+                kept = (step.get("with") or {}).get("persist-credentials")
+                assert kept == "false", f"{file}: job {name!r}: persist-credentials is {kept!r}"
+
+
+def _uses(step: Dict[str, Any], action: str) -> bool:
+    return str(step.get("uses", "")).lower().startswith(f"{action}@")
+
+
+def a_key_job_uses_only_checkout_and_download_artifact(tree: Tree) -> None:
+    """Holds for the reviewed copies too, as do the next eight. No setup-python, setup-uv or
+    cache: each brings in something this repository has not reviewed.
+    """
+    for where, job in tree.key_jobs():
+        used = {step["uses"] for step in job.get("steps", []) if "uses" in step}
+        assert used <= KEY_JOB_ACTIONS, f"{where} uses {sorted(used - KEY_JOB_ACTIONS)}"
+
+
+def a_key_job_runs_on_a_new_github_runner(tree: Tree) -> None:
+    """A self-hosted runner can keep what an earlier job left. An image is other code."""
+    for where, job in tree.key_jobs():
+        assert job.get("runs-on") == "ubuntu-latest", f"{where} runs on {job.get('runs-on')!r}"
+        images = {"container", "services"} & set(job)
+        assert not images, f"{where} sets {sorted(images)}"
+
+
+def a_key_job_sets_only_known_keys_and_variables_and_downloads_once(tree: Tree) -> None:
+    """The ``run`` text does not show all that a step runs. ``BASH_ENV``, ``PYTHONPATH``,
+    ``shell`` and ``working-directory`` can each add code from outside the checkout, and so
+    can ``env`` and ``defaults`` for the whole file.
+    """
+    for where, job in tree.key_jobs():
+        assert set(job) <= KEY_JOB_KEYS, f"{where} sets {sorted(set(job) - KEY_JOB_KEYS)}"
+        for step in job.get("steps", []):
+            assert set(step) <= KEY_STEP_KEYS, f"{where}: {sorted(set(step) - KEY_STEP_KEYS)}"
+            other = set(step.get("env") or {}) - KEY_STEP_ENV
+            assert not other, f"{where} sets the variables {sorted(other)}"
+        downloads = [s for s in job.get("steps", []) if _uses(s, "actions/download-artifact")]
+        assert len(downloads) == 1, f"{where} downloads {len(downloads)} artifacts"
+    for file in sorted({file for file, _ in tree.readers()}):
+        outside = tree.workflows[file]
+        other = set(outside.get("env") or {}) - KEY_FILE_ENV
+        assert not other, f"{file} sets the variables {sorted(other)} for every job"
+        assert "defaults" not in outside, f"{file} sets defaults for every job"
+
+
+def a_key_job_runs_only_the_bundle_check_and_the_push(tree: Tree) -> None:
+    """The whole ``run`` is compared, so a second command on the same line fails."""
+    for where, job in tree.key_jobs():
+        runs = {step["run"].strip() for step in job.get("steps", []) if "run" in step}
+        other = runs - CHECK_COMMANDS - KEY_COMMANDS
+        assert not other, f"{where} also runs {sorted(other)}"
+
+
+def a_key_job_checks_out_the_commit_of_the_event(tree: Tree) -> None:
+    """Its scripts come from there. A branch can move, and an output of the job that made the
+    bundle could name any commit.
+    """
+    for where, job in tree.key_jobs():
+        checkouts = [s for s in job.get("steps", []) if _uses(s, "actions/checkout")]
+        assert len(checkouts) == 1, f"{where} has {len(checkouts)} checkouts"
+        inputs = checkouts[0].get("with") or {}
+        assert inputs.get("ref") == EVENT_COMMIT, f"{where} checks out {inputs.get('ref')!r}"
+        other = set(inputs) - KEY_CHECKOUT_INPUTS
+        assert not other, f"{where} sets the checkout inputs {sorted(other)}"
+
+
+def a_key_job_downloads_to_a_folder_outside_the_checkout(tree: Tree) -> None:
+    """Inside it, a file in the artifact could replace a script. By default the action
+    downloads every artifact, into the checkout. An empty name does the same as no name, and
+    an expression can turn out empty, so the name is a literal.
+    """
+    for where, job in tree.key_jobs():
+        for step in job.get("steps", []):
+            if _uses(step, "actions/download-artifact"):
+                inputs = step.get("with") or {}
+                assert set(inputs) == {"name", "path"}, f"{where} downloads with {inputs}"
+                assert re.fullmatch(
+                    r"[a-z-]+", inputs["name"]
+                ), f"{where} downloads the artifact {inputs['name']!r}"
+                assert re.fullmatch(
+                    r"\$\{\{ runner\.temp \}\}/[a-z-]+", inputs["path"]
+                ), f"{where} downloads to {inputs['path']!r}"
+
+
+def a_key_job_pushes_only_the_commit_that_passed_the_check(tree: Tree) -> None:
+    """The check comes first, no failure is skipped over, and the push names its output."""
+    for where, job in tree.key_jobs():
+        steps = job.get("steps", [])
+        optional = [step for step in steps if {"if", "continue-on-error"} & set(step)]
+        assert optional == [], f"{where} can go on past a failed step: {optional}"
+        checks = [i for i, step in enumerate(steps) if str(step.get("run", "")).startswith(CHECK)]
+        pushes = [
+            i for i, step in enumerate(steps) if str(step.get("run", "")).startswith(WITH_KEY)
+        ]
+        assert len(checks) == 1 and steps[checks[0]].get("id") == "verify", f"{where}: {checks}"
+        for push in pushes:
+            assert checks[0] < push, f"{where} pushes before the check"
+            commit = (steps[push].get("env") or {}).get("COMMIT")
+            assert commit == CHECKED_COMMIT, f"{where} pushes {commit!r}"
+
+
+def a_release_check_takes_the_bump_from_the_preflight(tree: Tree) -> None:
+    """Not from the job that made the bundle, which could then pick the version. The proof has
+    no preflight, and its bundle is always a patch.
+    """
+    for where, job in tree.key_jobs():
+        expected = "patch" if where.startswith(PROOF_FILE) else PREFLIGHT_BUMP
+        for step in job.get("steps", []):
+            if str(step.get("run", "")).startswith(f"{CHECK}release "):
+                bump = (step.get("env") or {}).get("BUMP")
+                assert bump == expected, f"{where} checks against the bump {bump!r}"
+
+
+def no_job_in_a_key_file_restores_a_cache(tree: Tree) -> None:
+    """Every job in the file, because the others make the bundle. Any workflow run on ``main``
+    can write a cache, and setup-uv restores one unless it is told not to.
+    """
+    for file in sorted({file for file, _ in tree.readers()}):
+        for name, job in tree.workflows[file]["jobs"].items():
+            for step in job.get("steps", []):
+                inputs = step.get("with") or {}
+                where = f"{file}: job {name!r}: {step.get('uses')}"
+                if _uses(step, "astral-sh/setup-uv"):
+                    assert inputs.get("enable-cache") == "false", f"{where} may restore a cache"
+                assert "cache" not in inputs, f"{where} restores a cache"
+                assert not str(step.get("uses", "")).lower().startswith("actions/cache"), where
+
+
+def the_key_script_removes_the_key_file_on_every_exit(tree: Tree) -> None:
+    """The text only: one trap, set before the file exists, and no ``exec`` to discard it.
+    test_with_deploy_key.py checks what happens to the file.
+    """
+    lines = [line.strip() for line in tree.key_script.splitlines()]
+    code = [line for line in lines if line and not line.startswith("#")]
+    assert [line for line in code if "trap" in line.split()] == [KEY_TRAP]
+    (created,) = [i for i, line in enumerate(code) if "mktemp" in line]
+    assert code.index(KEY_TRAP) < created, "the key file exists before the trap that removes it"
+    assert not [line for line in code if line.split()[0] == "exec"]
 
 
 def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None:
@@ -608,9 +819,9 @@ def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None
     assert [run for run in runs if "push" in run] == [THE_PUSH]
 
 
-def the_proof_workflow_has_only_the_source_and_proof_jobs(tree: Tree) -> None:
-    """A job that does not name the key has no reviewed copy, so it is refused here."""
-    assert set(tree.workflows[PROOF_FILE]["jobs"]) == {"source", "proof"}
+def the_proof_workflow_has_only_the_known_jobs(tree: Tree) -> None:
+    """A job that does not name the key needs no reviewed copy, so it is refused here."""
+    assert set(tree.workflows[PROOF_FILE]["jobs"]) == {"source", "build-bundle", "proof"}
 
 
 def the_proof_workflow_names_no_other_secret(tree: Tree) -> None:
@@ -619,17 +830,30 @@ def the_proof_workflow_names_no_other_secret(tree: Tree) -> None:
     assert secret_names(text, PROOF_FILE) == {"release_deploy_key"}
 
 
-def the_proof_uses_the_checkout_the_release_uses(tree: Tree) -> None:
-    """Otherwise a green proof says nothing about the checkout that will do the release."""
-    used = {
-        file: [
-            step["uses"]
-            for step in tree.workflows[file]["jobs"].get(name, {}).get("steps", [])
-            if str(step.get("uses", "")).startswith("actions/checkout@")
-        ]
-        for file, name in ((PROOF_FILE, "proof"), ("release.yml", "release"))
-    }
-    assert used[PROOF_FILE] == used["release.yml"]
+def every_push_with_the_key_is_made_the_way_the_proof_makes_it(tree: Tree) -> None:
+    """Otherwise a green proof says nothing about the push that will do the release.
+
+    Everything about the step but its name, its condition, its command and ``VERSION``, which
+    only the release has. The placement guard sees to it that ``DEPLOY_KEY`` goes to one step
+    and that the step runs through ``with_deploy_key.sh``.
+    """
+
+    def mechanism(step: Dict[str, Any]) -> Dict[str, Any]:
+        rest = {k: v for k, v in step.items() if k not in ("name", "if", "run")}
+        return {
+            **rest,
+            "env": {
+                k: v for k, v in rest.get("env", {}).items() if k not in ("DEPLOY_KEY", "VERSION")
+            },
+        }
+
+    def pushes(job: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return [step for step in job["steps"] if str(step.get("run", "")).startswith(WITH_KEY)]
+
+    (proof,) = pushes(tree.job(PROOF_FILE, "proof"))
+    for file, name in sorted(tree.readers()):
+        for step in pushes(tree.job(file, name)):
+            assert mechanism(step) == mechanism(proof), f"{file}: job {name!r}"
 
 
 def the_key_is_named_only_inside_jobs(tree: Tree) -> None:
@@ -655,11 +879,22 @@ GUARDS: Tuple[Callable[[Tree], None], ...] = (
     no_plain_value_in_a_key_file_changes_when_github_reads_it,
     no_workflow_has_a_carriage_return_without_a_line_feed,
     the_known_jobs_are_the_only_ones_that_name_the_key,
-    the_key_goes_only_to_checkout_and_only_in_the_environment,
+    the_key_goes_only_to_the_env_of_the_one_step_that_pushes,
+    no_checkout_in_a_key_job_leaves_credentials_behind,
+    a_key_job_uses_only_checkout_and_download_artifact,
+    a_key_job_runs_on_a_new_github_runner,
+    a_key_job_sets_only_known_keys_and_variables_and_downloads_once,
+    a_key_job_runs_only_the_bundle_check_and_the_push,
+    a_key_job_checks_out_the_commit_of_the_event,
+    a_key_job_downloads_to_a_folder_outside_the_checkout,
+    a_key_job_pushes_only_the_commit_that_passed_the_check,
+    a_release_check_takes_the_bump_from_the_preflight,
+    no_job_in_a_key_file_restores_a_cache,
+    the_key_script_removes_the_key_file_on_every_exit,
     the_only_push_named_in_the_proof_workflow_is_the_dry_run,
-    the_proof_workflow_has_only_the_source_and_proof_jobs,
+    the_proof_workflow_has_only_the_known_jobs,
     the_proof_workflow_names_no_other_secret,
-    the_proof_uses_the_checkout_the_release_uses,
+    every_push_with_the_key_is_made_the_way_the_proof_makes_it,
     the_key_is_named_only_inside_jobs,
     no_workflow_reads_secrets_wholesale,
     no_composite_action_names_the_key,
@@ -704,21 +939,40 @@ SETTINGS = everything_outside_the_jobs_in_a_key_file_is_its_reviewed_copy
 PLAIN_VALUES = no_plain_value_in_a_key_file_changes_when_github_reads_it
 LONE_CR = no_workflow_has_a_carriage_return_without_a_line_feed
 KNOWN_READERS = the_known_jobs_are_the_only_ones_that_name_the_key
-PLACEMENT = the_key_goes_only_to_checkout_and_only_in_the_environment
+PLACEMENT = the_key_goes_only_to_the_env_of_the_one_step_that_pushes
+CREDENTIALS = no_checkout_in_a_key_job_leaves_credentials_behind
+ACTIONS = a_key_job_uses_only_checkout_and_download_artifact
+RUNNER = a_key_job_runs_on_a_new_github_runner
+KNOWN_KEYS = a_key_job_sets_only_known_keys_and_variables_and_downloads_once
+COMMANDS = a_key_job_runs_only_the_bundle_check_and_the_push
+CHECKOUT = a_key_job_checks_out_the_commit_of_the_event
+ARTIFACT = a_key_job_downloads_to_a_folder_outside_the_checkout
+CHECKED = a_key_job_pushes_only_the_commit_that_passed_the_check
+BUMP = a_release_check_takes_the_bump_from_the_preflight
+NO_CACHE = no_job_in_a_key_file_restores_a_cache
+KEY_REMOVED = the_key_script_removes_the_key_file_on_every_exit
 PROOF_PUSH = the_only_push_named_in_the_proof_workflow_is_the_dry_run
-PROOF_JOBS = the_proof_workflow_has_only_the_source_and_proof_jobs
+PROOF_JOBS = the_proof_workflow_has_only_the_known_jobs
 PROOF_SECRETS = the_proof_workflow_names_no_other_secret
-SAME_CHECKOUT = the_proof_uses_the_checkout_the_release_uses
+SAME_PUSH = every_push_with_the_key_is_made_the_way_the_proof_makes_it
 
-RELEASE = ("release.yml", "release")
-SOURCE = (PROOF_FILE, "source")
+RELEASE = ("release.yml", "push-release")
 PROOF = (PROOF_FILE, "proof")
-REPIN = ("repin-agent-plugin.yml", "regenerate-agent-plugin")
+BUNDLE = (PROOF_FILE, "build-bundle")
+REPIN = ("repin-agent-plugin.yml", "push-repin")
 
 BASH_ENV = {"BASH_ENV": "$(git push origin HEAD:refs/heads/x >&2)"}
 IMAGE = "ghcr.io/someone/image@sha256:" + "b" * 64
 SCRIPT_STEP = {"name": "Extra", "run": "python3 scripts/new_code.py"}
-CHECKOUT_WITH_KEY = {"uses": "actions/checkout@" + "a" * 40, "with": {"ssh-key": KEY_VALUE}}
+RELEASE_CHECK = "Check the release bundle"
+RELEASE_PUSH = "Push the release commit and its tag atomically"
+DOWNLOAD = "actions/download-artifact"
+PROOF_DRY_RUN = "The key can write (dry run, nothing is pushed)"
+REPIN_PUSH = "Push the repin commit"
+PUSH_JOB = {k: v for k, v in JOB_PINS[REPIN].items() if k != "steps"}
+SETUP_UV = "astral-sh/setup-uv@" + "a" * 40
+SETUP_PYTHON = "actions/setup-python@" + "a" * 40
+CACHE = "actions/cache@" + "a" * 40
 Mutation = Callable[[Tree], None]
 
 
@@ -771,15 +1025,44 @@ def _add_job(file: str, *steps: Dict[str, Any], **job: Any) -> Mutation:
     return mutate
 
 
-def _move_key_to_a_later_step(tree: Tree) -> None:
+def _set_env(key: Tuple[str, str], label: str, name: str, value: str) -> Mutation:
+    return lambda tree: _step(tree.job(*key), label).setdefault("env", {}).update({name: value})
+
+
+def _remove_input(key: Tuple[str, str], label: str, name: str) -> Mutation:
+    def mutate(tree: Tree) -> None:
+        del _step(tree.job(*key), label)["with"][name]
+
+    return mutate
+
+
+def _move_key_to_an_earlier_step(tree: Tree) -> None:
     job = tree.job(*RELEASE)
-    del _step(job, "actions/checkout")["with"]["ssh-key"]
-    _step(job, "Set up Python")["env"] = {"K": KEY_VALUE}
+    del _step(job, RELEASE_PUSH)["env"]["DEPLOY_KEY"]
+    _step(job, RELEASE_CHECK)["env"]["DEPLOY_KEY"] = KEY_VALUE
+
+
+def _push_before_the_check(tree: Tree) -> None:
+    steps = tree.job(*RELEASE)["steps"]
+    steps[-2:] = [steps[-1], steps[-2]]
+
+
+def _edit_key_script(old: str, new: str) -> Mutation:
+    def mutate(tree: Tree) -> None:
+        assert tree.key_script.count(old) == 1
+        tree.key_script = tree.key_script.replace(old, new)
+
+    return mutate
+
+
+def _create_the_key_file_before_the_trap(tree: Tree) -> None:
+    _edit_key_script(f"{KEY_TRAP}\n", "")(tree)
+    _edit_key_script("unset DEPLOY_KEY\n", f"{KEY_TRAP}\nunset DEPLOY_KEY\n")(tree)
 
 
 def _rename_the_release_job(tree: Tree) -> None:
     jobs = tree.workflows["release.yml"]["jobs"]
-    jobs["renamed"] = jobs.pop("release")
+    jobs["renamed"] = jobs.pop(RELEASE[1])
 
 
 def _name_the_key_in_a_composite_action(tree: Tree) -> None:
@@ -797,10 +1080,10 @@ def _edit_text(file: str, old: str, new: str) -> Mutation:
     return mutate
 
 
-def _hide_the_trace_step_behind_a_lone_cr(tree: Tree) -> None:
+def _hide_the_download_behind_a_lone_cr(tree: Tree) -> None:
     """The step is still there for PyYAML, and part of a comment for some other parsers."""
     before = deepcopy(tree.workflows["release.yml"])
-    (step,) = re.findall(rf'^ *- "name": "{TRACE_STEP}"\n', tree.texts["release.yml"], re.MULTILINE)
+    (step,) = re.findall(rf'^ *- "uses": "{DOWNLOAD}@.*\n', tree.texts["release.yml"], re.MULTILINE)
     _edit_text("release.yml", step, f"    # gate\r{step[:-1]}\r")(tree)
     assert tree.workflows["release.yml"] == before
 
@@ -826,75 +1109,108 @@ def _with_copies_updated(mutate: Mutation) -> Mutation:
     return mutate_and_accept
 
 
-# As the reviewed copy has it, so that a new Python version needs no change here.
-PYTHON_VERSION = _step(JOB_PINS[RELEASE], "Set up Python")["with"]["python-version"]
-PYTHON_INPUT = f'"python-version": "{PYTHON_VERSION}"'
-TRACE_STEP = "Refuse a release whose CAO Dojo trace is missing or stale"
+DEPTH_INPUT = '"fetch-depth": "0"'
 GIT_PUSH_STEP = {"name": "Extra", "run": "git push origin HEAD:refs/heads/x"}
 KEY_ENV_STEP = {"name": "Extra", "env": {"K": KEY_VALUE}, "run": "echo extra"}
 
+# Each lets a job with the key run something that no reviewed ``run`` text shows.
+CODE_FROM_ELSEWHERE: Dict[str, Callable[[Tuple[str, str], str], Mutation]] = {
+    "job-env-bash-env": lambda key, check: _set_job(
+        key, env={"BASH_ENV": "${{ needs.prepare-release.outputs.version }}"}
+    ),
+    "step-shell": lambda key, check: _set_step(key, check, shell="bash -c 'evil; . {0}'"),
+    "step-env-pythonpath": lambda key, check: _set_env(
+        key, check, "PYTHONPATH", "${{ runner.temp }}/release-bundle"
+    ),
+    "step-working-directory": lambda key, check: _set_step(
+        key, check, **{"working-directory": "/tmp"}
+    ),
+    "second-download": lambda key, check: _add_step(key, _step(JOB_PINS[key], DOWNLOAD), check),
+}
+
 VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     # The job around the steps.
-    "release-job-env-bash-env": (_set_job(RELEASE, env=BASH_ENV), {JOB}),
+    "release-job-env-bash-env": (_set_job(RELEASE, env=BASH_ENV), {JOB, KNOWN_KEYS}),
     "release-job-env-git-ssh-command": (
         _set_job(RELEASE, env={"GIT_SSH_COMMAND": "scripts/new_code.sh"}),
-        {JOB},
+        {JOB, KNOWN_KEYS},
     ),
-    "release-container": (_set_job(RELEASE, container={"image": IMAGE}), {JOB}),
+    "release-container": (_set_job(RELEASE, container={"image": IMAGE}), {JOB, RUNNER, KNOWN_KEYS}),
     # The text a failure prints for a missing key is also a value that YAML can hold.
-    "release-container-named-absent": (_set_job(RELEASE, container="<absent>"), {JOB}),
-    "release-services": (_set_job(RELEASE, services={"s": {"image": IMAGE}}), {JOB}),
-    "release-runs-on": (_set_job(RELEASE, **{"runs-on": ["self-hosted", "x"]}), {JOB}),
-    "release-job-defaults": (_set_job(RELEASE, defaults={"run": {"shell": "sh"}}), {JOB}),
-    "release-job-renamed": (_rename_the_release_job, {JOB, KNOWN_READERS, SAME_CHECKOUT}),
-    "proof-job-env-bash-env": (_set_job(PROOF, env=BASH_ENV), {JOB}),
-    "proof-container": (_set_job(PROOF, container=IMAGE), {JOB}),
-    "repin-job-env-bash-env": (_set_job(REPIN, env=BASH_ENV), {JOB}),
-    "repin-container": (_set_job(REPIN, container=IMAGE), {JOB}),
+    "release-container-named-absent": (
+        _set_job(RELEASE, container="<absent>"),
+        {JOB, RUNNER, KNOWN_KEYS},
+    ),
+    "release-services": (
+        _set_job(RELEASE, services={"s": {"image": IMAGE}}),
+        {JOB, RUNNER, KNOWN_KEYS},
+    ),
+    "release-runs-on": (_set_job(RELEASE, **{"runs-on": ["self-hosted", "x"]}), {JOB, RUNNER}),
+    "release-job-defaults": (
+        _set_job(RELEASE, defaults={"run": {"shell": "sh"}}),
+        {JOB, KNOWN_KEYS},
+    ),
+    "release-job-renamed": (_rename_the_release_job, {JOB, KNOWN_READERS}),
+    "proof-job-env-bash-env": (_set_job(PROOF, env=BASH_ENV), {JOB, KNOWN_KEYS}),
+    "proof-container": (_set_job(PROOF, container=IMAGE), {JOB, RUNNER, KNOWN_KEYS}),
+    "repin-job-env-bash-env": (_set_job(REPIN, env=BASH_ENV), {JOB, KNOWN_KEYS}),
+    "repin-container": (_set_job(REPIN, container=IMAGE), {JOB, RUNNER, KNOWN_KEYS}),
     "repin-job-concurrency": (_set_job(REPIN, concurrency="other"), {JOB}),
     "source-in-the-environment": (
         _set_job(SOURCE, environment="release-deploy"),
         {JOB, PLACEMENT},
     ),
     # The steps.
-    "release-git-push-step": (_add_step(RELEASE, GIT_PUSH_STEP), {JOB}),
-    "release-inserted-step": (_add_step(RELEASE, SCRIPT_STEP, before="Set up uv"), {JOB}),
-    "release-run-text": (_set_step(RELEASE, TRACE_STEP, run="make other"), {JOB}),
-    "release-step-env": (_set_step(RELEASE, TRACE_STEP, env={"EXTRA": "safe"}), {JOB}),
+    "release-git-push-step": (_add_step(RELEASE, GIT_PUSH_STEP), {JOB, COMMANDS}),
+    "release-inserted-step": (_add_step(RELEASE, SCRIPT_STEP, before=DOWNLOAD), {JOB, COMMANDS}),
+    "release-run-text": (
+        _set_step(RELEASE, RELEASE_CHECK, run="make other"),
+        {JOB, COMMANDS, CHECKED},
+    ),
+    "release-step-env": (_set_env(RELEASE, RELEASE_CHECK, "EXTRA", "safe"), {JOB, KNOWN_KEYS}),
     "release-working-directory": (
-        _set_step(RELEASE, TRACE_STEP, **{"working-directory": "scripts"}),
-        {JOB},
+        _set_step(RELEASE, RELEASE_CHECK, **{"working-directory": "scripts"}),
+        {JOB, KNOWN_KEYS},
     ),
     "release-persist-credentials": (
-        _set_input(RELEASE, "actions/checkout", "persist-credentials", "false"),
-        {JOB},
+        _set_input(RELEASE, "actions/checkout", "persist-credentials", "true"),
+        {JOB, CREDENTIALS},
     ),
     "release-action-input": (
-        _set_input(RELEASE, "Create GitHub Release", "generate_release_notes", "false"),
+        _set_input(RELEASE, DOWNLOAD, "name", "other"),
         {JOB},
     ),
-    "release-key-in-a-new-step": (_add_step(RELEASE, KEY_ENV_STEP), {JOB, PLACEMENT}),
-    "release-key-moved": (_move_key_to_a_later_step, {JOB, PLACEMENT}),
-    "proof-script-step": (_add_step(PROOF, SCRIPT_STEP), {JOB}),
-    "repin-script-step": (_add_step(REPIN, SCRIPT_STEP), {JOB}),
+    "release-key-in-a-new-step": (
+        _add_step(RELEASE, KEY_ENV_STEP),
+        {JOB, PLACEMENT, COMMANDS, KNOWN_KEYS},
+    ),
+    "release-key-moved": (_move_key_to_an_earlier_step, {JOB, PLACEMENT}),
+    "proof-script-step": (_add_step(PROOF, SCRIPT_STEP), {JOB, COMMANDS}),
+    "repin-script-step": (_add_step(REPIN, SCRIPT_STEP), {JOB, COMMANDS}),
     "repin-push-spelled-git-c": (
         _add_step(REPIN, {"name": "Extra", "run": "git -C . push origin HEAD:refs/heads/x"}),
-        {JOB},
+        {JOB, COMMANDS},
     ),
     "repin-action-commit": (
-        _set_step(REPIN, "astral-sh/setup-uv", uses="astral-sh/setup-uv@" + "a" * 40),
-        {JOB},
+        _set_step(REPIN, DOWNLOAD, uses=f"{DOWNLOAD}@" + "a" * 40),
+        {JOB, ACTIONS},
     ),
     # The workflow around the jobs.
-    "release-workflow-env-bash-env": (_add_workflow_env("release.yml", BASH_ENV), {SETTINGS}),
-    "proof-workflow-env-bash-env": (_add_workflow_env(PROOF_FILE, BASH_ENV), {SETTINGS}),
+    "release-workflow-env-bash-env": (
+        _add_workflow_env("release.yml", BASH_ENV),
+        {SETTINGS, KNOWN_KEYS},
+    ),
+    "proof-workflow-env-bash-env": (
+        _add_workflow_env(PROOF_FILE, BASH_ENV),
+        {SETTINGS, KNOWN_KEYS},
+    ),
     "repin-workflow-env-bash-env": (
         _add_workflow_env("repin-agent-plugin.yml", BASH_ENV),
-        {SETTINGS},
+        {SETTINGS, KNOWN_KEYS},
     ),
     "release-workflow-defaults": (
         _set_workflow("release.yml", "defaults", {"run": {"shell": "sh"}}),
-        {SETTINGS},
+        {SETTINGS, KNOWN_KEYS},
     ),
     "release-workflow-concurrency": (
         _set_workflow("release.yml", "concurrency", "other"),
@@ -907,77 +1223,323 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     "proof-trigger": (_set_workflow(PROOF_FILE, "on", "push"), {SETTINGS}),
     "repin-trigger": (_set_workflow("repin-agent-plugin.yml", "on", "push"), {SETTINGS}),
     # What a copy cannot show, because parsing drops it.
-    "release-python-plain-3.10-copies-updated": (
-        _with_copies_updated(_edit_text("release.yml", PYTHON_INPUT, "python-version: 3.10")),
+    "release-input-plain-3.10-copies-updated": (
+        _with_copies_updated(_edit_text("release.yml", DEPTH_INPUT, "fetch-depth: 3.10")),
         {PLAIN_VALUES},
     ),
-    "release-python-quoted-3.10-copies-updated": (
-        _with_copies_updated(_edit_text("release.yml", PYTHON_INPUT, "python-version: '3.10'")),
+    "release-input-quoted-3.10-copies-updated": (
+        _with_copies_updated(_edit_text("release.yml", DEPTH_INPUT, "fetch-depth: '3.10'")),
         set(),
     ),
-    "release-python-plain-true-copies-updated": (
-        _with_copies_updated(_edit_text("release.yml", PYTHON_INPUT, "python-version: True")),
+    "release-input-plain-true-copies-updated": (
+        _with_copies_updated(_edit_text("release.yml", DEPTH_INPUT, "fetch-depth: True")),
         {PLAIN_VALUES},
     ),
-    "release-python-quoted-true-copies-updated": (
-        _with_copies_updated(_edit_text("release.yml", PYTHON_INPUT, "python-version: 'True'")),
+    "release-input-quoted-true-copies-updated": (
+        _with_copies_updated(_edit_text("release.yml", DEPTH_INPUT, "fetch-depth: 'True'")),
         set(),
     ),
-    "release-step-behind-a-lone-cr": (_hide_the_trace_step_behind_a_lone_cr, {LONE_CR}),
+    "release-step-behind-a-lone-cr": (_hide_the_download_behind_a_lone_cr, {LONE_CR}),
     "key-behind-a-lone-cr-in-a-new-file": (
         _hide_the_key_behind_a_lone_cr_in_a_new_file,
         {LONE_CR},
     ),
     # A new reader needs a copy of its job and of its workflow, and a line in READERS.
     "new-reader": (
-        _add_job("extra.yml", CHECKOUT_WITH_KEY, environment="release-deploy"),
+        _add_job("extra.yml", *JOB_PINS[REPIN]["steps"], **PUSH_JOB),
         {JOB, SETTINGS, KNOWN_READERS},
     ),
     "new-reader-copies-updated": (
-        _with_copies_updated(
-            _add_job("extra.yml", CHECKOUT_WITH_KEY, environment="release-deploy")
-        ),
+        _with_copies_updated(_add_job("extra.yml", *JOB_PINS[REPIN]["steps"], **PUSH_JOB)),
         {KNOWN_READERS},
     ),
     # Rules that updating the reviewed copies does not lift.
     "key-in-a-new-step-copies-updated": (
         _with_copies_updated(_add_step(RELEASE, KEY_ENV_STEP)),
-        {PLACEMENT},
+        {PLACEMENT, COMMANDS, KNOWN_KEYS},
     ),
     "key-in-job-env-copies-updated": (
         _with_copies_updated(_set_job(REPIN, env={"K": KEY_VALUE})),
-        {PLACEMENT},
+        {PLACEMENT, KNOWN_KEYS},
     ),
     "key-outside-the-environment-copies-updated": (
-        _with_copies_updated(_add_step(SOURCE, CHECKOUT_WITH_KEY)),
+        _with_copies_updated(_add_step(SOURCE, {**KEY_ENV_STEP, "env": {"DEPLOY_KEY": KEY_VALUE}})),
         {PLACEMENT},
     ),
     "proof-push-copies-updated": (
         _with_copies_updated(_add_step(PROOF, GIT_PUSH_STEP)),
+        {PROOF_PUSH, COMMANDS},
+    ),
+    "bundle-job-push-copies-updated": (
+        _with_copies_updated(_add_step(BUNDLE, GIT_PUSH_STEP)),
         {PROOF_PUSH},
+    ),
+    "bundle-job-other-secret-copies-updated": (
+        _with_copies_updated(
+            _add_step(BUNDLE, {"name": "Extra", "run": "echo ${{ secrets.OTHER_TOKEN }}"})
+        ),
+        {PROOF_SECRETS},
     ),
     "proof-push-second-command-copies-updated": (
         _with_copies_updated(
             _set_step(
                 PROOF,
-                "The key can write (dry run, nothing is pushed)",
+                PROOF_DRY_RUN,
                 run=f"{THE_PUSH} && git push origin HEAD:refs/heads/x",
             )
         ),
-        {PROOF_PUSH},
+        {PROOF_PUSH, PLACEMENT, COMMANDS},
     ),
     "proof-other-secret-copies-updated": (
         _with_copies_updated(
             _add_step(PROOF, {"name": "Extra", "run": "echo ${{ secrets.OTHER_TOKEN }}"})
         ),
-        {PROOF_SECRETS},
+        {PROOF_SECRETS, COMMANDS},
     ),
-    "release-checkout-commit-copies-updated": (
+    "release-key-in-checkout-copies-updated": (
+        _with_copies_updated(_set_input(RELEASE, "actions/checkout", "ssh-key", KEY_VALUE)),
+        {PLACEMENT, CHECKOUT},
+    ),
+    "release-persist-credentials-removed-copies-updated": (
+        _with_copies_updated(_remove_input(RELEASE, "actions/checkout", "persist-credentials")),
+        {CREDENTIALS},
+    ),
+    "proof-key-in-checkout-copies-updated": (
+        _with_copies_updated(_set_input(PROOF, "actions/checkout", "ssh-key", KEY_VALUE)),
+        {PLACEMENT, CHECKOUT},
+    ),
+    "proof-persist-credentials-removed-copies-updated": (
+        _with_copies_updated(_remove_input(PROOF, "actions/checkout", "persist-credentials")),
+        {CREDENTIALS},
+    ),
+    "repin-key-in-checkout-copies-updated": (
+        _with_copies_updated(_set_input(REPIN, "actions/checkout", "ssh-key", KEY_VALUE)),
+        {PLACEMENT, CHECKOUT},
+    ),
+    "repin-persist-credentials-removed-copies-updated": (
+        _with_copies_updated(_remove_input(REPIN, "actions/checkout", "persist-credentials")),
+        {CREDENTIALS},
+    ),
+    "release-key-in-a-second-steps-env-copies-updated": (
+        _with_copies_updated(_set_env(RELEASE, RELEASE_CHECK, "DEPLOY_KEY", KEY_VALUE)),
+        {PLACEMENT},
+    ),
+    "proof-key-in-a-second-steps-env-copies-updated": (
+        _with_copies_updated(_set_env(PROOF, "Check the bundle", "DEPLOY_KEY", KEY_VALUE)),
+        {PLACEMENT},
+    ),
+    "repin-key-in-a-second-steps-env-copies-updated": (
+        _with_copies_updated(_set_env(REPIN, "Check the repin bundle", "DEPLOY_KEY", KEY_VALUE)),
+        {PLACEMENT},
+    ),
+    "release-key-in-job-env-copies-updated": (
+        _with_copies_updated(_set_job(RELEASE, env={"DEPLOY_KEY": KEY_VALUE})),
+        {PLACEMENT, KNOWN_KEYS},
+    ),
+    "release-key-moved-copies-updated": (
+        _with_copies_updated(_move_key_to_an_earlier_step),
+        {PLACEMENT},
+    ),
+    "release-push-without-the-script-copies-updated": (
         _with_copies_updated(
-            _set_step(RELEASE, "actions/checkout", uses="actions/checkout@" + "a" * 40)
+            _set_step(RELEASE, RELEASE_PUSH, run="python3 scripts/release_commit.py push")
         ),
-        {SAME_CHECKOUT},
+        {PLACEMENT, COMMANDS},
     ),
+    "release-other-remote-copies-updated": (
+        _with_copies_updated(_set_env(RELEASE, RELEASE_PUSH, "REMOTE", "origin")),
+        {SAME_PUSH},
+    ),
+    "repin-other-remote-copies-updated": (
+        _with_copies_updated(_set_env(REPIN, REPIN_PUSH, "REMOTE", "origin")),
+        {SAME_PUSH},
+    ),
+    "proof-other-shell-copies-updated": (
+        _with_copies_updated(_set_step(PROOF, PROOF_DRY_RUN, shell="sh")),
+        {SAME_PUSH, KNOWN_KEYS},
+    ),
+    "key-is-set-in-a-key-job-copies-updated": (
+        _with_copies_updated(_set_env(PROOF, "Check the bundle", "KEY_PRESENT", KEY_IS_SET)),
+        {PLACEMENT, KNOWN_KEYS},
+    ),
+    # A job with the key runs nothing that another job produced or changed.
+    "release-setup-uv-copies-updated": (
+        _with_copies_updated(
+            _add_step(RELEASE, {"uses": SETUP_UV, "with": {"enable-cache": "false"}}, DOWNLOAD)
+        ),
+        {ACTIONS},
+    ),
+    "proof-setup-python-copies-updated": (
+        _with_copies_updated(_add_step(PROOF, {"uses": SETUP_PYTHON}, DOWNLOAD)),
+        {ACTIONS},
+    ),
+    "repin-other-download-commit-copies-updated": (
+        _with_copies_updated(_set_step(REPIN, DOWNLOAD, uses=f"{DOWNLOAD}@" + "a" * 40)),
+        {ACTIONS},
+    ),
+    "release-cache-copies-updated": (
+        _with_copies_updated(_add_step(RELEASE, {"uses": CACHE}, DOWNLOAD)),
+        {ACTIONS, NO_CACHE},
+    ),
+    "release-container-copies-updated": (
+        _with_copies_updated(_set_job(RELEASE, container={"image": IMAGE})),
+        {RUNNER, KNOWN_KEYS},
+    ),
+    "repin-services-copies-updated": (
+        _with_copies_updated(_set_job(REPIN, services={"s": {"image": IMAGE}})),
+        {RUNNER, KNOWN_KEYS},
+    ),
+    "proof-self-hosted-copies-updated": (
+        _with_copies_updated(_set_job(PROOF, **{"runs-on": "self-hosted"})),
+        {RUNNER},
+    ),
+    "release-script-step-copies-updated": (
+        _with_copies_updated(_add_step(RELEASE, SCRIPT_STEP)),
+        {COMMANDS},
+    ),
+    "repin-second-command-after-the-check-copies-updated": (
+        _with_copies_updated(
+            _set_step(REPIN, "Check the repin bundle", run=f"{CHECK}repin; sh ../temp/x")
+        ),
+        {COMMANDS},
+    ),
+    "release-checks-out-main-copies-updated": (
+        _with_copies_updated(_set_input(RELEASE, "actions/checkout", "ref", "main")),
+        {CHECKOUT},
+    ),
+    "repin-checks-out-what-the-first-job-names-copies-updated": (
+        _with_copies_updated(
+            _set_input(
+                REPIN,
+                "actions/checkout",
+                "ref",
+                "${{ needs.regenerate-agent-plugin.outputs.base_sha }}",
+            )
+        ),
+        {CHECKOUT},
+    ),
+    "proof-checks-out-the-default-ref-copies-updated": (
+        _with_copies_updated(_remove_input(PROOF, "actions/checkout", "ref")),
+        {CHECKOUT},
+    ),
+    # GitHub ignores the case of an input's name.
+    "release-checks-out-a-fork-copies-updated": (
+        _with_copies_updated(_set_input(RELEASE, "actions/checkout", "Repository", "someone/fork")),
+        {CHECKOUT},
+    ),
+    "proof-checks-out-from-another-server-copies-updated": (
+        _with_copies_updated(
+            _set_input(PROOF, "actions/checkout", "github-server-url", "https://example.com")
+        ),
+        {CHECKOUT},
+    ),
+    "repin-checks-out-submodules-copies-updated": (
+        _with_copies_updated(_set_input(REPIN, "actions/checkout", "submodules", "recursive")),
+        {CHECKOUT},
+    ),
+    "release-downloads-into-the-checkout-copies-updated": (
+        _with_copies_updated(_set_input(RELEASE, DOWNLOAD, "path", "scripts")),
+        {ARTIFACT},
+    ),
+    "release-downloads-to-the-default-path-copies-updated": (
+        _with_copies_updated(_remove_input(RELEASE, DOWNLOAD, "path")),
+        {ARTIFACT},
+    ),
+    "repin-downloads-every-artifact-copies-updated": (
+        _with_copies_updated(_remove_input(REPIN, DOWNLOAD, "name")),
+        {ARTIFACT},
+    ),
+    "release-downloads-an-artifact-with-an-empty-name-copies-updated": (
+        _with_copies_updated(_set_input(RELEASE, DOWNLOAD, "name", "")),
+        {ARTIFACT},
+    ),
+    "release-check-may-fail-copies-updated": (
+        _with_copies_updated(_set_step(RELEASE, RELEASE_CHECK, **{"continue-on-error": "true"})),
+        {CHECKED, KNOWN_KEYS},
+    ),
+    "repin-pushes-after-a-failed-check-copies-updated": (
+        _with_copies_updated(_set_step(REPIN, REPIN_PUSH, **{"if": "always()"})),
+        {CHECKED, KNOWN_KEYS},
+    ),
+    "release-pushes-before-the-check-copies-updated": (
+        _with_copies_updated(_push_before_the_check),
+        {CHECKED},
+    ),
+    "release-pushes-what-the-first-job-names-copies-updated": (
+        _with_copies_updated(
+            _set_env(RELEASE, RELEASE_PUSH, "COMMIT", "${{ needs.prepare-release.outputs.sha }}")
+        ),
+        {CHECKED, SAME_PUSH},
+    ),
+    "release-bump-from-another-job": (
+        _set_env(RELEASE, RELEASE_CHECK, "BUMP", "${{ needs.prepare-release.outputs.bump }}"),
+        {JOB, BUMP},
+    ),
+    "release-bump-from-the-first-job-copies-updated": (
+        _with_copies_updated(
+            _set_env(RELEASE, RELEASE_CHECK, "BUMP", "${{ needs.prepare-release.outputs.bump }}")
+        ),
+        {BUMP},
+    ),
+    "release-bump-inside-the-run-copies-updated": (
+        _with_copies_updated(
+            _set_step(
+                RELEASE,
+                RELEASE_CHECK,
+                run=_step(JOB_PINS[RELEASE], RELEASE_CHECK)["run"].replace("$BUMP", PREFLIGHT_BUMP),
+            )
+        ),
+        {COMMANDS},
+    ),
+    # The reviewer's five, in each job with the key.
+    **{
+        f"{key[1]}-{name}-copies-updated": (_with_copies_updated(change(key, check)), {KNOWN_KEYS})
+        for name, change in CODE_FROM_ELSEWHERE.items()
+        for key, check in (
+            (RELEASE, RELEASE_CHECK),
+            (PROOF, "Check the bundle"),
+            (REPIN, "Check the repin bundle"),
+        )
+    },
+    "release-workflow-env-bash-env-copies-updated": (
+        _with_copies_updated(_add_workflow_env("release.yml", BASH_ENV)),
+        {KNOWN_KEYS},
+    ),
+    "repin-workflow-defaults-copies-updated": (
+        _with_copies_updated(
+            _set_workflow("repin-agent-plugin.yml", "defaults", {"run": {"shell": "sh"}})
+        ),
+        {KNOWN_KEYS},
+    ),
+    # The jobs that make the bundles in the other two files have no reviewed copy.
+    "release-setup-uv-with-its-default-cache": (
+        _add_job("release.yml", {"uses": SETUP_UV}),
+        {NO_CACHE},
+    ),
+    "repin-setup-uv-with-an-auto-cache": (
+        _add_job("repin-agent-plugin.yml", {"uses": SETUP_UV, "with": {"enable-cache": "auto"}}),
+        {NO_CACHE},
+    ),
+    "proof-setup-uv-with-its-default-cache": (
+        _add_job(PROOF_FILE, {"uses": SETUP_UV}),
+        {NO_CACHE, PROOF_JOBS},
+    ),
+    "release-setup-python-with-a-cache": (
+        _add_job("release.yml", {"uses": SETUP_PYTHON, "with": {"cache": "pip"}}),
+        {NO_CACHE},
+    ),
+    "release-setup-uv-without-a-cache": (
+        _add_job("release.yml", {"uses": SETUP_UV, "with": {"enable-cache": "false"}}),
+        set(),
+    ),
+    # The script that holds the key. It has no reviewed copy.
+    "key-file-not-removed": (_edit_key_script(f"{KEY_TRAP}\n", ""), {KEY_REMOVED}),
+    "key-file-removed-only-on-error": (
+        _edit_key_script(KEY_TRAP, KEY_TRAP.replace("EXIT", "ERR")),
+        {KEY_REMOVED},
+    ),
+    "key-file-created-before-the-trap": (_create_the_key_file_before_the_trap, {KEY_REMOVED}),
+    "key-script-execs-the-command": (_edit_key_script('\n"$@"\n', '\nexec "$@"\n'), {KEY_REMOVED}),
     # Places that hold no reviewed copy.
     "proof-third-job": (_add_job(PROOF_FILE, SCRIPT_STEP), {PROOF_JOBS}),
     "key-in-another-workflows-env": (
@@ -1005,6 +1567,16 @@ def _failing_guards(tree: Tree) -> Set[str]:
     return failed
 
 
+@pytest.mark.parametrize("file", ["release.yml", "repin-agent-plugin.yml"])
+def test_the_cache_guard_sees_the_setup_uv_on_disk(file):
+    """The jobs that run setup-uv are not in the reviewed copies the variants start from."""
+    tree = _tree_on_disk()
+    steps = [step for job in tree.workflows[file]["jobs"].values() for step in job["steps"]]
+    (setup,) = [step for step in steps if _uses(step, "astral-sh/setup-uv")]
+    del setup["with"]["enable-cache"]
+    assert _failing_guards(tree) == {NO_CACHE.__name__}
+
+
 @pytest.mark.parametrize(("ending", "refused"), [("\r\n", False), ("\r", True)])
 def test_a_lone_cr_in_a_file_on_disk_reaches_the_guard(ending, refused, tmp_path, monkeypatch):
     for file, text in _reviewed_tree().texts.items():
@@ -1014,8 +1586,9 @@ def test_a_lone_cr_in_a_file_on_disk_reaches_the_guard(ending, refused, tmp_path
 
 
 def test_a_quoted_number_in_a_reviewed_copy_passes_the_guards(monkeypatch):
-    env = {"A": "1e3", "B": "0o17", "C": "1E3", "D": "1e+20"}
-    pin = {**WORKFLOW_PINS["release.yml"], "env": env}
+    options = {"type": "choice", "options": ["1e3", "0o17", "1E3", "1e+20"]}
+    trigger = {"workflow_dispatch": {"inputs": {"x": options}}}
+    pin = {**WORKFLOW_PINS["release.yml"], "on": trigger}
     monkeypatch.setitem(WORKFLOW_PINS, "release.yml", pin)
     assert _failing_guards(_reviewed_tree()) == set()
 

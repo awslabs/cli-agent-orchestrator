@@ -1,10 +1,11 @@
 """Reviewed copies of the workflow jobs that name ``RELEASE_DEPLOY_KEY``.
 
-The key can push to ``main`` past review. Checkout leaves it on the runner, so every
-later step of the job can use it, and so can anything that changes what those steps
-run: ``env`` (``BASH_ENV`` runs code before each bash step), ``container``,
-``services``, ``runs-on``. So the whole job is compared with a copy here, not selected
-keys: any key added to it fails, whatever its name or value. ``WORKFLOW_PINS`` does the
+The key can push to ``main`` past review. So the job that holds it runs only git and the
+scripts of the reviewed commit, on a runner of its own, and checks the bundle that a job
+without the key hands it (docs/RELEASING.md, "How a push with the key is made"). Any other
+key in that job can change what it runs: ``env`` (``BASH_ENV`` runs code before each bash
+step), ``container``, ``services``, ``runs-on``. So the whole job is compared with a copy
+here, not selected keys: any key added to it fails, whatever its name or value. ``WORKFLOW_PINS`` does the
 same for everything outside ``jobs:`` in the file.
 
 The copies hold what ``load_workflow`` returns: every scalar is a string, and comments
@@ -14,14 +15,17 @@ drops: a plain number, boolean or null that GitHub reads as another value, such 
 
 The copies do not cover:
 
-- the scripts the steps run, the packages they install, or the code behind a pinned action;
-- the other jobs in the same files, ``preflight`` in release.yml and ``published`` in
-  repin-agent-plugin.yml, which decide whether the key job runs and with what inputs;
-- any cache a pinned job restores, which another job or workflow may have written;
-- anything else a pinned job takes from another job, such as its outputs.
+- the scripts the steps run. ``scripts/with_deploy_key.sh``, ``scripts/release_commit.py`` and
+  ``scripts/verify_release_bundle.py`` have tests of their own;
+- the code behind a pinned action;
+- the jobs without the key in release.yml and repin-agent-plugin.yml. They decide whether the
+  key job runs, and make the bundle it checks. What a bad one can still get pushed is in
+  docs/RELEASING.md, "What the bundle check does not cover".
 
 To change one of these jobs, change the workflow and its copy in the same PR, and
-review the copy as a change to what the key can do.
+review the copy as a change to what the key can do. Other guards in
+test_release_key_proof.py hold even when a copy is updated: to use a new version of an
+action in a key job, change ``KEY_JOB_ACTIONS`` here too.
 """
 
 from pprint import pformat
@@ -98,6 +102,12 @@ def assert_matches_pin(where: str, pin: Dict[str, Any], actual: Dict[str, Any]) 
     )
 
 
+#: The only actions a job with the key may use, at these commits.
+KEY_JOB_ACTIONS = {
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+}
+
 #: Everything outside ``jobs`` in each workflow file that holds one of the jobs below:
 #: when and where it runs, and what its jobs inherit. ``defaults`` is absent in all
 #: three, and ``env`` is absent in release-key-proof.yml.
@@ -147,83 +157,58 @@ WORKFLOW_PINS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-#: The whole of each job that names the key. None sets ``defaults`` or ``shell``, so every
-#: ``run`` step keeps ``bash -e``, and none lets a step be skipped or fail.
+#: The whole of each job that names the key, and of the other job in release-key-proof.yml. None sets ``defaults`` or ``shell``, so every
+#: ``run`` step keeps ``bash -e``, and none lets a step fail or skips one.
 JOB_PINS: Dict[Tuple[str, str], Dict[str, Any]] = {
-    ("release.yml", "release"): {
-        "needs": "preflight",
-        "if": (
-            "github.repository == 'awslabs/cli-agent-orchestrator' && "
-            "needs.preflight.outputs.should_release == 'true'"
-        ),
+    ("release.yml", "push-release"): {
+        "needs": ["preflight", "prepare-release"],
+        "if": "github.repository == 'awslabs/cli-agent-orchestrator'",
         "runs-on": "ubuntu-latest",
+        "timeout-minutes": "10",
         "environment": "release-deploy",
-        "permissions": {"contents": "write"},
+        "permissions": {"contents": "read"},
         "steps": [
             {
                 "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                "with": {"fetch-depth": "0", "ssh-key": "${{ secrets.RELEASE_DEPLOY_KEY }}"},
-            },
-            {
-                "name": "Set up Python",
-                "uses": "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
-                "with": {"python-version": "3.12"},
-            },
-            {
-                "name": "Set up uv",
-                "uses": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
-            },
-            {
-                "name": "Bump version and promote the changelog",
-                "id": "bump",
-                "env": {"BUMP": "${{ needs.preflight.outputs.bump }}"},
-                "run": (
-                    'python scripts/bump_version.py "$BUMP"\n'
-                    "VERSION=$(grep '^version = ' pyproject.toml | head -1 | cut -d'\"' -f2)\n"
-                    'echo "version=$VERSION" >> "$GITHUB_OUTPUT"\n'
-                ),
-            },
-            {
-                "name": "Refuse a version the publish workflow would refuse",
-                "env": {"VERSION": "${{ steps.bump.outputs.version }}"},
-                "run": (
-                    'python scripts/assert_release_version.py --tag "v$VERSION" --index '
-                    "https://test.pypi.org --index https://pypi.org"
-                ),
-            },
-            {
-                "name": "Refuse a release whose CAO Dojo trace is missing or stale",
-                "run": "make check-agui-trace-release AGUI_PY=python",
-            },
-            {
-                "name": "Commit, tag and push atomically",
-                "env": {"VERSION": "${{ steps.bump.outputs.version }}"},
-                "run": 'python scripts/release_commit.py --version "$VERSION"',
-            },
-            {
-                "name": "Create GitHub Release",
-                "uses": "softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3",
                 "with": {
-                    "tag_name": "v${{ steps.bump.outputs.version }}",
-                    "generate_release_notes": "true",
+                    "ref": "${{ github.sha }}",
+                    "fetch-depth": "0",
+                    "persist-credentials": "false",
                 },
             },
             {
-                "name": "Say how this release reaches PyPI",
-                "env": {"VERSION": "${{ steps.bump.outputs.version }}"},
+                "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+                "with": {
+                    "name": "release-bundle",
+                    "path": "${{ runner.temp }}/release-bundle",
+                },
+            },
+            {
+                "name": "Check the release bundle",
+                "id": "verify",
+                "env": {
+                    "BASE_SHA": "${{ needs.prepare-release.outputs.base_sha }}",
+                    "VERSION": "${{ needs.prepare-release.outputs.version }}",
+                    "BUMP": "${{ needs.preflight.outputs.bump }}",
+                },
                 "run": (
-                    "{\n"
-                    '  echo "## v$VERSION is tagged and has a GitHub Release"\n'
-                    "  echo\n"
-                    '  echo "To publish it: Actions -> Publish to PyPI -> Run workflow, use '
-                    'workflow from"\n'
-                    '  echo "tag \\`v$VERSION\\`, environment \\`release\\` (TestPyPI, smoke test, '
-                    'then the"\n'
-                    '  echo "maintainer-approved PyPI upload). Another maintainer approves the '
-                    'PyPI step."\n'
-                    "  echo\n"
-                    '  echo "Until it is on PyPI, the next scheduled release refuses."\n'
-                    '} >> "$GITHUB_STEP_SUMMARY"\n'
+                    "python3 scripts/verify_release_bundle.py release "
+                    '--bundle "$RUNNER_TEMP/release-bundle/release.bundle" '
+                    '--base "$BASE_SHA" --version "$VERSION" --bump "$BUMP"'
+                ),
+            },
+            {
+                "name": "Push the release commit and its tag atomically",
+                "env": {
+                    "DEPLOY_KEY": "${{ secrets.RELEASE_DEPLOY_KEY }}",
+                    "REMOTE": "git@github.com:${{ github.repository }}.git",
+                    "COMMIT": "${{ steps.verify.outputs.commit }}",
+                    "VERSION": "${{ needs.prepare-release.outputs.version }}",
+                },
+                "run": (
+                    "bash scripts/with_deploy_key.sh python3 scripts/release_commit.py push "
+                    '--version "$VERSION" --commit "$COMMIT" --base "$GITHUB_SHA" '
+                    '--remote "$REMOTE"'
                 ),
             },
         ],
@@ -264,112 +249,144 @@ JOB_PINS: Dict[Tuple[str, str], Dict[str, Any]] = {
             }
         ],
     },
-    # The order matters. An empty key makes checkout fall back to the workflow token over
-    # HTTPS, so the first step refuses that, and the remote is checked to be SSH before
-    # anything that would otherwise pass without the key.
-    ("release-key-proof.yml", "proof"): {
-        "name": "Check out with the release key",
+    # Gets no key either: it makes the bundle that the proof checks.
+    ("release-key-proof.yml", "build-bundle"): {
+        "name": "Build a bundle to check",
         "if": "github.repository == 'awslabs/cli-agent-orchestrator'",
-        "needs": "source",
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": "5",
+        "outputs": {
+            "base_sha": "${{ github.sha }}",
+            "version": "${{ steps.commit.outputs.version }}",
+        },
+        "steps": [
+            {
+                "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+                "with": {
+                    "fetch-depth": "1",
+                    "persist-credentials": "false",
+                },
+            },
+            {
+                "name": "Commit and bundle a release that never happens",
+                "id": "commit",
+                "run": (
+                    "version=$(PYTHONPATH=scripts python3 -c 'import bump_version as b; "
+                    'print(b.bump("patch", b.get_version()))\')\n'
+                    'sed -i "s/^version = .*/version = \\"$version\\"/" pyproject.toml\n'
+                    'python3 scripts/release_commit.py commit --version "$version"\n'
+                    'git bundle create "$RUNNER_TEMP/release.bundle" "$GITHUB_SHA..HEAD" '
+                    '"refs/tags/v$version"\n'
+                    'echo "version=$version" >> "$GITHUB_OUTPUT"\n'
+                ),
+            },
+            {
+                "uses": "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+                "with": {
+                    "name": "release-bundle",
+                    "path": "${{ runner.temp }}/release.bundle",
+                    "if-no-files-found": "error",
+                    "retention-days": "1",
+                },
+            },
+        ],
+    },
+    # Checkout keeps no credentials and the remote is an SSH URL, so the dry run cannot pass
+    # without the key.
+    ("release-key-proof.yml", "proof"): {
+        "name": "Push with the release key (dry run)",
+        "if": "github.repository == 'awslabs/cli-agent-orchestrator'",
+        "needs": ["source", "build-bundle"],
         "runs-on": "ubuntu-latest",
         "timeout-minutes": "10",
         "environment": "release-deploy",
         "steps": [
             {
-                "name": "The environment provides the key",
-                "env": {"KEY_PRESENT": "${{ secrets.RELEASE_DEPLOY_KEY != '' }}"},
-                "run": (
-                    'if [ "$KEY_PRESENT" != "true" ]; then\n'
-                    '  echo "::error::RELEASE_DEPLOY_KEY is empty in the release-deploy '
-                    'environment"\n'
-                    "  exit 1\n"
-                    "fi\n"
-                ),
-            },
-            {
                 "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-                "with": {"ssh-key": "${{ secrets.RELEASE_DEPLOY_KEY }}"},
+                "with": {
+                    "ref": "${{ github.sha }}",
+                    "fetch-depth": "0",
+                    "persist-credentials": "false",
+                },
             },
             {
-                "name": "The checkout used SSH",
+                "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+                "with": {
+                    "name": "release-bundle",
+                    "path": "${{ runner.temp }}/release-bundle",
+                },
+            },
+            {
+                "name": "Check the bundle",
+                "id": "verify",
+                "env": {
+                    "BASE_SHA": "${{ needs.build-bundle.outputs.base_sha }}",
+                    "VERSION": "${{ needs.build-bundle.outputs.version }}",
+                    "BUMP": "patch",
+                },
                 "run": (
-                    'url="$(git remote get-url origin)"\n'
-                    'case "$url" in\n'
-                    '  git@github.com:*) echo "origin is $url" ;;\n'
-                    '  *) echo "::error::origin is $url, not an SSH remote; the key was not used"; '
-                    "exit 1 ;;\n"
-                    "esac\n"
+                    "python3 scripts/verify_release_bundle.py release "
+                    '--bundle "$RUNNER_TEMP/release-bundle/release.bundle" '
+                    '--base "$BASE_SHA" --version "$VERSION" --bump "$BUMP"'
                 ),
-            },
-            {
-                "name": "The key can read the repository",
-                "run": "git ls-remote --exit-code origin refs/heads/main",
             },
             {
                 "name": "The key can write (dry run, nothing is pushed)",
-                "run": "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run",
+                "env": {
+                    "DEPLOY_KEY": "${{ secrets.RELEASE_DEPLOY_KEY }}",
+                    "REMOTE": "git@github.com:${{ github.repository }}.git",
+                    "COMMIT": "${{ steps.verify.outputs.commit }}",
+                },
+                "run": (
+                    'bash scripts/with_deploy_key.sh git push --dry-run "$REMOTE" '
+                    '"${COMMIT:?}:refs/heads/release-key-proof-dry-run"'
+                ),
             },
         ],
     },
-    ("repin-agent-plugin.yml", "regenerate-agent-plugin"): {
-        "name": "Regenerate the committed agent-plugin packages",
-        "needs": "published",
-        "if": "needs.published.outputs.published == 'true'",
+    ("repin-agent-plugin.yml", "push-repin"): {
+        "name": "Push the repin commit",
+        "needs": "regenerate-agent-plugin",
+        "if": "needs.regenerate-agent-plugin.outputs.committed == 'true'",
         "concurrency": {"group": "repin-agent-plugin", "cancel-in-progress": "false"},
         "runs-on": "ubuntu-latest",
-        "timeout-minutes": "30",
+        "timeout-minutes": "10",
         "environment": "release-deploy",
-        "permissions": {"contents": "write"},
+        "permissions": {"contents": "read"},
         "steps": [
             {
                 "uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
                 "with": {
-                    "ref": "main",
+                    "ref": "${{ github.sha }}",
                     "fetch-depth": "0",
-                    "ssh-key": "${{ secrets.RELEASE_DEPLOY_KEY }}",
+                    "persist-credentials": "false",
                 },
             },
-            {"uses": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"},
-            {"name": "Install the project", "run": "uv sync --locked --all-extras --dev"},
             {
-                "name": "Regenerate with both gates required",
+                "uses": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333",
+                "with": {"name": "repin-bundle", "path": "${{ runner.temp }}/repin-bundle"},
+            },
+            {
+                "name": "Check the repin bundle",
+                "id": "verify",
+                "env": {"BASE_SHA": "${{ needs.regenerate-agent-plugin.outputs.base_sha }}"},
                 "run": (
-                    "set -euo pipefail\n"
-                    "for attempt in 1 2 3 4 5; do\n"
-                    "  if uv run python scripts/build_agent_plugin.py --require-bounded-client; "
-                    "then\n"
-                    '    echo "regenerated on attempt ${attempt}"\n'
-                    "    exit 0\n"
-                    "  fi\n"
-                    '  echo "attempt ${attempt} failed; PyPI may not have indexed the release yet"\n'
-                    "  sleep 30\n"
-                    "done\n"
-                    'echo "::error::Could not regenerate the agent-plugin packages after 5 '
-                    'attempts."\n'
-                    "exit 1\n"
+                    "python3 scripts/verify_release_bundle.py repin "
+                    '--bundle "$RUNNER_TEMP/repin-bundle/repin.bundle" --base "$BASE_SHA"'
                 ),
             },
             {
-                "name": "Commit the regenerated packages if they changed",
+                "name": "Push the repin commit",
+                "env": {
+                    "DEPLOY_KEY": "${{ secrets.RELEASE_DEPLOY_KEY }}",
+                    "REMOTE": "git@github.com:${{ github.repository }}.git",
+                    "COMMIT": "${{ steps.verify.outputs.commit }}",
+                },
                 "run": (
-                    "set -euo pipefail\n"
-                    "if git diff --quiet -- agent-plugin/ .claude-plugin/ .agents/plugins/; then\n"
-                    '  echo "agent-plugin/ and the marketplace catalogs already match the '
-                    'published release; nothing to commit"\n'
-                    "  exit 0\n"
-                    "fi\n"
-                    'version="$(uv run python -c \'import sys; sys.path.insert(0, "scripts"); '
-                    "import build_agent_plugin as b; print(b.package_version())')\"\n"
-                    'git config user.name "github-actions[bot]"\n'
-                    'git config user.email "41898282+github-actions[bot]@users.noreply.github.com"\n'
-                    "git add agent-plugin/ .claude-plugin/ .agents/plugins/\n"
-                    'git commit -m "chore(agent-plugin): repin packages to v${version}"\n'
-                    "git push origin HEAD:main\n"
+                    "bash scripts/with_deploy_key.sh git push --atomic "
+                    '--force-with-lease="refs/heads/main:${GITHUB_SHA:?}" "$REMOTE" '
+                    '"${COMMIT:?}:refs/heads/main"'
                 ),
-            },
-            {
-                "name": "Assert the committed packages now pin the current version exactly",
-                "run": "uv run python scripts/build_agent_plugin.py --check --require-current-pin",
             },
         ],
     },
