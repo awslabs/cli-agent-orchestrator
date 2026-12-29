@@ -421,6 +421,9 @@ def test_the_stop_lock_wait_is_bounded_and_a_timeout_stops_nothing(tmp_path: Pat
     assert lock.timeouts == [actions.STOP_LOCK_WAIT_SECONDS], "the stop waited without a bound"
     [one] = got["results"]
     assert one["outcome"] == "failed" and one["message"].startswith("not stopped")
+    # the lock is this backend's (one Actions per data folder, so per Hermes profile): the text
+    # says so, a stop on another profile of the machine does not wait (pr-review F2 at bfaeb3cd)
+    assert "another stop on this profile" in one["message"], one["message"]
     assert rig.cao.deletes() == []
     # nothing of the plan was used: the same plan can be sent again once the other stop ends
     rig.actions._stop_lock = threading.Lock()  # type: ignore[assignment]

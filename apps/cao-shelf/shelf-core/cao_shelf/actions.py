@@ -744,10 +744,14 @@ class Actions:
                     # typed input; never the inbox route
                     writer.post_input(tid, req["answer"], **_bound(typing))
             except ShelfError as err:
+                if self._options.result_unknown and _no_answer(err):
+                    # the page lets this prompt be answered again on this reply, so the guard
+                    # counts from when the failure came: a reply that trickled in for longer than
+                    # ANSWERED_SECONDS would leave none (Copilot 5083180540)
+                    self._record_answer(tid, token, self._clock())
+                    raise ShelfError("result_unknown", ANSWER_UNKNOWN_MESSAGE) from None
                 if not _certainly_not_sent(err):
                     self._record_answer(tid, token, now)
-                if self._options.result_unknown and _no_answer(err):
-                    raise ShelfError("result_unknown", ANSWER_UNKNOWN_MESSAGE) from None
                 raise
             except Exception:
                 self._record_answer(tid, token, now)
@@ -968,7 +972,7 @@ class Actions:
         else:
             wait = STOP_LOCK_WAIT_SECONDS if room is None else min(STOP_LOCK_WAIT_SECONDS, room)
             if not self._stop_lock.acquire(timeout=wait):
-                said = "not stopped: another stop on this machine is still running. Try again."
+                said = "not stopped: another stop on this profile is still running. Try again."
                 return {"results": [_result(i["name"], "failed", said) for i in items]}
         try:
             with self._lock:

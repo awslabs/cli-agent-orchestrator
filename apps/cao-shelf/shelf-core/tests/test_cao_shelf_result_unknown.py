@@ -174,6 +174,28 @@ def test_an_answer_cao_got_without_an_answer_is_result_unknown_and_not_typed_aga
     assert err(rig.actions.answer, WAITING, answer_body(rig)).code == "already_answered"
 
 
+def test_an_answer_whose_failure_comes_late_is_guarded_from_when_it_came(rig: ActionsRig) -> None:
+    """Copilot 5083180540: an ``/input`` whose answer trickles for longer than
+    ``ANSWERED_SECONDS`` and then fails is ``result_unknown``. The page lets the prompt be answered
+    again on that reply, so the guard counts from when the failure came, not from before the send:
+    the same prompt read just after is still ``already_answered``."""
+    body = answer_body(rig)
+    real = rig.opener.open
+
+    def open_(req: Any, timeout: float = 0) -> Any:
+        if req.get_method() == "POST" and req.full_url.split("?")[0].endswith("/input"):
+            real(req, timeout=timeout)
+            rig.now += actions.ANSWERED_SECONDS + 5  # the answer trickles in, then breaks
+            raise socket.timeout("timed out")
+        return real(req, timeout=timeout)
+
+    rig.opener.open = open_  # type: ignore[method-assign]
+    assert err(rig.actions.answer, WAITING, body).code == "result_unknown"
+    rig.opener.open = real  # type: ignore[method-assign]
+    rig.cao.set_status(WAITING, "waiting_user_answer")
+    assert err(rig.actions.answer, WAITING, answer_body(rig)).code == "already_answered"
+
+
 def test_an_answer_cao_refused_is_an_ordinary_failure(rig: ActionsRig) -> None:
     body = answer_body(rig)
     before_send(rig, "POST", "/input", urllib.error.URLError(ConnectionRefusedError(111, "x")))

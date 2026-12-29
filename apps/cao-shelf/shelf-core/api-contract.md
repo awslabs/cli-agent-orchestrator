@@ -292,7 +292,9 @@ sent (`hermes/ui/src/starts.ts`).
   readable line. It answers `409 already_answered` when that token was answered in the last 30 s.
   In all three cases nothing is sent. A send that fails in a way CAO may have typed (a timeout, a
   reset or a disconnect after the request went out, a 5xx, an unreadable reply) still counts as
-  answered; a refused connection or a 4xx from CAO does not. A provider whose screen changes while
+  answered; a refused connection or a 4xx from CAO does not. With option `result_unknown`, a send
+  that went out and got no answer counts from when that failure came, not from before the send, so
+  a reply that trickled in for over 30 s still leaves the 30 s guard. A provider whose screen changes while
   it waits (a running timer) gets `prompt_changed` on every answer. Only the time between the read and CAO's `/input` is not covered. It sends **only** to
   `/terminals/{id}/input` and never through the inbox route.
 
