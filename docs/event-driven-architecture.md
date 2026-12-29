@@ -142,6 +142,15 @@ lands (`_redetect`). Everyone else keeps the raw re-check. A provider whose `get
 not read the buffer sets `status_recheck_on_empty_buffer` (Vibe today), so the re-check also runs
 while the buffer is empty, as it is right after `dispatch_input` clears it.
 
+A message sent while a turn runs can meet that turn's end: the agent wrote it before the paste
+arrived, and the monitor reads it after `notify_input_sent`. Taken as the message's result, it would
+use up the PROCESSING arm and read COMPLETED for the whole next turn. So after `dispatch_input` sends
+to a terminal seen PROCESSING, the first IDLE or COMPLETED is held for `TURN_END_SETTLE_S` (2 s, from
+the later of that end and the message's Enter) and the status stays PROCESSING. If PROCESSING is
+detected after the Enter, the held end was the old turn's and the new turn's own end counts at once.
+If not, the message joined the running turn, and the terminal is read again and its status applied.
+ERROR and WAITING_USER_ANSWER are never held, and a send to a ready terminal is not affected.
+
 Two buffer-reset primitives with different semantics:
 
 - **`reset_buffer(terminal_id)`** — clears the rolling byte buffer AND wipes `_last_status` and the `_allow_processing_revert` arm. Used by providers that relaunch a different CLI mode on the same `terminal_id` (e.g. Kiro's TUI → `--legacy-ui` fallback), where past status is deliberately forgotten.

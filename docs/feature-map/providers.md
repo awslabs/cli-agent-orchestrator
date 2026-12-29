@@ -139,6 +139,10 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **`GET /sessions/{name}/terminals` shows the last status the monitor applied.** It
   doesn't re-detect, so a terminal nothing polls can still say `processing` after it went
   idle ([api.md](../api.md), line 226). `GET /terminals/{id}` re-detects.
+- **After a message to a busy terminal, `processing` can last 2 s past the turn's end.** That
+  end can be the old turn's, so CAO waits to see if a new turn starts before it reports `idle`
+  or `completed` (`TURN_END_SETTLE_S` in `services/status_monitor.py`). An agent that takes
+  longer than that to start the new turn still reads as finished too early.
 - **`mode=full` is not the whole history.** It's the rolling buffer, 32 KB by default
   ([api.md](../api.md), lines 276-280). The full log of a live terminal is
   `logs/terminal/<terminal-id>.log` in the CAO home. After the terminal is deleted, its
