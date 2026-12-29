@@ -7,6 +7,7 @@ Another, a fresh clone at the base commit, plays the key job and checks it.
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -618,6 +619,34 @@ def test_a_fragment_that_is_a_symlink_in_the_base_may_not_be_deleted(jobs):
     result = jobs.check(*RELEASE)
     assert result.returncode == 1, result.stdout + result.stderr
     assert f"deletes '{link}', which it may not" in result.stdout
+
+
+def test_a_repin_may_delete_a_regular_file(jobs):
+    _repin_with(_delete(".claude-plugin/marketplace.json"))(jobs)
+    result = jobs.check(*REPIN)
+    assert result.returncode == 0, result.stdout + result.stderr
+    deleted = jobs.git("diff", "--name-only", "--diff-filter=D", jobs.base, "HEAD")
+    assert deleted == ".claude-plugin/marketplace.json"
+
+
+@pytest.mark.parametrize(("make", "mode"), [(_symlink, "120000"), (_submodule, "160000")])
+def test_a_repin_may_not_delete_a_symlink_or_a_submodule(jobs, make, mode):
+    path = "agent-plugin/odd"
+    make(path)(jobs)
+    jobs.commit("chore: add an entry that is not a regular file")
+    assert jobs.git("ls-tree", "HEAD", path).startswith(f"{mode} ")
+    jobs.use_as_base()
+    jobs.write(MCP, "1.0.0\n")
+    odd = jobs.build / path
+    odd.unlink() if odd.is_symlink() else shutil.rmtree(odd)
+    jobs.repin()
+    jobs.pack()
+    before = jobs.key_job_state()
+    result = jobs.check(*REPIN)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"deletes '{path}', which it may not" in result.stdout
+    assert not jobs.output.exists()
+    assert jobs.key_job_state() == before
 
 
 def test_a_base_that_git_would_not_write_is_refused(jobs):

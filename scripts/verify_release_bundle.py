@@ -26,8 +26,8 @@ mode          refs                             allowed changes
 ``release``   ``HEAD`` and ``refs/tags/vX``,   edits to ``RELEASE_FILES`` and deletions of
               both at the commit               changelog fragments that are regular files
                                                (``release_commit.py``)
-``repin``     ``HEAD``                         regular files under ``REPIN_PATHS``, and
-                                               deletions there (``release_preflight.py``)
+``repin``     ``HEAD``                         regular files under ``REPIN_PATHS``, added,
+                                               edited or deleted (``release_preflight.py``)
 ============  ===============================  =============================================
 
 For a release, the tag, ``--version`` and ``pyproject.toml`` in the commit must also be the
@@ -226,9 +226,8 @@ def _release_allows(change: Change) -> bool:
 
 
 def _repin_allows(change: Change) -> bool:
-    return change.path.startswith(release_preflight.REPIN_PATHS) and (
-        change.new_mode == ABSENT or change.new_mode in REGULAR_FILES
-    )
+    mode = change.old_mode if change.new_mode == ABSENT else change.new_mode
+    return change.path.startswith(release_preflight.REPIN_PATHS) and mode in REGULAR_FILES
 
 
 def _expected_version(root: Path, base: str, part: str) -> str:
