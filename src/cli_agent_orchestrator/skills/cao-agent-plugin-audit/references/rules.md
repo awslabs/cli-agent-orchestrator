@@ -60,15 +60,15 @@ judgement about whether they correspond, and no input changes its severity.
 An absent `mcp.json` is not a finding.
 
 **Not mirrored:** after the schema, CAO also checks each server's values, for example
-a `url` with no scheme, its headers, its command and working directory paths, and
-reserved `env` keys. The bundled validator does not repeat those checks. With
+a `url` with no scheme, its headers, and that its command and working directory
+paths stay inside the package. The bundled validator does not repeat those checks. With
 `CAO_AGENT_PLUGINS_ENABLED` set, CAO's own findings are reported.
 
 ## `hooks.json`, package mode only
 
 | Code | Severity | CAO | Condition |
 |---|---|---|---|
-| `hooks.unsupported` | ADVISORY | yes | a 1.1.0 package has a `hooks.json`. CAO does not support hooks and does not read the file |
+| `hooks.unsupported` | ADVISORY | yes | a 1.1.0 package has a `hooks.json` and the manifest has no FATAL finding. CAO does not support hooks and does not read the file |
 
 ## Skill discovery, package mode only
 

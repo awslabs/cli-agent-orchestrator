@@ -17,7 +17,7 @@ Two modes, chosen by the arguments:
       (the nested-link walk is left to CAO's own verdict), and checks every
       skill against the five Agent Skills rules. Also runs
       `cao plugin validate --json` when CAO_AGENT_PLUGINS_ENABLED is set, and
-      reports each finding CAO returns as a WARNING.
+      reports each finding CAO returns as a WARNING (ADVISORY for its `info` ones).
 
   validate_agent_plugin.py --skills-dir DIR
       Each immediate child of DIR that contains a SKILL.md is one skill, checked
