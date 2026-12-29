@@ -1,5 +1,87 @@
 # Launch decisions
 
+When one agent hands a task to another, CAO starts the second agent on some model. Launch decisions
+let a **decider** choose the model size, so small tasks can run on a small model and hard ones on a
+large model. A decider is either CAO's built-in table of your own rules (`fixed_table`) or an add-on
+package that reads the task.
+
+Each decision has three states:
+
+- **`off`** (the default): no decider is asked, and launches work as they always have.
+- **`shadow`**: the decider is asked and its answer is recorded, but the launch doesn't change.
+- **`on`**: the decider is asked and a confident answer is used.
+
+## What leaves your machine
+
+| Setup | What the decider sends off your machine |
+| --- | --- |
+| Decisions off | Nothing. No decider is asked. |
+| `fixed_table` | Nothing. It looks up your rules inside `cao-server`. |
+| An external package, in `shadow` or `on` | What the package's own disclosure says, and only after you give it consent. CAO can't enforce that, so install only packages you trust. |
+
+CAO gives a decider the task message, a description of the target agent and a few facts, such as the
+CLI. It first removes common credential shapes from the text, but that is pattern matching, not a
+guarantee. See [External deciders](#external-deciders).
+
+This covers the decision only. The launched agent still talks to its own model service as usual.
+
+## Quick start with a fixed table
+
+This example runs the `developer` profile on a small Claude Code model. The decision needs no
+network, account or key.
+
+You need `cao-server` running, Claude Code signed in, and the profile installed
+(`cao install developer --provider claude_code`).
+
+1. **Map "small" to a model, and send `developer` to it:**
+
+   ```bash
+   cao decisions tier claude_code small haiku
+   cao decisions table model.route --profile developer small
+   ```
+
+   Each prints `"success": true`. Nothing changes yet, because the decision is still off.
+
+2. **Turn it on:**
+
+   ```bash
+   cao decisions set model.route on --decider fixed_table
+   ```
+
+   The output shows `"state": "on"` under `model.route`. Profiles with no rule keep their usual
+   model. On Claude Code, a rule replaces a model that the profile itself sets. A model you pass
+   with `--model` always wins.
+
+3. **Hand over a small task:**
+
+   ```bash
+   cao agent handoff developer "Reply with the word ready" --no-wait
+   ```
+
+   The message ends with `ran on haiku (auto: small 1.00)`: the model, the size and the decider's
+   confidence. It also gives the commands to read the worker's result and to delete it.
+
+4. **Read the record:**
+
+   ```bash
+   cao decisions list --point model.route --limit 1
+   ```
+
+   Look for `"outcome": "applied"` and `"launched_model": "haiku"`. Records never hold the task text.
+
+5. **Turn every decision off:**
+
+   ```bash
+   cao decisions off
+   ```
+
+   The output shows `"halted": true`. Your mapping and rule are kept, so step 2 turns it on again.
+
+To size each task by its content, you need an external decider. Start it in `shadow`, which already
+sends it your tasks, and follow [the setup runbook](ephemeral-agents-agent-setup.md).
+
+## Which launches are routed
+
 CAO routes normal delegations to installed profiles through `model.route` when
 the caller omits a model. Local and remote assign, elastic assign, handoff and
 CLI handoff use it. Every decision point (see [Points and states](#points-and-states)) is
