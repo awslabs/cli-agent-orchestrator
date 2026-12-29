@@ -2,8 +2,8 @@
 
 When one agent hands a task to another, CAO starts the second agent on some model. Launch decisions
 let a **decider** choose the model size, so small tasks can run on a small model and hard ones on a
-large model. A decider is either CAO's built-in table of your own rules (`fixed_table`) or an add-on
-package that reads the task.
+large model. Some launches can also have their reasoning effort or CLI chosen. The simplest decider
+is `fixed_table`, a built-in table of your own rules. An add-on package can read the task itself.
 
 Each decision has three states:
 
@@ -19,9 +19,9 @@ Each decision has three states:
 | `fixed_table` | Nothing. It looks up your rules inside `cao-server`. |
 | An external package, in `shadow` or `on` | What the package's own disclosure says, and only after you give it consent. CAO can't enforce that, so install only packages you trust. |
 
-CAO gives a decider the task message, a description of the target agent and a few facts, such as the
-CLI. It first removes common credential shapes from the text, but that is pattern matching, not a
-guarantee. See [External deciders](#external-deciders).
+CAO gives a decider the task message, the target agent's description, its purpose if one is set, and
+a few facts, such as the CLI. It first removes common credential shapes from the text, but that is
+pattern matching, not a guarantee. See [External deciders](#external-deciders).
 
 This covers the decision only. The launched agent still talks to its own model service as usual.
 
