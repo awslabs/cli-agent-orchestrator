@@ -4297,6 +4297,7 @@ class TestDeleteTerminalWorktree:
         mock_get_metadata.return_value = {
             "tmux_session": "cao-session",
             "tmux_window": "developer-abcd",
+            "caller_id": "caller12",
         }
         mock_tmux.get_pane_working_directory.return_value = "/repo/.cao/worktrees/test1234"
         mock_worktree_service.parse_worktree_path.side_effect = real_parse_worktree_path
@@ -4305,7 +4306,9 @@ class TestDeleteTerminalWorktree:
         result = delete_terminal("test1234", end_reason="deleted")
 
         assert result is True
-        mock_worktree_service.remove_worktree.assert_called_once_with("/repo", "test1234")
+        mock_worktree_service.remove_worktree.assert_called_once_with(
+            "/repo", "test1234", "caller12"
+        )
 
     @patch("cli_agent_orchestrator.services.terminal_service.worktree_service")
     @patch("cli_agent_orchestrator.services.terminal_service.status_monitor")
