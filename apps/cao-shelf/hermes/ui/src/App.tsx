@@ -138,7 +138,6 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const readMoved = readAt !== null && !restStillAt(getHost(), readAt)
   const cardsOff = readMoved ? (pinRefusal(readAt)() === MACHINE_TEXT.routeUnknown ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.readMoved) : null
   const readRoute = door ? readKey(machines, readAt ?? restTarget(getHost())) : null
-  const stopKey = readRoute ?? ONE_PAGE
   // the drawers and panels (a card's History, All history) are held under the same route, so they
   // belong to the route the cards were read from (Copilot 5065031496): the same route's section
   // shows them open after a switch to several machines. Until
@@ -147,6 +146,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // typed for one connection or profile shows on another's cards
   const pendingScope = readAt && readAt.connectionId !== null && readAt.profile !== null ? restScope(readAt) : null
   const panelScope = readRoute ?? pendingScope ?? ''
+  // and so is a Stop operation of its cards (its route's reason is reported under the same key)
+  const stopKey = readRoute ?? pendingScope ?? ONE_PAGE
   useLayoutEffect(() => {
     if (readRoute && pendingScope) moveScope(pendingScope, readRoute)
   }, [readRoute, pendingScope, moveScope])

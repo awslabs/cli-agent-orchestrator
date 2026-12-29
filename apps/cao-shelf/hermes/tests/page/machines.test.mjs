@@ -3768,3 +3768,48 @@ test('the route that comes late is of another target: nothing typed for the firs
   assert.equal(regionIn(document, 'History of pay'), null, 'the History drawer opened on another profile\'s session')
   assert.equal(regionIn(document, 'All history'), null, 'All history opened on another profile')
 })
+
+const stopOff = () => document.querySelector('[data-testid="stop-off"]')
+const lateRouteStop = async (routes, extra = {}) => {
+  await mount({
+    machines: { local: { label: 'MacBook', backend: { shelf: () => shelf(up('2.a'), [session('pay')]) }, ...extra } },
+    focused: LOCAL,
+    routesWait: routes.promise,
+    restRoutes: {
+      'GET /shelf': () => shelf(up('2.a'), [session('pay')]),
+      'POST /stop/plan': () => planOf('pay'),
+      'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+    }
+  })
+  await routesLate()
+  await flush()
+  assert.ok(payCard() != null, 'the cards show before the route is known')
+  await click(buttonIn(payCard(), 'Stop…'))
+  assert.ok(dialog() !== null, 'the Stop dialog opened')
+  assert.equal(stopOff() === null, true, `the Stop dialog is off before the route is known: ${stopOff()?.textContent}`)
+}
+
+test('the route of the one-machine page is read after a Stop dialog opened: it stays open and on, and stops over REST', async () => {
+  const routes = deferred()
+  await lateRouteStop(routes)
+  await act(async () => routes.resolve())
+  await flush()
+  assert.ok(dialog() !== null, 'the Stop dialog closed when the route came')
+  assert.equal(stopOff() === null, true, `the Stop dialog went off when the route came: ${stopOff()?.textContent}`)
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, `the Stop was not sent: ${text()}`)
+})
+
+test('a Stop dialog opened before the route is known goes off when the focus moves to another profile, and stays off when the route comes', async () => {
+  const routes = deferred()
+  await lateRouteStop(routes, { routes: [route('local'), { ...route('local'), profile: 'dev', targetProfile: 'dev' }] })
+  setFocus({ connectionId: 'local', profile: 'dev' })
+  await polls()
+  assert.ok(stopOff()?.textContent.includes(MOVED), `the Stop dialog is on for another profile's read: ${stopOff()?.textContent}`)
+  await act(async () => routes.resolve())
+  await flush()
+  assert.ok(stopOff()?.textContent.includes(MOVED), `the Stop dialog came on with the other profile's route: ${stopOff()?.textContent}`)
+  assert.equal(button('Stop session').disabled, true)
+  await click(button('Stop session'))
+  assert.equal(rest.filter(r => r.path === '/stop/execute').length, 0, 'the Stop was sent after the focus moved')
+})

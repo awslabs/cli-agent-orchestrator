@@ -79,8 +79,9 @@ export interface PageOwnerValue {
    *  while one is (the other page kind) offers no second Ask. Each ends when its call settles. */
   asking: ReadonlySet<string>
   setAsking: (key: string, on: boolean) => void
-  /** The drafts and the open drawers and panels held under route `from` are held under `to` now,
-   *  once (the one-machine page learns the key of the route its cards were read from: `restScope`). */
+  /** The drafts, the open drawers and panels and the Stop operation held under route `from` are
+   *  held under `to` now, once (the one-machine page learns the key of the route its cards were read
+   *  from: `restScope`; it reports its reason under `to` itself). */
   moveScope: (from: string, to: string) => void
 }
 
@@ -320,31 +321,6 @@ export function PageOwner({ children }: { children: ReactNode }) {
       return next
     }), [])
 
-  const moveScope = useCallback((from: string, to: string) => {
-    setPanels(prev => {
-      const held = [...prev].filter(k => k.startsWith(`${from}\n`))
-      if (!held.length) return prev
-      const next = new Set(prev)
-      for (const k of held) {
-        next.delete(k)
-        next.add(`${to}${k.slice(from.length)}`)
-      }
-      return next
-    })
-    setDrafts(prev => {
-      if (![...prev.values()].some(d => d.route === from)) return prev
-      // what is already held under `to` stays: a move never writes over a newer text
-      const next = new Map<string, Draft>([...prev].filter(([, d]) => d.route !== from))
-      for (const [key, d] of prev) {
-        if (d.route !== from) continue
-        const [, ...rest] = JSON.parse(key) as unknown[]
-        const moved = JSON.stringify([to, ...rest])
-        if (!next.has(moved)) next.set(moved, { ...d, route: to })
-      }
-      return next
-    })
-  }, [])
-
   const report = useCallback((key: string, reason: string | null | undefined) => {
     setReasons(prev => {
       if (reason === undefined) {
@@ -389,6 +365,33 @@ export function PageOwner({ children }: { children: ReactNode }) {
     return true
   }, [setOp])
   const closeStop = useCallback(() => setOp(null), [setOp])
+
+  const moveScope = useCallback((from: string, to: string) => {
+    // the Stop operation of that route stays open and on (the same operation: its dialog stays)
+    if (current.current?.key === from) setOp({ ...current.current, key: to })
+    setPanels(prev => {
+      const held = [...prev].filter(k => k.startsWith(`${from}\n`))
+      if (!held.length) return prev
+      const next = new Set(prev)
+      for (const k of held) {
+        next.delete(k)
+        next.add(`${to}${k.slice(from.length)}`)
+      }
+      return next
+    })
+    setDrafts(prev => {
+      if (![...prev.values()].some(d => d.route === from)) return prev
+      // what is already held under `to` stays: a move never writes over a newer text
+      const next = new Map<string, Draft>([...prev].filter(([, d]) => d.route !== from))
+      for (const [key, d] of prev) {
+        if (d.route !== from) continue
+        const [, ...rest] = JSON.parse(key) as unknown[]
+        const moved = JSON.stringify([to, ...rest])
+        if (!next.has(moved)) next.set(moved, { ...d, route: to })
+      }
+      return next
+    })
+  }, [setOp])
 
   const value = useMemo<PageOwnerValue>(() => ({
     notice,
