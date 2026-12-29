@@ -311,6 +311,94 @@ def test_damaged_state_archive_does_not_break_history_export(service, monkeypatc
     assert path.read_bytes() == damaged
 
 
+def export(service, monkeypatch, out, *flags):
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+    result = CliRunner().invoke(
+        memory_command.memory, ["export", "--scope", "global", "--output", str(out), *flags]
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+@pytest.mark.parametrize("damage", ["archive", "space", "count", "indent", "heading"])
+@pytest.mark.parametrize("target", ["bundle", "bundle.tar.gz"])
+def test_history_export_names_a_note_with_an_unreadable_archive(
+    service, monkeypatch, tmp_path, caplog, damage, target
+):
+    store(service, "Archived.", kind="state")
+    path = Path(store(service, "Current.").file_path)
+    asyncio.run(service.store("Other.", key="other", scope="global"))
+    out = tmp_path / target
+    assert "history incomplete" not in export(service, monkeypatch, out, "--include-history")
+
+    if damage == "archive":
+        text = path.read_text()
+        path.write_text(re.sub(r"(history: [^\n]+ )[^ ]+ -->", r"\1! -->", text))
+    else:
+        damage_marker(path, damage)
+    lines = path.read_text().splitlines()
+    number = next(i for i, line in enumerate(lines, 1) if "cao-state-history:" in line)
+
+    assert "history incomplete" not in export(service, monkeypatch, out)
+    assert caplog.text.count("okf_export_unreadable_state_history") == 0
+    output = export(service, monkeypatch, out, "--include-history")
+    assert "  history incomplete: 1 " in output
+    assert f"  history incomplete 'status.md': line {number} of the note" in output
+    assert "history incomplete 'other.md'" not in output
+    assert "okf_export_unreadable_state_history key=status" in caplog.text
+    if target == "bundle":
+        assert "Archived." in (out / "history" / "status.md").read_text()  # the earlier export
+
+
+def test_a_partial_history_never_replaces_the_file_of_an_earlier_export(
+    service, monkeypatch, tmp_path
+):
+    store(service, "Archived.", kind="state")
+    store(service, "Older visible.")
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "Current.").file_path)
+    export(service, monkeypatch, tmp_path / "old", "--include-history")
+    path.write_text(re.sub(r"(history: [^\n]+ )[^ ]+ -->", r"\1! -->", path.read_text()))
+
+    for name in ("old", "new"):
+        export(service, monkeypatch, tmp_path / name, "--include-history", "--prune")
+
+    old, new = ((tmp_path / name / "history/status.md").read_text() for name in ("old", "new"))
+    assert "Archived." in old and "Older visible." in old
+    assert "Archived." not in new and "Older visible." in new
+
+
+def test_a_note_skipped_for_a_secret_is_not_also_named_for_its_history(
+    service, monkeypatch, tmp_path
+):
+    store(service, "Archived.", kind="state")
+    path = Path(store(service, "Key AKIA" + "ABCDEFGHIJKLMNOP").file_path)
+    damage_marker(path, "count")
+    output = export(service, monkeypatch, tmp_path / "out", "--include-history")
+    assert "skipped 'status'" in output and "history incomplete" not in output
+
+
+def test_only_the_line_of_the_version_that_can_be_restored_is_kept(service):
+    for number, tags in enumerate(("one", "two", "three", "four")):
+        saved = store(service, f"Text {number}.", kind="state", tags=tags)
+    path = Path(saved.file_path)
+    assert path.read_text().count("<!-- memory-version: ") == 1
+
+    undo = asyncio.run(service.restore("status", scope="global", version=version_from(saved)))
+    assert undo["restored"] == "previous_version" and undo["metadata_restored"]
+    [current] = asyncio.run(service.recall(scope="global"))
+    assert (current.content.strip(), current.tags, current.kind) == ("Text 2.", "three", "state")
+    assert path.read_text().count("<!-- memory-version: ") == 1
+
+    back = re.search(r"version='([^']+)'", undo["reverse_undo"]).group(1)
+    again = asyncio.run(service.restore("status", scope="global", version=back))
+    assert again["restored"] == "previous_version" and again["metadata_restored"]
+    [current] = asyncio.run(service.recall(scope="global"))
+    assert (current.content.strip(), current.tags) == ("Text 3.", "four")
+    texts = [entry["content"] for entry in history(service)["history"]]
+    assert texts == ["Text 3.", "Text 2.", "Text 3.", "Text 2.", "Text 1.", "Text 0."]
+
+
 def test_state_append_does_not_search_old_live_text(service):
     store(service, "oldarchived", kind="state")
     store(service, "oldvisible\n## 2001-01-01T00:00:00Z\nbody heading")

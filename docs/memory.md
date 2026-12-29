@@ -417,11 +417,13 @@ history to read it. With replacement enabled, saving identical text adds no
 history entry or undo hint. Turning the setting off resumes appending and
 preserves the archive.
 
-If a hand edit to an older visible entry shifts a saved boundary, CAO recovers
-entries from dated headings. Only then does a line shaped like a dated heading
-also split the current text: the text after the last such line appears as
-current and the preceding text remains in history. Without such an edit, text
-with dated lines stays whole.
+The archive line (`cao-state-history`) also stores the length of every visible entry
+except the newest. A replacement leaves one visible entry. Each later save with
+replacement turned off adds another. If you then edit an older visible entry by hand,
+its stored length no longer fits, and CAO finds the entries by their dated headings
+instead. Only then does a line shaped like a dated heading also split the current
+text: the text after the last such line appears as current and the preceding text
+remains in history. Without such an edit, text with dated lines stays whole.
 
 The archive is the `cao-state-history` line in the note's file. If CAO can't read
 it, for example after a hand edit, a save that would replace the text is refused
@@ -1387,7 +1389,10 @@ daily audit log.
 `cao memory export` writes one scope as an OKF bundle. Flags: `--scope` (required),
 `-o/--output` (required — a directory, or a `.tar.gz` path for a tarball),
 `--include-private` (required to export the private `session`/`agent` scopes),
-`--include-history` (emit `history/<key>.md` files), `--redact` (redact secret matches
+`--include-history` (emit `history/<key>.md` files; if CAO can't read a state note's
+archive, the report names the note and its line under `history incomplete`, and the
+command still exits 0, as for a note skipped because of a secret; over HTTP only the
+server log names it), `--redact` (redact secret matches
 instead of skipping the topic), and `--prune` (directory output only — delete destination
 topics no longer in the scope). `--format` selects the archive backend (`okf` today).
 The same bundle is available over HTTP via `GET /memory/export` (see

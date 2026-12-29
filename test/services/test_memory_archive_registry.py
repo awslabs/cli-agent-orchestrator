@@ -92,6 +92,7 @@ class TestReportShapes:
             "unchanged",
             "links_dropped",
             "skip_reasons",
+            "incomplete_history",
         }
         r = ExportReport()
         assert (r.exported, r.skipped_secret, r.redacted) == (0, 0, 0)

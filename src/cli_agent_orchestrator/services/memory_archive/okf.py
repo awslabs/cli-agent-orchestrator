@@ -94,6 +94,7 @@ class _Topic:
     updated_iso: str
     body: str  # latest-section content (post-redaction when redact=True)
     history: str = ""  # older ## <ts> sections verbatim ("" when none/not requested)
+    history_gap: str = ""  # which line hides earlier texts that can't be read
 
     @property
     def rel_path(self) -> str:
@@ -174,9 +175,13 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             else:
                 report.unchanged += 1
             written_rel.add(topic.rel_path)
+            if topic.history_gap:
+                report.incomplete_history[topic.rel_path] = topic.history_gap
             if include_history and topic.history:
                 history_rel = f"{_HISTORY_DIR}/{topic.rel_path}"
-                self._write_if_changed(dest_real / history_rel, topic.history)
+                # A file from an earlier export can hold the texts that are missing now.
+                if not (topic.history_gap and (dest_real / history_rel).exists()):
+                    self._write_if_changed(dest_real / history_rel, topic.history)
                 written_rel.add(history_rel)
 
         self._write_if_changed(dest_real / "index.md", self._render_index(topics))
@@ -187,7 +192,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
 
         logger.info(
             "okf_export_completed scope=%s exported=%d unchanged=%d skipped_secret=%d "
-            "redacted=%d pruned=%d links_dropped=%d",
+            "redacted=%d pruned=%d links_dropped=%d incomplete_history=%d",
             scope,
             report.exported,
             report.unchanged,
@@ -195,6 +200,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             report.redacted,
             report.pruned,
             report.links_dropped,
+            len(report.incomplete_history),
         )
         return report
 
@@ -661,7 +667,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         entries = self._svc._parse_index(index_path)
 
         topics: List[_Topic] = []
-        from cli_agent_orchestrator.services.memory_state import read_state_topic, read_topic
+        from cli_agent_orchestrator.services.memory_state import (
+            archive_hint,
+            is_unreadable_archive,
+            read_state_topic,
+            read_topic,
+        )
 
         for entry in entries:
             if entry["scope"] != scope:
@@ -706,12 +717,12 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_start, history_end = split.history_range
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
+            history_gap = ""
+            if include_history and is_unreadable_archive(file_content):
+                logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
+                history_gap = archive_hint(file_content)
             if include_history and (state := read_state_topic(file_content)):
-                try:
-                    archived = state.archived()
-                except (ValueError, RecursionError):
-                    logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
-                    archived = []
+                archived = [] if history_gap else state.archived()
                 history_text = "".join(archived + state.live[:-1])
             gated = self._apply_secret_gate(entry["key"], latest_text, history_text, redact, report)
             if gated is None:
@@ -731,6 +742,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     updated_iso=memory.updated_at.strftime(_ISO_FORMAT),
                     body=latest_text,
                     history=history_text,
+                    history_gap=history_gap,
                 )
             )
         return topics
