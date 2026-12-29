@@ -715,6 +715,12 @@ that exists. A client that acts on a whole branch should refuse a truncated
 result rather than act on part of it. In-process callers use
 `lineage_service.walk_lineage`, which returns the same JSON.
 
+`truncated` `false` does not prove that a branch is whole. A walk down finds a
+launch only through that launch's own edge, so it cannot reach a launch with
+no edge, or anything below it. Retention keeps such edges now, but a launch
+recorded before `spawn_edges` existed, or one whose edge insert failed, still
+has none.
+
 The walk reads one level at a time, so it is not one snapshot. A launch that
 starts or ends during the call may or may not be in the result. A client that
 acts on a whole branch should walk again after it acts, to catch a launch that

@@ -310,8 +310,9 @@ Sweeps:
 - **Startup.** **Superseded** in part: PR1 has one delete, for `spawn_edges` (12.0). The three deletes go in `cleanup_old_data` (`services/cleanup_service.py:83`, run at startup `api/main.py:1966`), as `DELETE ... WHERE created_at < cutoff`, each in its own try so one failure does not skip the rest. This matches the decision-record purge there (`cleanup_service.py:170-180`).
 - **Superseded** (12.1b, hourly prune row: a lifespan task prunes; the writer never does). **Hourly.** The `events` writer thread also prunes expired rows hourly, since `cleanup_old_data` runs only at startup and events grow continuously.
 - **Live terminals.** An edge whose launch is still open (`launch_records.ended_at IS NULL`) is never swept, whatever its age. A long-lived supervisor keeps its link.
+- **Kept parents.** An ended launch's edge is also never swept while a kept edge names that launch as `parent_launch_id`. Added by item 1 (#1667); see 12.1, retention row.
 
-`launch_records` stays never-deleted (`clients/database.py:533-543`). A swept edge leaves the launch row intact, and `parent_launch_id` may then point to a launch with no edge. Readers treat that as "parent known, edge expired".
+`launch_records` stays never-deleted (`clients/database.py:533-543`). **Superseded** in part (12.1, retention row): a swept edge still leaves the launch row intact, but a kept edge no longer points to a launch whose edge was swept, because that parent's edge is kept. `parent_launch_id` can still point to a launch with no edge when the launch was recorded before `spawn_edges` existed or its edge insert failed. Readers treat that as "parent known, edge missing".
 
 ## 10. PR split and test plan
 
