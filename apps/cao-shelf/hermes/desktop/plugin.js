@@ -417,7 +417,16 @@ function restEnvelope(e) {
   if (!isObject(error) || typeof error.code !== "string" || typeof error.message !== "string" || typeof error.retryable !== "boolean" || error.detail !== void 0 && !isObject(error.detail)) return null;
   return { status: Number(m[1]), error };
 }
-async function call(rest, path, options) {
+class GateRefused extends Error {
+}
+const REST_DEADLINES = /* @__PURE__ */ new WeakMap();
+function restDeadline(body) {
+  return body && typeof body === "object" ? REST_DEADLINES.get(body) : void 0;
+}
+async function call(rest, path, options, gate, sending) {
+  const refused = gate?.() ?? null;
+  if (refused !== null) throw new GateRefused(refused);
+  sending?.();
   let result;
   try {
     result = await rest(path, options);
@@ -429,23 +438,25 @@ async function call(rest, path, options) {
   return result;
 }
 function startFailure(e) {
+  if (e instanceof GateRefused) return e;
   const env = e;
   if (env?.error && typeof env.error.code === "string") return e;
   if (/^4\d\d: /.test(bareMessage(e))) return e;
   const text = MACHINE_TEXT.startUnknown;
   return Object.assign(new Error(text), { error: { code: "result_unknown", message: text, retryable: false } });
 }
-function makeApi(rest) {
+function makeApi(rest, gate) {
+  const req = (path, options) => call(rest, path, options, gate);
   return {
     // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
-    shelf: (since) => call(rest, since === null ? "/shelf" : `/shelf?since=${since}`).then(apartFromClock),
-    history: (name) => call(rest, `/sessions/${enc(name)}/history`),
-    historyRows: (name, terminalId) => call(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
-    allHistory: () => call(rest, "/history"),
-    prompt: (id) => call(rest, `/terminals/${enc(id)}/prompt`),
-    ask: (name, body) => call(rest, `/sessions/${enc(name)}/ask`, { method: "POST", body }),
-    answer: (id, body) => call(rest, `/terminals/${enc(id)}/answer`, { method: "POST", body }),
-    profiles: () => call(rest, "/profiles"),
+    shelf: (since) => req(since === null ? "/shelf" : `/shelf?since=${since}`).then(apartFromClock),
+    history: (name) => req(`/sessions/${enc(name)}/history`),
+    historyRows: (name, terminalId) => req(`/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
+    allHistory: () => req("/history"),
+    prompt: (id) => req(`/terminals/${enc(id)}/prompt`),
+    ask: (name, body) => req(`/sessions/${enc(name)}/ask`, { method: "POST", body }),
+    answer: (id, body) => req(`/terminals/${enc(id)}/answer`, { method: "POST", body }),
+    profiles: () => req("/profiles"),
     // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
     // is asked for right before each Start, with the dialog's idempotency key, and the backend's
     // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
@@ -453,19 +464,31 @@ function makeApi(rest) {
     // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
     start: async (body) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
-      const seconds = startWaitOf(await call(rest, path));
-      return call(rest, "/sessions", { method: "POST", body, timeoutMs: startTimeoutMs(seconds) }).catch((e) => {
-        throw startFailure(e);
-      });
+      const seconds = startWaitOf(await req(path));
+      const timeoutMs = startTimeoutMs(seconds);
+      const send = () => {
+        REST_DEADLINES.set(body, performance.now() + timeoutMs);
+      };
+      return call(rest, "/sessions", { method: "POST", body, timeoutMs }, gate, send).then(
+        (r) => {
+          REST_DEADLINES.delete(body);
+          return r;
+        },
+        (e) => {
+          const failure = startFailure(e);
+          if (failure === e) REST_DEADLINES.delete(body);
+          throw failure;
+        }
+      );
     },
-    stopPlan: (body) => call(rest, "/stop/plan", { method: "POST", body }),
-    stopExecute: (body) => call(rest, "/stop/execute", { method: "POST", body }),
-    getConfig: () => call(rest, "/config"),
-    putConfig: (body) => call(rest, "/config", { method: "PUT", body }),
-    relays: () => call(rest, "/relays"),
-    relayCreate: (body) => call(rest, "/relays", { method: "POST", body }),
-    relayEnd: (id, body) => call(rest, `/relays/${enc(id)}/end`, { method: "POST", body }),
-    relayTakeover: (id, body) => call(rest, `/relays/${enc(id)}/takeover`, { method: "POST", body })
+    stopPlan: (body) => req("/stop/plan", { method: "POST", body }),
+    stopExecute: (body) => req("/stop/execute", { method: "POST", body }),
+    getConfig: () => req("/config"),
+    putConfig: (body) => req("/config", { method: "PUT", body }),
+    relays: () => req("/relays"),
+    relayCreate: (body) => req("/relays", { method: "POST", body }),
+    relayEnd: (id, body) => req(`/relays/${enc(id)}/end`, { method: "POST", body }),
+    relayTakeover: (id, body) => req(`/relays/${enc(id)}/takeover`, { method: "POST", body })
   };
 }
 function resultUnknown$1(e) {
@@ -732,7 +755,7 @@ function changed() {
   version += 1;
   listeners.forEach((fn) => fn());
 }
-const expiryOf = (sent, body) => Math.max(clock(), rpcDeadline(body) ?? sent + RPC_TIMEOUT_MS.start);
+const expiryOf = (sent, body) => Math.max(clock(), rpcDeadline(body) ?? restDeadline(body) ?? sent + RPC_TIMEOUT_MS.start);
 function startOn(connection, start, body) {
   const held = heldReason(connection);
   if (held !== null) return Promise.reject(new Error(held));
@@ -850,6 +873,9 @@ function onMachine(api, connection) {
   return out;
 }
 const holding = (connection) => connection === null ? starts : starts.filter((x) => x.connection === connection);
+function awaitingRead(connection) {
+  return holding(connection).some((x) => x.expiry !== null && !x.read);
+}
 function heldReason(connection) {
   const held = holding(connection);
   if (held.length === 0) return null;
@@ -1123,7 +1149,10 @@ function StopPlanning({ session, onCancel }) {
 }
 function StopDialog({ target, onClose, plan: given, off = null, onNotice }) {
   useHoldPage();
-  const { api, now, announce, refresh } = useShelfCtx();
+  const { api: ctxApi, now, announce, refresh } = useShelfCtx();
+  const [api] = useState(() => ctxApi);
+  const scope = target.scope;
+  const name = target.scope === "named" ? target.name : null;
   const say = onNotice ?? announce;
   const id = useId();
   const doneId = `${id}-done`;
@@ -1141,7 +1170,7 @@ function StopDialog({ target, onClose, plan: given, off = null, onNotice }) {
   useEffect(() => {
     if (given) return;
     let dead = false;
-    api.stopPlan(target.scope === "stale" ? { scope: "stale" } : { scope: "named", sessions: [target.name] }).then((p) => {
+    api.stopPlan(name === null || scope === "stale" ? { scope: "stale" } : { scope: "named", sessions: [name] }).then((p) => {
       if (!dead) setPlan(p);
     }).catch((e) => {
       if (!dead) setError(toShelfError(e).message || "The list could not be made.");
@@ -1149,7 +1178,7 @@ function StopDialog({ target, onClose, plan: given, off = null, onNotice }) {
     return () => {
       dead = true;
     };
-  }, [api, target, given]);
+  }, [api, scope, name, given]);
   const sessions = plan && plan.sessions || [];
   const picked = sessions.filter((s) => ticked[s.name]);
   const terminals = picked.reduce((n, s) => n + s.terminals.length, 0);
@@ -2821,7 +2850,6 @@ function MachinesPage({ machines, timer, readAgain }) {
   const [start, setStart] = useState(null);
   const { notice, announce, reasons, report, onRoster } = useOwner();
   useStarts();
-  const rest = useMemo(() => makeApi(getCtx().rest), []);
   const [kept] = useState(() => /* @__PURE__ */ new Map());
   const [summaries, setSummaries] = useState({});
   const onSummary = useCallback((key, summary) => {
@@ -2855,13 +2883,18 @@ function MachinesPage({ machines, timer, readAgain }) {
       const door = `${key}
 ${m.door ?? "gateway"}`;
       const reaches = () => onRoster(key) && restTargets(getHost(), route);
-      next.set(door, kept.get(door) ?? onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId));
+      const refusal = m.door === "rest" ? MACHINE_TEXT.otherProfile : MACHINE_TEXT.routeMoved;
+      const make = () => {
+        const rest = makeApi(getCtx().rest, () => reaches() ? null : refusal);
+        return onMachine(m.door === "rest" ? restOnly(rest, reaches) : withRestFallback(makeRpcApi(routeRequest(host2, route), route.targetProfile), rest, reaches), route.connectionId);
+      };
+      next.set(door, kept.get(door) ?? make());
       byKey.set(key, next.get(door));
     }
     kept.clear();
     next.forEach((api, door) => kept.set(door, api));
     return byKey;
-  }, [machines, kept, rest, onRoster]);
+  }, [machines, kept, onRoster]);
   const choices = machines.flatMap((m) => {
     const key = routeKey(m);
     const api = apis.get(key);
@@ -3101,27 +3134,28 @@ const hostTimer = {
   }
 };
 const ONE_PAGE = "\none-machine page";
+const STALE = { scope: "stale" };
 const REASON_ID = "cs-reason";
 const LOCAL = "\nthe page's machine";
 const READ_AT = /* @__PURE__ */ new WeakMap();
 const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
 function ShelfPage({ door, machines, others = [] }) {
   const owner = usePageOwner();
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner();
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, reasons } = useOwner();
   useStarts();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
-  const [cleanup, setCleanup] = useState(false);
+  const [cleanup, setCleanup] = useState(null);
   const api = useMemo(() => makeApi(getCtx().rest), []);
   const offNow = useCallback(() => door && restDisconnected(getHost(), roster()), [door, roster]);
   const off = door && restDisconnected(getHost(), machines);
   const pinTo = useCallback(
-    (at) => onMachine(restOnly(
-      api,
-      () => !offNow() && restStillAt(getHost(), at),
-      () => offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()
-    ), at.connectionId),
-    [api, offNow]
+    (at) => {
+      const reaches = () => !offNow() && restStillAt(getHost(), at);
+      const why = () => offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)();
+      return onMachine(restOnly(makeApi(getCtx().rest, () => reaches() ? null : why()), reaches, why), at.connectionId);
+    },
+    [offNow]
   );
   const local = useMemo(() => onMachine(api, LOCAL), [api]);
   const pin = useCallback(() => door ? pinTo(restTarget(getHost())) : local, [local, door, pinTo]);
@@ -3131,7 +3165,8 @@ function ShelfPage({ door, machines, others = [] }) {
     const at = restTarget(getHost());
     const was = shown.current && READ_AT.get(shown.current);
     const same = !door || Boolean(was && restStillAt(getHost(), was));
-    return onMachine(api, door ? at.connectionId : LOCAL).shelf(same ? since : null).then((r) => {
+    const machine = door ? at.connectionId : LOCAL;
+    return onMachine(api, machine).shelf(same && !awaitingRead(machine) ? since : null).then((r) => {
       if (r && typeof r === "object") READ_AT.set(r, at);
       return r;
     });
@@ -3144,8 +3179,8 @@ function ShelfPage({ door, machines, others = [] }) {
   const readConnection = readAt?.connectionId ?? null;
   const readProfile = readAt?.profile ?? null;
   const cardApi = useMemo(
-    () => read ? pinTo({ connectionId: readConnection, profile: readProfile }) : api,
-    [read, readConnection, readProfile, pinTo, api]
+    () => read ? pinTo({ connectionId: readConnection, profile: readProfile }) : door ? api : local,
+    [read, readConnection, readProfile, pinTo, api, door, local]
   );
   const readScope = read ? `${readConnection ?? ""}
 ${readProfile ?? ""}
@@ -3337,8 +3372,8 @@ ${readProfile ?? ""}
               variant: "destructiveOutline",
               size: "sm",
               "aria-haspopup": "dialog",
-              onClick: () => setCleanup(true),
-              disabled: Boolean(cleanupOff) || staleCount === 0 || cleanup,
+              onClick: () => setCleanup({ api: cardApi, key: stopKey }),
+              disabled: Boolean(cleanupOff) || staleCount === 0 || cleanup !== null,
               title: cleanupOff ?? void 0,
               "aria-describedby": disabledReason ? reasonId : void 0,
               children: `Clean up stale (${staleCount})...`
@@ -3352,7 +3387,18 @@ ${readProfile ?? ""}
       historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, `${readScope}${cao.base_url}`) : null,
       settingsApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: settingsApi, disabledReason }, children: /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsApi(null) }) }) : null,
       startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi, disabledReason }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null,
-      cleanup ? /* @__PURE__ */ jsx(StopDialog, { target: { scope: "stale" }, onClose: () => setCleanup(false) }) : null
+      cleanup ? (
+        // with the adapter it opened with; with the door its Stop is off once that route is not
+        // this page's (the key's reason, as for a card's Stop the page owner holds)
+        /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: cleanup.api }, children: /* @__PURE__ */ jsx(
+          StopDialog,
+          {
+            target: STALE,
+            off: door ? reasonOf(reasons, cleanup.key, MACHINE_TEXT.routeMoved) : null,
+            onClose: () => setCleanup(null)
+          }
+        ) })
+      ) : null
     ] })
   ] }) });
 }
