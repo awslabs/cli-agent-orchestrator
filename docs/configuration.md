@@ -6,7 +6,7 @@ CAO stores user configuration in a single file, `~/.aws/cli-agent-orchestrator/s
 CLI flag  >  CAO_* environment variable  >  settings.json  >  built-in default
 ```
 
-`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
+`ConfigService` (`services/config_service.py`) is the single reader/writer behind this precedence chain. `agents`, `skills`, `server`, `memory`, `terminal`, `apps`, `act`, `telemetry`, and `data_foundation` are fully wired: setting any of their keys in `settings.json` (or the mapped `CAO_*` env var) has a real runtime effect. `network` and `auth` are schema-only for now — see the "env-var only" callouts in those sections below and in the env-var reference.
 
 > `.env` file handling (`utils/env.py`, forwarded provider env vars) is a separate, out-of-scope surface — unaffected by this doc.
 
@@ -144,6 +144,9 @@ re-enable events to resume pruning previously recorded rows. See [event-store.md
     "v3_allow_unverified_versions": false
   },
   "act": {
+    "enabled": false
+  },
+  "telemetry": {
     "enabled": false
   },
   "data_foundation": {
@@ -553,6 +556,11 @@ Default-off. See [../src/cli_agent_orchestrator/ext_apps/apps.py](../src/cli_age
 | Setting | Default | Description |
 |---------|---------|--------------|
 | `enabled` | `false` | Turns on [`cao act check`](act.md), which measures a push or a pull request and sends nothing. Only `true` or `false`. There is no environment variable for it. |
+
+### Claude Code's own telemetry (`telemetry`)
+
+`telemetry.enabled` (default `false`, no environment variable) lets `cao-telemetry-receiver` keep the
+metadata of Claude Code's log records in a local file. See [telemetry](telemetry.md).
 
 ### Data Foundation (`data_foundation`)
 

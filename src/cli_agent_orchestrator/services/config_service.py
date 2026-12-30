@@ -176,6 +176,12 @@ class ActConfig(BaseModel):
     enabled: bool = False
 
 
+class TelemetryConfig(BaseModel):
+    """``telemetry``: the CLIs' own telemetry in one local file (docs/telemetry.md)."""
+
+    enabled: bool = False
+
+
 class DataFoundationSpawnEdgesConfig(BaseModel):
     """``data_foundation.spawn_edges``: lineage retention (rows are always written)."""
 
@@ -237,6 +243,7 @@ class CAOConfig(BaseModel):
     terminal: TerminalConfig = Field(default_factory=TerminalConfig)
     apps: AppsConfig = Field(default_factory=AppsConfig)
     act: ActConfig = Field(default_factory=ActConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     data_foundation: DataFoundationConfig = Field(default_factory=DataFoundationConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     auth: AuthConfig = Field(default_factory=AuthConfig)
@@ -280,6 +287,7 @@ _OWNED_DEFAULTS: Dict[str, Any] = {
     "apps.enabled": False,
     "apps.static_dir": None,
     "act.enabled": False,
+    "telemetry.enabled": False,
     "data_foundation.spawn_edges.retention_days": 90,
     "auth.jwks_uri": "",
     "auth.audience": "",
@@ -794,6 +802,10 @@ def _set_value(path: str, value: Any) -> Any:
         _check_data_foundation_value(path, value)
     if path.split(".")[0] == "act" and (path != "act.enabled" or not isinstance(value, bool)):
         raise ValueError("act has one setting: act.enabled, true or false")
+    if path.split(".")[0] == "telemetry" and (
+        path != "telemetry.enabled" or not isinstance(value, bool)
+    ):
+        raise ValueError("telemetry has one setting: telemetry.enabled, true or false")
 
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
@@ -888,6 +900,7 @@ _ALL_PATHS = sorted(
         "terminal.idle_timeout.enabled",
         "terminal.idle_timeout.idle_minutes",
         "act.enabled",
+        "telemetry.enabled",
     }
 )
 
@@ -1035,6 +1048,7 @@ class ConfigService:
                 static_dir=_get_value("apps.static_dir", default=None),
             ),
             act=ActConfig(enabled=_get_value("act.enabled") is True),
+            telemetry=TelemetryConfig(enabled=_get_value("telemetry.enabled") is True),
             data_foundation=_data_foundation_config(),
             network=NetworkConfig(
                 allowed_hosts=_get_value("network.allowed_hosts", default=[]),
