@@ -5,7 +5,7 @@
 #   make check-ui      typecheck, lint, unit tests with the floors, build and the bundle guard (make ui-deps once)
 #   make bundle-drift  the committed inputs hash is current, and a rebuild leaves desktop/ unchanged (CI)
 #   make lint-sh       shellcheck of install.sh
-#   make install-rig   install.sh against a real, isolated Hermes; needs HERMES_AGENT_DIR (see README)
+#   make install-rig   install.sh against a real, isolated Hermes; Linux only; needs HERMES_AGENT_DIR (see README)
 #   make build-ui      build desktop/plugin.js      make ui-deps   npm ci in ui/
 
 SHELL := /bin/bash
@@ -39,5 +39,6 @@ lint-sh:
 
 install-rig:
 	@test -n "$(HERMES_AGENT_DIR)" || { echo "Set HERMES_AGENT_DIR to a Hermes Agent checkout with .venv/bin/hermes"; exit 2; }
+	@test -f /proc/self/environ || { echo "install-rig is Linux only: it finds the run's Hermes processes in /proc"; exit 2; }
 	cd $(HERE)../../.. && HERMES_AGENT_DIR="$(HERMES_AGENT_DIR)" CAO_SHELF_NO_SKIPS=1 uv run pytest -m e2e \
 	  apps/cao-shelf/hermes/tests/test_hermes_install_rig.py -o addopts= -p no:cacheprovider

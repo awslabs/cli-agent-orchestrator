@@ -29,7 +29,15 @@ from typing import Iterator
 
 import pytest
 
-pytestmark = pytest.mark.e2e
+# Linux only: the teardown finds this run's Hermes processes by their environment in /proc, which
+# macOS does not have; without it a detached Hermes child would outlive the test
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.skipif(
+        not Path("/proc/self/environ").is_file(),
+        reason="Linux only: the teardown finds the run's processes in /proc/<pid>/environ",
+    ),
+]
 
 HERMES_DIR = Path(__file__).resolve().parents[1]
 INSTALL = HERMES_DIR / "install.sh"
@@ -336,4 +344,7 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     assert "cao-shelf" not in iso.enabled()
     assert not (iso.hermes_home / "plugins" / "cao-shelf").exists()
     assert not old.exists() and not old.is_symlink()
-    assert not (iso.hermes_home / "plugin-data" / "cao-shelf").exists()
+    # the purge leaves only owner.lock (empty), the file every runtime of the folder locks
+    data = iso.hermes_home / "plugin-data" / "cao-shelf"
+    assert sorted(p.name for p in data.iterdir()) == ["owner.lock"]
+    assert (data / "owner.lock").stat().st_size == 0
