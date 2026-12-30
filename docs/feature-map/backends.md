@@ -5,7 +5,7 @@ delivery work differently on each one, so a check that passes on tmux can fail o
 Know which backend you're on before you trust a status.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`;
-the `remote` notes against `b1d3f2b0f6b7e5686c179f5b8f156e95d2b743d2`.
+the `remote` notes against `3f7bffd51412099b38081223ef419031b968bc7a`.
 
 ## What exists
 
