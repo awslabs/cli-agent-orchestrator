@@ -253,10 +253,9 @@ applied or rejected. An incompatible replay or stale refresh returns 409.
 
 #### Backlog overview
 
-`GET WPATH/overview` answers a page that shows the whole list and asks again and again. One
-read transaction builds the answer, so its counts and rows agree. It writes nothing, and it
-takes the access rule of the other backlog reads: the same readers, with the same scopes, as the
-single item.
+`GET WPATH/overview` is for a page that shows the open items and refreshes often. One read
+transaction builds the answer, so its counts and rows agree. It writes nothing, and it takes the
+access rule of the other backlog reads: the same readers, with the same scopes, as the single item.
 
 | Field | Meaning |
 |---|---|

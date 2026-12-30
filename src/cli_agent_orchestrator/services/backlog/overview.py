@@ -24,6 +24,7 @@ _OPEN = f"""
                           ORDER BY h.sequence DESC LIMIT 1), v.computed_at) AS entered_at
     FROM ({store._ITEM_VIEW} AND p.state NOT IN ('done','cancelled')
           ORDER BY i.priority DESC, i.item_key LIMIT ?) v
+    ORDER BY v.priority DESC, v.item_key
 """
 
 
