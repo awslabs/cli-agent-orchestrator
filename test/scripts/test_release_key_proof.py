@@ -95,9 +95,9 @@ THE_PUSH = "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run"
             id="spaces-around-dot",
         ),
         pytest.param(
-            "value: \"${{ secrets[ 'SPACED_BRACKET' ] }}\"\n",
+            "value: \"${{ secrets [ 'SPACED_BRACKET' ] }}\"\n",
             {"spaced_bracket"},
-            id="spaces-inside-brackets",
+            id="spaces-around-brackets",
         ),
     ],
 )
