@@ -139,9 +139,11 @@ desktop app, against a scripted plugin API. They need Node.js 22.12 or later.
 
 The installer tests run `install.sh` against a stub `hermes` (`tests/test_hermes_install_sh.py`).
 `make -C apps/cao-shelf/hermes lint-sh` runs `shellcheck` on it, as CI does. The real-Hermes
-test (`tests/test_hermes_install_rig.py`, marked e2e) needs a Hermes Agent checkout with its
-environment (`uv sync --frozen` in it). It runs every Hermes command with the Hermes desktop
-rig's isolation variables, so your own `~/.hermes` is not read or changed:
+test (`tests/test_hermes_install_rig.py`, marked e2e) is Linux only: it finds the Hermes
+processes of its run in `/proc` to stop them, and skips where `/proc` is missing (macOS). It
+needs a Hermes Agent checkout with its environment (`uv sync --frozen` in it). It runs every
+Hermes command with the Hermes desktop rig's isolation variables, so your own `~/.hermes` is not
+read or changed:
 
 ```bash
 make -C apps/cao-shelf/hermes install-rig HERMES_AGENT_DIR=~/src/hermes-agent

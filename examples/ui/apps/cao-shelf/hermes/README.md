@@ -193,15 +193,28 @@ Do these steps from the root of this repository.
    old `examples/ui/apps/cao-shelf/hermes` path, which now holds only docs), is replaced without
    `--replace`, with a note.
 
-   Add `--cao-url http://127.0.0.1:PORT` when CAO is not on the default address. Add
-   `--dry-run` to see the commands and run none. It uses `$HERMES_HOME` when you set it.
-Like Hermes, it adds `$HERMES_DATA_DIR_SUFFIX` to `~/.hermes` (`-dev` gives `~/.hermes-dev`).
-While a Hermes process runs this CAO Shelf (it holds `owner.lock` in the plugin's data folder),
-the installer refuses `--cao-url`: that process keeps its own settings and would write them back.
-Quit Hermes first, or set the address in Settings. The installer holds that lock while it saves the
-address, so no Hermes process starts the plugin in between. If Hermes starts with
-`CAO_SHELF_CAO_URL` in its environment, it uses that address before the saved one; the installer
-warns when that variable is set in your shell to another address.
+   Add `--dry-run` to see the commands and run none.
+
+   It uses `$HERMES_HOME` when you set it. Like Hermes, it adds `$HERMES_DATA_DIR_SUFFIX` to
+   `~/.hermes` (`-dev` gives `~/.hermes-dev`).
+
+   Run one installer at a time. While one runs in a Hermes home, a second one (from any
+   checkout) stops with exit 2 and changes nothing.
+
+   Add `--cao-url http://127.0.0.1:PORT` when CAO is not on the default address. Only this flag
+   saves an address, in `config.json` in the plugin's data folder.
+
+   While a Hermes process runs this CAO Shelf (it holds `owner.lock` in that folder), the
+   installer refuses `--cao-url`: that process keeps its own settings and would write them back.
+   Quit Hermes first, or set the address in Settings. The installer holds that lock while it
+   saves the address, so no Hermes process starts the plugin in between.
+
+   If Hermes starts with `CAO_SHELF_CAO_URL` in its environment, it uses that address before the
+   saved one. The installer warns when that variable names another address in your shell.
+
+   If `CAO_SHELF_DATA_DIR` is set in your shell, the installer refuses `--cao-url`: a Hermes
+   process started with it keeps its settings in that folder, not in
+   `~/.hermes/plugin-data/cao-shelf`. Unset it, or set the address in Settings.
 
 2. Open the Hermes desktop app.
 3. Run **Reload desktop plugins**. Open the command palette (⌘K on macOS, Ctrl+K on
@@ -219,7 +232,7 @@ is beside that folder, not in it. Remove the backup when you no longer need it.
 |---|---|
 | 0 | Done. |
 | 1 | A file step failed (`mkdir`, `ln`, `mv`, `rm` or the settings write). The message says what is in place. Fix the cause and run it again. |
-| 2 | Usage: `hermes` or `python3` missing, shelf-core missing, a bad or empty CAO address, a `HERMES_HOME` that is not the root home, a path that is not the installer's, a link to another checkout (without `--replace`), `--cao-url` or `--purge-data` while Hermes runs the plugin, or `--purge-data` on a linked data folder. Nothing is changed. |
+| 2 | Usage: `hermes` or `python3` missing, shelf-core missing, a bad or empty CAO address, a `HERMES_HOME` that is not the root home, a path that is not the installer's, a link to another checkout (without `--replace`), `--cao-url` or `--purge-data` while Hermes runs the plugin or while `CAO_SHELF_DATA_DIR` is set, `--purge-data` on a linked data folder, or another installer that is running. Nothing is changed. |
 | 5 | A `hermes` command failed. |
 
 To install by hand, do the same steps in the same order. The `readlink` line shows where the two
@@ -842,9 +855,9 @@ The plugin writes to `plugin-data/cao-shelf` under the Hermes home. For the defa
 profile, that is `~/.hermes/plugin-data/cao-shelf`:
 
 - `owner.lock`: the lock of the one process that runs this CAO Shelf (its pid, kind and since
-  when). The OS drops it when that process exits; the file itself can stay. Do not remove it,
-  or the folder, while a Hermes process that loaded the plugin still runs (see
-  [Remove the plugin](#remove-the-plugin)).
+  when). The OS drops it when that process exits; the file itself stays. `--purge-data` empties
+  it and leaves it. Do not remove it, or the folder, while a Hermes process that loaded the
+  plugin still runs (see [Remove the plugin](#remove-the-plugin)).
 - `config.json`: settings (CAO address, thresholds, persist_history).
 - `ledger.json`: closed-helper history. It holds session names, terminal ids, counts and
   times. It holds no message text. It is on by default.
@@ -867,7 +880,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | No CAO Shelf in the sidebar after Reload desktop plugins | `~/.hermes/desktop-plugins/cao-shelf` must be a link to the `desktop` folder, not a folder with a linked `plugin.js`. Run the installer again. |
 | The installer says a link "links to …, not to this checkout" | Another checkout's install uses that link. Run that checkout's `install.sh --uninstall`, or run this one with `--replace`. |
 | `--purge-data refused` or `--cao-url refused: a Hermes process holds …/owner.lock` | Hermes still runs the plugin. Quit Hermes (`hermes --profile default gateway stop`, and any standalone `hermes dashboard` or `hermes serve`), then run it again. For the address, you can also use Settings. |
-| A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet: run `hermes gateway restart` there. The page asks again within about a minute; you do not need to reopen it. Check that the plugin is enabled in the Hermes profile the page calls (see the end of that section). |
+| A machine says "The CAO Shelf plugin is not enabled on this machine." | If the plugin is not installed there, set up that machine: [Set up a second machine](#set-up-a-second-machine). If it is installed and enabled (also after you update it), that machine's gateway has not loaded the plugin's methods yet. Restart the gateway of the profile the page calls there (the focused agent's profile when that agent is on the machine, else `default`; see the end of that section), and name it: `hermes --profile default gateway restart`, or `hermes --profile work gateway restart` for a profile `work`. A bare `hermes gateway restart` restarts the profile `hermes profile use` chose. Check that the plugin is enabled in that profile too. The page asks again within about a minute; you do not need to reopen it. |
 | A machine, or the page, says "Another process on this machine runs this CAO Shelf (pid …)" | A standalone `hermes dashboard` or `hermes serve` and the gateway serve the same Hermes home, and the other one runs its CAO Shelf. Use that machine through its gateway, or stop the other process. The page asks again by itself; see [Limits](#limits). |
 | A machine says "Not connected." | Open that machine in Hermes. The page does not open an SSH connection itself. |
 | A machine, or the page, says "This CAO Shelf cannot lock owner.lock in its data folder (ENOLCK: …)" | The Hermes home is on a file system without file locks (some network or FUSE mounts). The plugin refuses to run there rather than risk two copies on the same data. Move the Hermes home to a local disk. See [Limits](#limits). |
@@ -892,8 +905,7 @@ To remove them too, add `--purge-data`. First make every Hermes process that loa
 on this machine exit: `hermes --profile default gateway stop` (or restart it), and stop any standalone
 `hermes dashboard` or `hermes serve`. Disabling the plugin does not unload it from a process that
 runs it: that process keeps its CAO Shelf runtime and the open lock on `owner.lock`, and can
-still write `ledger.json`. Removing the folder under it would let another process take a new
-lock beside it and write the same data.
+still write `config.json` and `ledger.json` back after they are removed.
 
 `--purge-data` refuses, and changes nothing, in these cases:
 
@@ -904,10 +916,14 @@ lock beside it and write the same data.
   Quit Hermes, then remove the folder by hand.
 - `plugin-data/cao-shelf` is itself a link. Removing it would remove only the link, so quit
   Hermes, remove the settings and history at its target by hand, then the link.
+- `CAO_SHELF_DATA_DIR` is set in your shell. A Hermes process started with it keeps its settings
+  and history in that folder, and the installer empties only `plugin-data/cao-shelf`. Unset it.
 
-The installer holds `owner.lock` while it removes the folder, and removes that file last, so no
-Hermes process can start the plugin and write there in between. If one took the lock after the
-first check, the installer stops (exit 1), keeps the folder and says so.
+The installer holds `owner.lock` while it removes everything else in the folder, so no Hermes
+process can start the plugin and write there in between. It leaves `owner.lock` in place, empty.
+A Hermes process that starts the plugin later locks that same file, also one that opened it
+just before the purge, so two processes never each lock their own copy. If one took the lock
+after the first check, the installer stops (exit 1), keeps the folder and says so.
 
 A process that runs a CAO Shelf from before the lock takes no lock, so the installer cannot see
 it. Stop it first all the same.
