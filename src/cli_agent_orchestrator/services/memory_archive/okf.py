@@ -101,6 +101,14 @@ class _Topic:
         """Bundle-relative topic path (index.md link target)."""
         return f"{self.scope_id}/{self.key}.md" if self.nested else f"{self.key}.md"
 
+    def history_hint(self, kept: bool = False) -> str:
+        """What to tell the user about ``history_gap``."""
+        return (
+            f"line {self.history_gap} looks like earlier texts that CAO can't read, so "
+            f"the history may be incomplete{'; the older file was kept' * kept}. "
+            "If the line is only an example, put it inside a sentence and export again."
+        )
+
 
 @dataclass
 class OkfImportReport(ImportReport):
@@ -179,11 +187,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
             # A file from an earlier export can hold the texts that are missing now.
             keep_older = bool(topic.history_gap) and (dest_real / history_rel).exists()
             if topic.history_gap:
-                report.incomplete_history[topic.rel_path] = (
-                    f"line {topic.history_gap} looks like earlier texts that CAO can't read, so "
-                    f"the history may be incomplete{'; the older file was kept' * keep_older}. "
-                    "If the line is only an example, put it inside a sentence and export again."
-                )
+                report.incomplete_history[topic.rel_path] = topic.history_hint(keep_older)
             if include_history and topic.history:
                 if not keep_older:
                     self._write_if_changed(dest_real / history_rel, topic.history)
@@ -908,11 +912,23 @@ class OkfArchiveBackend(MemoryArchiveBackend):
     def _render_index(self, topics: List[_Topic]) -> str:
         """Regenerate ``index.md`` in OKF line form — a pure function of the set."""
         lines = ["# Index", ""]
-        for topic in sorted(topics, key=lambda t: t.rel_path):
+        ordered = sorted(topics, key=lambda t: t.rel_path)
+        for topic in ordered:
             line = f"* [{topic.key}]({topic.rel_path})"
             if topic.description:
                 line += f" - {topic.description}"
             lines.append(line)
+        if gaps := [t for t in ordered if t.history_gap]:
+            # Fixed text: whether this run kept an older file would change the next export.
+            lines += [
+                "",
+                "## History may be incomplete",
+                "",
+                "A line number is for the note's file in the memory store, not in this bundle. "
+                "If the export folder already had a history file for a note, that file was kept.",
+                "",
+            ]
+            lines += [f"* `{t.rel_path}`: {t.history_hint()}" for t in gaps]
         return "\n".join(lines).rstrip() + "\n"
 
     @staticmethod

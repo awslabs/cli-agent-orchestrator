@@ -2,13 +2,16 @@
 
 import asyncio
 import re
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from sqlalchemy import create_engine
 
 from cli_agent_orchestrator.cli.commands import memory as memory_command
+from cli_agent_orchestrator.clients.database import Base
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_service import MemoryService
 
@@ -425,6 +428,78 @@ def test_a_partial_history_never_replaces_the_file_of_an_earlier_export(
     old, new = ((tmp_path / name / "history/status.md").read_text() for name in ("old", "new"))
     assert "Archived." in old and "Older visible." in old
     assert "Archived." not in new and "Older visible." in new
+
+
+INDEX = "# Index\n\n* [other](other.md) - Other.\n* [status](status.md) - Current.\n"
+
+
+def read_bundle(out, folder):
+    """The files of a bundle by name; a tarball is first unpacked into ``folder``."""
+    if out.name.endswith(".tar.gz"):
+        with tarfile.open(out) as tar:
+            tar.extractall(folder, filter="data")
+        out = folder
+    return out, {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*.md")}
+
+
+@pytest.mark.parametrize("damage", ["count", "indent"])
+@pytest.mark.parametrize("target", ["bundle", "bundle.tar.gz"])
+def test_the_index_of_a_bundle_names_a_note_with_an_incomplete_history(
+    service, monkeypatch, tmp_path, damage, target
+):
+    store(service, "Archived.", kind="state")
+    path = Path(store(service, "Current.").file_path)
+    asyncio.run(service.store("Other.", key="other", scope="global"))
+    export(service, monkeypatch, tmp_path / f"good-{target}", "--include-history")
+    _, good = read_bundle(tmp_path / f"good-{target}", tmp_path / "good")
+    assert good["index.md"].decode() == INDEX
+
+    damage_marker(path, damage)
+    lines = path.read_text().splitlines()
+    number = next(i for i, line in enumerate(lines, 1) if "cao-state-history:" in line)
+    export(service, monkeypatch, tmp_path / target, "--include-history")
+    bundle, files = read_bundle(tmp_path / target, tmp_path / "unpacked")
+    index = files["index.md"].decode()
+    assert index.startswith(INDEX + "\n## History may be incomplete\n\n")
+    section = index[len(INDEX) :]
+    assert f"\n* `status.md`: line {number} " + INCOMPLETE_NOTE.format("") in section
+    assert "other" not in section and "](" not in section
+
+    # Without the history nothing is missing, so there is nothing to say.
+    export(service, monkeypatch, tmp_path / f"plain-{target}")
+    _, plain = read_bundle(tmp_path / f"plain-{target}", tmp_path / "plain")
+    assert plain["index.md"].decode() == INDEX
+
+    # The section is not a note: import gives what it gives for the healthy index.
+    stores = []
+    for name, text in (("with", index), ("without", INDEX)):
+        (bundle / "index.md").write_text(text)
+        engine = create_engine(f"sqlite:///{tmp_path / name}.db")
+        Base.metadata.create_all(bind=engine)
+        copy = MemoryService(tmp_path / f"{name}-memory", engine)
+        report = copy.import_memories("okf", bundle, "global", "skip", False)
+        assert (report.imported, report.rejected, report.see_also_dropped) == (2, 0, 0)
+        assert not report.errors and not report.warnings
+        records = asyncio.run(copy.recall(scope="global", limit=100))
+        stores.append({r.key: (r.content, r.kind, r.tags) for r in records})
+    assert stores[0] == stores[1] and set(stores[0]) == {"other", "status"}
+    assert "incomplete" not in str(stores[0])
+
+
+def test_a_second_export_leaves_the_index_with_an_incomplete_history_alone(
+    service, monkeypatch, tmp_path
+):
+    store(service, "Archived.", kind="state")
+    store(service, "Older visible.")
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "Current.").file_path)
+    damage_marker(path, "count")
+    out = tmp_path / "out"
+    assert KEPT not in export(service, monkeypatch, out, "--include-history")
+    index = (out / "index.md").read_bytes()
+    assert b"## History may be incomplete" in index
+    assert KEPT in export(service, monkeypatch, out, "--include-history")
+    assert (out / "index.md").read_bytes() == index
 
 
 def test_a_note_skipped_for_a_secret_is_not_also_named_for_its_history(

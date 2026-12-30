@@ -1413,7 +1413,10 @@ note and the line under `history may be incomplete`:
   CAO can't tell the difference, so it does the same. Put the example inside a sentence
   and export again.
 
-Over HTTP, only the server log names such a note.
+The bundle's `index.md` also names each such note and its line, under
+`History may be incomplete`. This holds for a folder, a `.tar.gz` file and an export over
+HTTP. The HTTP response also has the header `X-CAO-Incomplete-History` with the number of
+these notes. If there are none, the section and the header are absent.
 
 > **Read-only mirror:** OKF exports are generated snapshots of CAO memory.
 > Editing exported files does not update the CAO store, and a later export may
