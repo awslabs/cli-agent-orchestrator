@@ -216,6 +216,10 @@ Do these steps from the root of this repository.
    process started with it keeps its settings in that folder, not in
    `~/.hermes/plugin-data/cao-shelf`. Unset it, or set the address in Settings.
 
+   If the `config.json` there cannot be read or checked (a damaged file), the installer refuses
+   `--cao-url` and leaves the file as it is: saving would replace your settings with the
+   defaults. Fix or remove that file, then run it again.
+
 2. Open the Hermes desktop app.
 3. Run **Reload desktop plugins**. Open the command palette (⌘K on macOS, Ctrl+K on
    Linux), then choose that command.
@@ -228,14 +232,19 @@ The old folder goes to a backup only after the plugin is linked and enabled, so 
 leaves it in place. Hermes loads a page from every folder in `desktop-plugins`, so the backup
 is beside that folder, not in it. Remove the backup when you no longer need it.
 
+While it runs, Hermes Desktop can copy the page into `desktop-plugins/cao-shelf` again, between
+the move and the link. The installer then stops (exit 1) and says so: quit Hermes, the desktop
+app included, and run it again.
+
 | Exit code | Meaning |
 |---|---|
 | 0 | Done. |
 | 1 | A file step failed (`mkdir`, `ln`, `mv`, `rm` or the settings write). The message says what is in place. Fix the cause and run it again. |
-| 2 | Usage: `hermes` or `python3` missing, shelf-core missing, a bad or empty CAO address, a `HERMES_HOME` that is not the root home, a path that is not the installer's, a link to another checkout (without `--replace`), `--cao-url` or `--purge-data` while Hermes runs the plugin or while `CAO_SHELF_DATA_DIR` is set, `--purge-data` on a linked data folder, or another installer that is running. Nothing is changed. |
+| 2 | Usage: `hermes` or `python3` missing, shelf-core missing, a bad or empty CAO address, a `HERMES_HOME` that is not the root home, a path that is not the installer's, a link to another checkout (without `--replace`), `--cao-url` or `--purge-data` while Hermes runs the plugin or while `CAO_SHELF_DATA_DIR` is set, `--purge-data` on a linked data folder, `--cao-url` with a `config.json` that does not load, or another installer that is running. Nothing is changed. |
 | 5 | A `hermes` command failed. |
 
-To install by hand, do the same steps in the same order. The `readlink` line shows where the two
+To install by hand, quit Hermes first (the desktop app, the gateway and any standalone
+`hermes dashboard` or `hermes serve`), then do the same steps in the same order. The `readlink` line shows where the two
 links point now. If one names another checkout that still exists, `ln -sfn` takes that install
 over without a word, and its `install.sh --uninstall` then finds nothing of its own. The `mv`
 line moves the folder of an older install to a backup beside `desktop-plugins`, so an edited
@@ -243,7 +252,10 @@ line moves the folder of an older install to a backup beside `desktop-plugins`, 
 and the page does not load. If you put the backup inside `desktop-plugins`, Hermes loads it as a
 second page. If you move the old folder before `enable` works and the enable fails, the old
 page is gone and the new one cannot read CAO. So the steps after `readlink` run in a subshell
-with `set -e`: they stop at the first one that fails.
+with `set -e`: they stop at the first one that fails. The last line checks that the page path
+is the link itself: a running Hermes can copy the page there again before `ln` runs, and `ln`
+then makes a link inside that folder. If that check fails, quit Hermes, remove the `desktop` link
+inside `~/.hermes/desktop-plugins/cao-shelf`, and run the steps again.
 
 ```bash
 readlink ~/.hermes/plugins/cao-shelf ~/.hermes/desktop-plugins/cao-shelf
@@ -256,6 +268,7 @@ readlink ~/.hermes/plugins/cao-shelf ~/.hermes/desktop-plugins/cao-shelf
     mv ~/.hermes/desktop-plugins/cao-shelf ~/.hermes/cao-shelf-desktop-backup-"$(date -u +%Y%m%dT%H%M%SZ)"
   fi
   ln -sfn "$PWD/apps/cao-shelf/hermes/desktop" ~/.hermes/desktop-plugins/cao-shelf
+  [ "$(readlink ~/.hermes/desktop-plugins/cao-shelf)" = "$PWD/apps/cao-shelf/hermes/desktop" ]
 )
 ```
 
@@ -898,7 +911,8 @@ apps/cao-shelf/hermes/install.sh --uninstall
 ```
 
 It runs `hermes --profile default plugins disable cao-shelf` and removes the two links, or the
-`plugin.js` link of an older install. It leaves a link that points to another checkout, and does
+`plugin.js` link of an older install. A `plugin.js` link to a page that is not CAO Shelf's stays,
+with its folder, as install leaves it. It leaves a link that points to another checkout, and does
 not disable that install: it then prints what it removed and what it left. A stale link (its
 target is gone, or is not a CAO Shelf plugin) is removed too, with a note; if Hermes cannot
 disable the plugin behind it, the installer says so and goes on. It works when `hermes` is gone
