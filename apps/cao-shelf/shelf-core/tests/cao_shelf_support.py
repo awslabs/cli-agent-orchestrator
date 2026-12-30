@@ -305,7 +305,7 @@ class FakeCao:
             if seg == ["agents", "profiles"]:
                 return 200, self.profiles
             if len(seg) == 4 and seg[:2] == ["agents", "profiles"] and seg[3] == "start-allowance":
-                # CAO after 2.7.0 (it says start_allowance_seconds on /health too); an older CAO
+                # CAO after 2.8.0 (it says start_allowance_seconds on /health too); an older CAO
                 # has no such route. A profile it cannot load is a 400; any other, the server's.
                 if "start_allowance_seconds" not in self.health_extra:
                     return 404, {"detail": "Not Found"}

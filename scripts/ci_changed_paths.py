@@ -77,6 +77,8 @@ FILTERS = {
         "src/cli_agent_orchestrator/models/provider.py",
         "src/cli_agent_orchestrator/providers/kiro_identity.py",
         "src/cli_agent_orchestrator/services/terminal_service.py",
+        # the start failure reasons CAO declares (shelf-core's start_error_reasons tests)
+        "src/cli_agent_orchestrator/utils/start_failure.py",
         "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
         # the AskUserQuestion forms recorded on 2.1.358 (shelf-core and the Hermes page tests)
         "test/providers/fixtures/claude_code_2358_ask_*.txt",

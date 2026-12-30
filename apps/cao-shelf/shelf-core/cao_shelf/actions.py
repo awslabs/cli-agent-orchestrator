@@ -44,7 +44,7 @@ from .cao import (
     cao_session_name,
     check_cao_name,
     check_terminal_id,
-    extract_cao_detail,
+    extract_cao_start_failure,
 )
 from .errors import (
     ANSWER_IN_TERMINAL_MESSAGE,
@@ -236,8 +236,8 @@ WORKING_STATUSES = ("processing", "waiting_user_answer")
 # owns the bound: it reports the allowance its own clients wait for ``POST /sessions``
 # (src/cli_agent_orchestrator/utils/init_allowance.py) as ``start_allowance_seconds``, on
 # ``GET /health`` for no profile and on ``GET /agents/profiles/{name}/start-allowance`` for one
-# (CAO releases after 2.7.0). The Shelf adds only ``START_SETUP_MARGIN``.
-FALLBACK_START_ALLOWANCE = 430  # a CAO that does not report it (2.7.0 or earlier); fixed
+# (CAO releases after 2.8.0). The Shelf adds only ``START_SETUP_MARGIN``.
+FALLBACK_START_ALLOWANCE = 430  # a CAO that does not report it (2.8.0 or earlier); fixed
 START_SETUP_MARGIN = 15  # this app's own margin for the request on its way to CAO and back
 START_WAIT_SECONDS = 600.0  # how long the wait reported for a dialog's key stays its Start's
 MAX_START_WAITS = 100
@@ -253,206 +253,92 @@ _GENERIC_START_MESSAGE = (
     "working directory exists and the profile is installed."
 )
 
-# Anchored patterns built from each CAO raise site so that user-supplied values
-# embedded in the detail string (session names, paths) cannot trigger a wrong match.
-# terminal_service.py:3739
-_RE_NAME_TAKEN = re.compile(r"^Session 'cao-[A-Za-z0-9_][A-Za-z0-9_-]*' already exists$")
-# providers/manager.py:65,277
-_RE_UNKNOWN_PROVIDER = re.compile(r"^Unknown provider type: [A-Za-z0-9_.-]+$")
-# utils/paths.py:147
-_RE_CANNOT_EXPAND = re.compile(r"^Cannot expand .+: no home directory for that user$")
-# utils/paths.py:155-167,215,222,251,255-266 and others. A path is formatted with ``!r``, which
-# quotes it with double quotes when it holds an apostrophe, so both paired quote styles match.
-_RE_WORKING_DIR = re.compile(
-    r"^(?:Working directory |Folder )"
-    r"|^(['\"]).+\1 is a Windows path"
-    r"|^(['\"]).+\2 leaves drive "
-    r"|^(['\"]).+\3 is not a folder$"
-)
-# Agent names are put between single quotes without escaping, so a name can hold an apostrophe:
-# each name field is ``.+`` between CAO's fixed literals, and the match is anchored at the start.
-# providers/kiro_identity.py:220
-_RE_KIRO_REFUSED = re.compile(
-    r"^Kiro agent '.+' is refused: it is the agent a Kiro launch falls back to "
-)
-# providers/kiro_identity.py:233
-_RE_KIRO_NOT_FOUND = re.compile(
-    r"^Kiro agent '.+' was not found in any agent directory CAO searches "
-)
-# providers/kiro_identity.py:360-418: kiro-cli started, its header did not confirm the agent
-_RE_KIRO_IDENTITY = re.compile(r"^Kiro agent identity not confirmed for '")
-# providers/kiro_identity.py:402: kiro-cli started another agent (its fallback); the remedy CAO
-# gives is ``cao install <expected> --provider kiro_cli``
-_RE_KIRO_WRONG = re.compile(
-    r"^Kiro started agent '.+' instead of '.+'\. kiro-cli falls back to its built-in agent "
-)
-# providers/kiro_capabilities.py:188
-_RE_KIRO_MISSING_CLI = re.compile(
-    r"^Kiro engine '[A-Za-z0-9_-]+' cannot start because 'kiro-cli' was not found\."
-)
-# providers/kiro_capabilities.py:196
-_RE_KIRO_PROBE_TIMEOUT = re.compile(
-    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' timed out after [0-9.]+s\.$"
-)
-# providers/kiro_capabilities.py:204
-_RE_KIRO_PROBE_UNUSABLE = re.compile(
-    r"^Kiro capability probe for engine '[A-Za-z0-9_-]+' returned unusable help output\.$"
-)
-
-
-# A provider's start that ran out of time. Each is a ``TimeoutError`` raised by the provider's
-# ``initialize``; ``POST /sessions`` gives it as the detail, prefixed by "Failed to create
-# session: " when it answers 500 (api/main.py ``create_session``).
-_INIT_FAILED_PREFIX = r"^(?:Failed to create session: )?"
-_AFTER = r" timed out after [0-9]+(?:\.[0-9]+)?(?:s| seconds)"
-# providers/kiro_cli.py:825; the profile is formatted with ``!r``
-_RE_KIRO_PROMPT_TIMEOUT = re.compile(
-    _INIT_FAILED_PREFIX + r"Kiro CLI initialization timed out waiting for the agent prompt "
-    r"\(engine=[A-Za-z0-9_-]+, profile=(['\"]).+\1\)$"
-)
-# CAO's name for the CLI in each raise site -> the provider, and whether its readiness wait follows
-# provider_init_timeout (True) or is a fixed number of seconds in the provider (False).
-_INIT_TIMEOUT_NAMES: Dict[str, Tuple[str, bool]] = {
-    "Claude Code": ("claude_code", True),  # claude_code.py:1989
-    "Codex": ("codex", True),  # codex.py:2735
-    "Copilot": ("copilot_cli", False),  # copilot_cli.py:473, a 60 s loop
-    "Cursor CLI": ("cursor_cli", True),  # cursor_cli.py:621 (it says 30 s; it waits T)
-    "Grok CLI": ("grok_cli", True),  # grok_cli.py:755
-    "Hermes": ("hermes", False),  # hermes.py:212, 120 s
-    "Kimi CLI": ("kimi_cli", True),  # kimi_cli.py:2321, max(120, T)
-    "MiniMax Code": ("mcode", True),  # minimax_code.py:530, max(120, T), "{:g}s"
-    "Antigravity CLI": ("antigravity_cli", True),  # antigravity_cli.py:830, max(180, T)
-    "Qwen Code": ("qwen_cli", True),  # qwen_cli.py:452, max(180, T)
-    "OMP": ("omp", True),  # omp.py:188
-    "Vibe": ("vibe", True),  # vibe_cli.py:292
-    "OpenCode CLI": ("opencode_cli", False),  # opencode_cli.py:361, 120 s
-    "mock_cli": ("mock_cli", False),  # mock_cli.py:96, 15 s
+# Why a Start failed is CAO's to say: ``POST /sessions`` answers a 400, 424 (a keyed replay of a
+# failed Start, with the first try's reason) or 500 with a ``reason`` code next to its ``detail``
+# (CAO's ``utils/start_failure.py``; CAO releases after 2.8.0). This app only chooses the message
+# for each code; CAO's text is never read. A code this app does not know, or no code (an older
+# CAO), is ``unknown`` with the generic message.
+_START_REASON_MESSAGES: Dict[str, str] = {
+    "name_taken": "A session with that name already exists.",
+    "directory_missing": "The working directory does not exist or is not allowed.",
+    "provider_invalid": "The chosen provider is not available in this CAO version.",
+    "profile_refused": (
+        "That profile is a Kiro fallback agent, which CAO does not launch. Choose a CAO "
+        "profile that is not a Kiro fallback agent."
+    ),
+    "profile_missing": "The agent profile is not installed for the provider.",
+    "identity_unconfirmed": (
+        "The CLI started, but CAO could not confirm which agent is running. Check the "
+        "agent profile, the kiro-cli version and the pane width, then retry."
+    ),
 }
-_RE_INIT_TIMEOUT = re.compile(
-    _INIT_FAILED_PREFIX
-    + "(?P<cli>"
-    + "|".join(re.escape(n) for n in _INIT_TIMEOUT_NAMES)
-    + ") initialization"
-    + _AFTER
-    # OpenCode goes on with ". Launch shell baseline ...", ". Pane tail: ..." (pane text)
-    + r"(?:$|\. )"
-)
-# Before the CLI is launched: kiro_cli.py:757, copilot_cli.py:448, vibe_cli.py:280, claude_code.py,
-# codex.py, cursor_cli.py, grok_cli.py, hermes.py, kimi_cli.py, omp.py, opencode_cli.py (all "{T}s"
-# or "{T:g}s"), antigravity_cli.py:793, qwen_cli.py:415 ("10 seconds")
-_RE_SHELL_TIMEOUT = re.compile(_INIT_FAILED_PREFIX + "Shell initialization" + _AFTER + "$")
 
-# A Start sent again with the key of one whose CLI failed to start: CAO answers 424 with the first
-# try's cause after a fixed prefix, and a fixed suffix when it kept the terminal's record
-# (services/terminal_service.py ``_failed_replay_error``). Both are cut, so the cause is read as on
-# the first try. CAO formats the terminal id and the key with ``!r``; neither can hold a quote.
-_RE_REPLAY_PREFIX = re.compile(
-    r"^terminal '[A-Za-z0-9_-]+' for idempotency_key '[A-Za-z0-9_-]+' failed to initialize: "
-)
-_REPLAY_RETAINED_SUFFIX = (
-    "; its terminal record was retained because provider cleanup was deferred: delete it using "
-    "this terminal_id"
+# CAO's ``shell_not_ready`` (the terminal's shell, before the CLI) is this app's
+# ``provider_not_ready`` with its own message: the reasons this app reports stay as they were.
+_SHELL_NOT_READY_MESSAGE = (
+    "The terminal's shell did not become ready, so CAO did not start the CLI. Check "
+    "that a new terminal opens a working shell, then start again."
 )
 
 
-def _replayed_cause(cao_detail: str) -> str:
-    """The first try's cause in a keyed replay's 424 detail; any other detail as it is."""
-    replay = _RE_REPLAY_PREFIX.match(cao_detail)
-    if not replay:
-        return cao_detail
-    cause = cao_detail[replay.end() :]
-    if cause.endswith(_REPLAY_RETAINED_SUFFIX):
-        cause = cause[: -len(_REPLAY_RETAINED_SUFFIX)]
-    return cause
-
-
-def _not_ready_message(provider: str, follows_limit: bool, init_timeout: Optional[int]) -> str:
+def _not_ready_message(
+    provider: Optional[str], follows_limit: Optional[bool], init_timeout: Optional[int]
+) -> str:
+    cli = f"The {provider} CLI" if provider else "The agent CLI"
+    if follows_limit is None:
+        return (
+            f"{cli} started but did not become ready in time. Check that the CLI works, or "
+            "choose another provider."
+        )
     if not follows_limit:
         return (
-            f"The {provider} CLI started but did not become ready within its own start limit, "
-            "which CAO's provider_init_timeout does not change. Check that the CLI works, or "
-            "choose another provider."
+            f"{cli} started but did not become ready within its own start limit, which "
+            "CAO's provider_init_timeout does not change. Check that the CLI works, or choose "
+            "another provider."
         )
     now = f" (now {init_timeout} s)" if init_timeout else ""
     return (
-        f"The {provider} CLI started but did not become ready within CAO's start limit. "
-        f"Raise CAO's provider_init_timeout{now}, or choose another provider."
+        f"{cli} started but did not become ready within CAO's start limit. Raise CAO's "
+        f"provider_init_timeout{now}, or choose another provider."
     )
 
 
-def _classify_start_error(
+def _start_error(
     cao_body: bytes, request_provider: Optional[str], init_timeout: Optional[int] = None
 ) -> Tuple[str, str]:
-    """Classify a CAO start error and return ``(reason, fixed_message)``.
+    """A refused Start's ``(reason, fixed_message)`` from the reason CAO declared.
 
-    Matches anchored regexes from CAO's raise sites, never bare substrings. ``init_timeout`` is
-    CAO's ``provider_init_timeout`` when /health said it; only that number enters a message.
+    ``init_timeout`` is CAO's ``provider_init_timeout`` when /health said it; only that number,
+    and a provider name this app knows, enter a message.
     """
-    cao_detail = extract_cao_detail(cao_body)
-    if not isinstance(cao_detail, str) or not cao_detail:
-        return "unknown", _GENERIC_START_MESSAGE
-    cao_detail = _replayed_cause(cao_detail)
-
-    if _RE_NAME_TAKEN.search(cao_detail):
-        return "name_taken", "A session with that name already exists."
-
-    if _RE_WORKING_DIR.search(cao_detail) or _RE_CANNOT_EXPAND.search(cao_detail):
-        return "directory_missing", "The working directory does not exist or is not allowed."
-
-    if _RE_UNKNOWN_PROVIDER.search(cao_detail):
-        return "provider_invalid", "The chosen provider is not available in this CAO version."
-
-    if _RE_KIRO_REFUSED.search(cao_detail):
-        return (
-            "profile_refused",
-            "That profile is a Kiro fallback agent, which CAO does not launch. Choose a CAO "
-            "profile that is not a Kiro fallback agent.",
-        )
-
-    if _RE_KIRO_NOT_FOUND.search(cao_detail) or _RE_KIRO_WRONG.search(cao_detail):
-        return "profile_missing", "The agent profile is not installed for the provider."
-
-    if _RE_KIRO_IDENTITY.search(cao_detail):
-        return (
-            "identity_unconfirmed",
-            "The CLI started, but CAO could not confirm which agent is running. Check the "
-            "agent profile, the kiro-cli version and the pane width, then retry.",
-        )
-
-    # The capability probe runs before kiro-cli starts: these mean the CLI did not start.
-    if (
-        _RE_KIRO_MISSING_CLI.search(cao_detail)
-        or _RE_KIRO_PROBE_TIMEOUT.search(cao_detail)
-        or _RE_KIRO_PROBE_UNUSABLE.search(cao_detail)
-    ):
-        provider = request_provider if request_provider in _KNOWN_PROVIDERS else None
+    failure = extract_cao_start_failure(cao_body)
+    reason = failure.get("reason")
+    if isinstance(reason, str) and reason in _START_REASON_MESSAGES:
+        return reason, _START_REASON_MESSAGES[reason]
+    said = failure.get("provider")
+    provider = (
+        said
+        if said in _KNOWN_PROVIDERS
+        else request_provider if request_provider in _KNOWN_PROVIDERS else None
+    )
+    if reason == "provider_failed":
         if provider:
             return (
                 "provider_failed",
-                f"The {provider} CLI did not start. Check that the CLI is installed"
-                " and working.",
+                f"The {provider} CLI did not start. Check that the CLI is installed and working.",
             )
         return (
             "provider_failed",
-            "The agent CLI did not start. With no provider chosen, CAO uses "
-            "the profile's provider or kiro_cli.",
+            "The agent CLI did not start. With no provider chosen, CAO uses the profile's "
+            "provider or kiro_cli.",
         )
-
-    if _RE_KIRO_PROMPT_TIMEOUT.search(cao_detail):
-        return "provider_not_ready", _not_ready_message("kiro_cli", True, init_timeout)
-
-    found = _RE_INIT_TIMEOUT.search(cao_detail)
-    if found:
-        provider, follows_limit = _INIT_TIMEOUT_NAMES[found.group("cli")]
-        return "provider_not_ready", _not_ready_message(provider, follows_limit, init_timeout)
-
-    if _RE_SHELL_TIMEOUT.search(cao_detail):
-        return (
-            "provider_not_ready",
-            "The terminal's shell did not become ready, so CAO did not start the CLI. Check "
-            "that a new terminal opens a working shell, then start again.",
+    if reason == "provider_not_ready":
+        follows = failure.get("init_timeout_follows_setting")
+        return "provider_not_ready", _not_ready_message(
+            provider, follows if isinstance(follows, bool) else None, init_timeout
         )
-
+    if reason == "shell_not_ready":
+        return "provider_not_ready", _SHELL_NOT_READY_MESSAGE
     return "unknown", _GENERIC_START_MESSAGE
 
 
@@ -1150,7 +1036,7 @@ class Actions:
 
     def _profile_start_timeout(self, agent_profile: str, writer: Optional[CaoWriter] = None) -> int:
         if self._poller.start_allowance() is None:
-            # a CAO whose /health does not say it (2.7.0 or earlier, or none read yet) has no
+            # a CAO whose /health does not say it (2.8.0 or earlier, or none read yet) has no
             # per-profile route either: the fixed fallback
             return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN
         reader = writer if writer is not None else self._writer()
@@ -1248,12 +1134,10 @@ class Actions:
                 # causes.
                 raise ShelfError("cao_error", _GENERIC_START_MESSAGE, detail=err.detail) from None
             # CAO's own text is never copied into a message (it could echo the request); the
-            # reason and the HTTP status stay in ``detail`` and the message is a fixed string
-            # chosen by this app for each classified cause.
+            # reason CAO declared and the HTTP status stay in ``detail``, and the message is a
+            # fixed string this app chooses for that reason.
             cao_body = getattr(err, "_cao_body", b"")
-            reason, message = _classify_start_error(
-                cao_body, provider, self._poller.provider_init_timeout()
-            )
+            reason, message = _start_error(cao_body, provider, self._poller.provider_init_timeout())
             start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
             start_detail["reason"] = reason
             raise ShelfError("cao_error", message, detail=start_detail) from None

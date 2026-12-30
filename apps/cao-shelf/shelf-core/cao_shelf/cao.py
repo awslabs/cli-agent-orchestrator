@@ -45,8 +45,9 @@ _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
 _OUTPUT_MODES = ("full", "last", "screen")
-# A start error names the session, the working directory and the profile, and CAO formats paths
-# with ``!r``: 1 KiB cut long ones off. The text is only classified, never shown.
+# How much of a CAO error body is read. A start error's ``detail`` names the session, the
+# working directory and the profile, so the body can be long; it is never shown, and only its
+# start failure fields are read (``extract_cao_start_failure``).
 _CAO_DETAIL_MAX = 8192
 
 
@@ -70,20 +71,36 @@ def start_allowance_value(raw: Any) -> Optional[int]:
     return raw
 
 
-def extract_cao_detail(body: bytes) -> Optional[str]:
-    """Read the ``detail`` string from a CAO error body, bounded and sanitised."""
+_START_FAILURE_WORD = re.compile(r"[a-z][a-z_]{0,39}")
+
+
+def extract_cao_start_failure(body: bytes) -> Dict[str, Any]:
+    """The start failure a CAO error body declares (``POST /sessions``; CAO releases after 2.8.0).
+
+    Returns ``reason`` (a lower-case code), with ``provider`` (a provider name) and
+    ``init_timeout_follows_setting`` (a bool) when CAO said them, and an empty dict for a body
+    that says no reason (an older CAO, or not JSON). ``detail`` is never read: CAO's text is not
+    this app's to show.
+    """
     if not body or len(body) > _CAO_DETAIL_MAX:
-        return None
+        return {}
     try:
         obj = json.loads(body.decode("utf-8", "replace"))
     except (ValueError, UnicodeDecodeError):
-        return None
-    raw = obj.get("detail") if isinstance(obj, dict) else None
-    if isinstance(raw, dict):
-        raw = raw.get("detail") or raw.get("message")
-    if not isinstance(raw, str) or not raw:
-        return None
-    return raw[:_CAO_DETAIL_MAX]
+        return {}
+    if not isinstance(obj, dict):
+        return {}
+    reason = obj.get("reason")
+    if not isinstance(reason, str) or not _START_FAILURE_WORD.fullmatch(reason):
+        return {}
+    failure: Dict[str, Any] = {"reason": reason}
+    provider = obj.get("provider")
+    if isinstance(provider, str) and _START_FAILURE_WORD.fullmatch(provider):
+        failure["provider"] = provider
+    follows = obj.get("init_timeout_follows_setting")
+    if isinstance(follows, bool):
+        failure["init_timeout_follows_setting"] = follows
+    return failure
 
 
 def _is_loopback(address: str) -> bool:
@@ -581,7 +598,7 @@ class CaoClient:
 
     def profile_allowance(self, name: str, read_timeout: float = READ_TIMEOUT) -> int:
         """CAO's ``start_allowance_seconds`` for a Start of profile ``name``
-        (``GET /agents/profiles/{name}/start-allowance``, in CAO releases after 2.7.0): how long
+        (``GET /agents/profiles/{name}/start-allowance``, in CAO releases after 2.8.0): how long
         CAO's own clients wait for ``POST /sessions``. Anything else raises, a refused read as any
         other and an answer without the number as ``cao_incompatible``: a Start is never sized
         from a guess."""

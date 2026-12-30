@@ -190,7 +190,7 @@ class Poller:
     def start_allowance(self) -> Optional[int]:
         """CAO's ``start_allowance_seconds`` from the latest health read: how long CAO's own
         clients wait for ``POST /sessions`` without a profile override. None when no health read
-        has said it (none yet, or a CAO of 2.7.0 or earlier, which has no per-profile
+        has said it (none yet, or a CAO of 2.8.0 or earlier, which has no per-profile
         ``start-allowance`` route either)."""
         with self._lock:
             return self._st.start_allowance

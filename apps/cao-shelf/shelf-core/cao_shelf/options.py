@@ -43,8 +43,9 @@ class HostOptions:
     #: ``actions.START_READ_TIMEOUT``, never asks CAO for an allowance, and a timeout is the
     #: transport's own code (or ``result_unknown``).
     start_wait_from_cao: bool = False
-    #: A refused Start is classified (``detail.reason`` and a fixed message per cause,
-    #: ``actions._classify_start_error``). Off: one fixed message and ``detail.cao_status`` only.
+    #: A refused Start says why (``detail.reason`` and a fixed message for each reason), from the
+    #: ``reason`` CAO declares on its error (``actions._start_error``; CAO releases after 2.8.0,
+    #: an older CAO's is ``unknown``). Off: one fixed message and ``detail.cao_status`` only.
     start_error_reasons: bool = False
     #: A waiting prompt is read with ``mode=screen`` when CAO has it (``full`` otherwise), and a
     #: Claude Code numbered menu on that screen gets its options as quick answers. The reply adds

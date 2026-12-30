@@ -226,7 +226,7 @@ def test_start_waits_caos_allowance_for_the_profile(tmp_path: Path) -> None:
 
 
 def test_an_older_cao_gets_the_fixed_fallback_and_no_allowance_read(tmp_path: Path) -> None:
-    """A CAO whose /health has no start_allowance_seconds (2.7.0 or earlier) has no per-profile
+    """A CAO whose /health has no start_allowance_seconds (2.8.0 or earlier) has no per-profile
     route either: the fixed FALLBACK_START_ALLOWANCE (430) plus 15 s, without asking."""
     from cao_shelf.actions import FALLBACK_START_ALLOWANCE
 
