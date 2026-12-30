@@ -1,7 +1,9 @@
 """Why a session start failed, as a code a client can act on.
 
-``POST /sessions`` answers a failed create with its usual ``detail`` text and,
-next to it, a ``reason`` code from :class:`StartReason` (``docs/api.md``). A
+``POST /sessions`` answers a failed create with its usual body (``detail``,
+unchanged) and an ``X-CAO-Start-Reason`` header holding a code from
+:class:`StartReason` (``docs/api.md``). The code is a header, not a body
+field, so the body stays byte-for-byte what it always was. A
 client that is not a Python process of this package (the CAO Shelf) chooses its
 own message from the code, so it never has to read CAO's wording, which can
 echo the request and changes between releases.
@@ -19,6 +21,7 @@ the setting helps.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Optional, Protocol, TypeVar, runtime_checkable
@@ -65,13 +68,37 @@ class StartFailure:
     init_timeout_follows_setting: Optional[bool] = None
 
     def as_fields(self) -> Dict[str, Any]:
-        """The fields an error response carries next to ``detail``."""
+        """The failure as plain fields (``reason`` and the facts that are set)."""
         fields: Dict[str, Any] = {"reason": self.reason.value}
         if self.provider is not None:
             fields["provider"] = self.provider
         if self.init_timeout_follows_setting is not None:
             fields["init_timeout_follows_setting"] = self.init_timeout_follows_setting
         return fields
+
+    def as_headers(self) -> Dict[str, str]:
+        """The response headers a failed start carries (``docs/api.md``).
+
+        Only the declared fields go out: a code of :class:`StartReason`, a provider type name and
+        a boolean (``true``/``false``), never exception text. The body is left as it was.
+        """
+        headers = {START_REASON_HEADER: self.reason.value}
+        if self.provider is not None and _PROVIDER_NAME.fullmatch(self.provider):
+            headers[START_PROVIDER_HEADER] = self.provider
+        if self.init_timeout_follows_setting is not None:
+            headers[START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER] = (
+                "true" if self.init_timeout_follows_setting else "false"
+            )
+        return headers
+
+
+#: A provider type name, the only kind of ``provider`` a header carries.
+_PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+#: The response headers of a failed start (:meth:`StartFailure.as_headers`).
+START_REASON_HEADER = "X-CAO-Start-Reason"
+START_PROVIDER_HEADER = "X-CAO-Start-Provider"
+START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER = "X-CAO-Start-Init-Timeout-Follows-Setting"
 
 
 UNKNOWN_START_FAILURE = StartFailure(StartReason.UNKNOWN)

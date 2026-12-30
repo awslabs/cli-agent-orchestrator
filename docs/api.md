@@ -647,9 +647,10 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   Omitted, the launch is an operator launch and records the profile's declared
   ceiling. It is a client assertion under the shared bearer, like the other
   `caller_id`.
-- A failed `POST /sessions` that answers `400`, `424` or `500` says why next to its `detail`,
-  which is unchanged: `{"detail": "...", "reason": "<code>"}`. The code is declared by the
-  exception the failure raised (`utils/start_failure.py`), never read from the text:
+- A failed `POST /sessions` that answers `400`, `424` or `500` says why in response headers;
+  the body is unchanged (`{"detail": "..."}`, and the `424` keeps its `terminal_id`).
+  `X-CAO-Start-Reason: <code>` is always sent. The code is declared by the exception the
+  failure raised (`utils/start_failure.py`), never read from the text:
   `name_taken` (a session with that name exists), `directory_missing` (the working directory
   is missing, not a folder, blocked or cannot be expanded), `provider_invalid`,
   `profile_missing` (the Kiro agent is not installed, or kiro-cli started another agent),
@@ -657,14 +658,18 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   header did not confirm the agent), `provider_failed` (the CLI could not be started: the Kiro
   capability probe found no usable kiro-cli), `provider_not_ready` (the CLI started but did not
   become ready in time), `shell_not_ready` (the terminal's shell did not, so the CLI was not
-  started) and `unknown`. The provider reasons add `provider`, and `provider_not_ready` adds
-  `init_timeout_follows_setting`: `true` when that provider's readiness wait is
-  `provider_init_timeout` (or a profile's override, or a floor raised to it), `false` when it is
-  a fixed number of seconds the setting does not change. A keyed replay's `424` (a create whose
-  first try failed to initialize) says the first try's reason; the `424` of
-  `POST /sessions/{session_name}/terminals` says it too. Other statuses keep their plain body.
-  New codes can be added: a client treats one it does not know as `unknown`. Releases after
-  CAO 2.8.0 send it; 2.8.0 and earlier do not.
+  started) and `unknown`. The provider reasons add `X-CAO-Start-Provider: <provider type>` when
+  the raise site knows it, and `provider_not_ready` adds
+  `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`: `true` when that provider's readiness
+  wait is `provider_init_timeout` (or a profile's override, or a floor raised to it), `false`
+  when it is a fixed number of seconds the setting does not change. The headers carry only
+  these declared values, never exception text. A keyed replay's `424` (a create whose first try
+  failed to initialize) says the first try's reason; the `424` of
+  `POST /sessions/{session_name}/terminals` (and `:operator`) says it too. Other statuses send
+  none of these headers. New codes can be added: a client treats one it does not know as
+  `unknown`, and a response with no `X-CAO-Start-Reason` as `unknown`. Releases after CAO 2.8.0
+  send them; 2.8.0 and earlier do not. The headers are not in the CORS `expose_headers` list,
+  so a browser on another origin cannot read them; the web UI does not use them.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro

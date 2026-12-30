@@ -1,9 +1,12 @@
-"""``POST /sessions`` says why a start failed: ``reason`` next to an unchanged ``detail``.
+"""``POST /sessions`` says why a start failed: ``X-CAO-Start-*`` headers, the body unchanged.
 
 The code comes from the exception the raise site declared (``utils/start_failure.py``), never
-from the text, so a client can choose its own message without reading CAO's wording.
+from the text, so a client can choose its own message without reading CAO's wording. The body is
+exactly what origin/main sent (FastAPI's ``HTTPException`` body, ``{"detail": ...}``); the reason
+is only in the headers (CodeQL py/stack-trace-exposure).
 """
 
+import json
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -22,6 +25,29 @@ from cli_agent_orchestrator.utils.start_failure import (
 )
 
 _CREATE = "cli_agent_orchestrator.api.main.session_service.create_session"
+
+_HEADERS = {
+    "reason": "x-cao-start-reason",
+    "provider": "x-cao-start-provider",
+    "init_timeout_follows_setting": "x-cao-start-init-timeout-follows-setting",
+}
+
+
+def _start_headers(response):
+    """The ``X-CAO-Start-*`` headers of ``response``, as the fields they carry."""
+    fields = {}
+    for field, name in _HEADERS.items():
+        if name in response.headers:
+            value = response.headers[name]
+            if field == "init_timeout_follows_setting":
+                value = {"true": True, "false": False}[value]
+            fields[field] = value
+    return fields
+
+
+def _main_body(**fields):
+    """The bytes FastAPI's JSON response renders for ``fields`` (as origin/main sent them)."""
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def _post(client, error, **params):
@@ -115,17 +141,40 @@ def _post(client, error, **params):
     ],
     ids=lambda v: v.get("reason") + "-" + type(v).__name__ if isinstance(v, dict) else None,
 )
-def test_each_failure_says_its_reason_next_to_the_unchanged_detail(client, error, status, fields):
+def test_each_failure_says_its_reason_in_headers_and_the_body_is_mains(
+    client, error, status, fields
+):
     response = _post(client, error)
     assert response.status_code == status, response.text
     detail = str(error) if status == 400 else f"Failed to create session: {error}"
-    assert response.json() == {"detail": detail, **fields}
+    # origin/main's ``raise HTTPException(status_code=..., detail=...)``, byte for byte
+    assert response.content == _main_body(detail=detail)
+    assert _start_headers(response) == fields
+
+
+def test_the_500_body_is_unchanged(client):
+    response = _post(client, RuntimeError("tmux went away"))
+    assert response.status_code == 500
+    assert response.content == b'{"detail":"Failed to create session: tmux went away"}'
+    assert response.headers["x-cao-start-reason"] == "unknown"
+
+
+def test_a_header_carries_no_text_of_the_exception(client):
+    """Only declared fields go out; a provider that is not a type name is not sent."""
+    error = declare(
+        RuntimeError("secret\r\nX-Evil: 1"),
+        StartFailure(StartReason.PROVIDER_FAILED, provider="bad\r\nX-Evil: 1"),
+    )
+    response = _post(client, error)
+    assert response.status_code == 500
+    assert _start_headers(response) == {"reason": "provider_failed"}
+    assert "x-evil" not in response.headers
 
 
 def test_a_plain_value_error_with_a_raise_sites_wording_is_still_unknown(client):
     """No text is matched: only the class says the reason."""
     response = _post(client, ValueError("Unknown provider type: nope"))
-    assert response.json()["reason"] == "unknown"
+    assert response.headers["x-cao-start-reason"] == "unknown"
 
 
 def test_a_directory_refused_before_the_service_is_directory_missing(client):
@@ -140,7 +189,8 @@ def test_a_directory_refused_before_the_service_is_directory_missing(client):
             },
         )
     assert response.status_code == 400, response.text
-    assert response.json()["reason"] == StartReason.DIRECTORY_MISSING.value
+    assert response.headers["x-cao-start-reason"] == StartReason.DIRECTORY_MISSING.value
+    assert set(response.json()) == {"detail"}
     create.assert_not_called()
 
 
@@ -154,9 +204,9 @@ def test_a_keyed_replay_of_a_failed_create_says_the_first_tries_reason(client):
     )
     response = _post(client, failed, idempotency_key="k")
     assert response.status_code == 424, response.text
-    assert response.json() == {
-        "detail": failed.detail,
-        "terminal_id": None,
+    # origin/main's 424 body (``_idempotent_create_failed_response``), byte for byte
+    assert response.content == _main_body(detail=failed.detail, terminal_id=None)
+    assert _start_headers(response) == {
         "reason": "provider_not_ready",
         "provider": "codex",
         "init_timeout_follows_setting": True,
@@ -170,3 +220,4 @@ def test_a_refusal_with_its_own_status_is_unchanged(client):
     response = _post(client, TerminalLimitError("at the cap"))
     assert response.status_code == 429
     assert "reason" not in response.json()
+    assert "x-cao-start-reason" not in response.headers

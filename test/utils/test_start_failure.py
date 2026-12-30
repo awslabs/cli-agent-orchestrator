@@ -32,6 +32,22 @@ def test_a_failure_says_only_the_facts_it_has():
     }
 
 
+def test_the_headers_carry_only_the_declared_fields():
+    assert StartFailure(StartReason.NAME_TAKEN).as_headers() == {"X-CAO-Start-Reason": "name_taken"}
+    for follows, said in ((True, "true"), (False, "false")):
+        assert start_failure_of(
+            provider_not_ready_error("secret text", provider="codex", follows_init_timeout=follows)
+        ).as_headers() == {
+            "X-CAO-Start-Reason": "provider_not_ready",
+            "X-CAO-Start-Provider": "codex",
+            "X-CAO-Start-Init-Timeout-Follows-Setting": said,
+        }
+    # a provider that is not a type name (it could split a header) is left out
+    assert StartFailure(
+        StartReason.PROVIDER_FAILED, provider="x\r\nSet-Cookie: a"
+    ).as_headers() == {"X-CAO-Start-Reason": "provider_failed"}
+
+
 @pytest.mark.parametrize(
     "exc, kind",
     [
