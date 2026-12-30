@@ -99,6 +99,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 
 # Portable Agent Plugins `type` -> FastMCP `transport`, applied by the legacy
 # `--mcp-config` builder below and by the Kimi Code runtime `mcp.json` builder.
@@ -2279,7 +2283,9 @@ class KimiCliProvider(BaseProvider):
 
         # Wait for shell prompt to appear in the tmux window
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="kimi_cli"
+            )
 
         # Resolve the dialect from the launch shell's own `kimi`. This runs
         # BEFORE the launch because the two dialects need different commands
@@ -2318,7 +2324,11 @@ class KimiCliProvider(BaseProvider):
             timeout=ready_timeout,
             polling_interval=1.0,
         ):
-            raise TimeoutError(f"Kimi CLI initialization timed out after {ready_timeout} seconds")
+            raise provider_not_ready_error(
+                f"Kimi CLI initialization timed out after {ready_timeout} seconds",
+                provider="kimi_cli",
+                follows_init_timeout=True,
+            )
 
         if self._dialect is KimiDialect.CODE and self._kimi_swarm_requested:
             await self._activate_kimi_swarm()

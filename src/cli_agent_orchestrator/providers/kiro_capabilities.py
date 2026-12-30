@@ -23,6 +23,7 @@ from cli_agent_orchestrator.providers.kiro_v3_schema import (
     kiro_v3_schema_for_cli_version,
     observed_kiro_v3_entry,
 )
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason
 
 ProbeRunner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -112,6 +113,11 @@ class KiroCapabilityError(ValueError):
         self.engine = engine
         self.capability = capability
         self.version = version
+
+    def start_failure(self) -> StartFailure:
+        """Every kind means kiro-cli could not be started: it is missing, its help probe timed
+        out or was unusable, or the wrapper lacks a flag the engine needs."""
+        return StartFailure(StartReason.PROVIDER_FAILED, provider="kiro_cli")
 
 
 #: What a missing v3 wrapper flag's refusal suggests by default; an ephemeral

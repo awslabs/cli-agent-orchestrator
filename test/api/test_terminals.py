@@ -392,6 +392,7 @@ class TestTerminalCreationWithWorkingDirectory:
         assert response.json() == {
             "detail": "terminal 't1' for idempotency_key 'k' failed to initialize",
             "terminal_id": "t1",
+            "reason": "unknown",
         }
 
     def test_replay_424_reads_the_declared_detail_not_str(self, client):
@@ -424,6 +425,7 @@ class TestTerminalCreationWithWorkingDirectory:
         assert response.json() == {
             "detail": "terminal 't1' for idempotency_key 'k' failed to initialize",
             "terminal_id": None,
+            "reason": "unknown",
         }
         assert "Traceback" not in response.text
 

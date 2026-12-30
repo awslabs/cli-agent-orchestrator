@@ -45,6 +45,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     launches_bundled_cao_server,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -2623,7 +2627,9 @@ class CodexProvider(BaseProvider):
         # wait_for_shell, the startup-prompt handler and the readiness wait alike.
         init_timeout = self.get_init_timeout(self._try_load_profile())
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="codex"
+            )
 
         # Capture the shell process name before launching codex — used later to
         # detect when codex has exited and the pane is back to a bare shell.
@@ -2742,7 +2748,11 @@ class CodexProvider(BaseProvider):
             # Interpolated, not the old hard-coded "60 seconds": the bound is
             # ``provider_init_timeout``, so an operator who changed it was told
             # a number the code never used.
-            raise TimeoutError(f"Codex initialization timed out after {init_timeout}s")
+            raise provider_not_ready_error(
+                f"Codex initialization timed out after {init_timeout}s",
+                provider="codex",
+                follows_init_timeout=True,
+            )
 
         # WAITING_USER_ANSWER satisfied the wait; only the login menu is entitled
         # to. A trust/update dialog that appeared after the handler returned (or

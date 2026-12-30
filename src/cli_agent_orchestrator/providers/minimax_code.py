@@ -28,6 +28,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -515,7 +519,9 @@ class MiniMaxCodeProvider(BaseProvider):
         ready_timeout = max(120.0, init_timeout)
         try:
             if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-                raise TimeoutError(f"Shell initialization timed out after {init_timeout:g}s")
+                raise shell_not_ready_error(
+                    f"Shell initialization timed out after {init_timeout:g}s", provider="mcode"
+                )
 
             command = await asyncio.to_thread(self._build_command)
             from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -528,8 +534,10 @@ class MiniMaxCodeProvider(BaseProvider):
                 command,
             )
             if not await self._wait_for_bootstrap_ready(ready_timeout):
-                raise TimeoutError(
-                    f"MiniMax Code initialization timed out after {ready_timeout:g}s"
+                raise provider_not_ready_error(
+                    f"MiniMax Code initialization timed out after {ready_timeout:g}s",
+                    provider="mcode",
+                    follows_init_timeout=True,
                 )
             self._initialized = True
             return True

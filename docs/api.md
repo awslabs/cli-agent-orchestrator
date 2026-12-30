@@ -45,7 +45,7 @@ unaffected.
   `start_allowance_seconds` is how long a client should wait for `POST /sessions`
   without a profile override of it (`utils/init_allowance.py` `init_allowance`, the
   budget `cao launch` and the MCP servers wait; 430 s at the default 60 s). Releases after
-  CAO 2.7.0 report it; 2.7.0 and earlier do not.
+  CAO 2.8.0 report it; 2.8.0 and earlier do not.
 - `GET /.well-known/oauth-protected-resource` publishes OAuth protected
   resource metadata when applicable.
 
@@ -352,7 +352,7 @@ plain text.
   values; one that exists but cannot be loaded is a 400 (or a 500 for a read
   error), never the server-only bound. Requires `cao:read`, `cao:write`, or
   `cao:admin`. The CAO Shelf for Hermes sizes its Start wait from it. Releases
-  after CAO 2.7.0 have it.
+  after CAO 2.8.0 have it.
 - `GET /agents/profiles/search` ranks installed, loadable profiles by capability
   using the same service as `cao profile find`.
 - `GET /agents/profiles/templates` lists public template metadata (`name` and
@@ -647,6 +647,24 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   Omitted, the launch is an operator launch and records the profile's declared
   ceiling. It is a client assertion under the shared bearer, like the other
   `caller_id`.
+- A failed `POST /sessions` that answers `400`, `424` or `500` says why next to its `detail`,
+  which is unchanged: `{"detail": "...", "reason": "<code>"}`. The code is declared by the
+  exception the failure raised (`utils/start_failure.py`), never read from the text:
+  `name_taken` (a session with that name exists), `directory_missing` (the working directory
+  is missing, not a folder, blocked or cannot be expanded), `provider_invalid`,
+  `profile_missing` (the Kiro agent is not installed, or kiro-cli started another agent),
+  `profile_refused` (a Kiro fallback agent), `identity_unconfirmed` (kiro-cli started, but its
+  header did not confirm the agent), `provider_failed` (the CLI could not be started: the Kiro
+  capability probe found no usable kiro-cli), `provider_not_ready` (the CLI started but did not
+  become ready in time), `shell_not_ready` (the terminal's shell did not, so the CLI was not
+  started) and `unknown`. The provider reasons add `provider`, and `provider_not_ready` adds
+  `init_timeout_follows_setting`: `true` when that provider's readiness wait is
+  `provider_init_timeout` (or a profile's override, or a floor raised to it), `false` when it is
+  a fixed number of seconds the setting does not change. A keyed replay's `424` (a create whose
+  first try failed to initialize) says the first try's reason; the `424` of
+  `POST /sessions/{session_name}/terminals` says it too. Other statuses keep their plain body.
+  New codes can be added: a client treats one it does not know as `unknown`. Releases after
+  CAO 2.8.0 send it; 2.8.0 and earlier do not.
 - `POST /sessions`, `POST /sessions/{session_name}/terminals` and
   `POST /sessions/{session_name}/terminals:operator` accept an optional `engine` query
   parameter, and `POST /terminals/run-step` an optional `engine` body field: the Kiro

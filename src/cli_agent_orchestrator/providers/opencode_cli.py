@@ -39,6 +39,10 @@ from cli_agent_orchestrator.providers.base import (
 )
 from cli_agent_orchestrator.services.settings_service import get_server_settings
 from cli_agent_orchestrator.utils.opencode_cli import detect_opencode_major
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -221,7 +225,9 @@ class OpenCodeCliProvider(BaseProvider):
         """
         init_timeout = get_server_settings()["provider_init_timeout"]
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="opencode_cli"
+            )
 
         self._cli_major = await asyncio.to_thread(detect_opencode_major)
         self._shell_baseline = await asyncio.to_thread(
@@ -372,7 +378,9 @@ class OpenCodeCliProvider(BaseProvider):
                 message += ". Pane foreground was unknown"
         if tail:
             message += ". Pane tail: " + tail
-        return TimeoutError(message)
+        return provider_not_ready_error(
+            message, provider="opencode_cli", follows_init_timeout=False
+        )
 
     @staticmethod
     def _startup_error(output: str) -> bool:

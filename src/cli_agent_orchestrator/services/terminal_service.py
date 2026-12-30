@@ -237,6 +237,13 @@ from cli_agent_orchestrator.utils.paths import (
     validate_working_directory,
 )
 from cli_agent_orchestrator.utils.skills import build_skill_catalog
+from cli_agent_orchestrator.utils.start_failure import (
+    UNKNOWN_START_FAILURE,
+    StartFailure,
+    StartReason,
+    declare,
+    start_failure_of,
+)
 from cli_agent_orchestrator.utils.terminal import (
     generate_session_name,
     generate_terminal_id,
@@ -777,13 +784,24 @@ class IdempotentCreateFailed(Exception):
 
     ``detail`` is the caller-facing message, kept as its own field so the 424
     reads exactly what was built for the caller rather than the exception's
-    string form.
+    string form. ``failure`` is the original's own start failure
+    (``utils/start_failure.py``), so the 424 says the same ``reason`` the first
+    try's answer said.
     """
 
-    def __init__(self, message: str, terminal_id: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        terminal_id: Optional[str] = None,
+        failure: StartFailure = UNKNOWN_START_FAILURE,
+    ) -> None:
         super().__init__(message)
         self.detail = message
         self.terminal_id = terminal_id
+        self.failure = failure
+
+    def start_failure(self) -> StartFailure:
+        return self.failure
 
 
 def _failed_replay_error(
@@ -799,21 +817,24 @@ def _failed_replay_error(
         f"terminal {terminal_id!r} for idempotency_key "
         f"{idempotency_key!r} failed to initialize: {error}"
     )
+    failure = start_failure_of(error)
     try:
         get_terminal(terminal_id)
     except ValueError:
-        return IdempotentCreateFailed(message)
+        return IdempotentCreateFailed(message, failure=failure)
     except TerminalRecordCorruptError as exc:
         # The row exists, so it was retained, but a DELETE reads it and fails too.
         return IdempotentCreateFailed(
             f"{message}; its terminal record was retained but cannot be deleted until it "
             f"is repaired: {exc}",
             terminal_id=terminal_id,
+            failure=failure,
         )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
+        failure=failure,
     )
 
 
@@ -4055,7 +4076,10 @@ async def _create_terminal_unguarded(
                 if new_session:
                     # Prevent duplicate sessions
                     if get_backend().session_exists(session_name):
-                        raise ValueError(f"Session '{session_name}' already exists")
+                        raise declare(
+                            ValueError(f"Session '{session_name}' already exists"),
+                            StartFailure(StartReason.NAME_TAKEN),
+                        )
 
                     _clear_stale_session_state(session_name)
 

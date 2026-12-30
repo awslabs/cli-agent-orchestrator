@@ -23,6 +23,13 @@ Code citations in this entry were checked against commit
   `GET /terminals/{terminal_id}`, `GET /terminals/{terminal_id}/output`,
   `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`, and
   `DELETE /terminals/{terminal_id}`.
+- **Why a start failed** (`utils/start_failure.py`): a `POST /sessions` that answers 400, 424
+  or 500 adds a `reason` code next to its unchanged `detail` (`name_taken`, `directory_missing`,
+  `provider_invalid`, `profile_missing`, `profile_refused`, `identity_unconfirmed`,
+  `provider_failed`, `provider_not_ready`, `shell_not_ready`, `unknown`), with `provider` and,
+  for `provider_not_ready`, `init_timeout_follows_setting`. The raise site's exception class
+  declares it (`declare(...)` on a builtin exception, or a `start_failure()` method); the API
+  never reads the text, and the exception's type and text are unchanged. See [api.md](../api.md).
 - **Terminal lifecycle and snapshots** ([terminal-lifecycle.md](../terminal-lifecycle.md)):
   clean deletion writes `<terminal_id>.scrollback` and `<terminal_id>.snapshot.json`
   under `$CAO_HOME_DIR/logs/terminal/` before killing the pane.
@@ -108,6 +115,19 @@ curl -s "http://127.0.0.1:19889/terminals/b6ae9fc2/output?mode=last" | python3 -
 }
 ```
 
+Start a second session with the same name to see a refused start's `reason` (CAO releases
+after 2.8.0):
+
+```bash
+curl -s -X POST "http://127.0.0.1:19889/sessions?agent_profile=developer&provider=mock_cli&session_name=cao-71da26a0" | python3 -m json.tool
+```
+```json
+{
+    "detail": "Session 'cao-71da26a0' already exists",
+    "reason": "name_taken"
+}
+```
+
 ```bash
 cao session send cao-71da26a0 "follow up"
 cao shutdown --session cao-71da26a0
@@ -183,3 +203,15 @@ follow up
   **Fix:** Only use `cao terminal restore` when a terminal was deleted inside a still-live
   session; after session shutdown, read `$CAO_HOME_DIR/logs/terminal/<id>.scrollback`
   directly.
+- **Symptom:** A client reads no `reason` on a refused `POST /sessions`.
+  **Cause:** Only a 400, 424 or 500 carries it, and only CAO releases after 2.8.0 send it. A 403
+  (delegation ceiling), a 404 (`lookup_only`) or a 429 (terminal cap) keeps its plain body, and
+  so does a 422 from request validation (`api/main.py` `create_session`, `_start_failed_response`).
+  **Fix:** Treat a missing or unknown `reason` as `unknown`; never match `detail` text, which
+  echoes the request and changes between releases.
+- **Symptom:** `provider_not_ready` says `init_timeout_follows_setting: false`, but raising
+  `provider_init_timeout` was expected to help.
+  **Cause:** That provider's readiness wait is a fixed number of seconds in the provider
+  (Copilot 60 s, Hermes and OpenCode 120 s, `mock_cli` 15 s), which the setting does not change.
+  The raise site says so (`provider_not_ready_error(..., follows_init_timeout=False)`).
+  **Fix:** Check that the CLI starts by itself, or choose another provider.

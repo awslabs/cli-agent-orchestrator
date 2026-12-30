@@ -276,6 +276,7 @@ from cli_agent_orchestrator.utils.skills import (
     load_skill_content,
     validate_skill_name,
 )
+from cli_agent_orchestrator.utils.start_failure import start_failure_of
 from cli_agent_orchestrator.utils.stop_hook import find_stop_hook
 from cli_agent_orchestrator.utils.terminal import ensure_session_prefix, validate_tmux_name
 
@@ -5272,15 +5273,30 @@ def _idempotent_create_failed_response(exc: IdempotentCreateFailed) -> JSONRespo
     ``detail`` stays the cause string. ``terminal_id`` names the failed
     terminal's row when its rollback retained it for a deferred provider
     cleanup, so the caller has a handle to delete it, and is null otherwise
-    (issue #943).
+    (issue #943). ``reason`` (and its facts) is the original's start failure,
+    the code its own answer gave (``utils/start_failure.py``).
 
-    Both come from the exception's declared caller-facing fields, never from
+    All come from the exception's declared caller-facing fields, never from
     ``str(exc)`` (CodeQL py/stack-trace-exposure): a subclass or a future
     ``__str__`` cannot then widen what this response discloses.
     """
     return JSONResponse(
         status_code=status.HTTP_424_FAILED_DEPENDENCY,
-        content={"detail": exc.detail, "terminal_id": exc.terminal_id},
+        content={
+            "detail": exc.detail,
+            "terminal_id": exc.terminal_id,
+            **start_failure_of(exc).as_fields(),
+        },
+    )
+
+
+def _start_failed_response(status_code: int, detail: str, exc: BaseException) -> JSONResponse:
+    """A failed ``POST /sessions``: ``detail`` as it always was, and the ``reason`` code (and its
+    facts) the raise site declared, ``unknown`` when it declared none (``utils/start_failure.py``).
+    A client chooses its own message from the code and never needs to read ``detail``."""
+    return JSONResponse(
+        status_code=status_code,
+        content={"detail": detail, **start_failure_of(exc).as_fields()},
     )
 
 
@@ -5609,22 +5625,22 @@ async def create_session(
     except EphemeralPolicyError as e:
         raise HTTPException(status_code=e.status_code, detail=e.as_detail()) from None
     except DecisionInputError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        return _start_failed_response(status.HTTP_400_BAD_REQUEST, str(e), e)
     except DelegationCeilingError as e:
         # The created terminal would hold tools its caller may not delegate; an
         # authorization refusal, not a bad request or a missing resource.
         raise HTTPException(status_code=e.status_code, detail=str(e)) from None
     except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        # A 400, 424 or 500 says ``reason`` next to ``detail`` (docs/api.md).
+        return _start_failed_response(status.HTTP_400_BAD_REQUEST, str(e), e)
     except WorktreeError as e:
         # use_worktree=true against a working_directory that isn't a git
         # repo, or the 'git worktree add' itself failed -- a client-input
         # problem, not a server crash. Mirrors POST /sessions/{name}/terminals.
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        return _start_failed_response(status.HTTP_400_BAD_REQUEST, str(e), e)
     except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create session: {str(e)}",
+        return _start_failed_response(
+            status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to create session: {str(e)}", e
         )
 
     finally:

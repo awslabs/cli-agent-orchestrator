@@ -86,6 +86,10 @@ from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_terminal_identity,
     resolve_mcp_server_config,
 )
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
@@ -598,7 +602,9 @@ class CursorCliProvider(BaseProvider):
         """
         init_timeout = get_server_settings()["provider_init_timeout"]
         if not await wait_for_shell(self.terminal_id, timeout=init_timeout):
-            raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
+            raise shell_not_ready_error(
+                f"Shell initialization timed out after {init_timeout}s", provider="cursor_cli"
+            )
 
         command = self._build_cursor_command()
         # Arm the StatusMonitor stickiness gate so the launching
@@ -622,7 +628,11 @@ class CursorCliProvider(BaseProvider):
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=float(get_server_settings()["provider_init_timeout"]),
         ):
-            raise TimeoutError("Cursor CLI initialization timed out after 30 seconds")
+            raise provider_not_ready_error(
+                "Cursor CLI initialization timed out after 30 seconds",
+                provider="cursor_cli",
+                follows_init_timeout=True,
+            )
 
         self._initialized = True
         return True

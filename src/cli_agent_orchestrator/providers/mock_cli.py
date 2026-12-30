@@ -28,6 +28,10 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider
+from cli_agent_orchestrator.utils.start_failure import (
+    provider_not_ready_error,
+    shell_not_ready_error,
+)
 from cli_agent_orchestrator.utils.terminal import wait_for_shell, wait_until_status
 
 logger = logging.getLogger(__name__)
@@ -85,7 +89,9 @@ class MockCliProvider(BaseProvider):
     async def initialize(self) -> bool:
         """Launch the ``mock_cli`` binary inside the tmux window."""
         if not await wait_for_shell(self.terminal_id, timeout=10.0):
-            raise TimeoutError("Shell initialization timed out after 10 seconds")
+            raise shell_not_ready_error(
+                "Shell initialization timed out after 10 seconds", provider="mock_cli"
+            )
 
         command = shlex.join([self.BINARY_NAME, "--delay-ms", str(self._delay_ms)])
         get_backend().send_keys(self.session_name, self.window_name, command)
@@ -93,7 +99,11 @@ class MockCliProvider(BaseProvider):
         if not await wait_until_status(
             self.terminal_id, {TerminalStatus.IDLE, TerminalStatus.COMPLETED}, timeout=15.0
         ):
-            raise TimeoutError("mock_cli initialization timed out after 15 seconds")
+            raise provider_not_ready_error(
+                "mock_cli initialization timed out after 15 seconds",
+                provider="mock_cli",
+                follows_init_timeout=False,
+            )
 
         self._initialized = True
         return True

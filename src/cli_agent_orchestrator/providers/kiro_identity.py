@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Iterable, List, Mapping, Optional, Sequence
 
 from cli_agent_orchestrator.utils.path_validation import flatten_path_separators
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 logger = logging.getLogger(__name__)
@@ -118,6 +119,20 @@ class KiroAgentIdentityError(ValueError):
         self.kind = kind
         self.agent = agent
         self.observed = observed
+
+    def start_failure(self) -> StartFailure:
+        """``POST /sessions``'s ``reason`` for this refusal; see ``_IDENTITY_START_REASONS``."""
+        return StartFailure(_IDENTITY_START_REASONS.get(self.kind, StartReason.UNKNOWN))
+
+
+#: A refusal's ``kind`` -> why the start failed. ``identity_mismatch`` is kiro-cli starting
+#: another agent (its fallback) because the expected one is not installed for it.
+_IDENTITY_START_REASONS = {
+    "fallback_agent": StartReason.PROFILE_REFUSED,
+    "agent_not_found": StartReason.PROFILE_MISSING,
+    "identity_mismatch": StartReason.PROFILE_MISSING,
+    "header_not_found": StartReason.IDENTITY_UNCONFIRMED,
+}
 
 
 def kiro_agent_dirs(
