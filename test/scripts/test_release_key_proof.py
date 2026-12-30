@@ -47,6 +47,11 @@ KEY_NAME = re.compile(r"release_deploy_key", re.IGNORECASE)
 KEY_VALUE = "${{ secrets.RELEASE_DEPLOY_KEY }}"
 KEY_IS_SET = "${{ secrets.RELEASE_DEPLOY_KEY != '' }}"
 THE_PUSH = "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run"
+THE_KEY_CHECK = """\
+if [ "$KEY_PRESENT" != "true" ]; then
+  echo "::error::RELEASE_DEPLOY_KEY is empty in the release-deploy environment"
+  exit 1
+fi"""
 READERS: Set[Tuple[str, str]] = {
     ("release.yml", "release"),
     ("repin-agent-plugin.yml", "regenerate-agent-plugin"),
@@ -671,6 +676,8 @@ def the_proof_workflow_holds_no_write_permission(tree: Tree) -> None:
 def the_proof_checks_that_the_key_is_set_before_its_checkout(tree: Tree) -> None:
     """Holds for the reviewed copies too. An empty key makes ``actions/checkout`` fall back
     to the workflow token over HTTPS, so the proof must stop before that.
+
+    The whole ``run`` is compared, so an ``exit 0`` or a branch that is never taken fails.
     """
     rule = f"{PROOF_FILE}: job 'proof' must fail on an empty key before its checkout"
     steps = tree.workflows[PROOF_FILE]["jobs"].get("proof", {}).get("steps", [])
@@ -682,11 +689,9 @@ def the_proof_checks_that_the_key_is_set_before_its_checkout(tree: Tree) -> None
     ), f"{rule}: the check is step {checks[0]}, and step {actions[0]} already uses an action"
     check = steps[checks[0]]
     assert check["env"] == {"KEY_PRESENT": KEY_IS_SET}, f"{rule}: its env is {check['env']}"
-    lines = [line.strip() for line in str(check.get("run", "")).splitlines() if line.strip()]
-    assert lines[:1] == ['if [ "$KEY_PRESENT" != "true" ]; then'] and lines[-2:] == [
-        "exit 1",
-        "fi",
-    ], f"{rule}: the check no longer ends in `exit 1` when KEY_PRESENT is not true"
+    assert (
+        str(check.get("run", "")).strip() == THE_KEY_CHECK
+    ), f"{rule}: the check must run exactly this, and nothing else:\n{THE_KEY_CHECK}"
 
 
 def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None:
@@ -1152,6 +1157,20 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
         _with_copies_updated(_set_step(PROOF, KEY_CHECK_STEP, run="echo $KEY_PRESENT")),
         {PROOF_KEY_CHECK},
     ),
+    # Each still starts with the test of KEY_PRESENT and ends in `exit 1` and `fi`.
+    **{
+        f"proof-key-check-{name}-copies-updated": (
+            _with_copies_updated(
+                _set_step(PROOF, KEY_CHECK_STEP, run=THE_KEY_CHECK.replace("  exit 1\n", lines))
+            ),
+            {PROOF_KEY_CHECK},
+        )
+        for name, lines in (
+            ("exits-0-first", "  exit 0\n  exit 1\n"),
+            ("exit-1-never-runs", "fi\nif false; then\n  exit 1\n"),
+            ("exit-1-in-the-else", "else\n  exit 1\n"),
+        )
+    },
     # Places that hold no reviewed copy.
     "proof-third-job": (_add_job(PROOF_FILE, SCRIPT_STEP), {PROOF_JOBS}),
     "key-in-another-workflows-env": (
