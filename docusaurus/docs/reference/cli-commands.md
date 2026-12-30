@@ -52,7 +52,7 @@ cao --version           # Show version
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
 
-Every command in this table acts on this machine — its `cao-server`, its config, or its sessions — except `cao fleet` and `cao worker`, which address a remote cluster through that cluster's worker broker, and `cao worktrees clean`, which acts on the git repository containing the current directory. The fleet commands are configured entirely by environment and never fall back to the local server.
+Every command in this table acts on this machine — its `cao-server`, its config, or its sessions — except `cao fleet` and `cao worker`, which address a remote cluster through that cluster's worker broker. `cao worktrees clean` also acts on this machine, on the git repository containing the current directory, and does not use `cao-server`. The fleet commands are configured entirely by environment and never fall back to the local server.
 
 ---
 

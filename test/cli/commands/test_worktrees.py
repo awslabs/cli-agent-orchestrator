@@ -39,6 +39,23 @@ def _make_repo(tmp_path: Path) -> Path:
     return repo
 
 
+def create_nested_worktree(repo: Path, parent: str, terminal_id: str, *, old: bool = True) -> str:
+    """A legacy nested CAO worktree inside ``parent``.
+
+    Current create_worktree puts a delegated worker's checkout beside its
+    parent, but older versions nested it at
+    ``<parent>/.cao/worktrees/<terminal_id>``; the sweep must still
+    handle those leftovers, so build one the way git would have.
+    """
+    path = Path(parent) / ".cao" / "worktrees" / terminal_id
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-b", f"cao/{terminal_id}", str(path))
+    if old:
+        stamp = time.time() - 3600
+        os.utime(path / ".git", (stamp, stamp))
+    return str(path)
+
+
 def test_dry_run_lists_and_removes_nothing(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     path = create_worktree(str(repo), "term1")
@@ -133,7 +150,7 @@ def test_failed_removal_exits_nonzero(tmp_path, monkeypatch):
 def test_nested_worktree_removed_before_parent(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     parent = create_worktree(str(repo), "term-parent")
-    nested = create_worktree(parent, "term-nested")
+    nested = create_nested_worktree(repo, parent, "term-nested")
     monkeypatch.chdir(repo)
 
     result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
@@ -188,6 +205,12 @@ def test_unreadable_terminal_db_refuses_yes(tmp_path, monkeypatch):
 
     monkeypatch.setattr("cli_agent_orchestrator.clients.database.list_all_terminals", _boom)
 
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "Warning: could not read the terminal database" in dry.output
+    assert "live worktrees cannot be ruled out" in dry.output
+    assert Path(path).exists()
+
     result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
 
     assert result.exit_code != 0, result.output
@@ -198,7 +221,7 @@ def test_unreadable_terminal_db_refuses_yes(tmp_path, monkeypatch):
 def test_live_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     parent = create_worktree(str(repo), "term-parent")
-    nested = create_worktree(parent, "term-nested")
+    nested = create_nested_worktree(repo, parent, "term-nested")
     orphan = create_worktree(str(repo), "term-orphan")
     monkeypatch.chdir(repo)
     monkeypatch.setattr(
@@ -231,7 +254,7 @@ def test_switched_branch_not_reported_as_kept(tmp_path, monkeypatch):
 def test_locked_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     parent = create_worktree(str(repo), "term-parent")
-    nested = create_worktree(parent, "term-nested")
+    nested = create_nested_worktree(repo, parent, "term-nested")
     _git(Path(parent), "worktree", "lock", nested)
     monkeypatch.chdir(repo)
 
@@ -298,7 +321,7 @@ def test_live_terminal_working_inside_worktree_skipped(tmp_path, monkeypatch):
 def test_detached_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     parent = create_worktree(str(repo), "term-parent")
-    nested = create_worktree(parent, "term-nested")
+    nested = create_nested_worktree(repo, parent, "term-nested")
     wt = Path(nested)
     _git(wt, "checkout", "-q", "--detach")
     (wt / "work.txt").write_text("work\n", encoding="utf-8")
@@ -317,7 +340,7 @@ def test_detached_nested_worktree_keeps_parent(tmp_path, monkeypatch):
 def test_young_nested_worktree_keeps_parent(tmp_path, monkeypatch):
     repo = _make_repo(tmp_path)
     parent = create_worktree(str(repo), "term-parent")
-    nested = _create_worktree(parent, "term-nested")
+    nested = create_nested_worktree(repo, parent, "term-nested", old=False)
     monkeypatch.chdir(repo)
 
     result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
@@ -351,4 +374,30 @@ def test_subdirectory_worktree_does_not_bypass_parent_skip(tmp_path, monkeypatch
     assert wt.exists()
     assert sub.exists()
     assert "detached HEAD with commits on no branch" in result.output
+    assert "Removed worktree" not in result.output
+
+
+def test_non_cao_nested_worktree_keeps_parent(tmp_path, monkeypatch):
+    # A user's own worktree registered inside an unprotected CAO
+    # worktree (.cao/worktrees/A/x) is never swept itself, so removing
+    # parent A would force-delete x with it. The parent must be kept.
+    repo = _make_repo(tmp_path)
+    parent = create_worktree(str(repo), "term-parent")
+    sub = Path(parent) / "x"
+    _git(repo, "worktree", "add", "-b", "sub-branch", str(sub))
+    (sub / "work.txt").write_text("work\n", encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(sub / ".git", (old, old))
+    monkeypatch.chdir(repo)
+
+    dry = CliRunner().invoke(cli, ["worktrees", "clean"])
+    assert dry.exit_code == 0, dry.output
+    assert "contains a non-CAO nested worktree" in dry.output
+
+    result = CliRunner().invoke(cli, ["worktrees", "clean", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert Path(parent).exists()
+    assert sub.exists()
+    assert (sub / "work.txt").exists()
     assert "Removed worktree" not in result.output

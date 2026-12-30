@@ -227,6 +227,19 @@ def clean(yes: bool) -> None:
                 return "contains a detached-HEAD nested worktree with commits on no branch"
             if _is_young(other[0]):
                 return "contains a nested worktree created less than 2 minutes ago"
+        # Any other registered worktree nested inside this one is not
+        # swept before its parent (it is not a CAO root: a user's own
+        # worktree at .cao/worktrees/A/x, say), so force-removing the
+        # parent would delete that checkout too. Non-CAO worktrees are
+        # never touched, so the parent is kept.
+        cao_paths = {os.path.realpath(other[0]) for other in cao_entries}
+        for registered in entries:
+            other_path = registered.get("worktree")
+            if not isinstance(other_path, str):
+                continue
+            other_real = os.path.realpath(other_path)
+            if other_real.startswith(real + os.sep) and other_real not in cao_paths:
+                return "contains a non-CAO nested worktree that is never swept"
         return None
 
     # Compute each reason once: _skip_reason reads the clock (grace
