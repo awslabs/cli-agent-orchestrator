@@ -646,6 +646,9 @@ jobs:
   coverage-ratchet:
     name: Coverage ratchet
     needs: [test, cao-mcp-apps]
+    # Also after a failed 3.11 leg or MCP Apps job, so Codecov still gets its report.
+    # Nothing passes that way: ci-gate counts the failed job itself.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     # A few minutes of work; bounds a hung download or upload (GitHub's default is 360 min).
     timeout-minutes: 20
@@ -675,8 +678,8 @@ jobs:
 
       # First that every part is there with its own coverage and each collected test
       # ran exactly once: `coverage combine` only warns about a file it can't use.
-      # Then the limits on the combined figures (#1726). A failed part skips this
-      # job, and ci-gate counts both as failed.
+      # Then the limits on the combined figures (#1726). A failed part uploads
+      # nothing, so the check fails on the missing part.
       - name: Check and combine the parts
         env:
           UV_PYTHON: "3.12"
