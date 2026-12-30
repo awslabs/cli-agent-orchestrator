@@ -259,7 +259,7 @@ _KEYWORD_AT_END = {
 }
 # A keyword with the blanks its separator needs, or else one blank.
 _KEYWORD_OR_BLANK = re.compile(rf"(?i)({_TOKEN_WORDS}\s|{_PASSWORD_WORDS}\s+[:=])|\s")
-_LINE_END = re.compile(r"[\r\n]")
+_LINE_BREAK = re.compile(r"[\r\n]")
 _PATTERN_ORDER = {name: i for i, (name, _pattern) in enumerate(_SECRET_PATTERNS)}
 
 # ``(start, end)`` and ``(start, end, pattern name)``, offsets into a text.
@@ -297,7 +297,7 @@ def _matches_from_later_lines(text: str, hidden: Iterable[_Range]) -> List[_Foun
     found = [
         (line_end.end(), end, "")
         for start, end in hidden
-        if (line_end := _LINE_END.search(text, start, end)) is not None
+        if (line_end := _LINE_BREAK.search(text, start, end)) is not None
     ]
     if not found:
         return []
