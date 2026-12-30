@@ -87,6 +87,9 @@ SCHEMA_MANIFEST_V1 = {
 # the event journal (created lazily by ``event_store.emit``), the task records
 # (``task_service.migrate``) and the backlog component (``backlog_*``). A database
 # holding only these is CAO's own, not foreign, and the legacy chain completes it.
+# With the journal on, the legacy chain creates ``cao_events`` too: the needs_you
+# step journals what it opens and closes. It stays out of the manifest, which must
+# also hold with the journal off.
 PRE_BASELINE_TABLES = frozenset(
     {"cao_events", "tasks", "task_events", "task_assignment_acceptances", "task_baselines"}
 )

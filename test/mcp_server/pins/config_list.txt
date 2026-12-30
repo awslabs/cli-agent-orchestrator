@@ -61,6 +61,7 @@ terminal.keep_finished.max_per_session = 5
 terminal.keep_finished.on_cap = "teardown_oldest"
 terminal.pane_layout = "tiled"
 terminal.pane_window = "cao-agents"
+terminal.remote_providers = "claude_code,mock_cli"
 terminal.spawn_mode = "window"
 memory.vault = {"enabled": false, "max_recall_body_chars": 4096, "vaults": []}
 memory.vault.enabled = false

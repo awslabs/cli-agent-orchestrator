@@ -23,6 +23,7 @@ from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients import database as database_client
+from cli_agent_orchestrator.clients import schema_migrations
 from cli_agent_orchestrator.services import (
     approval_gate,
     approval_store,
@@ -51,6 +52,8 @@ _REQUEST_DDL = (
     "plan_id TEXT PRIMARY KEY, workflow_name TEXT NOT NULL, "
     "first_requested_at TEXT NOT NULL, last_requested_at TEXT NOT NULL)"
 )
+
+_RELEASED_LAYOUT = Path(__file__).resolve().parents[1] / "fixtures/db_schemas/v2.5.5.sql"
 
 _BLOCK_NEEDS_YOU_EVENTS = (
     "CREATE TRIGGER block_needs_you_events BEFORE INSERT ON cao_events "
@@ -174,6 +177,9 @@ def _manifest(plan_id: str) -> str:
 def _seed_plan_tables(path: Path) -> None:
     """An older database: an open request for A, and a request for B that was approved later."""
     with closing_transaction(sqlite3.connect(str(path))) as conn:
+        # A released layout to upgrade from: the 3.0 schema runner refuses a file that is not
+        # CAO's. 2.5.5 has the approvals table already, with the same DDL.
+        conn.executescript(_RELEASED_LAYOUT.read_text())
         conn.execute(_APPROVAL_DDL)
         conn.execute(_REQUEST_DDL)
         conn.execute(
@@ -589,22 +595,25 @@ def test_failed_record_write_adds_no_event(store: _Store) -> None:
 
 
 def test_failed_close_event_at_startup_rolls_back_backfill_and_close(
-    store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Both backfills and their opened events succeed, then B's close event fails: the whole
-    startup step rolls back, and the next start writes all of it."""
+    startup step rolls back, and the next start writes all of it.
+
+    On 3.0 the schema runner also refuses that start, as for any failed legacy step; main logs
+    the failure and goes on.
+    """
     _seed_plan_tables(store.path)
     event_store.migrate()
     with closing_transaction(sqlite3.connect(str(store.path))) as conn:
         conn.execute(_BLOCK_CLOSED_EVENTS)
     calls = _spy_journal(monkeypatch)
 
-    with caplog.at_level("WARNING"):
-        database_client.init_db()  # never raises
+    with pytest.raises(schema_migrations.SchemaError, match="journal unwritable"):
+        database_client.init_db()
 
     assert _records(store.path) == []
     assert _events(store.path) == []
-    assert "needs_you_record migration failed" in caplog.text
     assert calls == [
         ("needs_you.opened", PLAN_A),
         ("needs_you.opened", PLAN_B),
