@@ -226,6 +226,14 @@ class Memory(BaseModel):
             "never persisted or serialized by model_dump."
         ),
     )
+    not_replaced: Optional[str] = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Transient store-result reason why a state save did not replace the note; "
+            "never persisted or serialized by model_dump."
+        ),
+    )
     similar: list[SimilarMemory] = Field(
         default_factory=list,
         exclude=True,

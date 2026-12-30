@@ -75,6 +75,31 @@ def test_state_history_round_trips_opaque_text(service):
     assert asyncio.run(service.recall(scope="global"))[0].kind == "state"
 
 
+@pytest.mark.parametrize("name", ["Old_Status", "old--status"])
+def test_a_hand_named_state_note_reads_the_same(service, name):
+    store(service, OLD, kind="state")
+    path = Path(store(service, "Now\r\nrunning.").file_path)
+    ordinary = history(service)
+    path.rename(path.with_name(f"{name}.md"))
+    read = asyncio.run(service.get_memory(name, scope="global", include_history=True))
+    assert (read["key"], read["content"]) == (name, ordinary["content"])
+    assert [entry["content"] for entry in read["history"]] == ["Now\r\nrunning.", OLD]
+
+
+def test_undo_reaches_a_state_note_under_its_exact_key(service):
+    """Two hyphens are a valid key, and the key with one hyphen is another note."""
+    store(service, OLD, kind="state")
+    update = store(service, "Running.")
+    path = Path(update.file_path).rename(Path(update.file_path).with_name("old--status.md"))
+    other = asyncio.run(service.store("Other.", scope="global", key="old-status", kind="state"))
+    before = Path(other.file_path).read_bytes()
+    undo = asyncio.run(service.restore("old--status", scope="global", version=version_from(update)))
+    assert undo["success"] and undo["key"] == "old--status"
+    read = asyncio.run(service.get_memory("old--status", scope="global", include_history=True))
+    assert [entry["content"] for entry in read["history"]] == [OLD, "Running.", OLD]
+    assert path.exists() and Path(other.file_path).read_bytes() == before
+
+
 def test_state_history_is_outside_current_search_and_show(service, monkeypatch):
     store(service, OLD, kind="state")
     saved = store(service, "Now running.")
@@ -594,7 +619,7 @@ def test_undo_of_ordinary_notes_still_needs_automatic_supersede(service, monkeyp
 
 
 def test_undo_restores_previous_tags_type_and_kind(service):
-    store(service, "Known.", kind="fact", tags="previous", memory_type="reference")
+    store(service, "Known.", kind="state", tags="previous", memory_type="reference")
     update = store(service, "Checking.", kind="state", tags="current", memory_type="project")
     undone = asyncio.run(service.restore("status", scope="global", version=version_from(update)))
     assert undone["metadata_restored"]
@@ -602,8 +627,216 @@ def test_undo_restores_previous_tags_type_and_kind(service):
     assert (current.tags, current.memory_type, current.kind) == (
         "previous",
         "reference",
-        "fact",
+        "state",
     )
+
+
+NOT_REPLACED = (
+    "Not replaced: this note has {}, not state. The text was added as a new entry and the "
+    "note keeps its kind. Save progress under a key of its own."
+)
+
+
+@pytest.mark.parametrize("kind", [None, "fact", "ruling"])
+def test_a_state_save_never_replaces_a_note_of_another_kind(service, kind):
+    options = {"_background_compile": False}
+    store(service, "First oldunique.", kind=kind, **options)
+    store(service, "Second.", **options)
+    # The second state save counts too: the first must not turn the note into a state note.
+    for text in ("Waiting.", "Running."):
+        saved = store(service, text, kind="state", **options)
+        assert (saved.kind, saved.superseded) == (kind, [])
+        assert saved.not_replaced == NOT_REPLACED.format(f"kind {kind}" if kind else "no kind")
+    text = Path(saved.file_path).read_text()
+    assert "cao-state-history" not in text and text.count("\n## ") == 4
+    assert [entry["content"] for entry in history(service)["history"]] == [
+        "Running.",
+        "Waiting.",
+        "Second.",
+        "First oldunique.",
+    ]
+    [found] = asyncio.run(service.recall("oldunique", scope="global", search_mode="metadata"))
+    assert (found.key, found.kind) == ("status", kind)
+
+
+def test_a_new_note_and_a_state_note_are_replaced_without_the_message(service):
+    assert store(service, "Waiting.", kind="state").not_replaced is None
+    update = store(service, "Running.", kind="state")
+    assert update.not_replaced is None and update.superseded[0].reason == "state_replace"
+
+
+def test_with_replacement_off_a_state_save_still_changes_the_kind(service):
+    settings_service.set_memory_setting("state.replace", False)
+    store(service, "Known.", kind="fact", _background_compile=False)
+    saved = store(service, "Waiting.", kind="state", _background_compile=False)
+    assert (saved.kind, saved.not_replaced) == ("state", None)
+
+
+def test_undo_in_a_retyped_note_keeps_its_entries_visible(service, monkeypatch):
+    settings_service.set_memory_setting("supersede.auto", True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    store(service, "Waiting.", kind="state")
+    for text in ("First fact.", "Second fact.", "Third fact."):
+        saved = store(service, text, kind="fact")
+    undo = asyncio.run(service.restore("status", scope="global", version=version_from(saved)))
+    assert undo["restored"] == "previous_version"
+    assert history(service)["content"] == "Second fact."
+    text = Path(saved.file_path).read_text()
+    assert all(fact in text for fact in ("First fact.", "Second fact.", "Third fact."))
+
+
+def test_a_fact_with_an_archive_shows_all_its_visible_entries(service):
+    from cli_agent_orchestrator.services.memory_content_links import extract_content_link_targets
+    from cli_agent_orchestrator.services.memory_entities import extract_mentions
+
+    store(service, "Archived oldunique.", kind="state")
+    store(service, "Current stateunique.")
+    store(service, "Known factunique. [[fact-link]] PR #1234", kind="fact")
+    saved = store(service, "Waiting newunique.", kind="state")
+    assert saved.kind == "fact" and saved.not_replaced
+    for mode in ("metadata", "bm25", "hybrid"):
+        for word in ("stateunique", "factunique", "newunique"):
+            rows = asyncio.run(service.recall(word, scope="global", search_mode=mode))
+            assert [(row.key, row.content) for row in rows] == [("status", "Waiting newunique.")]
+        assert asyncio.run(service.recall("oldunique", scope="global", search_mode=mode)) == []
+    text = Path(saved.file_path).read_text()
+    assert extract_content_link_targets(text, service._sanitize_key) == ["fact-link"]
+    assert extract_mentions(text, {}) == {"pr:1234": "content"}
+
+
+def test_undo_of_an_undo_across_kinds_archives_nothing(service, monkeypatch):
+    settings_service.set_memory_setting("supersede.auto", True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    store(service, "Archived.", kind="state")
+    store(service, "Waiting.")
+    version = version_from(store(service, "Known.", kind="fact"))
+    texts = ["Known.", "Waiting.", "Archived."]
+    for text, kind in (("Waiting.", "state"), ("Known.", "fact"), ("Waiting.", "state")):
+        undo = asyncio.run(service.restore("status", scope="global", version=version))
+        assert undo["restored"] == "previous_version" and undo["metadata_restored"]
+        version = re.search(r"version='([^']+)'", undo["reverse_undo"]).group(1)
+        texts.insert(0, text)
+        [note] = asyncio.run(service.recall(scope="global"))
+        assert (note.content, note.kind) == (text, kind)
+        assert [entry["content"] for entry in history(service)["history"]] == texts
+        visible = Path(note.file_path).read_text()
+        assert visible.count("\n## ") == len(texts) - 1 and "Known." in visible
+
+
+def test_undo_of_a_fact_with_an_archive_needs_automatic_supersede(service, monkeypatch):
+    settings_service.set_memory_setting("supersede.auto", True)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    store(service, "Archived.", kind="state")
+    store(service, "Waiting.")
+    store(service, "First fact.", kind="fact")
+    saved = store(service, "Second fact.")
+    before = Path(saved.file_path).read_bytes()
+    settings_service.set_memory_setting("supersede.auto", False)
+    undo = asyncio.run(service.restore("status", scope="global", version=version_from(saved)))
+    assert undo.get("error_kind") == "disabled"
+    assert Path(saved.file_path).read_bytes() == before
+
+
+def test_the_command_says_whether_it_replaced_the_text(service, monkeypatch):
+    monkeypatch.setattr(memory_command, "_get_memory_service", lambda: service)
+
+    def save(key, text, *options):
+        arguments = ["store", text, "--scope", "global", "--key", key, *options]
+        result = CliRunner().invoke(memory_command.memory, arguments)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    state = ("--kind", "state")
+    assert save("status", "Waiting.", *state) == "Stored global/status\n"
+    assert save("status", "Running.", *state) == (
+        "Stored global/status\nReplaced the previous text; it stays in the note's history.\n"
+    )
+    assert save("known", "Known.", "--kind", "fact") == "Stored global/known\n"
+    message = NOT_REPLACED.format("kind fact")
+    assert save("known", "Running.", *state) == f"Stored global/known\n{message}\n"
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_the_tool_says_why_a_note_was_not_replaced(service, monkeypatch, remote):
+    from fastapi.testclient import TestClient
+
+    from cli_agent_orchestrator.api import main
+    from cli_agent_orchestrator.mcp_server import server
+    from cli_agent_orchestrator.services import memory_gateway, memory_service
+
+    monkeypatch.setattr(server, "_get_terminal_context_from_env", lambda: None)
+    if remote:
+        monkeypatch.setattr(main, "_get_memory_service", lambda: service)
+        client = TestClient(main.app, base_url="http://localhost")
+
+        def post(path, body):
+            response = client.post(path, json=body)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "http://owner")
+        monkeypatch.setattr(memory_gateway, "_post", post)
+    else:
+
+        class LocalMemoryService(MemoryService):
+            def __new__(cls):
+                return service
+
+        monkeypatch.setattr(memory_service, "MemoryService", LocalMemoryService)
+    store(service, "Known.", kind="fact")
+    tool = getattr(server.memory_store, "fn", server.memory_store)
+    reply = asyncio.run(
+        tool(
+            content="Running.",
+            scope="global",
+            key="status",
+            tags="",
+            memory_type="project",
+            kind="state",
+        )
+    )
+    assert reply["success"], reply
+    assert reply["replacement"] == NOT_REPLACED.format("kind fact")
+    assert "superseded" not in reply
+
+
+def test_merge_import_never_replaces_a_note_of_another_kind(service, monkeypatch, tmp_path):
+    store(service, "Progress.", kind="state")
+    export(service, monkeypatch, tmp_path / "out")
+    asyncio.run(service.forget("status", scope="global"))
+    store(service, "Known.", kind="fact", _background_compile=False)
+    result = CliRunner().invoke(
+        memory_command.memory,
+        ["import", str(tmp_path / "out"), "--scope", "global", "--conflict", "merge"],
+    )
+    assert result.exit_code == 0, result.output
+    [note] = asyncio.run(service.recall(scope="global"))
+    assert note.kind == "fact"
+    assert [entry["content"] for entry in history(service)["history"]] == ["Progress.", "Known."]
+
+
+def test_compaction_leaves_a_state_note_without_an_archive_alone(service, monkeypatch):
+    from unittest.mock import Mock
+
+    from cli_agent_orchestrator.services import wiki_compiler
+
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "Waiting.", kind="state").file_path)
+    before = path.read_bytes()
+    assert b"cao-state-history" not in before
+    settings_service.set_memory_setting("state.replace", True)
+    compile_article = Mock(side_effect=AssertionError("compiler received a state note"))
+    monkeypatch.setattr(wiki_compiler, "compile", compile_article)
+    assert asyncio.run(service.compact(key="status"))["status"] == "refused:state_history"
+    compile_article.assert_not_called()
+    assert path.read_bytes() == before
+
+
+def test_recall_logs_a_note_it_can_not_read(service, caplog):
+    path = Path(store(service, "Waiting.", kind="state").file_path)
+    path.write_bytes(b"\xff")
+    assert asyncio.run(service.recall(scope="global")) == []
+    assert "Recall skipped an unreadable note" in caplog.text and str(path) in caplog.text
 
 
 def test_state_archive_blocks_both_compile_paths_when_setting_is_off(service, monkeypatch):

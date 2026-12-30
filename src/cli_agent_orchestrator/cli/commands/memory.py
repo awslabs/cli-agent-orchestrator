@@ -127,6 +127,10 @@ def store_note(
     except (ValueError, MemoryDisabledError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(f"Stored {memory.scope}/{memory.key}")
+    if any(item.reason == "state_replace" for item in memory.superseded):
+        click.echo("Replaced the previous text; it stays in the note's history.")
+    if memory.not_replaced:
+        click.echo(memory.not_replaced)
 
 
 @memory.command(

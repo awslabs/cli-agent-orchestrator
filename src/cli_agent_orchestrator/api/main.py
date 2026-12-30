@@ -12861,6 +12861,8 @@ async def internal_memory_store(
     }
     if memory.superseded:
         result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
+    if memory.not_replaced:
+        result["not_replaced"] = memory.not_replaced
     similar = await find_similar(service, memory, terminal_context)
     if similar:
         result["similar"] = [item.model_dump(mode="json") for item in similar]

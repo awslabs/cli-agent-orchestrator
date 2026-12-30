@@ -1217,7 +1217,17 @@ def test_remote_ruling_stays_unprivileged_and_invalid_http_kind():
         InternalMemoryStoreRequest(content="note", kind="command")
 
 
-def test_remote_older_owner_refuses_kind(monkeypatch):
+@pytest.mark.parametrize(
+    "kind, extra",
+    [
+        ("state", {}),
+        ("state", {"not_replaced": ""}),
+        ("ruling", {"not_replaced": "Not replaced."}),
+        ("fact", {"not_replaced": "Not replaced."}),
+    ],
+    ids=["absent", "empty", "ruling", "fact"],
+)
+def test_remote_older_owner_refuses_kind(monkeypatch, kind, extra):
     from cli_agent_orchestrator.models.memory import Memory
 
     memory = Memory(
@@ -1231,7 +1241,7 @@ def test_remote_older_owner_refuses_kind(monkeypatch):
     )
     monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: "remote")
     monkeypatch.setattr(
-        memory_gateway, "_post", lambda *args: {"memory": memory.model_dump(mode="json")}
+        memory_gateway, "_post", lambda *args: {"memory": memory.model_dump(mode="json"), **extra}
     )
     with pytest.raises(ValueError, match="does not support kind"):
         asyncio.run(
@@ -1242,7 +1252,7 @@ def test_remote_older_owner_refuses_kind(monkeypatch):
                 key="topic",
                 tags="",
                 terminal_context=None,
-                kind="state",
+                kind=kind,
             )
         )
 

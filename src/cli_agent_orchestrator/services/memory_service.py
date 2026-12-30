@@ -1453,6 +1453,9 @@ class MemoryService:
             MemoryAppendEntry,
             append_section,
         )
+        from cli_agent_orchestrator.services.settings_service import (
+            is_memory_state_replace_enabled,
+        )
 
         wiki_path = self.get_wiki_path(scope, scope_id, key)
         wiki_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1485,6 +1488,7 @@ class MemoryService:
             memory_id = str(uuid.uuid4())
             created_at = now
             previous_kind: Optional[str] = None
+            not_replaced = None
             state_topic = None
             unreadable_archive = ""
 
@@ -1497,6 +1501,19 @@ class MemoryService:
                 previous_kind = read_kind(existing_content)
                 if kind is None and _restore_expected_content is None:
                     kind = previous_kind
+                elif (
+                    kind == "state"
+                    and previous_kind != "state"
+                    and _restore_expected_content is None
+                    and is_memory_state_replace_enabled()
+                ):
+                    # As a state note, the next save would archive all its entries.
+                    kind = previous_kind
+                    not_replaced = (
+                        f"Not replaced: this note has {f'kind {kind}' if kind else 'no kind'}, "
+                        "not state. The text was added as a new entry and the note keeps its "
+                        "kind. Save progress under a key of its own."
+                    )
                 if approved_key and kind == "ruling" and not ruling_fits(content):
                     raise ValueError(
                         "approved ruling must be one line, at most 300 characters after normalization"
@@ -1598,10 +1615,13 @@ class MemoryService:
             from cli_agent_orchestrator.services.settings_service import (
                 get_compile_mode,
                 is_memory_auto_supersede_enabled,
-                is_memory_state_replace_enabled,
             )
 
-            replace_state = kind == "state" and is_memory_state_replace_enabled()
+            replace_state = (
+                kind == "state"
+                and (not is_update or previous_kind == "state")
+                and is_memory_state_replace_enabled()
+            )
             if replace_state and unreadable_archive:
                 raise ValueError(
                     f"{key!r} was not changed: CAO can't read its earlier texts. Repair their "
@@ -1640,7 +1660,9 @@ class MemoryService:
             state_undo = None
             replaced_at = None
             if state_topic is not None:
-                replace_state = replace_state or _restore_expected_content is not None
+                replace_state = replace_state or (
+                    _restore_expected_content is not None and previous_kind == kind == "state"
+                )
                 header = existing_content.split("\n## ", 1)[0].rstrip()
                 if is_update and not state_topic.header:
                     markers = [
@@ -2009,6 +2031,7 @@ class MemoryService:
             timestamp_clamped=timestamp_clamped,
         )
         memory.superseded = superseded
+        memory.not_replaced = not_replaced
         return memory
 
     # -------------------------------------------------------------------------
@@ -2239,7 +2262,7 @@ class MemoryService:
 
         text = read_topic(wiki_path)
         state = read_state_topic(text)
-        if legacy_error and state is None:
+        if legacy_error and (state is None or read_kind(text) != "state"):
             return legacy_error
         sections = self._topic_sections(text)
         id_match = re.search(r"<!-- id: ([a-f0-9\-]+)", text)
@@ -4080,7 +4103,7 @@ class MemoryService:
             private_scope_ids,
         ):
             try:
-                content = resolved.read_text(encoding="utf-8")
+                content = read_topic(resolved)
             except (OSError, UnicodeError):
                 continue
             memory = self._parse_wiki_file(
@@ -5920,7 +5943,8 @@ class MemoryService:
 
                 try:
                     file_content = read_topic(resolved_wiki)
-                except (OSError, UnicodeError):
+                except (OSError, UnicodeError) as error:
+                    logger.warning("Recall skipped an unreadable note: %s (%s)", wiki_file, error)
                     continue
 
                 # Query matching: check if query terms appear in content (case-insensitive)

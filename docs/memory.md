@@ -410,24 +410,25 @@ has no `similar`.
 With remote memory, the setting of the memory owner counts.
 
 `cao config set memory.state.replace true` opts the owner into replacing the current
-text of a native `state` note. Saved replacements include a one-line `replacement`
-message with the undo call. History remains in the same file, which grows with each
+text of a native `state` note. Only a new note or one that is already a state note is
+replaced: a save with `kind="state"` to a note of another kind, or without a kind, adds an
+entry as before, the note keeps its kind, and the reply says so. Saved replacements
+include a one-line `replacement` message with the undo call. History remains in the same file, which grows with each
 save. Recall, startup context and the main export omit archived text. Use explicit
 history to read it. With replacement enabled, saving identical text adds no
 history entry or undo hint. Turning the setting off resumes appending and
 preserves the archive.
 
-The archive line (`cao-state-history`) also stores the length of every visible entry
-except the newest. A replacement leaves one visible entry. Each later save with
-replacement turned off adds another. If you then edit an older visible entry by hand,
+The archive is one line in the note's file, which starts with `<!-- cao-state-history:`.
+It also stores the length of every visible entry except the newest. A replacement leaves
+one visible entry. Each later save with replacement turned off adds another. If you then edit an older visible entry by hand,
 its stored length no longer fits, and CAO finds the entries by their dated headings
 instead. Only then does a line shaped like a dated heading also split the current
 text: the text after the last such line appears as current and the preceding text
 remains in history. Without such an edit, text with dated lines stays whole.
 
-The archive is the `cao-state-history` line in the note's file. If CAO can't read
-it, for example after a hand edit, a save that would replace the text is refused
-and the file stays as it is. Repair the line, or set `memory.state.replace` to
+If CAO can't read the archive line, for example after a hand edit, a save that would
+replace the text is refused and the file stays as it is. Repair the line, or set `memory.state.replace` to
 `false`: the save then adds a new entry and keeps the line.
 Every line that starts with `<!-- cao-state-history:`, also after spaces or tabs
 or in a code block, counts as an archive, so a note that shows such a line as an
@@ -438,7 +439,9 @@ Upgrade all writers before enabling replacement. An older CAO can damage the
 archive or append directly to the current entry. After such an append, the new
 CAO can show both bodies as current until the next save. Keep replacement enabled
 to use its undo hints. With replacement off, undo requires `memory.supersede.auto`
-and append mode. Enable replacement on remote workers as well, then restart MCP
+and append mode. So does undo in a state note that became another kind, even with
+replacement on; without them it answers `disabled` or `llm_mode`, and the note's history
+still has both texts. Enable replacement on remote workers as well, then restart MCP
 to expose `memory_restore`.
 
 > Agents can write `kind=ruling` via `memory_store`, and the operator can write
@@ -1430,9 +1433,13 @@ In a note with no canonical entry heading, export also does not carry the text a
 heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading starts the
 note's entries, so the text above it is in neither the body nor `history/`.
 
+With `memory.state.replace` on, `--conflict merge` replaces the current text of a state note;
+the report says only `merged`, and the earlier text stays in the note's history.
+
 An import does not start the LLM compile, so a merged note is compacted at its next save or
 with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at
-its next save. A script of your own that saves to an existing note with
+its next save. A note with an archive line is never compacted, and with `memory.state.replace`
+on, no state note is. A script of your own that saves to an existing note with
 `asyncio.run(MemoryService().store(...))` can hang on Python 3.12: set
 `CAO_MEMORY_COMPILE_MODE=append` for it.
 

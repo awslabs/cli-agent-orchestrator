@@ -38,6 +38,7 @@ def stored(monkeypatch, tmp_path):
             created_at="now",
             updated_at="now",
             superseded=[],
+            not_replaced=None,
             similar=[],
         )
 

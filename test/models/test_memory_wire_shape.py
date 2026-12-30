@@ -70,6 +70,7 @@ NEVER_SERIALIZED = (
     "is_related",
     "lifecycle_status",
     "match",
+    "not_replaced",
     "redacted_patterns",
     "similar",
     "snippet",

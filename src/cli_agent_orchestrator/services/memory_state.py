@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from cli_agent_orchestrator.services.memory_kind import read_kind
+
 _MARKER = "\n<!-- cao-state-history: "
 _HEADING = "\n## "
 _ARCHIVE_LINE = re.compile(r"(?:\A|[\r\n])[ \t]*<!--[ \t]*cao-state-history:")
@@ -103,8 +105,12 @@ def read_state_topic(text: str) -> StateTopic | None:
 
 
 def current_wiki(text: str) -> str:
+    """The text without its archive. Only a note that is a state note now hides older entries."""
     state = read_state_topic(text)
-    return state.current_header() + state.live[-1] if state else text
+    if state is None:
+        return text
+    live = state.live[-1:] if read_kind(text) == "state" else state.live
+    return state.current_header() + "".join(live)
 
 
 def has_state_archive(text: str) -> bool:

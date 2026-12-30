@@ -28,7 +28,8 @@ two sentences. Never save a secret.
   rulings. The operator approves standing rules in `memory.injection.note_rulings` in settings.
 - Use `kind="state"` for current progress. State is recallable and never injected.
   Use `project` or `session` scope and update the same key as progress changes.
-  With `memory.state.replace` on, a save replaces current text and keeps history.
+  With `memory.state.replace` on, a save to a state note replaces its current text and keeps
+  history. A note of another kind isn't replaced: use a key of its own for progress.
 
 Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and updates keep the existing kind.
 

@@ -2516,6 +2516,8 @@ async def memory_store(
             result["superseded"] = [item.model_dump(mode="json") for item in memory.superseded]
             if memory.superseded[0].reason == "state_replace":
                 result["replacement"] = f"Replaced previous text. Undo: {memory.superseded[0].undo}"
+        if memory.not_replaced:
+            result["replacement"] = memory.not_replaced
         if memory.similar:
             result["similar"] = [item.model_dump(mode="json") for item in memory.similar]
         if is_memory_store_scope_feedback_enabled():

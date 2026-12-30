@@ -11,6 +11,7 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.commands import memory as memory_commands
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 from cli_agent_orchestrator.services import audit_log, settings_service, wiki_compiler, wiki_healer
+from cli_agent_orchestrator.services.memory_kind import set_kind
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_state import archive_hint, has_state_archive
 from cli_agent_orchestrator.services.wiki_lint import LintIssue
@@ -70,6 +71,17 @@ def note_with(service, form, dated=True):
     return path
 
 
+def as_state(path):
+    """Make the note a state note, because a save replaces the text of no other kind."""
+    text = path.read_bytes().decode()
+    if "<!-- cao-kind: fact -->" in text:
+        text = text.replace("<!-- cao-kind: fact -->", "<!-- cao-kind: state -->")
+    else:
+        text = set_kind(text, "state")
+    path.write_bytes(text.encode())
+    return path
+
+
 def compact(service, monkeypatch, path, tmp_path):
     text = re.sub(r"(?s)\n## .*", "\n## 2020-01-01T00:00:00Z\nCompiled.\n", path.read_text())
 
@@ -123,7 +135,7 @@ def test_a_note_that_mentions_the_line_is_ordinary(service, monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("form", ARCHIVES)
 def test_a_state_save_never_buries_an_archive(service, form):
-    path = note_with(service, form)
+    path = as_state(note_with(service, form))
     before = path.read_bytes()
     if form in READABLE:
         save(service, "Next.", kind="state")
@@ -137,14 +149,15 @@ def test_a_state_save_never_buries_an_archive(service, form):
 
 
 @pytest.mark.parametrize("supersede", [False, True])
+@pytest.mark.parametrize("replace", [False, True])
 @pytest.mark.parametrize("form", sorted(set(ARCHIVES) - READABLE))
-def test_the_way_out_of_a_refused_save_keeps_the_archive(service, form, supersede):
-    """With replacement off the text is added as an entry, and the damaged line stays."""
+def test_a_save_that_does_not_replace_keeps_the_archive(service, form, replace, supersede):
+    """The note is a fact, or replacement is off: the text is added, the damaged line stays."""
     path = note_with(service, form)
     [line] = MARKER.findall(re.sub(r"(?m)^[ \t]+", "", path.read_text()))
     if form == "bad-archive":  # CAO can still read the lengths in this line and updates them
         line = " ! -->"
-    settings_service.set_memory_setting("state.replace", False)
+    settings_service.set_memory_setting("state.replace", replace)
     settings_service.set_memory_setting("supersede.auto", supersede)
     save(service, "Next.", kind="state")
     text = path.read_text()
@@ -153,7 +166,7 @@ def test_the_way_out_of_a_refused_save_keeps_the_archive(service, form, supersed
 
 
 def test_a_repaired_line_makes_the_whole_history_readable_again(service):
-    path = note_with(service, "space-after")
+    path = as_state(note_with(service, "space-after"))
     with pytest.raises(ValueError):
         save(service, "Next.", kind="state")
     path.write_text(path.read_text().replace("--> \n", "-->\n"))
@@ -193,6 +206,7 @@ def test_the_rule_for_the_line(text, line):
 
 def test_every_refusal_names_the_line_and_the_way_out(service, monkeypatch, tmp_path):
     path = note_with(service, EXAMPLE)
+    ordinary = path.read_bytes()
     [number] = [
         n for n, line in enumerate(path.read_text().split("\n"), 1) if line.startswith("<!-- cao-s")
     ]
@@ -200,9 +214,12 @@ def test_every_refusal_names_the_line_and_the_way_out(service, monkeypatch, tmp_
     monkeypatch.setattr(memory_commands, "_get_memory_service", lambda: service)
     compacted = CliRunner().invoke(memory_commands.memory, ["compact", "--key", "note"])
     moved = _migrate(service, build_vault_fixture(tmp_path))
+    as_state(path)  # the kind has a line of its own, so the archive line is one further down
     with pytest.raises(ValueError) as refused:
         save(service, "Next.", kind="state")
-    for text in (compacted.output, moved.errors["note"], str(refused.value)):
+    path.write_bytes(ordinary)
+    saved = str(refused.value).replace(f"line {number + 1} ", f"line {number} ")
+    for text in (compacted.output, moved.errors["note"], saved):
         assert hint in text and "put it inside a sentence or remove it" in text
 
     path.write_text(path.read_text().replace("<!-- cao-s", "Like this: <!-- cao-s"))
