@@ -102,7 +102,7 @@ First, in a trial, the next known task is written down before the current change
 
 Second, a small program should start that task when the condition is true. My agents tested it on the records of those two weeks. The pass mark was set before the test: 42 of 50. It reached 34, and 29 in a stricter count.
 
-So it doesn't start anything. In a live trial until at least 2 January, it only writes down what it *would* have started. A mark chosen after the test could have been 34. So **watch first, act later, and set the pass mark before you look.**
+So it doesn't start anything. In a live trial until at least 2 January, it only writes down what it *would* have started. If I had set the mark after the test, I could have set it at 34, and the program would have passed. So **watch first, act later, and set the pass mark before you look.**
 
 ## Written rules didn't hold
 
@@ -118,9 +118,9 @@ A rule works while the agent follows it. A limit works where the action has to p
 
 *It isn't fully automatic, and part of that is on purpose.*
 
-From 14 to 27 December, my setup finished 1,127 writes to GitHub through the separate account. **454 of them, 40%, went out under a standing permission, without a tap.** The other 673 needed one. Those writes used 659 taps. In the same two weeks, 129 pull requests from my account merged.
+From 14 to 27 December, my setup finished 1,127 writes to GitHub through the separate account. **454 of them, 40%, went out under a standing permission, without a tap.** The other 673 needed one. Some taps covered two steps, so those writes used 659 taps. In the same two weeks, 129 pull requests from my account merged.
 
-That number looks better than it is. 208 of the 454 were pushes to my own work repository, where the notes and tools are. Without it, the share was 246 of 911, or 27%. And it isn't growing: over three weeks in December, with everything counted, it fell from 49% to 38%. Writes with a tap rose from 200 to 357 a week, writes without one from 189 to 218.
+That number looks better than it is. 208 of the 454 were pushes to my own work repository, where the notes and tools are. Without all 216 writes to it, the share was 246 of 911, or 27%. And it isn't growing: over three weeks in December, with everything counted, it fell from 49% to 38%. Writes with a tap rose from 200 to 357 a week, writes without one from 189 to 218.
 
 From 20 November through the morning of 30 December (UTC), my phone got 1,157 requests. I approved 1,133 and refused one. The rest ran out of time or were still open. Perhaps the checks before the tap are good, or many taps decide nothing and could become permissions. The records can't tell which.
 
