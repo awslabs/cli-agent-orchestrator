@@ -3,7 +3,7 @@
 ## Why this exists
 
 Coding agents copy what they see and guess what things are called. CAO has many
-moving parts: 13 real providers plus a mock one (`ProviderType`, `models/provider.py:4-21`),
+moving parts: 14 real providers plus a mock one (`ProviderType`, `models/provider.py:4-21`),
 three terminal backends (`tmux`, `herdr`, `herdr-app`; `backends/factory.py:27-107`), sessions,
 terminals, an inbox, workflows and memory. The facts about how to check each part are
 spread across `docs/`, test files, skills and PR threads. Some of the most useful facts
@@ -29,24 +29,62 @@ depth instead of copying it.
 
 ## Conventions
 
-- Commands assume a fresh install and the default server at `http://localhost:9889`.
+- Write full CAO command paths and their flags together in backticks or a Bash
+  block. Write HTTP method and path together, with braces for route parameters.
+- Commands assume a fresh install and the scratch server below where a server is needed.
 - Sample output is illustrative, reformatted and abbreviated with `…`. Ids such as
   `cao-<id>` and `<terminal-id>` stand for the random ids CAO prints.
 - A "what usually lies" item cites the code or doc that backs it (`path:line` on the
   commit the entry was last checked against). An item that could not be checked against
   code, a doc or a run says "unverified", so a reader knows to check it before relying on it.
-- To drive an area without touching your real CAO, use a scratch server. It needs a
-  home of its own, because the server lock is per home, not per port (see
-  [server-and-health](server-and-health.md)):
 
-  ```bash
-  export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
-  cao init && cao-server --port 19889
-  ```
+Run CLI and HTTP checks from a checkout with CAO and tmux on PATH. Start a
+scratch server by copying this block into a fresh Bash shell. Keep the same shell
+for the Drive block. Its exit trap stops the server and tmux socket it started.
+Run `fmap_stop` to stop them sooner. The block chooses a free loopback port.
 
-  Every `cao` command run with the same two variables talks to that server. Stop it with
-  Ctrl+C and delete the folder when you're done. A scratch `CAO_HOME_DIR` doesn't
-  isolate tmux or herdr; see [backends](backends.md).
+```bash
+fmap_stop() {
+    if [ -n "${fmap_server_pid:-}" ]; then
+        kill "$fmap_server_pid" 2>/dev/null || true
+        wait "$fmap_server_pid" 2>/dev/null || true
+    fi
+    (unset TMUX TMUX_PANE; tmux kill-server) 2>/dev/null || true
+    rm -r -- "$fmap_root"
+    trap - EXIT
+}
+
+fmap_start() {
+    CAO_API_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    export CAO_API_HOST=127.0.0.1 CAO_API_PORT
+    fmap_root=$(mktemp -d)
+    export CAO_HOME_DIR="$fmap_root/cao" TMUX_TMPDIR="$fmap_root/tmux"
+    unset TMUX TMUX_PANE CAO_SESSION_NAME CAO_TERMINAL_ID
+    unset CAO_AUTH_LOCAL_TOKEN CAO_AUTH_JWKS_URI AUTH0_DOMAIN
+    export CAO_TERMINAL_BACKEND=tmux
+    export PATH="$PWD/test/providers/fixtures/bin:$PATH"
+    mkdir -p "$TMUX_TMPDIR"
+    trap fmap_stop EXIT
+    cao init || return 1
+    cao-server --host 127.0.0.1 --port "$CAO_API_PORT" --terminal tmux >"$fmap_root/server.log" 2>&1 &
+    fmap_server_pid=$!
+    for fmap_attempt in {1..50}; do
+        kill -0 "$fmap_server_pid" 2>/dev/null || break
+        if curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    cat "$fmap_root/server.log"
+    return 1
+}
+
+fmap_start
+```
+
+Use an installed, authenticated provider only when a walkthrough calls for one.
+The mock provider exercises the terminal and server paths without a model login.
+Use backends' dedicated guides for Herdr and Herdr app isolation.
 
 ## The update rule
 

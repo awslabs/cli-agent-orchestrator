@@ -50,6 +50,8 @@
 
 ## How a user reaches it
 
+- Launch `cao tui` for the [terminal UI](../tui.md). Enable AG-UI for
+  `GET /agui/v1/stream` or `POST /agui/v1/run` as shown in the [AG-UI guide](../agui.md).
 - Tap the phone bottom bar or open `#/inbox`, `#/more` or `#/new`. Cancel or a
   successful spawn returns by browser Back when New was opened in this page;
   a direct `#/new` link returns to Sessions without adding a history entry.
@@ -75,18 +77,18 @@
 ## How to drive it
 
 ```bash
-uv run --python 3.12 --all-extras pytest -q -o addopts='' -p no:cacheprovider test/api/test_prompt_answer_route.py test/api/test_scope_coverage.py::test_prompt_answer_requires_write_scope
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q -p no:cacheprovider test/api/test_prompt_answer_route.py test/api/test_scope_coverage.py::test_prompt_answer_requires_write_scope
 ```
 
 Expect the provider, stale-prompt, double-tap and write-scope cases to pass.
-Observed on this branch: `60 passed, 2 warnings in 1.24s` (pytest command above with the isolated test temp root;
-warnings from existing Pydantic model config deprecations).
-With Node installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
+Browser checks below require Node, the project's installed web dependencies and,
+for Playwright, its browser binaries. See [web development setup](../web-ui.md).
+With those dependencies installed, run `cd web && npm test -- --run src/test/message-bar.test.tsx src/test/latest-output.test.tsx`.
 Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direction,
 tap focus, desktop wheel, multi-touch and listener cleanup.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
-From `web/`, run `npm run test:e2e:install` once, then
+From `web/`, with the project’s Playwright browsers already installed, run
 `npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
 Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
 To exercise the ephemeral marker, run:
@@ -99,9 +101,6 @@ Expect the marker on ephemeral terminal rows only.
 
 ## What usually lies
 
-- Symptom: old terminal text disappears after input. Cause: the latest rolling
-  buffer is not full history. Fix: use the live terminal or on-disk log for
-  history (`src/cli_agent_orchestrator/services/terminal_service.py:7420`).
 - Symptom: a waiting prompt receives 409. Cause: the status generation, bound
   output, or server run changed, or that version was already answered. A changed
   prompt makes the bar reload options; check the prompt before tapping again.

@@ -60,6 +60,8 @@ Apply these rules with the general rules.
   gates and generated copies of the base still pass. Each review covers the
   full PR, not only the new commits. If you did not check an earlier finding
   again at this head, say so; do not call it open.
+- **Check the feature map when behavior changes.** Verify that the area's entry
+  still matches the code and ask for evidence from its Drive step.
 - **Trace, and say what you did not check.** The review agents only read: they
   trace the code and do not run it. A risk that you name is a candidate
   finding, not a note: trace its trigger, or mark the check not checked.

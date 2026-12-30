@@ -15,61 +15,32 @@ The server then completes the step only if each one is not empty and
 
 Ask an authoring agent to “build a workflow to implement a parser, then review the diff”.
 It can use `find_profiles` or `cao profile find` to discover workers. The following CLI
-check covers authoring up to the approval summary, with no provider calls.
+check covers authoring and static validation.
 
 ## How to drive it
 
-Start a [scratch server](README.md#conventions) with `cao init` and `cao-server`.
-Use the same installation, `CAO_HOME_DIR` and `CAO_API_PORT` in a second shell.
-Check the top matches before inspecting them. Stop if a command fails.
+Start the [scratch server](README.md#conventions). This check exercises authoring
+without calling a provider or admitting a run.
 
 ```bash
 cao profile find --json -- "implement Python API pytest tests"
-cao profile find --json -- "review code security correctness"
-```
-
-```text
-[{"name": "developer", …}]
-[{"name": "reviewer", …}]
-```
-
-Preview each [worker's policy](../agent-profile.md#preview-a-workflow-worker)
-with the step provider you plan to use.
-
-```bash
 cao profile preview --provider mock_cli -- developer
-cao profile preview --provider mock_cli -- reviewer
-```
-
-```text
-{"step_args": "provider='mock_cli', agent='developer'", "allowedTools": ["@builtin", "fs_*", "execute_bash", "web_fetch", "@cao-mcp-server"], "delegateTools": ["@builtin", "fs_*", "execute_bash", "web_fetch", "@cao-mcp-server"], "permissionMode": null, "profile_provider": null}
-{"step_args": "provider='mock_cli', agent='reviewer'", "allowedTools": ["@builtin", "fs_read", "fs_list", "@cao-mcp-server"], "delegateTools": ["@builtin", "fs_read", "fs_list", "@cao-mcp-server"], "permissionMode": null, "profile_provider": null}
-```
-
-Review both [tool grants](../tool-restrictions.md), including the developer's `web_fetch`.
-Use only the decoded `step_args` in Python.
-
-```bash
-cat > "$CAO_HOME_DIR/draft.py" <<'PY'
+cat > "$CAO_HOME_DIR/draft.py" <<'PYTHON'
 from cao_workflow import step
-step(provider='mock_cli', agent='developer', prompt='Implement a parser',
-     step_id='build', recovery='manual')
-step(provider='mock_cli', agent='reviewer', prompt='Review the diff and report findings inline',
-     step_id='review', recovery='manual')
-PY
-cao workflow create parser_review --from-file "$CAO_HOME_DIR/draft.py"
-cao workflow validate "$CAO_HOME_DIR/workflows/parser_review.py"
+
+step(provider="mock_cli", agent="developer", prompt="Check the draft",
+     step_id="check", recovery="manual")
+PYTHON
+cao workflow create map_draft --from-file "$CAO_HOME_DIR/draft.py"
+cao workflow validate "$CAO_HOME_DIR/workflows/map_draft.py"
+fmap_stop
 ```
 
-```text
-created parser_review
-  path: …/workflows/parser_review.py
-  hash: 26a238729e100ee98c46d82963e55f46e6acf413424b2ac2f2281b43d732d641
-valid
-```
-
-Present both choices, their permissions, limits and recovery policy. Stop here and
-shut down the scratch server. Even an attempt to run can execute an approved plan.
+Expect `created map_draft` and `valid`. Preview the profile and its policy before
+asking a person to review a plan. For `cao workflow run`, status, results and
+recovery, see [workflows](../workflows.md). Script admission requires a person's
+approval of the specific plan by default. A real worker also needs its
+provider installed and signed in.
 
 ## What usually lies
 
@@ -88,27 +59,9 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   **Cause:** validation checks the script statically (`api/main.py:7973-7974`).
   Launch reads the profile again (`utils/agent_profiles.py:676-684`).
   **Fix:** preview each lookup name in the server's environment before approval.
-- **Symptom:** a worker has tools the profile never listed.
-  **Cause:** omitting `allowedTools` can grant role defaults
-  (`utils/tool_mapping.py:264-316`).
-  **Fix:** set `allowedTools: []` for a profile that should grant no tools by
-  default. Preview the profile again.
-- **Symptom:** a step's grants differ from the default preview.
-  **Cause:** an explicit `allowed_tools` replaces the profile allowlist and
-  feeds the delegation check (`services/terminal_service.py:3043-3050,3162-3169,3187-3191`).
-  **Fix:** pass the step's actual list to `--step-tools-json` and check both
-  `allowedTools` and `delegateTools`.
-- **Symptom:** a worker with `allowed_tools=[]` can still delegate a tool.
-  **Cause:** the worker's grants are combined with its declared or role-based
-  delegation ceiling (`utils/delegation.py:184-207`). A reviewer with explicit
-  `delegateTools: [fs_read]` retains that ceiling even with no tools of its own.
-  **Fix:** check `delegateTools` separately, especially for supervisors.
-  To prevent delegation when the worker has no tools, also set `delegateTools: []`.
-- **Symptom:** a step with `produces` is `completed`, but the agent never wrote the file.
-  **Cause:** a `cao-server` from before this option ignores it without an error: its
-  `RunStepRequest` has no such field (`api/main.py:727-971`,
-  [authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
-  **Fix:** restart `cao-server` after an update, then rerun the step.
+- **Symptom:** a step's grants differ from the profile preview. **Cause:** the
+  step or role supplies tool settings. **Fix:** preview the actual step grants
+  and delegation ceiling as shown in [worker preview](../agent-profile.md#preview-a-workflow-worker).
 - **Symptom:** a rerun fails with `unchanged since the step began`, but the file is right.
   **Cause:** an earlier attempt already wrote the file. In `services/agent_step.py`,
   `_snapshot_produces` records the state of each file at the start of each attempt.

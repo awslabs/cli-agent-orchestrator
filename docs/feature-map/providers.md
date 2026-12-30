@@ -5,17 +5,7 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
-Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`,
-except the `providers/claude_code.py` line numbers in the `claude_code` entries, which were checked
-against the change that last edited them (pull request #1822), the
-`opencode_cli` startup facts, which were checked against commit `c864393fa465da00f31bd4b2c9d77874b8714907`,
-and the `vibe` entries, which were checked against commit
-`7bd7e684e1766916e21403cea4794bdc1d20d348` and Mistral Vibe 3.2.0, except the
-session-store retention facts, which were checked against commits
-`b43039570884627cfa0aedae5a2eb2480cbfda14` (the retention sweep) and
-`5ef8121a8cf0640c7e8969c29945c21326fda41a` (a store with an unreadable
-subdirectory is kept), and the dispatch-status, `mode=full` and `mode=last` facts,
-which were checked against commit `c3e0a7ece847e46e948aa577f8c950b0cfa96b61`.
+Code citations refer to the revisions that introduced the behavior. The linked provider guides carry version details.
 
 ## What exists
 
@@ -53,8 +43,8 @@ Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
 
 ## How a user reaches it
 
-- `cao launch --agents <profile> --provider <name>`. Without `--provider`, the profile's
-  `provider:` decides.
+- `cao launch --agents <profile> --provider <name>`. Without `--provider`, CAO uses the profile's
+  `provider:` or defaults to `kiro_cli`.
 - `cao install <profile> --provider <name>` writes the CLI's own agent file where the
   CLI needs one (Kiro, for example).
 - Supervisors pick a worker's provider through its profile's `provider:` field;
@@ -63,72 +53,24 @@ Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
 
 ## How to drive it
 
-Which provider CLIs can the server see?
+Start the [scratch server](README.md#conventions). Its PATH includes the checkout's
+`mock_cli` binary. This check needs no provider login.
 
 ```bash
-curl -s http://localhost:9889/agents/providers | python3 -m json.tool
-```
-```json
-[
-    {"name": "kiro_cli", "binary": "kiro-cli", "installed": false},
-    {"name": "claude_code", "binary": "claude", "installed": false},
-    …
-]
-```
-
-**With no credentials, use `mock_cli`.** Its binary ships only in the repo's test
-fixtures, so you need a checkout:
-
-```bash
-export PATH="$PWD/test/providers/fixtures/bin:$PATH"   # in the repo root, before cao-server
-cao-server &
-cao launch --agents developer --provider mock_cli --headless "hello map"
-```
-```
-Session created: cao-<id>
-Terminal created: developer-<suffix>
-hello map
+curl -fsS "http://127.0.0.1:$CAO_API_PORT/agents/providers" |
+    python3 -c 'import json,sys; print([row["name"] for row in json.load(sys.stdin)])'
+cao launch --session-name cao-map-provider --agents developer --provider mock_cli --headless "hello map"
+cao session status cao-map-provider --json |
+    python3 -c 'import json,sys; row=json.load(sys.stdin)["conductor"]; print(row["provider"], row["status"], row["last_output"])'
+cao shutdown --session cao-map-provider
+fmap_stop
 ```
 
-```bash
-cao session status cao-<id> --json
-```
-```json
-{
-  "session": "cao-<id>",
-  "conductor": {
-    "id": "<terminal-id>",
-    "agent_profile": "developer",
-    "provider": "mock_cli",
-    "model": null,
-    "model_honored": false,
-    "status": "completed",
-    "last_output": "hello map"
-  }
-}
-```
-
-What the provider read from the screen:
-
-```bash
-curl -s "http://localhost:9889/terminals/<terminal-id>/output?mode=last"
-```
-```json
-{"output": "hello map", "mode": "last"}
-```
-
-`mode=full` returns the raw pane text (`> MOCK: hello map` then the `❯` prompt).
-`GET /terminals/<terminal-id>` re-detects the status; `GET /sessions/cao-<id>/terminals`
-lists every terminal with `provider`, `status` and `identity_verified`.
-
-For a real provider, run the same three steps with `--provider <name>`, using any
-provider that shows `installed: true` above. Mock-free provider tests are gated: `CAO_RUN_LIVE_PROVIDER_TESTS=1` with the
-`live_provider` marker, or `pytest -m e2e` (see each provider doc's end-to-end section).
-Unit tests replay captured screens in `test/providers/fixtures/*_output.txt`.
-
-Run `pytest -q test/utils/test_text.py` to check raw terminal normalization.
-Cursor positioning at column one starts a new logical line for prompt detection,
-including when the terminal omits the column (for example, `ESC [ H`).
+Expect `mock_cli completed hello map` after the provider list.
+For a real provider, first install the provider CLI, sign in and follow its linked
+setup guide. `GET /terminals/{terminal_id}/output?mode=last` reads the extracted
+answer. `mode=full` reads the raw buffer. `GET /terminals/{terminal_id}` can
+refresh status, while `GET /sessions/{session_name}/terminals` reads cached status.
 
 ## What usually lies (all providers)
 
@@ -144,15 +86,13 @@ including when the terminal omits the column (for example, `ESC [ H`).
   `logs/terminal/<terminal-id>.log` in the CAO home. After the terminal is deleted, its
   saved screen is `logs/terminal/<terminal-id>.scrollback`
   (`services/terminal_service.py:6931-6932`).
-- **The inbox delivers one pending message per idle cycle.** Several corrections sent
-  to a busy worker are acted on one by one, each after a full turn, and a "stop" lands
-  only after the worker has acted. Send one consolidated message
-  (`services/inbox_service.py:244-248`).
+- **Inbox delivery usually takes one message per turn.** Eligible Claude Code and
+  Kiro v2 messages can share a turn on supported tmux versions. See
+  [messages typed together](../inbox-delivery.md#messages-typed-together).
 - **`mock_cli` is not on `PATH` in an installed CAO.** `cao launch --provider mock_cli`
   fails outside a repo checkout until you add `test/providers/fixtures/bin`
   ([mock-cli-provider.md](../mock-cli-provider.md#design)). It also writes no MCP
-  config, so it can't test MCP delivery. The opening list in mock-cli-provider.md names 9
-  providers; there are 14.
+  config, so it can't test MCP delivery.
 
 ## claude_code
 
@@ -271,13 +211,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
   permanently if the start failed (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
   `GET /sessions/{name}/terminals`. Other providers show `null`.
-- **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
-  versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
-  opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with
-  `kiro_v3_unsupported_version`, and v2 is unaffected
-  (`providers/kiro_v3_schema.py:393-404`;
-  [kiro-cli.md](../kiro-cli.md#supported-kiro-cli-versions)). A newer kiro-cli on the
-  machine is the usual cause.
+- **Kiro v3 refuses an unqualified CLI version.** Check the current
+  [version and admission rules](../kiro-cli.md#supported-kiro-cli-versions).
 - **v3 refuses a non-default Kiro home.** `KIRO_HOME` other than `~/.kiro` fails with
   `kiro_v3_home_unsupported` (`services/kiro_v3_launch.py:190-200`), and
   `CAO_AGENTS_DIR` fails with `kiro_v3_agents_dir_unsupported`. A test with a scratch Kiro
@@ -315,57 +250,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 ## vibe
 
-- **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**
-  With no report yet the status is `unknown` (`providers/vibe_cli.py`,
-  `VibeCliProvider.get_status`). The launch line turns the reports on with
-  `VIBE_EXPERIMENTAL_ENABLE_TAB_STATUS=true`.
-- **After a `cao-server` restart, a rebuilt Vibe provider seeds its state from the tail of `logs/terminal/<terminal-id>.log`.**
-  `VibeCliProvider._seed_state_from_log` reads only the last 64 KiB (65,536
-  bytes) of that log and stays `unknown` when the tail has no OSC 7501 report.
-  To recover, send one turn with `POST /terminals/<terminal-id>/input?message=<text>`
-  (`api/main.py`, `send_terminal_input`), so Vibe emits a new report
-  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
-- **A hook retry is not a completion.** When a `post_agent` hook sends a turn back,
-  the pane shows "Requested turn revision" (also in
-  `logs/terminal/<terminal-id>.log`) and the status stays `processing` until Vibe
-  reports `done` for the revised answer.
-- **A message that starts no Vibe turn reads `error` after 15 seconds.** When CAO
-  sends a message, the status reads `processing` at once
-  (`VibeCliProvider.assume_processing_on_dispatch`), and the echo of the pasted text
-  confirms no delivery: `VibeCliProvider.get_status` gives no verdict until Vibe
-  reports a turn. When no turn ran at dispatch and Vibe reports no `working`,
-  `blocked` or `error` within 15 seconds (a swallowed Enter), the status reads
-  `error`, also on a silent pane (`status_recheck_on_empty_buffer`), so the previous
-  turn's answer is never read as this message's. CAO sends no input to a terminal in
-  `error`: submit the message or start a turn in the tmux pane
-  ([tmux.md](../tmux.md)); that turn reads `error` until Vibe reports `blocked`,
-  `error` or `done` (next entry). A message sent during a running turn keeps that
-  turn's status ([vibe-cli.md](../vibe-cli.md#status)).
-- **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
-  message, `StatusMonitor._apply_detection_locked` does not let a `working` report
-  replace a sticky `idle`, `completed`, `waiting_user_answer` or `error`
-  (`_STICKY_READY_STATUSES`). A turn started in the tmux pane, after Vibe starts or to
-  recover from `error`, reads the earlier status until its `blocked`, `error` or `done`
-  ([vibe-cli.md](../vibe-cli.md#known-limitations)).
-- **`mode=last` reads the Vibe session journal, not the pane.** `mode=full` returns
-  the rolling buffer of raw pane output, and captures the pane, which holds only Vibe's
-  visible rows, only when that buffer is empty (`terminal_service.get_output`). The
-  journal is under `logs/vibe/<terminal-id>/sessions/` in the CAO home. It stays when the terminal is deleted; `cleanup_old_data()` at `cao-server`
-  start deletes `logs/vibe/<terminal-id>/` once the terminal record is gone and nothing
-  in the directory changed for 14 days (`RETENTION_DAYS`, `services/cleanup_service.py`).
-  After a hook retry, `mode=last` can hold two answers with an empty line between them
-  (`VibeCliProvider.extract_last_message_from_script`); a message that Vibe discarded
-  after a failure, an interrupt or a steer is never returned. When the journal has no answer,
-  cannot be read, or holds a record or op that Vibe 3.2.0 does not write, `mode=last`
-  fails with HTTP 500; it never falls back to the pane
-  rows (`VibeCliProvider.allow_raw_transcript_fallback`).
-- **A synchronous `handoff` from a Vibe supervisor cannot outlast 60 seconds.**
-  Vibe 3.2 runs MCP tool calls inside `run_typescript`, whose budget is fixed at
-  60 seconds (`max_elapsed_ms=60_000`). A longer `handoff`, worker start included,
-  fails at the caller while the worker runs on. Use `assign` and `send_message`
-  for longer work ([vibe-cli.md](../vibe-cli.md#known-limitations)).
-- **Tool restrictions are prompt-only.** CAO starts Vibe with `--auto-approve`
-  (`utils/enforcement.py`; [tool-restrictions.md](../tool-restrictions.md#provider-enforcement)).
+- CAO reads status from Vibe's OSC reports and the latest answer from Vibe's
+  session journal. Inspect the status and output separately when a reply is
+  missing. See [Vibe status](../vibe-cli.md#status) and [output](../vibe-cli.md#output).
+- After a restart, status can stay unknown if the retained log tail has no
+  status report. The [Vibe guide](../vibe-cli.md#known-limitations) covers recovery
+  and its model-side tool-call timeout.
 
 ## Other providers
 

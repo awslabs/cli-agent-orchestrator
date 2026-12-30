@@ -1,12 +1,7 @@
 # Memory and graph
 
-The code citations in this partial entry were checked against commit
-`ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895`. The `memory_service.py`, `server.py`,
-`settings_service.py` and `docs/memory.md` citations were also checked against
-`fbeda2b864483a4b45ae956b1eb91dc3fe84186e`. The citations for note kinds,
-approved ruling pins and state notes (such as `CuratorStateSource`) refer to
-pull request #1640. The main drive step covers native notes. Relationship
-editing and vault operations have separate workflows.
+This entry covers native notes first. See [memory](../memory.md) and
+[Obsidian vault operations](../obsidian-vault.md) for the other stores.
 
 ## What exists
 
@@ -72,18 +67,25 @@ Forgetting a key when its project memory directory does not exist returns `absen
 
 ## How to drive it
 
-Use an isolated CAO home (see [feature-map setup](README.md#conventions)) with initialized storage. Run `cao memory store 'Ship after review' --scope global --key release-check --kind ruling`, then `cao memory show release-check --scope global | sed -n '1,5p'`. A scratch-home run prints:
+From a checkout with CAO installed, store and read a note in a scratch home.
+No server or provider login is needed.
 
-```text
-Stored global/release-check
-Key:     release-check
-Scope:   global
-Type:    project
-Kind:    ruling
-Tags:    (none)
+```bash
+(
+    set -eu
+    export CAO_HOME_DIR="$(mktemp -d)"
+    trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
+    cao init
+    cao memory store 'Ship after review' --scope global --key release-check --kind ruling
+    cao memory show release-check --scope global
+)
 ```
 
-The first line is the store command's output; the remaining lines are the show command's output. Store `--kind state` under another key and verify `show` still returns it but the next first-message block does not. Set `memory.injection.mode=v2` and list `release-check` under `memory.injection.note_rulings`, start a fresh terminal, and verify the global ruling appears under Standing rules; the state note must not appear. An update now needs `cao memory store … --approved-rule`; a listed ruling must fit on one line and at most 300 normalized characters, or the store refuses it. Older unfitting rulings are skipped with a warning rather than partially pinned. An agent with shell access can invoke the flag, so it is not an OS boundary. Remove the key from `memory.injection.note_rulings` to unpin it.
+Expect `Stored global/release-check` and `Kind:    ruling`.
+
+For startup injection, prepare notes in the same scratch home as the fresh
+terminal. Follow [approving ruling notes](../memory.md#approving-ruling-notes)
+for the ruling and state-note checks.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.
@@ -93,12 +95,16 @@ success; repeat with the setting off and verify both fields are absent. The targ
 `test/mcp_server/test_memory_store_scope_feedback.py` performs this drive without
 touching the live memory store.
 
-In an isolated home with two dated synthetic notes and an initialized database,
-run `cao memory dream --scope global --dry-run --staging-root ./scratch-dream`.
-Expect `DRY-RUN scope=global`, counts and before/after metrics. Check that
-the source note files and database rows are unchanged and the staging directory
-is outside the source memory wiki. No result means the score gate may have
-blocked the proposed change; read the `BLOCKED` lines.
+Run the fixture with the dev dependencies installed.
+
+```bash
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q test/mcp_server/test_memory_store_scope_feedback.py
+```
+
+Expect the opt-in and default cases to pass.
+
+See [dream dry run](../memory.md#dream-dry-run) for the scratch staging check.
+The source notes should remain unchanged.
 
 Relationship editing and vault operations are not covered by these drive steps.
 
@@ -133,29 +139,21 @@ and `--conflict skip` only.
 
 ### How to drive it
 
-In an isolated home with an initialized database and a synthetic provider
-directory containing a direct `tip.md`, run:
+Check a synthetic provider note without reading a real provider directory.
 
 ```bash
-cao memory import ./provider-notes --format claude_code_auto_memory --scope global --dry-run
-cao memory import ./provider-notes --format claude_code_auto_memory --scope global
-
+(
+    set -eu
+    export CAO_HOME_DIR="$(mktemp -d)"
+    trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
+    cao init
+    mkdir "$CAO_HOME_DIR/provider-notes"
+    printf '%s\n' '# Tip' 'Use an isolated home.' > "$CAO_HOME_DIR/provider-notes/tip.md"
+    cao memory import "$CAO_HOME_DIR/provider-notes" --format claude_code_auto_memory --scope global --dry-run
+)
 ```
 
-Captured stdout in an initialized isolated home with a synthetic `tip.md`:
-
-```text
-DRY RUN — nothing written: ./provider-notes -> scope global
-  imported: 1  replaced: 0  merged: 0  skipped (conflict): 0  rejected: 0
-  see-also links dropped: 0  bodies escaped: 0  timestamps clamped: 0
-  parsed: 1  duplicates: 0  skipped (file count limit exceeded): 0
-  tip.md: would_import (origin=provider_import)
-Imported: ./provider-notes -> scope global
-  imported: 1  replaced: 0  merged: 0  skipped (conflict): 0  rejected: 0
-  see-also links dropped: 0  bodies escaped: 0  timestamps clamped: 0
-  parsed: 1  duplicates: 0  skipped (file count limit exceeded): 0
-  tip.md: imported (origin=provider_import)
-```
+Expect `imported: 1` and `tip.md: would_import`.
 
 ### What usually lies
 

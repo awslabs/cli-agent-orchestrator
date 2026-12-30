@@ -49,83 +49,34 @@ Code citations in this entry were checked against commit
 
 ## How to drive it
 
-Start a scratch server on port `19889` with `mock_cli` on `PATH` (see
-[README](README.md#conventions) and [providers](providers.md)):
+Start the [scratch server](README.md#conventions). The HTTP check uses two
+mock terminals and needs no provider login.
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
-export PATH="$PWD/test/providers/fixtures/bin:$PATH"
-cao init
-cao-server --port 19889
+cao launch --session-name cao-map-sender --agents developer --provider mock_cli --headless "sender ready"
+cao launch --session-name cao-map-receiver --agents developer --provider mock_cli --headless "receiver ready"
+fmap_sender=$(cao session status cao-map-sender --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+fmap_receiver=$(cao session status cao-map-receiver --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+curl -fsS -X POST "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_receiver/inbox/messages?sender_id=$fmap_sender&message=hello+from+sender&wait_for_outcome=true" |
+    python3 -c 'import json,sys; row=json.load(sys.stdin); assert row["success"], row; print(row["delivery"])'
+curl -fsS "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_receiver/inbox/messages" |
+    python3 -c 'import json,sys; row=json.load(sys.stdin)[0]; print(row["status"], row["message"])'
+cao shutdown --session cao-map-sender
+cao shutdown --session cao-map-receiver
+fmap_stop
 ```
 
-In another terminal with the same `CAO_HOME_DIR` and `CAO_API_PORT`, launch two
-`mock_cli` terminals and resolve their 8-character IDs:
-
-```bash
-L1=$(cao launch --agents developer --provider mock_cli --headless "init conductor")
-S1=$(echo "$L1" | sed -n "s/^Session created: //p" | head -n1)
-T1=$(cao session status "$S1" --json | python3 -c "import sys,json; print(json.load(sys.stdin)['conductor']['id'])")
-
-L2=$(cao launch --agents developer --provider mock_cli --headless "init worker")
-S2=$(echo "$L2" | sed -n "s/^Session created: //p" | head -n1)
-T2=$(cao session status "$S2" --json | python3 -c "import sys,json; print(json.load(sys.stdin)['conductor']['id'])")
-```
-
-Send an inbox message from `T1` to `T2`, inspect `T2`'s inbox, and check `mark_read`
-while `T2` is not `PROCESSING`:
+Expect `delivered` and `delivered hello from sender`. Marking a pending message
+read needs a receiver in a turn. With the dev dependencies installed, exercise
+that branch with fake terminals and the scratch test database.
 
 ```bash
-curl -s -X POST "http://127.0.0.1:19889/terminals/$T2/inbox/messages?sender_id=$T1&message=hello+from+conductor" | python3 -m json.tool
-```
-```json
-{
-    "success": true,
-    "message_id": 1,
-    "sender_id": "eb9b3206",
-    "receiver_id": "c5c3af8c",
-    "created_at": "2026-12-24T14:37:55.891954+00:00",
-    "delivery": "delivered",
-    "error": null
-}
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q test/api/test_inbox_mark_read_route.py test/services/test_inbox_mark_read.py
 ```
 
-```bash
-curl -s "http://127.0.0.1:19889/terminals/$T2/inbox/messages" | python3 -m json.tool
-```
-```json
-[
-    {
-        "id": 1,
-        "sender_id": "eb9b3206",
-        "receiver_id": "c5c3af8c",
-        "message": "hello from conductor",
-        "status": "delivered",
-        "created_at": "2026-12-24T14:37:55.891954+00:00",
-        "is_system_notice": false
-    }
-]
-```
-
-```bash
-curl -s -X POST "http://127.0.0.1:19889/terminals/$T2/inbox/messages/read" \
-  -H "Content-Type: application/json" -d '{"ids": [1]}' | python3 -m json.tool
-```
-```json
-{
-    "marked": [],
-    "working": false
-}
-```
-
-```bash
-cao shutdown --session "$S1"
-cao shutdown --session "$S2"
-```
-
-**Live MCP drive unverified here:** `mock_cli` prints prompts and does not invoke MCP
-tools, so `handoff` and `assign` tool calls from a live LLM terminal
-were not run in this check.
+Expect the mark-read cases to pass. See [reading and marking messages](../inbox-delivery.md#reading-and-marking-messages).
+Calling MCP `handoff` or `assign` from an agent needs a signed-in provider with
+CAO MCP tools.
 
 ## What usually lies
 

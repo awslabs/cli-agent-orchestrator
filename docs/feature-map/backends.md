@@ -34,97 +34,22 @@ and `terminal.herdr_app_session` / `CAO_HERDR_APP_SESSION` (default `cao`, never
 
 ## How to drive it
 
-These use `mock_cli`, so no provider login is needed (see [providers](providers.md) for
-putting it on `PATH`). On herdr, start the herdr server from a shell with
-`test/providers/fixtures/bin` on `PATH`: an already-running herdr server keeps its old
-environment, so stop your existing test server first and use a scratch session name
-(`backends/herdr_backend.py:1228-1248`).
-
-**tmux**, with a server started by plain `cao-server`:
+Start the [scratch server](README.md#conventions). It uses a private tmux socket
+and puts the mock provider on PATH. No provider login is needed.
 
 ```bash
-curl -s http://localhost:9889/health | python3 -m json.tool | grep backend
-```
-```
-    "terminal_backend": "tmux",
-```
-
-```bash
-cao launch --agents developer --provider mock_cli --headless "hello map"
+curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["terminal_backend"])'
+cao launch --session-name cao-map-backend --agents developer --provider mock_cli --headless "hello map"
 tmux list-sessions
-cao shutdown --session cao-<id>
-```
-```
-Session created: cao-<id>
-Terminal created: developer-<suffix>
-hello map
-cao-<id>: 1 windows …
-✓ Shutdown session 'cao-<id>'
+cao shutdown --session cao-map-backend
+fmap_stop
 ```
 
-**herdr** (captured on CAO 2.5.4 with herdr 0.9.3), with the server started by
-`cao-server --terminal herdr` with `CAO_HERDR_SESSION=cao-map` set:
-
-```bash
-curl -s http://localhost:9889/health | python3 -m json.tool | grep -E 'backend|herdr'
-```
-```
-    "terminal_backend": "herdr",
-        "herdr": "ok",
-        "herdr-core": "unavailable",
-```
-
-```bash
-cao launch --agents developer --provider mock_cli --headless "hello herdr"
-herdr --session cao-map workspace list
-```
-```
-Session created: cao-<id>
-Terminal created: developer-<suffix>
-hello herdr
-{"id":"cli:workspace:list","result":{"type":"workspace_list","workspaces":[{"active_tab_id":"w1:t1","agent_status":"unknown","focused":true,"label":"cao-<id>","number":1,"pane_count":1,"tab_count":1,"workspace_id":"w1"}]}}
-```
-
-The workspace `label` is the CAO session name. Inbox delivery on herdr logs its trigger
-(`trigger: herdr-event`, `herdr-settle`, `settled-sweep`, `reconcile-sweep`), so
-`grep trigger: ~/.aws/cli-agent-orchestrator/logs/cao_*.log` shows whether the event path
-is alive ([herdr.md](../herdr.md#event-driven-inbox-delivery)).
-
-**herdr-app**, with a scratch `HOME` and `CAO_HOME_DIR`, and `hc` 0.1.22 on `PATH`:
-
-```bash
-export CAO_API_PORT=19889 CAO_HERDR_APP_SESSION=<scratch-session> HC_SESSION=<scratch-session>
-cao-server --port 19889 --terminal herdr-app
-curl -s http://localhost:19889/health | python3 -m json.tool | grep -E 'backend|herdr'
-```
-```
-    "terminal_backend": "herdr-app",
-        "herdr": "unavailable",
-        "herdr-core": "ok",
-```
-
-```bash
-cao launch --agents developer --provider mock_cli --headless "hello app map"
-cao session status cao-<id> --json
-HC_SESSION=<scratch-session> hc ls
-```
-```
-Session created: cao-<id>
-Terminal created: developer-<suffix>
-hello app map
-{"session":"cao-<id>","conductor":{"id":"<terminal-id>","provider":"mock_cli","status":"completed","last_output":"hello app map",…}}
-{"hidden_finished":0,"terminals":[{"name":"cao-<id>",…}]}
-```
-
-With `--terminal <terminal-id> --json`, read the selected terminal from the
-`terminal` key. The default session status uses the `conductor` key.
-
-Stop only the scratch core with `HC_SESSION=<scratch-session> hc server stop`.
-See [herdr-app.md](../herdr-app.md#enable-it) and its
-[dedicated CAO window](../herdr-app.md#a-dedicated-cao-window).
-
-Tests: `test/backends/` (for example `test_herdr_backend.py`,
-`test_herdr_inbox_service.py`).
+Expect `tmux`, `hello map` and the `cao-map-backend` session in the tmux listing.
+For Herdr, use the [Herdr setup guide](../herdr.md) with a separate Herdr session.
+For Herdr app, use a [dedicated CAO core](../herdr-app.md#a-dedicated-cao-window).
+Both checks need their backend binary installed and a distinct scratch instance.
 
 ## What usually lies
 
@@ -144,7 +69,7 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   that the diff never touched. Check `curl /health` for `terminal_backend`, and unset
   `CAO_*` and `HERDR_*` before a test run.
 - **herdr.md says herdr must be running before `cao-server` starts. It needn't be.**
-  CAO starts `herdr --session <name> server` itself when the socket is missing, and
+  With `terminal.herdr_auto_start` enabled by default, CAO starts `herdr --session <name> server` when the socket is missing, and
   waits up to 15 s for it (`backends/herdr_backend.py:1218-1263`). The
   troubleshooting text at [herdr.md](../herdr.md#socket-connection-errors-in-cao-logs)
   predates this. herdr.md also lists `--terminal` as `tmux` or `herdr`; `herdr-app` is
@@ -164,14 +89,8 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
 - **A session visible in herdr but not in CAO.** `terminal.herdr_session` doesn't match
   the session herdr runs under. Compare with `herdr --session <name> workspace list`
   ([herdr.md](../herdr.md#session-visible-in-herdr-but-not-in-cao)).
-- **Only an env allowlist reaches tmux agents.** Along with `HOME`, `PATH`, `SHELL`,
-  `USER`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TERM`, `SSH_AUTH_SOCK`, `DISPLAY`,
-  `XDG_RUNTIME_DIR`, `QWEN_HOME`, `QWEN_RUNTIME_DIR`, `DO_NOT_TRACK` and six
-  allowlisted `CLAUDE_CODE_*` flags, CAO forwards unblocked `CAO_*`, `KIRO_*`,
-  `MISE_*` and `AWS_*` keys (`clients/tmux.py:1330-1366`, `1411-1432`). For other
-  permitted keys use `cao launch --env KEY=VALUE`; `AWS_CONFIG_FILE` and
-  `AWS_SHARED_CREDENTIALS_FILE` are blocked even with `--env`
-  (`utils/forwarded_env.py:94-99`, `clients/tmux.py:1379-1400`).
+- **A variable is missing inside a tmux agent.** Check the [env allowlist and
+  forwarding rules](../tmux.md#forwarding-env-vars-to-spawned-agents).
 - **CAO raises the global tmux `history-limit` to 50000.** Your own tmux windows on the
   same server get it too ([tmux.md](../tmux.md#scrollback-depth-history-limit)).
 - **On herdr-app, a native `error` status is ignored.** Inbox delivery also waits about

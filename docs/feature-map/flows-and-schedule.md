@@ -38,108 +38,34 @@ surprises come from.
 
 ## How to drive it
 
-This run uses `mock_cli`, so it needs a checkout but no credentials. In the repository root:
+Start the [scratch server](README.md#conventions). The manual server run below
+uses the mock provider. Disable the schedule before the manual run to keep the daemon out of the check.
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
-export PATH="$PWD/test/providers/fixtures/bin:$PATH"   # before cao-server
-cao init && echo "export CAO_HOME_DIR=$CAO_HOME_DIR CAO_API_PORT=$CAO_API_PORT PATH=\"$PWD/test/providers/fixtures/bin:\$PATH\""
-cao-server --port 19889
-```
-
-Paste the printed `export` line into a second terminal (running `mktemp -d` again there would
-make a different home). In an empty directory, write a gate script and a flow that is due
-every minute:
-
-```bash
-cat > gate.sh <<'EOS'
-#!/bin/bash
-# Skips the run while a file called "closed" sits next to this script.
-[ -e "$(dirname "$0")/closed" ] && go=false || go=true
-echo "{\"execute\": $go, \"output\": {\"cwd\": \"$PWD\"}}"
-EOS
-chmod +x gate.sh
-cat > map-flow.md <<'EOS'
+cat > "$CAO_HOME_DIR/map-flow.md" <<'FLOW'
 ---
 name: map-flow
-schedule: "* * * * *"
+schedule: "0 0 1 1 *"
 agent_profile: developer
 provider: mock_cli
-script: ./gate.sh
 ---
 
-The gate ran in [[cwd]].
-EOS
-```
-
-Add it and run it once by hand:
-
-```bash
-cao schedule add map-flow.md
-cao schedule run map-flow
-cao session list
-```
-```
-Flow 'map-flow' added successfully
-  Schedule: * * * * *
-  Agent: developer
-  Next run: 2026-12-25 04:57:00
-…
-Flow 'map-flow' executed successfully
-SESSION                   CONDUCTOR    STATUS          TERMINALS
------------------------------------------------------------------
-cao-flow-map-flow         <id-1>       unknown         1
-```
-
-Then let the scheduler run it. Two minutes is enough for at least one run:
-
-```bash
-sleep 130
-cao schedule list
-cao session status cao-flow-map-flow --json
-grep -hE "flow_service|api.main - INFO - Flow" "$CAO_HOME_DIR"/logs/cao_*.log
-```
-```
-Name                 Schedule        Agent           Last Run             Next Run             Enabled
---------------------------------------------------------------------------------------------------------------
-map-flow             * * * * *       developer       2026-12-25 04:58     2026-12-25 04:59     Yes
-{"session": "cao-flow-map-flow", "conductor": {"id": "<id-2>", "provider": "mock_cli",
-  "status": "completed", "last_output": "The gate ran in <repository root>.", …}}
-04:56:40 … Flow daemon started
-04:57:40 … Executing flow: map-flow
-04:57:45 … Flow map-flow: launched session cao-flow-map-flow
-04:57:45 … Flow 'map-flow' executed successfully
-04:58:45 … Executing flow: map-flow
-…
-```
-
-Expect a new terminal id, `completed`, and the directory the *server* was started in. The
-04:57 run started 40 s late because the daemon looks only once a minute.
-
-Close the gate, run the flow through the server, then clean up:
-
-```bash
-touch closed
-curl -s -X POST http://localhost:19889/flows/map-flow/run
-cao schedule disable map-flow && cao schedule list
+The flow ran.
+FLOW
+cao schedule add "$CAO_HOME_DIR/map-flow.md"
+cao schedule disable map-flow
+curl -fsS -X POST "http://127.0.0.1:$CAO_API_PORT/flows/map-flow/run"
+printf '\n'
+cao session status cao-flow-map-flow --json |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["provider"])'
 cao schedule remove map-flow
-cao session list
 cao shutdown --session cao-flow-map-flow
-```
-```
-{"executed":false}
-Flow 'map-flow' disabled
-…
-map-flow             * * * * *       developer       2026-12-25 04:59     2026-12-25 05:00     No
-Flow 'map-flow' removed successfully
-…
-cao-flow-map-flow         <id-2>       completed       1
-✓ Shutdown session 'cao-flow-map-flow'
+fmap_stop
 ```
 
-Tests: `test/services/test_flow_service.py`, `test/services/test_flow_definition.py`,
-`test/services/test_flow_scheduler_timezone.py`, `test/api/test_flow_api.py`,
-`test/api/test_flow_authoring_api.py`, `test/cli/commands/test_schedule.py`.
+Expect `{"executed":true}` and `mock_cli`. The response confirms dispatch.
+Read the session's output to see the agent's reply. See [flow examples](../flows.md)
+for cron and script gates.
 
 ## What usually lies
 

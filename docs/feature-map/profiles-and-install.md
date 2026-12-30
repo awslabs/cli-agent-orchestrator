@@ -67,79 +67,31 @@ values is stored (`check_env_key` in `utils/env.py`).
 
 ## How to drive it
 
-No server and no model credentials are needed for install; this run used a
-scratch home and a real OpenCode binary (1.19.6) as the provider:
+Run this from a checkout with CAO installed. It validates a built-in profile
+and previews it for the mock provider without a server, provider binary or login.
 
 ```bash
-export HOME="$(mktemp -d)"
-export CAO_HOME_DIR="$HOME/.aws/cli-agent-orchestrator"
-cao profile list
-cao profile validate developer
-cao install developer --provider opencode_cli
-cao profile show developer
-OPENCODE_CONFIG_DIR="$HOME/.aws/opencode" opencode agent list
-cao profile templates
-cao profile find "code review" --limit 3
-find "$HOME/.aws" -type f
+(
+    export CAO_HOME_DIR="$(mktemp -d)"
+    trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
+    cao profile validate developer
+    cao profile preview --provider mock_cli -- developer
+)
 ```
 
-Recorded output on commit `e39ca0f3` (scratch home abbreviated as `<home>`):
+Expect `developer: valid` and JSON containing `step_args` and `allowedTools`.
+From a checkout with dev dependencies, check the OpenCode installer against
+scratch paths and fixture data.
 
-```text
-NAME                SOURCE    DESCRIPTION
-code_supervisor     built-in  Coding Supervisor Agent in a multi-agent system
-developer           built-in  Developer Agent in a multi-agent system
-memory_manager      built-in  Context-Manager Agent — curates memory injection for worker agents
-retrospector        built-in  Retrospective Agent — distills workflow outcomes into durable memory lessons
-reviewer            built-in  Code Reviewer Agent in a multi-agent system
-workflow_scout      built-in  Read-only locator for existing CAO workflow specs
-
-6 profile(s) found.
-✓ developer: valid
-✓ Agent 'developer' installed successfully
-✓ Context file: <home>/.aws/cli-agent-orchestrator/agent-context/developer.md
-✓ opencode_cli agent: <home>/.aws/opencode/agents/developer.md
-
-Profile: <home>/.aws/cli-agent-orchestrator/agent-store/developer.md
-  name:         developer
-  description:  Developer Agent in a multi-agent system
-  role:         developer
-  provider:     opencode_cli
-  mcpServers:   cao-mcp-server
-  prompt:       3052 chars
-
-$ opencode agent list   # with OPENCODE_CONFIG_DIR=<home>/.aws/opencode
-build (primary)
-...
-developer (all)
-
-<home>/.aws/cli-agent-orchestrator/agent-context/developer.md
-<home>/.aws/cli-agent-orchestrator/agent-store/developer.md
-<home>/.aws/opencode/agents/developer.md
-<home>/.aws/opencode/cao-grants.json
-<home>/.aws/opencode/opencode.json
-
-TEMPLATE                       DESCRIPTION
-aws/cloudwatch-logs            Search and tail CloudWatch log groups
-aws/sqs-monitor                Poll an SQS queue until all messages are consumed
-aws/stepfunction               Trigger and monitor AWS Step Functions executions
-…
-7 template(s) available.
-
-NAME             SCORE    DESCRIPTION
-reviewer         2.8777   Code Reviewer Agent in a multi-agent system
-code_supervisor  1.4736   Coding Supervisor Agent in a multi-agent system
-developer        1.4134   Developer Agent in a multi-agent system
-
-3 profile(s) matched.
+```bash
+CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q test/cli/commands/test_install_opencode.py
 ```
 
-Three things to notice: install wrote into CAO's own OpenCode config root
-(`~/.aws/opencode/`, with the translated agent, `opencode.json` and
-`cao-grants.json`), not a personal `~/.config/opencode/`; OpenCode itself
-then lists `developer (all)` among its agents, which is what launch needs;
-and after install, `profile show` resolves the local `agent-store/` copy
-(not the built-in), recording `provider: opencode_cli`.
+Expect the install tests to pass.
+For installing and checking the real OpenCode artifact, first install the OpenCode
+binary and use a disposable operating-system user or isolated machine. Follow
+[the provider setup](../opencode-cli.md) and [profile installation](../agent-profile.md#installation).
+Starting an actual OpenCode agent also needs a provider login.
 
 ## What usually lies
 

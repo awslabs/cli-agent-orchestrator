@@ -44,86 +44,26 @@ Code citations in this entry were checked against commit
 
 ## How to drive it
 
-Start a scratch server on port `19889` with `mock_cli` on `PATH` (see
-[README](README.md#conventions) and [providers](providers.md)):
+Start the [scratch server](README.md#conventions). The mock provider needs no login.
+Use the session name you choose and read the terminal ID from the same run.
 
 ```bash
-export CAO_HOME_DIR="$(mktemp -d)" CAO_API_PORT=19889
-export PATH="$PWD/test/providers/fixtures/bin:$PATH"
-cao init
-cao-server --port 19889
+cao launch --session-name cao-map-session --agents developer --provider mock_cli --headless "hello map"
+fmap_terminal=$(cao session status cao-map-session --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+curl -fsS "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_terminal/output?mode=last"
+printf '\n'
+cao session send cao-map-session "follow up"
+cao shutdown --session cao-map-session
+test -s "$CAO_HOME_DIR/logs/terminal/$fmap_terminal.snapshot.json" && echo "Snapshot saved"
+fmap_stop
 ```
 
-In another terminal with the same `CAO_HOME_DIR` and `CAO_API_PORT`:
-
-```bash
-cao launch --agents developer --provider mock_cli --headless "hello map"
-```
-```
-Session created: cao-71da26a0
-Terminal created: developer-6eb5
-hello map
-```
-
-Inspect the session and resolve the 8-character `terminal_id`:
-
-```bash
-cao session list
-```
-```
-SESSION                   CONDUCTOR    STATUS          TERMINALS 
------------------------------------------------------------------
-cao-71da26a0              b6ae9fc2     completed       1         
-```
-
-```bash
-cao session status cao-71da26a0 --json
-```
-```json
-{
-  "session": "cao-71da26a0",
-  "conductor": {
-    "id": "b6ae9fc2",
-    "agent_profile": "developer",
-    "provider": "mock_cli",
-    "model": null,
-    "model_honored": false,
-    "status": "completed",
-    "ephemeral": false,
-    "last_output": "hello map"
-  }
-}
-```
-
-Query the terminal and its output over HTTP using that `id`, send a follow-up, and shut
-down:
-
-```bash
-curl -s "http://127.0.0.1:19889/terminals/b6ae9fc2/output?mode=last" | python3 -m json.tool
-```
-```json
-{
-    "output": "hello map",
-    "mode": "last"
-}
-```
-
-```bash
-cao session send cao-71da26a0 "follow up"
-cao shutdown --session cao-71da26a0
-ls -la "$CAO_HOME_DIR/logs/terminal/"
-```
-```
-follow up
-✓ Shutdown session 'cao-71da26a0'
--rw------- 1 … b6ae9fc2.log
--rw------- 1 … b6ae9fc2.scrollback
--rw------- 1 … b6ae9fc2.snapshot.json
-```
+Expect `hello map`, `follow up` and `Snapshot saved`. To check restore, keep
+the session open and follow the [terminal restore guide](../terminal-lifecycle.md#restore).
 
 ## What usually lies
 
-- **Symptom:** `GET /terminals/developer-6eb5` (using the `Terminal created:` value from
+- **Symptom:** Passing a window name to `GET /terminals/{terminal_id}` (using the `Terminal created:` value from
   `cao launch`) fails with HTTP 422 `String should match pattern '^[a-f0-9]{8}$'`.
   **Cause:** `cao launch` prints `terminal['name']` (the tmux window name,
   `cli/commands/launch.py:591`), whereas `/terminals/{terminal_id}` requires the
