@@ -21,7 +21,7 @@ import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Collection, Dict, Iterator, List, Optional, Pattern, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Optional, Pattern, Sequence, Tuple
 
 # Ordered (name, compiled_regex) pairs. First match wins, so ordering is
 # stable and reproducible across calls. No entropy scoring. Vendor-specific
@@ -238,7 +238,12 @@ def _strip_invisible(content: str) -> str:
     return _NON_ASCII.sub(lambda run: _INVISIBLE.sub("", run[0]), content)
 
 
-def _strip_invisible_inside_matches(content: str) -> Tuple[str, List[Tuple[int, str]]]:
+# Strings that are not in a text but can be read as part of it, each with its offset: what a
+# marker hid (right after the marker), or invisible characters that were removed.
+_Kept = List[Tuple[int, str]]
+
+
+def _strip_invisible_inside_matches(content: str) -> Tuple[str, _Kept, _Kept]:
     """Drop invisible characters that sit inside a credential, and only those.
 
     Patterns are run over a copy with the invisible characters removed; every
@@ -246,9 +251,9 @@ def _strip_invisible_inside_matches(content: str) -> Tuple[str, List[Tuple[int, 
     characters within that span are removed. Invisible characters outside every
     span are kept.
 
-    Returns the text and what was removed, each with its offset in that text. An
-    invisible character in a value counts for its shortest length, so the cascade
-    also searches the text with these put back.
+    Returns the text, all that was removed, and the part of it that only a match starting
+    inside another one covers. Each character has its offset in the text. The cascade also
+    searches the text with these put back, see :func:`_readings`.
     """
     kept: List[str] = []
     index_map: List[int] = []
@@ -257,15 +262,24 @@ def _strip_invisible_inside_matches(content: str) -> Tuple[str, List[Tuple[int, 
             kept.append(ch)
             index_map.append(i)
     stripped = "".join(kept)
+
+    def inside(start: int, end: int) -> Iterator[int]:
+        span = range(index_map[start], index_map[end - 1] + 1)
+        return (j for j in span if _INVISIBLE.match(content[j]))
+
     drop: set[int] = set()
+    first: set[int] = set()  # in a match that does not start inside another
     for name, pattern in _SECRET_PATTERNS:
         for start, end, _reusable in _find_matches(name, pattern, stripped):
-            lo, hi = index_map[start], index_map[end - 1]
-            drop.update(j for j in range(lo, hi + 1) if _INVISIBLE.match(content[j]))
+            drop.update(inside(start, end))
+        for match in pattern.finditer(stripped):
+            first.update(inside(*match.span()))
+    drop |= first
     if not drop:
-        return content, []
+        return content, [], []
     text = "".join(ch for j, ch in enumerate(content) if j not in drop)
-    return text, [(j - i, content[j]) for i, j in enumerate(sorted(drop))]
+    removed = [(j, (j - i, content[j])) for i, j in enumerate(sorted(drop))]
+    return text, [one for _, one in removed], [one for j, one in removed if j not in first]
 
 
 # A parsed document carries context in its STRUCTURE that the text patterns
@@ -403,12 +417,9 @@ def scan_json_for_secrets(node: Any) -> Optional[str]:
     return None
 
 
-# Text behind a marker that later patterns can still use: an offset into the text, right after
-# the marker, and what the marker hid.
-_Kept = List[Tuple[int, str]]
-
-
-def _cascade(text: str, invisible: _Kept) -> Iterator[Tuple[str, List[Tuple[int, int]], str]]:
+def _cascade(
+    text: str, invisible: _Kept, nested: _Kept
+) -> Iterator[Tuple[str, List[Tuple[int, int]], str]]:
     """Run the patterns in order, each over the text that the ones before it left.
 
     Yields ``(name, spans, redacted)`` for each pattern that matched. ``spans`` are offsets
@@ -421,16 +432,20 @@ def _cascade(text: str, invisible: _Kept) -> Iterator[Tuple[str, List[Tuple[int,
     that is kept, not only the end of the last match: a keyword can also stand between two
     values in one span. Kept text is never put back into the result.
 
-    ``invisible`` is what :func:`_strip_invisible_inside_matches` removed.
+    ``invisible`` and ``nested`` are what :func:`_strip_invisible_inside_matches` removed.
     """
     kept: _Kept = []
     readings: List[_Reading] = []
     for name, pattern in _SECRET_PATTERNS:
-        readings = readings or _readings(text, kept, invisible)
+        readings = readings or _readings(text, kept, invisible, nested)
         spans: List[Tuple[int, int]] = []
         reusable: List[int] = []
         found = [match for reading in readings for match in reading.find(name, pattern)]
         for start, end, reusable_from in sorted(found):
+            if invisible and name == _AWS_SECRET_NAME:
+                # A removed character can end the secret and be part of a longer value of a
+                # keyword before it. So that keyword must stay usable.
+                reusable_from = start
             if spans and start < spans[-1][1]:
                 spans[-1] = (spans[-1][0], max(spans[-1][1], end))
                 reusable[-1] = min(reusable[-1], reusable_from)
@@ -449,6 +464,10 @@ def _cascade(text: str, invisible: _Kept) -> Iterator[Tuple[str, List[Tuple[int,
                 still_kept.append((kept[i][0] - last + length, kept[i][1]))
                 i += 1
             first = i
+            while i < len(kept) and kept[i][0] == start:
+                # The match can start in this text or after it, so it stays on both sides.
+                still_kept.append((length + start - last, kept[i][1]))
+                i += 1
             while i < len(kept) and kept[i][0] <= end:
                 i += 1
             hidden = _text_with_kept(text, kept[first:i], reusable_from, end)
@@ -459,6 +478,7 @@ def _cascade(text: str, invisible: _Kept) -> Iterator[Tuple[str, List[Tuple[int,
                 still_kept.append((length, hidden))
         still_kept += ((at - last + length, hidden) for at, hidden in kept[i:])
         invisible = _moved(invisible, spans, len(marker))
+        nested = _moved(nested, spans, len(marker))
         text = "".join((*parts, text[last:]))
         kept = still_kept
         readings = []
@@ -491,14 +511,20 @@ def _moved(invisible: _Kept, spans: List[Tuple[int, int]], marker_length: int) -
 
 
 class _Reading:
-    """``text`` with strings put in: kept text, invisible characters, or both."""
+    """``text`` with strings put in: kept text, invisible characters, or both.
 
-    __slots__ = ("_text", "_added", "_invisible", "_starts", "_copy")
+    ``value_only`` is set if an AWS secret found in it hides no text before its value.
+    """
 
-    def __init__(self, text: str, added: _Kept, invisible: bool) -> None:
+    __slots__ = ("_text", "_added", "_invisible", "value_only", "_starts", "_copy")
+
+    def __init__(
+        self, text: str, added: _Kept, invisible: bool = False, value_only: bool = False
+    ) -> None:
         self._text = text
         self._added = added
         self._invisible = invisible
+        self.value_only = value_only
         self._starts: List[int] = []  # where each string begins in the copy
         parts: List[str] = []
         last = total = 0
@@ -522,8 +548,10 @@ class _Reading:
 
         A match inside a string that was put in is left out: a marker stands for it already.
         """
-        for match in _find_matches(name, pattern, self._copy):
-            start, end, reusable = map(self._offset, match)
+        for start, end, reusable in _find_matches(name, pattern, self._copy):
+            if self.value_only and name == _AWS_SECRET_NAME:
+                start = reusable = end - _AWS_SECRET_LENGTH
+            start, end, reusable = map(self._offset, (start, end, reusable))
             if end <= start:
                 continue
             if self._invisible:
@@ -533,26 +561,31 @@ class _Reading:
             yield start, end, reusable
 
 
-def _readings(text: str, kept: _Kept, invisible: _Kept) -> List[_Reading]:
+def _readings(text: str, kept: _Kept, invisible: _Kept, nested: _Kept) -> List[_Reading]:
     """The ways to read the text: a marker as it is, and with the text it hid after it.
 
     A marker joins what is on both sides of it, also if the text it hid has a blank. So a
     value that goes on after a marker must not end at a blank in the kept text. There only the
     blanks that the separator of a keyword needs stay, because a value can start after it.
 
-    Each of the two is read without the invisible characters that were removed, and with them.
+    Each of the two is read without the invisible characters that were removed, and:
+
+    * with those of ``nested`` put back, because one of them can be what ends an AWS secret;
+    * with all put back, because each counts for the shortest length of a value. Each can also
+      end an AWS secret that is only the first part of a longer value. So an AWS secret found
+      here hides only itself: the text before it can be the keyword of that value.
     """
     joined = [
         (at, _KEYWORD_OR_BLANK.sub(lambda match: match[1] or "\0", hidden)) for at, hidden in kept
     ]
-    readings = [_Reading(text, [], False)]
-    if joined:
-        readings.append(_Reading(text, joined, False))
-    if invisible:
-        readings.append(_Reading(text, invisible, True))
-    if joined and invisible:
-        both = sorted(joined + invisible, key=lambda added: added[0])  # stable: kept text first
-        readings.append(_Reading(text, both, True))
+    readings = []
+    for behind in (kept[:0], joined) if joined else (joined,):
+        readings.append(_Reading(text, behind))
+        for removed, value_only in ((nested, False), (invisible, True)):
+            if removed:
+                # The sort is stable, so kept text stays in front.
+                both = sorted(behind + removed, key=lambda added: added[0])
+                readings.append(_Reading(text, both, True, value_only))
     return readings
 
 
@@ -579,13 +612,14 @@ def redact_secrets(content: str) -> Tuple[str, List[str]]:
     if not content:
         return content, []
     invisible: _Kept = []
+    nested: _Kept = []
     if _has_invisible(content):
         # An invisible character may be hiding a credential from the patterns;
         # remove the ones inside any such credential so the loop below sees,
         # and redacts, the whole token. Invisible characters elsewhere stay.
-        content, invisible = _strip_invisible_inside_matches(content)
+        content, invisible, nested = _strip_invisible_inside_matches(content)
     fired: List[str] = []
-    for name, _spans, content in _cascade(content, invisible):
+    for name, _spans, content in _cascade(content, invisible, nested):
         fired.append(name)
     return content, fired
 
@@ -699,12 +733,17 @@ class SecretFingerprints:
 
     __slots__ = ("_content", "_text", "_tags", "_spans")
 
-    def __init__(self, content: str, invisible: Optional[_Kept] = None) -> None:
+    def __init__(
+        self,
+        content: str,
+        invisible: Sequence[Tuple[int, str]] = (),
+        nested: Sequence[Tuple[int, str]] = (),
+    ) -> None:
         self._content = content
         text = content
         tags: List[Any] = list(range(len(content)))
         spans: List[_Span] = []
-        for name, offsets, redacted in _cascade(content, invisible or []):
+        for name, offsets, redacted in _cascade(content, list(invisible), list(nested)):
             new_tags: List[Any] = []
             last = 0
             for start, end in offsets:

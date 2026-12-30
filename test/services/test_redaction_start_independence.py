@@ -277,6 +277,130 @@ class TestInvisibleCharactersThatCount:
             assert len(pairs) == 1
             assert jwt not in redact_secrets_with_acceptances(text, pairs)[0]
 
+    def test_it_counts_for_a_password_too(self):
+        text = "secret='pwd\u200b= hunter2x\n"
+        assert redact_secrets(text)[0] == "[REDACTED:secret_assignment]\n"
+
+    def test_it_counts_after_a_keyword_in_the_kept_text(self):
+        """The value of the token has 15 other characters, and its keyword is in a marker."""
+        text = "gl" + f"pat-{VALUE[:17]}token\nprod-dbase-pwd\u200b=\nhunter2x\n"
+        assert redact_secrets(text) == (
+            "[REDACTED:gitlab_pat][REDACTED:bearer_token][REDACTED:secret_assignment]\n",
+            ["gitlab_pat", "bearer_token", "secret_assignment"],
+        )
+
+
+class TestInvisibleCharactersAroundAnAwsSecret:
+    """The AWS pattern looks at the character after the secret, so a removed one can end it."""
+
+    TAIL = "Tail" * 6
+    INVISIBLE = pytest.mark.parametrize("hidden", ["\u200b", "\u00ad", "\ufeff"], ids=ascii)
+
+    @INVISIBLE
+    @pytest.mark.parametrize(
+        "before",
+        ["awsSecret=", "aws access token ", "awssecretoken\n", f"{KEY_ID}token "],
+        ids=["name", "gap", "line-before", "key-id"],
+    )
+    def test_a_longer_value_stays_hidden(self, before, hidden):
+        """It is no AWS secret, because it goes on, but it is the value of the keyword."""
+        text = f"{before}{AWS_VALUE}{hidden}{self.TAIL}\n"
+        assert self.TAIL not in redact_secrets(text)[0]
+
+    @INVISIBLE
+    def test_an_accepted_key_after_it_stays_blocked(self, hidden):
+        key = "sk-" + "proj-" + "k3Y" * 10
+        text = f"aws secret token={AWS_VALUE}{hidden}{key}\n"
+        pairs = [
+            pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "openai_api_key"
+        ]
+        assert len(pairs) == 1
+        assert key not in redact_secrets_with_acceptances(text, pairs)[0]
+
+    @INVISIBLE
+    def test_it_ends_a_secret_that_only_a_nested_match_goes_past(self, hidden):
+        """An accepted key in the context stays blocked by the secret."""
+        text = f"{KEY_ID}pwd=secret= {AWS_VALUE}{hidden}{self.TAIL}\n"
+        pairs = [
+            pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "aws_access_key"
+        ]
+        assert len(pairs) == 1
+        redacted = redact_secrets_with_acceptances(text, pairs)[0]
+        assert KEY_ID not in redacted
+        assert self.TAIL not in redacted
+
+    @INVISIBLE
+    def test_it_still_ends_the_secret_after_an_earlier_marker(self, hidden):
+        """The marker of the key ID is what makes the context, and moves the text after it."""
+        text = f"{KEY_ID}=SECRET:passwd= {AWS_VALUE}{hidden}x\n"
+        assert redact_secrets(text)[0].startswith("[REDACTED:[REDACTED:aws_secret_access_key]")
+
+    @INVISIBLE
+    def test_a_secret_found_only_without_it_takes_no_keyword(self, hidden):
+        rest = f"-{self.TAIL}"
+        text = f"{KEY_ID[:-6]}APIKEY:{KEY_ID}apikey\n{hidden}{AWS_VALUE}{rest}\n"
+        assert self.TAIL not in redact_secrets(text)[0]
+
+    @INVISIBLE
+    def test_a_longer_value_takes_no_part_of_another_token(self, hidden):
+        """The token before it ends in the "aws" of the context."""
+        text = f"{'gl'}pat-{VALUE[:17]}aws secret token={AWS_VALUE}{hidden}{self.TAIL}\n"
+        redacted = redact_secrets(text)[0]
+        assert VALUE[:17] not in redacted
+        assert self.TAIL not in redacted
+
+    @INVISIBLE
+    def test_a_keyword_cut_by_another_token_does_not_change_what_ends_it(self, hidden):
+        """The "api" is part of the token. Before that is redacted, "api-key" is a keyword."""
+        line = f"{KEY_ID}={AWS_VALUE}{hidden}x\n"
+        assert AWS_VALUE not in redact_secrets(line)[0]
+        assert AWS_VALUE not in redact_secrets(f"{'gh'}u_{VALUE}xapi-key\n{line}")[0]
+
+    @INVISIBLE
+    def test_the_lines_before_do_not_change_what_ends_it(self, hidden):
+        line = f"aws_secret_access_key=Bearer = {AWS_VALUE}{hidden}{self.TAIL}\n"
+        assert self.TAIL not in redact_secrets(line)[0]
+        assert self.TAIL not in redact_secrets(f"api_key\n{line}")[0]
+        line = f"aws_secret_access_key = token=\n{hidden}{AWS_VALUE}{hidden}-{self.TAIL}\n"
+        assert self.TAIL not in redact_secrets(line)[0]
+        assert self.TAIL not in redact_secrets(f"bearer\n{line}")[0]
+
+
+class TestTextAtTheStartOfAMatch:
+    """What stands right before a match, with nothing between, is not in the match."""
+
+    @pytest.mark.parametrize("hidden", ["\u200b", "\u00ad", "\ufeff"], ids=ascii)
+    def test_an_invisible_character_there_still_counts(self, hidden):
+        """The marker and the colon are one character too short for a token."""
+        jwt = "ey" + "J" + "a1" * 6 + JWT_REST
+        assert redact_secrets(f"token\n{hidden}{jwt}:\n") == (
+            "[REDACTED:bearer_token]\n",
+            ["jwt", "bearer_token"],
+        )
+
+    def test_kept_text_there_stays_before_the_match(self):
+        """An accepted header stays blocked by the token that starts in the kept text."""
+        text = f"api-key\n{KEY_ID}bearer\n\u200b{AWS_VALUE}{PEM_HEADER}\n"
+        pairs = [
+            pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "pem_private_key"
+        ]
+        assert len(pairs) == 1
+        assert PEM_HEADER not in redact_secrets_with_acceptances(text, pairs)[0]
+
+    def test_kept_text_there_stays_with_the_match(self):
+        """The match of the password ends in a keyword too, which a longer one still needs."""
+        token = "xo" + f"xp-5-{VALUE[:12]}api_key"
+        value = f"aZ{'b3' * 14}Awssecret"
+        text = f"aws access password={value}b\u200b{token}\n{VALUE[:16]}\n"
+        assert VALUE[:16] not in redact_secrets(text)[0]
+
+    def test_a_token_in_the_kept_text_is_part_of_the_password_around_it(self):
+        secret = f"{AWS_VALUE[:35]}token"
+        assert redact_secrets(f"aws\rsecret:TOKEN:{secret}-\n") == (
+            "[REDACTED:aws_secret_access_key][REDACTED:secret_assignment]\n",
+            ["aws_secret_access_key", "bearer_token", "secret_assignment"],
+        )
+
 
 def random_text(rng: random.Random) -> tuple[str, list[str]]:
     """Names, values and separators in a random order, and the values."""
@@ -288,7 +412,7 @@ def random_text(rng: random.Random) -> tuple[str, list[str]]:
     values: list[str] = []
     parts: list[str] = []
     for _ in range(rng.randrange(3, 10)):
-        kind = rng.randrange(9)
+        kind = rng.randrange(10)
         if kind < 4:
             parts.append(f"prod/{run(rng.choice((3, 12)))}/{rng.choice(keywords)}")
         elif kind == 4:
@@ -302,6 +426,12 @@ def random_text(rng: random.Random) -> tuple[str, list[str]]:
             values += (context[:40], f"aZ{run(38)}", run(12))
             gap = f"{rng.choice(' :.')}{rng.choice(keywords)}{rng.choice('= ')}"
             parts.append(f"aws secret {values[-3]}{gap}{values[-2]}-{values[-1]}")
+        elif kind == 7:
+            values += (f"aZ{run(38)}", run(12))
+            hidden = rng.choice("\u200b\u00ad\ufeff")
+            gap = f"{rng.choice(keywords)}{rng.choice((' ', '=', chr(10)))}"
+            gap += rng.choice(("", hidden))
+            parts.append(f"aws secret {gap}{values[-2]}{hidden}{values[-1]}")
         else:
             values.append(run(rng.choice((8, 16, 32))))
             parts.append(values[-1])
