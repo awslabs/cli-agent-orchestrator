@@ -16,6 +16,7 @@ Covers the locked decisions and design invariants:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import fcntl
 import os
 import subprocess
@@ -318,6 +319,7 @@ class TestOrphanFix:
         assert len(report.actions) == 1
         assert report.actions[0].status == "applied"
         assert report.actions[0].issue_type == "orphan_pruned"
+        assert report.actions[0].description == "deleted stale-orphan.md"  # it had no row or entry
         assert not wiki_path.exists()
         assert _row(svc, "stale-orphan") is None
 
@@ -346,12 +348,16 @@ class TestOrphanFix:
         assert _row(svc, "shared-key") is not None
         assert "[orphan_pruned]" not in _read_audit(audit_base)
 
-    def test_orphan_missing_file_still_cleans(self, svc, audit_base):
-        # No file at all — healer should not crash, should emit audit.
+    def test_orphan_missing_file_is_no_repair(self, svc, audit_base):
+        """The file can go between lint and heal. The report and the audit then claim nothing."""
         issues = [_make_issue(issue_type="orphan_page", key="ghost")]
         report = _run(heal(issues, scope="global", scope_id=None, apply=True, svc=svc))
-        assert report.actions[0].status == "applied"
-        assert "[orphan_pruned]" in _read_audit(audit_base)
+        assert report.actions[0].status == "skipped"
+        assert "already absent" in report.actions[0].description
+        assert not svc.get_index_path("global", None).exists()
+        log = _read_audit(audit_base)
+        assert "[orphan_pruned]" not in log
+        assert "0 actions applied" in log
 
 
 # ===========================================================================
@@ -1160,7 +1166,7 @@ class TestNoteLock:
 
     def test_loser_saved_before_its_lock_is_taken_is_kept(self, svc, audit_base, monkeypatch):
         issue = _older_and_newer(svc)
-        savers = _save_when_heal_calls(monkeypatch, svc, "_sanitize_key", svc, "older")
+        savers = _save_when_heal_calls(monkeypatch, wiki_healer, "_note_path", svc, "older")
 
         [action] = _apply(svc, issue)
         _finish(savers)
@@ -1175,15 +1181,15 @@ class TestNoteLock:
         self, gone, svc, audit_base, monkeypatch
     ):
         issue = _older_and_newer(svc)
-        real = svc._sanitize_key
+        real = wiki_healer._note_path
 
-        def drop_row(key):
+        def drop_row(*args):
             with svc._get_db_session() as db:
                 db.query(MemoryMetadataModel).filter_by(key=gone).delete()
                 db.commit()
-            return real(key)
+            return real(*args)
 
-        monkeypatch.setattr(svc, "_sanitize_key", drop_row)
+        monkeypatch.setattr(wiki_healer, "_note_path", drop_row)
 
         [action] = _apply(svc, issue)
 
@@ -1191,8 +1197,38 @@ class TestNoteLock:
         assert action.description.startswith(f"{gone} ")
         assert svc.get_wiki_path("global", None, "older").exists()
 
-    def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base):
+    @pytest.mark.parametrize("loser", ["older", "Old.Note"])
+    def test_loser_is_kept_if_the_winner_is_saved_meanwhile(
+        self, svc, audit_base, monkeypatch, loser
+    ):
+        """The new text of the winner may no longer contradict the loser."""
+        issue = _older_and_newer(svc)
+        if loser != "older":  # a row whose key no note can have
+            with svc._get_db_session() as db:
+                db.query(MemoryMetadataModel).filter_by(key="older").update(
+                    {"key": loser, "updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
+                )
+                db.commit()
+            issue = dataclasses.replace(issue, key=loser)
+        savers = _save_when_heal_calls(monkeypatch, wiki_healer, "is_cao_key", svc, "newer")
+
+        [action] = _apply(svc, issue)
+        _finish(savers)
+
+        assert (action.status, action.related_key) == ("skipped", loser)
+        assert action.description.startswith("newer changed ")
+        assert _row(svc, loser) is not None
+        assert svc.get_wiki_path("global", None, "older").exists()
+        assert "NEW TEXT" in svc.get_wiki_path("global", None, "newer").read_text()
+        assert "[contradiction_resolved]" not in _read_audit(audit_base)
+
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_loser_whose_key_names_no_file_still_loses_its_row(self, svc, audit_base, indexed):
+        """The report and the audit name the index entry only if there was one."""
         _older_and_newer(svc)
+        index = svc.get_index_path("global", None)
+        if indexed:
+            index.write_text(index.read_text().replace("older", "___"))
         with svc._get_db_session() as db:
             db.query(MemoryMetadataModel).filter_by(key="older").update(
                 {"key": "___", "updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
@@ -1203,6 +1239,11 @@ class TestNoteLock:
         [action] = _apply(svc, issue)
 
         assert action.status == "applied"
+        what = "only its database row and index entry:" if indexed else "only its database row:"
+        assert what in action.description
+        assert what in _read_audit(audit_base)
+        assert action.fs_mutated is indexed
+        assert "[___]" not in index.read_text()
         assert _row(svc, "___") is None
         assert _row(svc, "newer") is not None
 
@@ -1249,6 +1290,189 @@ class TestNoteLock:
 # ===========================================================================
 # Forget and heal both take the note's lock: neither may wait for the other for ever
 # ===========================================================================
+
+
+# A stored key and the note that its cleaned-up form names. A save cuts a long key at
+# 60 characters, so the second one can come from an ordinary save.
+_NEIGHBOURS = [("my--key", "my-key"), ("a" * 59 + "-", "a" * 59)]
+
+
+@pytest.mark.parametrize("key,neighbour", _NEIGHBOURS, ids=["double-hyphen", "cut-at-hyphen"])
+class TestHealTakesTheKeyAsStored:
+    """A finding names one stored note. Heal changes that note, and never its neighbour."""
+
+    @staticmethod
+    def _note(svc, key, content, year):
+        _run(
+            svc.store(
+                content=content, scope="global", memory_type="reference", key=key, _exact_key=True
+            )
+        )
+        with svc._get_db_session() as db:
+            db.query(MemoryMetadataModel).filter_by(key=key).update(
+                {"updated_at": datetime(year, 1, 1, tzinfo=timezone.utc)}
+            )
+            db.commit()
+        return svc.get_wiki_path("global", None, key)
+
+    @staticmethod
+    def _indexed(svc, key):
+        return f"[{key}](" in svc.get_index_path("global", None).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("neighbour_year", [2019, 2020, 2022])
+    def test_contradiction_deletes_the_loser_itself(
+        self, svc, audit_base, key, neighbour, neighbour_year
+    ):
+        """The neighbour wins if it is the newest of the two, and is not involved otherwise."""
+        loser = self._note(svc, key, "the older one", 2020)
+        kept = self._note(svc, neighbour, "keep me", neighbour_year)
+        kept_text = kept.read_text(encoding="utf-8")
+        winner = neighbour if neighbour_year == 2022 else "other"
+        self._note(svc, "other", "the newer one", 2021)
+
+        [action] = _apply(svc, _make_issue(issue_type="contradiction", key=key, related_key=winner))
+
+        assert (action.status, action.key, action.related_key) == ("applied", winner, key)
+        assert kept.read_text(encoding="utf-8") == kept_text
+        assert _row(svc, neighbour) is not None and self._indexed(svc, neighbour)
+        assert not loser.exists()
+        assert _row(svc, key) is None and not self._indexed(svc, key)
+
+    def test_an_approved_neighbour_survives(self, svc, audit_base, monkeypatch, key, neighbour):
+        """The approval check only sees the keys of the finding."""
+        kept = self._note(svc, neighbour, "a standing rule", 2020)
+        loser = self._note(svc, key, "the older one", 2020)
+        self._note(svc, "other", "the newer one", 2021)
+        monkeypatch.setattr(
+            settings_service, "get_approved_note_rulings", lambda: frozenset({neighbour})
+        )
+
+        _apply(svc, _make_issue(issue_type="contradiction", key=key, related_key="other"))
+
+        assert kept.exists()
+        assert not loser.exists()
+
+    @pytest.mark.parametrize("approved", ["loser", "winner"])
+    def test_an_approved_note_of_the_finding_is_kept(
+        self, svc, audit_base, monkeypatch, key, neighbour, approved
+    ):
+        """The approval is checked for the stored key, which is the note that would go.
+
+        This pins existing behavior.
+        """
+        loser = self._note(svc, key, "the older one", 2020)
+        winner = self._note(svc, neighbour, "the newer one", 2021)
+        rule = key if approved == "loser" else neighbour
+        monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: [rule])
+
+        [action] = _apply(
+            svc, _make_issue(issue_type="contradiction", key=key, related_key=neighbour)
+        )
+
+        assert action.status == "skipped"
+        assert "approved standing rule" in action.description
+        assert loser.exists() and winner.exists()
+
+    def test_orphan_deletes_the_file_of_the_finding(self, svc, audit_base, key, neighbour):
+        """The neighbour is an orphan too, so nothing else would protect it."""
+        orphan, kept = _make_orphan(svc, key), _make_orphan(svc, neighbour)
+
+        [action] = _apply(svc, _make_issue(issue_type="orphan_page", key=key))
+
+        assert (action.status, action.key) == ("applied", key)
+        assert kept.exists()
+        assert not orphan.exists()
+        assert f"key={key} " in _read_audit(audit_base)
+
+    def test_stale_claim_changes_the_note_of_the_finding(self, svc, audit_base, key, neighbour):
+        note = self._note(svc, key, "Keep this.\n\nSee src/gone.py.", 2020)
+        kept = self._note(svc, neighbour, "Also src/gone.py.", 2020)
+        kept_text = kept.read_text(encoding="utf-8")
+
+        [action] = _apply(svc, _stale(key))
+
+        assert (action.status, action.key) == ("applied", key)
+        assert kept.read_text(encoding="utf-8") == kept_text
+        text = note.read_text(encoding="utf-8")
+        assert "Keep this." in text and "src/gone.py" not in text
+
+
+@pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+def test_a_stored_key_of_hyphens_is_healed(kind, svc, audit_base):
+    """``---`` is a valid stored key, although nothing is left of it when it is cleaned up."""
+    if kind == "orphan_page":
+        note = _make_orphan(svc, "---")
+        issue = _make_issue(issue_type="orphan_page", key="---")
+    else:
+        text = "Keep this.\n\nSee src/gone.py."
+        _run(
+            svc.store(
+                content=text, scope="global", memory_type="reference", key="---", _exact_key=True
+            )
+        )
+        note = svc.get_wiki_path("global", None, "---")
+        issue = _stale("---")
+    if kind == "contradiction":
+        _store(svc, "newer")
+        with svc._get_db_session() as db:
+            db.query(MemoryMetadataModel).filter_by(key="---").update(
+                {"updated_at": datetime(2020, 1, 1, tzinfo=timezone.utc)}
+            )
+            db.commit()
+        issue = _make_issue(issue_type="contradiction", key="---", related_key="newer")
+
+    [action] = _apply(svc, issue)
+
+    assert action.status == "applied"
+    if kind == "stale_claim":
+        assert "Keep this." in note.read_text() and "src/gone.py" not in note.read_text()
+    else:
+        assert not note.exists()
+
+
+@pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+def test_a_note_whose_file_leads_outside_the_store_is_named_as_such(kind, svc, audit_base):
+    """Its key is valid, so the report must not blame the key. The outside file stays."""
+    note, issue = _note_and_issue(svc, kind, "linked")
+    outside = svc.base_dir.parent / "outside.md"
+    note.rename(outside)
+    note.symlink_to(outside)
+    text = outside.read_text(encoding="utf-8")
+
+    [action] = _apply(svc, issue)
+
+    assert action.status == ("applied" if kind == "contradiction" else "skipped")
+    assert "the path of its file is not allowed" in action.description
+    assert "no note can have this key" not in action.description
+    assert outside.read_text(encoding="utf-8") == text
+    if kind == "contradiction":
+        assert "the path of its file is not allowed" in _read_audit(audit_base)
+
+
+@pytest.mark.parametrize("kind", ["orphan_page", "contradiction", "stale_claim"])
+def test_a_key_that_no_note_can_have_changes_no_other_note(kind, svc, audit_base):
+    """The cleaned-up form of ``Old.Note`` is the key of a real note."""
+    kept, issue = _note_and_issue(svc, kind, "oldnote")
+    kept_text = kept.read_text(encoding="utf-8")
+    if kind == "contradiction":
+        with svc._get_db_session() as db:
+            db.add(
+                MemoryMetadataModel(
+                    key="Old.Note",
+                    memory_type="reference",
+                    scope="global",
+                    file_path="Old.Note.md",
+                    updated_at=datetime(2019, 1, 1, tzinfo=timezone.utc),
+                )
+            )
+            db.commit()
+
+    [action] = _apply(svc, dataclasses.replace(issue, key="Old.Note"))
+
+    assert kept.read_text(encoding="utf-8") == kept_text
+    # The contradiction's loser still loses its row, as before.
+    assert action.status == ("applied" if kind == "contradiction" else "skipped")
+    assert _row(svc, "Old.Note") is None
 
 
 class TestHealAndForget:

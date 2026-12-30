@@ -48,6 +48,7 @@ from cli_agent_orchestrator.services.memory_service import (
     MemoryService,
     _is_memory_enabled,
 )
+from cli_agent_orchestrator.services.vault.identity import is_cao_key
 from cli_agent_orchestrator.services.wiki_lint import ISSUE_CAPS, LintIssue
 
 logger = logging.getLogger(__name__)
@@ -290,6 +291,20 @@ def _now_ts() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _note_path(svc: MemoryService, scope: str, scope_id: Optional[str], key: str) -> Path:
+    """The file of the note stored under exactly ``key``. ValueError, with the reason, if none.
+
+    A finding names a stored key. Its cleaned-up form can name another note:
+    ``my-key`` for ``my--key``.
+    """
+    if not is_cao_key(key):
+        raise ValueError("no note can have this key")
+    try:
+        return svc.get_wiki_path(scope, scope_id, key)
+    except ValueError as e:  # for example a link that leads out of the memory store
+        raise ValueError("the path of its file is not allowed") from e
+
+
 def _row_exists(db: Any, key: str, scope: str, scope_id: Optional[str]) -> bool:
     """True iff a metadata row exists for (key, scope, scope_id) on ``db``."""
     from cli_agent_orchestrator.clients.database import MemoryMetadataModel
@@ -375,18 +390,11 @@ async def _heal_orphan(
     The SQLite row delete runs on the SHARED ``db`` session (no per-issue
     commit); the batch transaction is committed once by the caller.
     """
+    key = issue.key
     try:
-        key = svc._sanitize_key(issue.key)
-    except ValueError:
-        return HealAction(
-            "orphan_pruned", issue.key, status="skipped", description="key failed sanitisation"
-        )
-    try:
-        wiki_path = svc.get_wiki_path(scope, scope_id, key)
-    except ValueError:
-        return HealAction(
-            "orphan_pruned", key, status="skipped", description="path traversal guard rejected key"
-        )
+        wiki_path = _note_path(svc, scope, scope_id, key)
+    except ValueError as e:
+        return HealAction("orphan_pruned", key, status="skipped", description=str(e))
 
     if why := _lock_note(wiki_path, db):
         return HealAction("orphan_pruned", key, status="skipped", description=why)
@@ -408,40 +416,13 @@ async def _heal_orphan(
         )
 
     if not wiki_path.exists():
-        # Already gone — still drop any stale index/metadata. Track whether the
-        # best-effort index removal succeeded so the description does not claim
-        # cleanup that did not happen.
-        index_removed = True
-        try:
-            svc._update_index(scope, scope_id, key, "", "", "", _now_ts(), "remove")
-        except Exception as e:
-            index_removed = False
-            logger.warning("orphan_pruned index remove failed key=%s: %s", key, type(e).__name__)
-        _delete_row(db, key, scope, scope_id)
-        desc = (
-            "file already absent; index/metadata cleaned"
-            if index_removed
-            else "file already absent; metadata row removed (index removal failed, see logs)"
-        )
+        # Gone since the lint. The check above found no row and no index entry either.
         _note_removed(db, key)
         return HealAction(
             "orphan_pruned",
             key,
-            status="applied",
-            description=desc,
-            # The index rewrite (when it succeeded) is an FS mutation that a DB
-            # rollback cannot undo; flag it so a failed commit still audits.
-            fs_mutated=index_removed,
-            audit=(
-                "orphan_pruned",
-                f"deleted orphan wiki file: {key}",
-                {
-                    "key": key,
-                    "scope": scope,
-                    "scope_id": scope_id or "",
-                    "file_path": str(wiki_path),
-                },
-            ),
+            status="skipped",
+            description="file already absent; nothing to delete",
         )
 
     try:
@@ -459,7 +440,7 @@ async def _heal_orphan(
         "orphan_pruned",
         key,
         status="applied",
-        description=f"deleted {wiki_path.name}, index line, metadata row",
+        description=f"deleted {wiki_path.name}",
         fs_mutated=True,
         audit=(
             "orphan_pruned",
@@ -550,31 +531,31 @@ async def _heal_contradiction(
         )
     try:
         try:
-            loser_key_s = svc._sanitize_key(loser_key)
-            loser_path = svc.get_wiki_path(scope, scope_id, loser_key_s)
-        except ValueError:
-            loser_key_s, loser_path = loser_key, None
-        if loser_path is not None:
-            why = _lock_note(loser_path, db)
-            if not why:
-                loser_now = getattr(_read(loser_key), "updated_at", None)
-                if loser_now != seen[loser_key]:
-                    why = f"{loser_key} changed while heal was reading it; not healed"
-                elif _read(winner_key) is None:
-                    why = f"{winner_key} was deleted while heal was reading it; not healed"
-            if why:
-                return HealAction(
-                    "contradiction_resolved",
-                    winner_key,
-                    related_key=loser_key,
-                    status="skipped",
-                    description=why,
-                )
+            loser_path = _note_path(svc, scope, scope_id, loser_key)
+        except ValueError as e:
+            loser_path, no_file = None, str(e)  # only its row and index line go
+        why = _lock_note(loser_path, db) if loser_path is not None else None
+        if not why:
+            winner_now = _read(winner_key)
+            if getattr(_read(loser_key), "updated_at", None) != seen[loser_key]:
+                why = f"{loser_key} changed while heal was reading it; not healed"
+            elif winner_now is None:
+                why = f"{winner_key} was deleted while heal was reading it; not healed"
+            elif winner_now.updated_at != seen[winner_key]:
+                why = f"{winner_key} changed while heal was reading it; not healed"
+        if why:
+            return HealAction(
+                "contradiction_resolved",
+                winner_key,
+                related_key=loser_key,
+                status="skipped",
+                description=why,
+            )
         if loser_path is not None and loser_path.exists():
             loser_path.unlink()
-        _note_removed(db, loser_key_s)
-        svc._update_index(scope, scope_id, loser_key_s, "", "", "", _now_ts(), "remove")
-        _delete_row(db, loser_key_s, scope, scope_id)
+        _note_removed(db, loser_key)
+        had_entry = svc._update_index(scope, scope_id, loser_key, "", "", "", _now_ts(), "remove")
+        _delete_row(db, loser_key, scope, scope_id)
     except Exception as e:
         logger.warning(
             "contradiction_resolved forget failed key=%s: %s", loser_key, type(e).__name__
@@ -587,16 +568,20 @@ async def _heal_contradiction(
             description=f"forget failed: {type(e).__name__}",
         )
 
+    done = f"kept {winner_key}, forgot {loser_key}"
+    if loser_path is None:
+        what = "database row and index entry" if had_entry else "database row"
+        done += f" (only its {what}: {no_file})"
     return HealAction(
         "contradiction_resolved",
         winner_key,
         related_key=loser_key,
         status="applied",
-        description=f"kept {winner_key}, forgot {loser_key}",
-        fs_mutated=True,
+        description=done,
+        fs_mutated=loser_path is not None or had_entry,
         audit=(
             "contradiction_resolved",
-            f"kept {winner_key}, forgot {loser_key}",
+            done,
             {
                 "winner_key": winner_key,
                 "loser_key": loser_key,
@@ -628,16 +613,11 @@ async def _heal_stale_claim(
             description="description format unrecognised; no strip",
         )
 
+    key = issue.key
     try:
-        key = svc._sanitize_key(issue.key)
-        wiki_path = svc.get_wiki_path(scope, scope_id, key)
-    except ValueError:
-        return HealAction(
-            "stale_claim_pruned",
-            issue.key,
-            status="skipped",
-            description="key failed sanitisation / traversal guard",
-        )
+        wiki_path = _note_path(svc, scope, scope_id, key)
+    except ValueError as e:
+        return HealAction("stale_claim_pruned", key, status="skipped", description=str(e))
 
     if why := _lock_note(wiki_path, db):
         return HealAction("stale_claim_pruned", key, status="skipped", description=why)

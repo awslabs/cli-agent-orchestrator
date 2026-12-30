@@ -270,7 +270,8 @@ def test_non_pr_events_select_all_without_diff(
     monkeypatch.setattr(ci_changed_paths.subprocess, "check_output", unexpected_diff)
     ci_changed_paths.main()
     assert output.read_text().splitlines() == [
-        f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)
+        *(f"{name}=true" for name in (*FILTERS, *EXCLUDE_FILTERS)),
+        f"unit_matrix={json.dumps(ci_changed_paths.unit_matrix(True))}",
     ]
 
 
@@ -686,6 +687,25 @@ def test_a_docs_only_pull_request_emits_python_false(
     )
     ci_changed_paths.main()
     assert "python=false\n" in output.read_text()
+    assert f"unit_matrix={json.dumps(ci_changed_paths.unit_matrix(False))}\n" in output.read_text()
+
+
+def test_the_unit_matrix_splits_3_12_over_three_runners():
+    legs = ci_changed_paths.unit_matrix(True)["include"]
+    assert legs == [
+        {"python-version": "3.11", "part": "1/1", "label": "3.11"},
+        {"python-version": "3.12", "part": "1/3", "label": "3.12, part 1 of 3"},
+        {"python-version": "3.12", "part": "2/3", "label": "3.12, part 2 of 3"},
+        {"python-version": "3.12", "part": "3/3", "label": "3.12, part 3 of 3"},
+    ]
+    assert ci_changed_paths.unit_matrix(False) == {"include": legs[1:]}
+
+
+def test_one_part_undoes_the_split_and_restores_the_check_name(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setitem(ci_changed_paths.UNIT_TEST_PARTS, "3.12", 1)
+    assert ci_changed_paths.unit_matrix(False) == {
+        "include": [{"python-version": "3.12", "part": "1/1", "label": "3.12"}]
+    }
 
 
 _REPO = Path(__file__).resolve().parents[1]

@@ -33,6 +33,30 @@ def _launch(terminal_id: str) -> None:
     )
 
 
+def _child(terminal_id: str, parent: str) -> None:
+    """A launch whose edge names ``parent``'s open launch, as a handoff records it."""
+    database.create_launch_record(
+        terminal_id=terminal_id,
+        session_name="s",
+        provider="kiro_cli",
+        target_name="dev",
+        target_kind="installed",
+        launched_model=None,
+        model_honored=None,
+        spawn_edge=SpawnEdgeInput(
+            "handoff",
+            "caller",
+            parent,
+            database.get_spawn_parent_info(parent).launch_id,
+            None,
+            None,
+            "a" * 32,
+            "c" * 16,
+            "b" * 16,
+        ),
+    )
+
+
 def _age_edges(days: int) -> None:
     old = datetime.now(timezone.utc) - timedelta(days=days)
     with database.SessionLocal() as db:
@@ -74,6 +98,30 @@ class TestRetention:
         assert [e["terminal_id"] for e in database.list_spawn_edges()] == ["live0001"]
         # The launch record itself is never deleted.
         assert database.get_launch_record("done0001") is not None
+
+    def test_an_ended_parent_keeps_its_edge_while_a_kept_child_names_it(self, isolated_memory_db):
+        """#1667: pruning the parent would hide its live child from a walk down."""
+        _launch("top00001")
+        _child("mid00001", "top00001")
+        _child("low00001", "mid00001")
+        database.finalize_launch_records(["top00001", "mid00001"], "deleted")
+        _age_edges(120)
+        assert data_foundation.prune_expired_spawn_edges() == 0
+        assert [e["terminal_id"] for e in database.list_spawn_edges()] == [
+            "top00001",
+            "mid00001",
+            "low00001",
+        ]
+
+    def test_an_ended_chain_with_nothing_kept_below_goes_in_one_sweep(self, isolated_memory_db):
+        _launch("top00002")
+        _child("mid00002", "top00002")
+        _child("low00002", "mid00002")
+        _launch("live0002")
+        database.finalize_launch_records(["top00002", "mid00002", "low00002"], "deleted")
+        _age_edges(120)
+        assert data_foundation.prune_expired_spawn_edges() == 3
+        assert [e["terminal_id"] for e in database.list_spawn_edges()] == ["live0002"]
 
     def test_zero_keeps_all(self, isolated_memory_db, monkeypatch):
         _launch("done0002")

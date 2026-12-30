@@ -35,6 +35,11 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+
+# Imported here, not first inside a test: tests below replace
+# ``memory_service.MemoryService`` with a factory function, and a first import of this
+# module during such a test would bind that function for the rest of the session.
+from cli_agent_orchestrator.services import memory_relationship_service  # noqa: F401
 from cli_agent_orchestrator.services import wiki_lint
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.services.wiki_lint import (

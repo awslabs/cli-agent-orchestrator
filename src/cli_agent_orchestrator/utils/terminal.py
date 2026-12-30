@@ -643,14 +643,18 @@ def wait_for_initial_delivery(
                 f"confirmed ({kind}): {detail}"
             )
         if payload.get("status") == TerminalStatus.ERROR.value:
+            # The server persists the deferred-init failure (which sets ERROR)
+            # before it writes the delivery verdict, so this poll can land in
+            # between, including for a kind written after the task was typed.
+            # Without a verdict, do not say it was not delivered (#882).
             failure = payload.get("deferred_init_failure")
-            detail = (
-                failure.get("message")
-                if isinstance(failure, dict) and failure.get("message")
-                else None
-            )
+            failure = failure if isinstance(failure, dict) else {}
+            kind = failure.get("kind")
+            detail = failure.get("message")
             raise click.ClickException(
-                f"Terminal {terminal_id} reached ERROR before the initial message was delivered"
+                f"Terminal {terminal_id} reached ERROR; delivery of the initial message "
+                "was not confirmed"
+                + (f" ({kind})" if kind else "")
                 + (f": {detail}" if detail else "")
             )
         time.sleep(polling_interval)
