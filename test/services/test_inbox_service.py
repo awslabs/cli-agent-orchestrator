@@ -898,6 +898,63 @@ class TestCodexEmptyTurnInboxIntegration:
                 event_bus.set_loop(None)
 
 
+class TestCodexHooksReviewHoldsDelivery:
+    """A message for a Codex that asks about its hooks waits until the dialog is gone."""
+
+    FIXTURES = Path(__file__).parent.parent / "providers" / "fixtures"
+
+    @pytest.mark.parametrize("native", [None, TerminalStatus.IDLE], ids=["tmux", "herdr"])
+    @pytest.mark.parametrize("dialog", ["menu", "panel"])
+    def test_queued_message_is_typed_only_after_the_dialog_closes(self, dialog, native):
+        from cli_agent_orchestrator.providers.codex import CodexProvider
+        from cli_agent_orchestrator.services import terminal_service as ts
+
+        def pane(name):
+            return (self.FIXTURES / f"codex_hooks_{name}_v0180.txt").read_text(encoding="utf-8")
+
+        provider = CodexProvider("term-1", "session", "window")
+        backend = MagicMock()
+        backend.get_native_status.return_value = native
+        backend.supports_event_inbox.return_value = native is not None
+        backend.event_inbox_confirms_submit.return_value = False
+        backend.get_history.return_value = pane(dialog)
+        monitor = MagicMock()
+        monitor.get_status.side_effect = lambda _tid: provider.get_status(
+            "" if native is not None else backend.get_history.return_value
+        )
+        states = {1: MessageStatus.PENDING}
+
+        def update(message_id, status, expected_status=None):
+            states[message_id] = status
+            return True
+
+        service = "cli_agent_orchestrator.services.inbox_service"
+        with (
+            patch("cli_agent_orchestrator.backends.registry._backend", backend),
+            patch(f"{service}.INBOX_SUBMIT_CONFIRMATION", False),
+            patch(f"{service}.EAGER_INBOX_DELIVERY", True),
+            patch(f"{service}.status_monitor", monitor),
+            patch(f"{service}.provider_manager.get_provider", return_value=provider),
+            patch(f"{service}.get_pending_messages", return_value=[_make_message()]),
+            patch(f"{service}.update_message_status", side_effect=update),
+            patch(f"{service}.list_open_message_edges", return_value=[]),
+            patch.object(InboxService, "_own_input_not_started", return_value=False),
+            patch.object(InboxService, "_person_is_typing", return_value=False),
+            patch.object(ts, "dispatch_input", return_value=1) as dispatch,
+        ):
+            inbox = InboxService()
+            inbox.deliver_pending("term-1")
+            dispatch.assert_not_called()
+            assert states == {1: MessageStatus.PENDING}
+
+            backend.get_history.return_value = pane("closed")
+            inbox.deliver_pending("term-1")
+
+        dispatch.assert_called_once()
+        assert "hello" in dispatch.call_args.args[1]
+        assert states == {1: MessageStatus.DELIVERED}
+
+
 class TestDeliverPending:
     """Tests for InboxService.deliver_pending()."""
 
