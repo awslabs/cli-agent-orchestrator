@@ -18,7 +18,8 @@ Nothing is sent. The code is in `src/cli_agent_orchestrator/services/actions/`. 
 `cao act rules --workplace NAME` shows where the rules file is and what it says. Write the file by
 hand, then run `cao act rules confirm --workplace NAME` in a terminal and type `yes`.
 
-`cao act propose open_pr` takes the options of `check` and always makes that one read with `gh`.
+`cao act propose open_pr` takes the options of `check` without `--local-base` and `--online`, and
+makes that one read with `gh` unless it stops earlier.
 `cao act status` lists what waits, and `cao act status ID` shows one in full.
 
 ## How to drive it
@@ -57,7 +58,7 @@ both outputs.
 ## What usually lies
 
 - Symptom: exit code 0, but the push must not go out. Cause: 0 says that everything was measured,
-  and a complete check can hold a blocker (`cli/commands/act.py:321`). Fix: read the decision.
+  and a complete check can hold a blocker (`cli/commands/act.py:327`). Fix: read the decision.
 - Symptom: a rule covers the action, but the decision is not `allow`. Cause: a refusal and a change in
   `.github` come before every rule, and a file that changed after the confirmation has no active
   rules (`services/actions/decision.py:94-108`). Fix: read the codes after the decision.
@@ -82,11 +83,11 @@ both outputs.
   reports `content_opaque` and `lines_unknown` (`services/actions/git_facts.py:113-121`,
   `services/actions/measure.py:112-113`). Fix: none; look at the file yourself.
 - Symptom: a rule allows it, but the proposal still waits. Cause: `propose` saves everything that
-  isn't refused as waiting (`services/actions/proposals.py:81`). Fix: none; that is meant.
+  isn't refused as waiting (`services/actions/proposals.py:86`). Fix: none; that is meant.
 - Symptom: the branch has a new commit, but `status` shows the old one. Cause: a proposal is a copy
-  (`services/actions/proposals.py:77`). Fix: reject it and propose again.
+  (`services/actions/proposals.py:81`). Fix: reject it and propose again.
 - Symptom: `status ID` shows the text, but no size and no secret scan. Cause: the clone was deleted
   or moved, and the copy borrows its older history (`services/actions/git_facts.py:166`). Fix:
   reject it and propose again.
 - Symptom: the same proposal gives back an old id. Cause: an identical one waits already
-  (`services/actions/store.py:151`). Fix: none; use that id.
+  (`services/actions/store.py:165`). Fix: none; use that id.

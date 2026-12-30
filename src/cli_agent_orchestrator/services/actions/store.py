@@ -88,13 +88,23 @@ def migrate(connection: sqlite3.Connection) -> None:
         )""")
 
 
-def prepare() -> None:
-    """Bring the database up to date. It holds the texts, so other users must not read it."""
+def prepare(make: bool = False) -> bool:
+    """Whether there is a table to work with. ``make`` adds it, and CAO's database if needed."""
     from cli_agent_orchestrator.clients.database import init_db
 
-    init_db()
-    if constants.DATABASE_FILE.stat().st_mode & 0o077:
+    known = "SELECT 1 FROM sqlite_master WHERE name = 'act_actions'"
+    ready = constants.DATABASE_FILE.exists()
+    if ready:
+        with _open() as connection:
+            ready = connection.execute(known).fetchone() is not None
+    if make and not ready:
+        init_db()
+        with _open() as connection:
+            migrate(connection)
+    # It holds the texts, so other users must not read it.
+    if (make or ready) and constants.DATABASE_FILE.stat().st_mode & 0o077:
         raise StoreError("other users can read CAO's database file; make it private: chmod 600")
+    return make or ready
 
 
 @contextmanager
@@ -103,7 +113,7 @@ def _open(write: bool = False) -> Iterator[sqlite3.Connection]:
     with closing_transaction(connection):
         connection.row_factory = sqlite3.Row
         if write:
-            connection.execute("PRAGMA secure_delete = ON")  # An emptied text leaves no trace.
+            connection.execute("PRAGMA secure_delete = ON")  # No promise: copies can be elsewhere.
             connection.execute("BEGIN IMMEDIATE")
         yield connection
 
@@ -122,8 +132,12 @@ def _record(connection: sqlite3.Connection, action: Action) -> None:
     )
 
 
-def _find(connection: sqlite3.Connection, where: str, *values: object) -> list[Action]:
-    query = f"SELECT {_COLUMNS} FROM act_actions WHERE {where} ORDER BY created_at, id"
+def _find(
+    connection: sqlite3.Connection, where: str, *values: object, texts: bool = False
+) -> list[Action]:
+    """The rows, oldest first. The title and the text are read only if they are asked for."""
+    columns = _COLUMNS if texts else _COLUMNS.replace("title, body", "NULL AS title, NULL AS body")
+    query = f"SELECT {columns} FROM act_actions WHERE {where} ORDER BY created_at, id"
     return [Action(**dict(row)) for row in connection.execute(query, values)]
 
 
@@ -155,7 +169,7 @@ def save(action: Action) -> Action:
     with _open(write=True) as connection:
         _expire(connection, action.created_at)
         wanted = [values[name] for name in _SAME]
-        if found := _find(connection, f"state = 'asked' AND {same}", *wanted):
+        if found := _find(connection, f"state = 'asked' AND {same}", *wanted, texts=True):
             return found[0]
         marks = ", ".join(f":{name}" for name in values)
         connection.execute(f"INSERT INTO act_actions ({_COLUMNS}) VALUES ({marks})", values)
@@ -171,16 +185,26 @@ def reject(action_id: str, reason: str | None) -> Action | None:
         return _end(connection, action_id, "rejected", now, reason)
 
 
-def actions() -> list[Action]:
-    """Every proposal, oldest first. Those that waited too long are ended first."""
+def expire() -> None:
+    """End the proposals that waited too long. Nothing is written if there are none."""
     now = int(time.time())
     with _open() as connection:
-        found = _find(connection, "1")
-    if any(action.state == "asked" and action.expires_at <= now for action in found):
+        late = _find(connection, "state = 'asked' AND created_at <= ?", now - WAIT_SECONDS)
+    if late:
         with _open(write=True) as connection:
             _expire(connection, now)
-            found = _find(connection, "1")
-    return found
+
+
+def waiting() -> list[Action]:
+    """The proposals that wait, without their title and text."""
+    with _open() as connection:
+        return _find(connection, "state = 'asked'")
+
+
+def get(action_id: str) -> Action | None:
+    """One proposal in full, also one that has ended."""
+    with _open() as connection:
+        return next(iter(_find(connection, "id = ?", action_id, texts=True)), None)
 
 
 def is_waiting(action_id: str) -> bool:

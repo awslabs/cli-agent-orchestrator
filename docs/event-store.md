@@ -91,7 +91,7 @@ write fails, the proposal is not saved. With `events.enabled` off, only the row 
 `kind` (today always `open_pr`), `state` (`asked` or `ended`), `outcome` (`rejected` or `expired`,
 only on `act.ended`) and `launch_id`, the launch that asked, if CAO knows it. It never has the
 title, the text, the repository or the reason. A proposal that ran out of time gets its `act.ended`
-when the next `cao act` command looks, so the event's `ts` can be later.
+when the next `propose`, `status` or `reject` runs, so the event's `ts` can be later.
 
 ## HTTP API
 

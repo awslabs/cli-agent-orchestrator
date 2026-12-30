@@ -552,7 +552,7 @@ output, the exit codes and the limits.
 |------------|--------------|
 | `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
 | `propose open_pr --workplace NAME --repo OWNER/NAME --base BRANCH --branch BRANCH --title-file FILE [OPTIONS]` | Save a pull request for a person to read |
-| `status [ID] [--all]` | List the proposals that wait, or show one in full |
+| `status [ID]` | List the proposals that wait, or show one in full |
 | `reject ID [--reason TEXT]` | End a proposal that waits |
 | `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
 

@@ -63,7 +63,8 @@ pull request's text answer "not supported yet".
 
 ## Propose a pull request
 
-An agent, or you, saves the pull request with the same options as `check`:
+An agent, or you, saves the pull request. The options are those of `check`, without `--local-base`
+and `--online`:
 
 ```bash
 cao act propose open_pr --workplace shop --repo acme/shop --base main --branch fix/login \
@@ -83,19 +84,22 @@ Saved as 7b82b771 · waits for a person until 2027-01-02 08:33 UTC
 A person can read it with: cao act status 7b82b771
 ```
 
-It always asks GitHub once, as `check --online` does. There is no `--local-base`. Only `open_pr`
-works. Your rules make no difference here: also what a rule allows waits for a person. What the
-check refuses is not saved, and neither is a branch without a new commit (`nothing_to_send`).
+Only `open_pr` works. `propose` asks GitHub once, as `check --online` does, unless it stops earlier:
+for a wrong option, a clone that can't be read or a name that matches a secret pattern. Your rules
+make no difference here: also what a rule allows waits for a person. What the check refuses is not
+saved, and neither is a branch without a new commit (`nothing_to_send`).
 
 The base commit has to be in your clone, because `propose` fetches nothing. If it isn't, the answer
 is `base_not_local` with the `git fetch` command that gets it. Run that and propose again.
 
-GitHub's limits count: 256 characters for the title and 65,536 for the text. The title is one line
-without spaces around it, so write its file without a newline at the end.
+CAO has limits here: 256 characters for the title, 65,536 for the text and 32 MiB for the packed
+commits. The title is one line without spaces around it, so write its file without a newline at the
+end.
 
 What is saved is a copy: the commits, the title and the text. If you change the branch later, the
 proposal stays as it was; reject it and propose again. The same proposal a second time gives back
-the first one, as long as that one waits.
+the first one, as long as that one waits, with what was measured for it. If the base branch has moved
+on GitHub since, one line says so.
 
 ### Read and reject
 
@@ -105,15 +109,16 @@ nothing:
 ```text
 Open a pull request in acme/shop · fix/login → main
 Proposal 7b82b771 · waiting · workplace shop
-Asked by: launch 41 (developer), 2026-12-30 08:33 UTC
+Asked by: launch 41, 2026-12-30 08:33 UTC
+Base: 27a22db7d0c0c273ea4e8b1d410a6b187ba54dbd, where GitHub's main was then
+Head: 5a268a71c6dbdb61f45de920efe1b52b80cdfa9f
 Waits until: 2027-01-02 08:33 UTC
-GitHub's main was at 7e2eb5594b0c8e778ecb82c87c162c2a04c990f5 then
 1 file, about +2 −1 against GitHub's main
 Outgoing commits: 1
-  | f7a6da9eb8af Wait longer for the login
+  | 5a268a71c6db Wait longer for the login
 Secret scan: no pattern match
-Changes: git -C ~/.cao/act/shop/actions/7b82b771 diff 7e2eb559...f7a6da9e
-History: git -C ~/.cao/act/shop/actions/7b82b771 log -p 7e2eb559..f7a6da9e
+Changes: env -i ... git ... diff 27a22db7d0c0...5a268a71c6db
+History: env -i ... git ... log -c 27a22db7d0c0..5a268a71c6db
 Title: Wait longer for the login
 Text:
   | The login gave up after 5 seconds on slow networks.
@@ -123,26 +128,34 @@ A backslash is shown as two, a control or invisible character as an escape.
 Nothing was sent
 ```
 
-The two `git` commands (shortened here) show the lines of the change, and each commit by itself.
-Text from the proposal stands behind a `|`, so it can't look like a line of CAO.
+The two `git` commands are shortened here. The first shows the change that was measured, the second
+what each commit changes. They read the copy as the measurement does: with the attributes in the
+proposed commit and without your own Git settings. Status lists the first lines of at most 50 commits;
+the second command shows all.
 
-"Asked by" is the CAO agent whose terminal ran the command. It is a hint, not a proof.
+Text from the proposal stands behind a `|`, so it can't look like a line of CAO. `Text: none` means
+that no text was given, `Text: empty` that its file was empty.
 
-`cao act reject ID --reason "Too big"` ends a proposal. After three days it ends by itself. In both
-cases CAO removes the title, the text and the copy of the commits. It keeps a line with the
-repository, the branches, the commit ids, the outcome and your reason; `cao act status --all` lists
-these.
+"Asked by" is the CAO launch whose terminal ran the command. It is a hint, not a proof.
+
+`cao act reject ID --reason "Too big"` ends a proposal. A reason with a key in it is refused. A
+proposal that waited for three days ends when the next `propose`, `status` or `reject` runs; without
+one it stays. When a proposal ends, CAO clears its title and text and removes the copy of its commits.
+If a copy can't be removed, the answer says where it is, and the next command tries again. This is no
+secure erasure: old bytes can stay on the disk or in a backup. The repository, the branches, the
+commit ids, the outcome and your reason stay; `cao act status ID` still shows them.
 
 ### Where it is
 
-The title and the text are in CAO's database. The commits are in a folder of their own,
-`act/WORKPLACE/actions/ID` in CAO's home. Both are only for your user, and like the rules they are
-no protection against a program that runs as you. If other users can read the database file,
-nothing is saved.
+The title and the text are in CAO's database, in a table that the first `propose` makes. The commits
+are in a folder of their own, `act/WORKPLACE/actions/ID` in CAO's home. Both are only for your user,
+and like the rules they are no protection against a program that runs as you. If other users can read
+the database file, the commands stop. They also stop if one of these folders is a link. If you switch
+`act.enabled` off, what was saved stays.
 
 The folder holds only the outgoing commits and borrows older history from your clone. If you delete
-or move the clone, the title and the text are still shown, but the size and the secret scan are not.
-Reject the proposal then, and propose it again.
+or move the clone, the ids, the title and the text are still shown, but the size and the secret scan
+are not. Reject the proposal then, and propose it again.
 
 ## What is measured
 
@@ -247,9 +260,9 @@ to read `decision`.
 | 2 | Wrong use, or `act.enabled` is off |
 | 3 | Something is unknown. The reasons say what |
 
-For `propose`, 0 means that the proposal is saved. With every other code nothing is saved: 1 is a
-refusal or a failure, such as a full disk, 2 is wrong use or `act.enabled` is off, and 3 means that
-something is unknown.
+For `propose`, 0 means that the proposal is saved or waits already. 1 is a refusal or a failure, such
+as a full disk, 2 is wrong use or `act.enabled` is off, and 3 means that something is unknown. With
+these nothing is saved. If you interrupt the command, `cao act status` shows whether it was.
 
 ## JSON
 
@@ -258,7 +271,9 @@ something is unknown.
 an error message.
 
 `propose --json` prints the same object with the `mode` `proposal` and one more field, `action`: the
-`id`, the `state` (`asked`) and `expires_at` in Unix seconds. It is `null` if nothing was saved. If
+`id`, the `state` (`asked`), `expires_at` in Unix seconds and `new_base`. That is the commit of the
+base branch on GitHub now, if it moved since the same proposal was saved, else `null`; `measurement`
+is always about the saved base. `action` is `null` if nothing was saved. If
 a failure stopped it, there is no object, only an error message.
 
 In `decision`, `answer` is `allow`, `ask` or `refuse`, and `reasons` lists the codes that led to it.

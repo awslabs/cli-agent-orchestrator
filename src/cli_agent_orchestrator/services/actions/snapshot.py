@@ -3,66 +3,73 @@
 It lies in CAO's home and only its owner can enter it. The outgoing commits are copied. Older history
 is borrowed from the clone, so without the clone the copy can't be measured any more.
 
-Whoever makes a folder holds a lock on it until the proposal is saved. A crash frees the lock. So a
-folder without a waiting proposal that nobody has locked is left over, and :func:`sweep` removes it.
+Whoever makes a folder holds a lock on it until the proposal is saved. Only :func:`sweep` removes
+one: if nobody has locked it and no proposal waits for it. A link is never followed below CAO's home.
 """
 
 import fcntl
 import os
+import re
 import secrets
 import shutil
+import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from cli_agent_orchestrator.services.actions.git_facts import LocalRepository
-from cli_agent_orchestrator.services.actions.rules import workplace_folder
+from cli_agent_orchestrator.services.actions.rules import is_workplace, workplace_folder
 
-
-@dataclass
-class Snapshot:
-    id: str
-    path: Path
-    kept: bool = False
-    """Set it once the proposal is saved. Otherwise the folder is removed."""
+_ID = re.compile(r"[0-9a-f]{8}")
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def snapshot_path(workplace: str, action_id: str) -> Path:
     return workplace_folder(workplace) / "actions" / action_id
 
 
-def _lock(folder: Path) -> int | None:
-    """An open descriptor that holds the lock, or None if someone else has it."""
-    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+@contextmanager
+def _opened(*names: str, make: bool = False) -> Iterator[int]:
+    """The folder with these names, one in the other, in CAO's home. A link is an error."""
+    home = workplace_folder("x").parent.parent
+    if make:
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(descriptor)
-        return None
-    except BaseException:
-        os.close(descriptor)
-        raise
-    return descriptor
+        for name in names:
+            if make:
+                with suppress(FileExistsError):
+                    os.mkdir(name, 0o700, dir_fd=folder)
+            if stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                raise OSError(f"{name} in CAO's folder for proposals is a link; put a folder there")
+            inner = os.open(name, _FOLDER, dir_fd=folder)
+            os.close(folder)
+            folder = inner
+        yield folder
+    finally:
+        os.close(folder)
+
+
+def checked_path(workplace: str, action_id: str) -> Path:
+    """Where a copy is, if there is no link on the way or in it."""
+    path = snapshot_path(workplace, action_id)
+    with _opened("act", workplace, "actions", action_id):
+        if any(inside.is_symlink() for inside in path.rglob("*")):
+            raise OSError(f"something in the copy of {action_id} is a link; reject the proposal")
+    return path
 
 
 @contextmanager
-def create_snapshot(clone: LocalRepository, workplace: str) -> Iterator[Snapshot]:
-    """A new locked folder that borrows the objects of ``clone``."""
+def create_snapshot(clone: LocalRepository, workplace: str) -> Iterator[str]:
+    """The id of a new locked folder that borrows the objects of ``clone``."""
     action_id = secrets.token_hex(4)
-    folder = snapshot_path(workplace, action_id)
-    parents = (folder.parent.parent.parent, folder.parent.parent, folder.parent)
-    for parent in parents:
-        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any(parent.is_symlink() for parent in parents):
-        raise OSError("the folder for proposals is a link or in a linked folder")
-    folder.mkdir(mode=0o700)
-    snapshot, lock = Snapshot(action_id, folder), None
+    with _opened("act", workplace, "actions", make=True) as parent:
+        fcntl.flock(parent, fcntl.LOCK_EX)  # So no sweep sees the folder before it is locked.
+        os.mkdir(action_id, 0o700, dir_fd=parent)
+        lock = os.open(action_id, _FOLDER, dir_fd=parent)
+        fcntl.flock(lock, fcntl.LOCK_EX)
     try:
-        lock = _lock(folder)
-        if lock is None or not folder.exists():  # A sweep came between the two lines above.
-            raise OSError("the folder for the proposal was removed; try again")
-        git = folder / ".git"
+        git = snapshot_path(workplace, action_id) / ".git"
         git.mkdir()
         borrowed = os.fsencode(clone.lend_to(git))
         if b"\n" in borrowed:
@@ -70,35 +77,30 @@ def create_snapshot(clone: LocalRepository, workplace: str) -> Iterator[Snapshot
         for name in ("info", "pack"):
             (git / "objects" / name).mkdir(parents=True)
         (git / "objects" / "info" / "alternates").write_bytes(borrowed + b"\n")
-        yield snapshot
+        yield action_id
     finally:
-        if not snapshot.kept:
-            shutil.rmtree(folder, ignore_errors=True)
-        if lock is not None:
-            os.close(lock)
+        os.close(lock)
 
 
-def remove(workplace: str, action_id: str) -> bool:
-    """Remove the folder of a proposal that has ended. False if it is still there."""
-    folder = snapshot_path(workplace, action_id)
-    shutil.rmtree(folder, ignore_errors=True)
-    return not folder.exists()
+def _is_left_over(folder: int) -> bool:
+    """Whether an open folder has the form of a copy, and nobody works on it."""
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return set(os.listdir(folder)) <= {".git"}
 
 
 def sweep(is_waiting: Callable[[str], bool]) -> None:
-    """Remove the folders of proposals that don't wait any more, or were never saved."""
-    for folder in workplace_folder("x").parent.glob("*/actions/*"):
-        if folder.parent.is_symlink() or folder.parent.parent.is_symlink():
-            continue
-        try:
-            lock = _lock(folder)
-        except OSError:  # Gone in the meantime, or not a folder of ours.
-            continue
-        if lock is None:
-            continue
-        try:
-            # Asked with the lock held: its maker saves the proposal before it lets go.
-            if not is_waiting(folder.name):
-                shutil.rmtree(folder, ignore_errors=True)
-        finally:
-            os.close(lock)
+    """Remove the copies of proposals that don't wait any more, or were never saved."""
+    skipped = (FileNotFoundError, NotADirectoryError, PermissionError)
+    with suppress(FileNotFoundError), _opened("act") as act:
+        for workplace in filter(is_workplace, os.listdir(act)):
+            place = ("act", workplace, "actions")
+            with suppress(*skipped), _opened(*place) as parent:
+                fcntl.flock(parent, fcntl.LOCK_EX)
+                for name in filter(_ID.fullmatch, os.listdir(parent)):
+                    with suppress(*skipped), _opened(*place, name) as folder:
+                        # Asked with the lock held: its maker saves before it lets go.
+                        if _is_left_over(folder) and not is_waiting(name):
+                            shutil.rmtree(name, ignore_errors=True, dir_fd=parent)

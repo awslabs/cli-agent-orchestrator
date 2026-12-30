@@ -2,7 +2,9 @@
 
 import os
 import shlex
+import sqlite3
 import time
+from contextlib import suppress
 from dataclasses import dataclass, replace
 
 from cli_agent_orchestrator.services.actions import snapshot, store
@@ -33,6 +35,8 @@ class Proposal:
     decision: Decision
     action: store.Action | None = None
     is_new: bool = False
+    new_base: str | None = None
+    """Where the base is on GitHub now, if it moved since a waiting proposal was saved."""
 
 
 def _launch_id() -> int | None:
@@ -74,8 +78,9 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
         git, gh = find_program("git"), find_program("gh")
         with LocalRepository(directory, git) as clone:
             intent = replace(intent, head=clone.resolve_head(intent.head))
-            with snapshot.create_snapshot(clone, intent.workplace) as copy:
-                with LocalRepository(str(copy.path), git) as repository:
+            with snapshot.create_snapshot(clone, intent.workplace) as action_id:
+                folder = snapshot.snapshot_path(intent.workplace, action_id)
+                with LocalRepository(str(folder), git) as repository:
                     result = measure_action(intent, repository, lambda it: read_target(it, gh))
                     proposal = answer(_for_the_proposer(intent, result))
                     if proposal.decision.answer == "refuse":
@@ -84,7 +89,7 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
                     base, head = str(result.base_oid), str(result.head_oid)
                     repository.copy_outgoing(head, base)
                 wanted = store.Action(
-                    id=copy.id,
+                    id=action_id,
                     workplace=intent.workplace,
                     kind=intent.kind,
                     repo=intent.base_repo,
@@ -99,13 +104,21 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
                     created_at=int(time.time()),
                 )
                 saved = store.save(wanted)
-                copy.kept = saved.id == copy.id
-                return replace(proposal, action=saved, is_new=copy.kept)
+        if saved.id == action_id:
+            return replace(proposal, action=saved, is_new=True)
+        # Its own measurement, not the new one: that belongs to a copy that isn't kept.
+        moved = base if base != saved.base_oid else None
+        return replace(answer(look_at(saved)[0]), action=saved, new_base=moved)
     except Unmeasured as error:
         return answer(Measurement((error.reason,), intent=intent))
+    finally:
+        # The rows decide which copies stay, also after an interrupt. If they can't be read now,
+        # the next command does it.
+        with suppress(sqlite3.Error, OSError):
+            snapshot.sweep(store.is_waiting)
 
 
-def look_at(action: store.Action) -> tuple[Proposal, list[tuple[str, str]]]:
+def look_at(action: store.Action) -> tuple[Measurement, list[tuple[str, str]]]:
     """Measure a waiting proposal again from its copy, and list its commits: id and first line.
 
     GitHub isn't asked: its state is the one that was read for the proposal. Raises
@@ -125,14 +138,14 @@ def look_at(action: store.Action) -> tuple[Proposal, list[tuple[str, str]]]:
     )
     base = RemoteRef("present", action.base_oid)
     then = RemoteFacts(base, RemoteRef("absent"), "none", repository_id=action.repo_id)
-    folder = snapshot.snapshot_path(action.workplace, action.id)
+    detail = f"the copy of {action.id} needs the clone that it came from. Reject it, propose again"
+    missing = Unmeasured("objects_missing", detail)
+    try:
+        folder = snapshot.checked_path(action.workplace, action.id)
+    except FileNotFoundError:
+        raise missing from None
     with LocalRepository(str(folder), find_program("git")) as repository:
-        if not (folder.is_dir() and repository.has_commit(action.base_oid)):
-            detail = (
-                "their copy needs the clone that they came from. Reject this and propose it again"
-            )
-            raise Unmeasured("objects_missing", detail)
+        if not repository.has_commit(action.base_oid):
+            raise missing
         result = measure_action(intent, repository, lambda _: then)
-        commits = repository.outgoing_commits(action.head_oid, action.base_oid)
-    rules = load_rules(action.workplace)
-    return Proposal(result, rules, decide(intent, result, rules, Context())), commits
+        return result, repository.outgoing_commits(action.head_oid, action.base_oid)

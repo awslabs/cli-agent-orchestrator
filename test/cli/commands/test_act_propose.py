@@ -2,6 +2,7 @@
 database and a fake ``gh``. Nothing here uses the network.
 """
 
+import fcntl
 import json
 import os
 import shlex
@@ -10,6 +11,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from test.cli.commands.test_act import OTHER_SECRET, SECRET, FakeGh, Repo
@@ -65,12 +67,17 @@ class Act:
     def new(self, **texts) -> str:
         return self.propose(**texts)["action"]["id"]
 
+    def make_database(self) -> None:
+        assert store.prepare(make=True)
+
     @property
     def folders(self) -> list[str]:
         parent = self.home / "act" / "shop" / "actions"
         return sorted(path.name for path in parent.iterdir()) if parent.exists() else []
 
     def rows(self) -> list[dict]:
+        if not store.prepare():
+            return []
         with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
             connection.row_factory = sqlite3.Row
             found = connection.execute("SELECT * FROM act_actions ORDER BY created_at, id")
@@ -119,7 +126,12 @@ def test_a_proposal_is_saved_exactly_and_nothing_is_sent(act, repo, gh, tmp_path
     assert (row["state"], row["outcome"], row["launch_id"]) == ("asked", None, None)
     assert answer["mode"] == "proposal" and answer["decision"]["answer"] == "ask"
     expires = row["created_at"] + 3 * 24 * 60 * 60
-    assert answer["action"] == {"id": row["id"], "state": "asked", "expires_at": expires}
+    assert answer["action"] == {
+        "id": row["id"],
+        "state": "asked",
+        "expires_at": expires,
+        "new_base": None,
+    }
     assert act.folders == [row["id"]]
     assert mode(act.home / "act" / "shop" / "actions" / row["id"]) == 0o700
     assert mode(act.home / "act" / "shop" / "actions") == 0o700
@@ -167,17 +179,16 @@ def test_a_rule_that_allows_makes_no_difference(act):
     assert act.rows()[0]["state"] == "asked" and act.folders == [act.rows()[0]["id"]]
 
 
-def test_the_launch_that_asks_is_named(act, monkeypatch):
+def test_the_launch_that_asks_is_kept(act, monkeypatch):
     launch = database.create_launch_record(
         "ab12cd34", "cao-x", "claude_code", "developer", None, None, None
     )
     monkeypatch.setenv("CAO_TERMINAL_ID", "ab12cd34")
     action_id = act.new()
     assert act.rows()[0]["launch_id"] == launch
-    assert f"Asked by: launch {launch} (developer), " in act.run("status", action_id)
+    assert f"Asked by: launch {launch}, " in act.run("status", action_id)
     monkeypatch.setenv("CAO_TERMINAL_ID", "00000000")
-    other = act.new(title="Another")
-    assert "Asked by: not known (no launch of CAO), " in act.run("status", other)
+    assert "Asked by: not known, " in act.run("status", act.new(title="Another"))
 
 
 # --- The same proposal again ------------------------------------------------------------------
@@ -250,14 +261,14 @@ def test_the_same_proposal_from_two_at_once_is_saved_once(act):
 def test_a_save_looks_and_writes_in_one_step(act, monkeypatch):
     real, tries = store._find, []
 
-    def find(connection, where, *values):
+    def find(connection, where, *values, **options):
         if where.startswith("state = 'asked' AND"):
             # Another process can't save anything between the look and the write.
             with closing_transaction(sqlite3.connect(constants.DATABASE_FILE, timeout=0)) as other:
                 with pytest.raises(sqlite3.OperationalError, match="locked"):
                     other.execute("BEGIN IMMEDIATE")
             tries.append(where)
-        return real(connection, where, *values)
+        return real(connection, where, *values, **options)
 
     monkeypatch.setattr(store, "_find", find)
     act.new()
@@ -412,7 +423,7 @@ def test_only_open_pr_and_only_when_switched_on(act, gh):
 
 
 def test_a_locked_database_saves_nothing(act, monkeypatch):
-    act.run("status")
+    act.make_database()
     monkeypatch.setattr(store, "_BUSY_SECONDS", 0.05)
     real = store.save
 
@@ -429,7 +440,7 @@ def test_a_locked_database_saves_nothing(act, monkeypatch):
 
 
 def test_a_full_disk_saves_nothing(act, monkeypatch):
-    act.run("status")
+    act.make_database()
     real = sqlite3.connect
 
     def full(*args, **kwargs):
@@ -447,7 +458,7 @@ def test_a_full_disk_saves_nothing(act, monkeypatch):
 
 @pytest.mark.parametrize("method", ["mkdir", "write_bytes"])
 def test_a_folder_that_can_not_be_written_saves_nothing(act, monkeypatch, method):
-    act.run("status")
+    act.make_database()
     real = getattr(Path, method)
 
     def full(path, *args, **kwargs):
@@ -462,21 +473,15 @@ def test_a_folder_that_can_not_be_written_saves_nothing(act, monkeypatch, method
 
 
 def test_commits_that_can_not_be_copied_save_nothing(act, monkeypatch):
-    real = snapshot.create_snapshot
+    real = git_facts.LocalRepository.copy_outgoing
 
-    def read_only(clone, workplace):
-        context = real(clone, workplace)
-        copy = context.__enter__()
-        (copy.path / ".git" / "objects" / "pack").rmdir()
-        (copy.path / ".git" / "objects" / "pack").write_text("in the way")
+    def copy(repository, head, base):
+        [pack] = act.home.glob("act/shop/actions/*/.git/objects/pack")
+        pack.rmdir()
+        pack.write_text("in the way")
+        real(repository, head, base)
 
-        class Same:
-            __enter__ = staticmethod(lambda: copy)
-            __exit__ = staticmethod(context.__exit__)
-
-        return Same()
-
-    monkeypatch.setattr(snapshot, "create_snapshot", read_only)
+    monkeypatch.setattr(git_facts.LocalRepository, "copy_outgoing", copy)
     assert "git_failed" in codes(act.propose(exit_code=3))
     assert_nothing_is_left(act)
 
@@ -512,22 +517,13 @@ def test_a_killed_proposal_is_cleaned_up_by_the_next_command(act, gh):
     assert now != left and f"Saved as {now}" in done.stdout
 
 
-def test_a_database_that_others_can_read_is_not_used(act, monkeypatch):
-    act.run("status")
-    monkeypatch.setattr(database, "_restrict_db_file_permissions", lambda: None)
+def test_a_database_that_others_can_read_is_not_used(act):
+    act.make_database()
     constants.DATABASE_FILE.chmod(0o640)
-    assert "other users can read" in act.run(*act.arguments(), exit_code=1)
+    for args in (act.arguments(), ["status"], ["reject", "01234567"]):
+        assert "other users can read" in act.run(*args, exit_code=1)
     constants.DATABASE_FILE.chmod(0o600)
     assert_nothing_is_left(act)
-
-
-def test_a_linked_folder_is_not_used(act, tmp_path):
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (act.home / "act").mkdir(parents=True)
-    (act.home / "act" / "shop").symlink_to(elsewhere)
-    assert "is a link" in act.run(*act.arguments(), exit_code=1)
-    assert list((elsewhere / "actions").iterdir()) == [] and act.rows() == []
 
 
 # --- Reading a proposal -----------------------------------------------------------------------
@@ -542,7 +538,8 @@ def test_a_person_sees_all_that_would_become_public(act, repo):
     first, second = repo.oid("HEAD~1"), repo.oid("HEAD")
     assert lines[0] == "Open a pull request in acme/shop · fix/login → main"
     assert lines[1] == f"Proposal {row['id']} · waiting · workplace shop"
-    assert f"GitHub's main was at {repo.oid('main')} then" in lines
+    assert f"Base: {repo.oid('main')}, where GitHub's main was then" in lines
+    assert f"Head: {second}" in lines
     listed = lines.index("Outgoing commits: 2")
     assert lines[listed + 1 : listed + 3] == [
         f"  | {second[:12]} second | commit",
@@ -583,7 +580,8 @@ def test_the_commands_that_it_names_show_the_change(act, repo):
         ("a\r\n\x1b[2J\x07\n", ["  | a\\r", "  | \\x1b[2J\\x07"]),
         ("a\u202eb\u200b\n", ["  | a\\u202eb\\u200b"]),
         ("a\x85b\u2028c\n", ["  | a\\x85b\\u2028c"]),
-        ("→ é 漢\n", ["  | → é 漢"]),
+        ("→ é 漢 e\u0301\n", ["  | → é 漢 e\u0301"]),
+        ("a\u034fb\ufe0f\n", ["  | a\\u034fb\\ufe0f"]),
         ("\n", ["  | "]),
     ],
 )
@@ -602,9 +600,9 @@ def test_control_characters_in_a_title_and_a_commit_are_escaped(act, repo):
     assert "\x1b" not in output and "\x07" not in output
 
 
-def test_no_text_and_an_empty_text_are_both_none(act):
-    for body in (None, ""):
-        assert "Text: none" in act.run("status", act.new(body=body))
+def test_no_text_and_an_empty_text_look_different(act):
+    assert "Text: none\n" in act.run("status", act.new(body=None))
+    assert "Text: empty\n" in act.run("status", act.new(body=""))
 
 
 @given(st.text(alphabet=st.characters()))
@@ -648,7 +646,9 @@ def test_without_the_clone_the_text_stays_and_the_rest_is_said(act, repo, tmp_pa
     shutil.rmtree(repo.path)
     output = act.run("status", action_id)
     assert "The commits can't be read, so their size and the secret scan are missing" in output
-    assert "Reject this and propose it again" in output
+    assert f"the copy of {action_id} needs the clone" in output and "propose again" in output
+    [row] = act.rows()
+    assert f"Base: {row['base_oid']}" in output and f"Head: {row['head_oid']}" in output
     assert "Title: Fix the login" in output and "  | Because it was slow." in output
     assert "Secret scan" not in output and "Changes:" not in output
     act.run("reject", action_id)
@@ -698,17 +698,46 @@ def test_a_worktree_and_a_strict_git_setting(act, repo, tmp_path, monkeypatch):
 # --- The list, rejecting and the end ----------------------------------------------------------
 
 
-def test_the_list_shows_what_waits(act):
+def test_the_list_shows_what_waits_and_reads_no_text(act, monkeypatch):
     assert act.run("status") == "Nothing waits for a person\n"
-    first = act.new()
-    second = act.new(title="Another")
+    first, second = act.new(), act.new(title="Another")
+    read, real = [], store._find
+    monkeypatch.setattr(
+        store,
+        "_find",
+        lambda *args, **options: read.extend(found := real(*args, **options)) or found,
+    )
     lines = act.run("status").splitlines()
     assert {line[:8] for line in lines} == {first, second}
-    assert all("waiting   open_pr  acme/shop · fix/login · until " in line for line in lines)
+    assert all("  open_pr  acme/shop · fix/login · until " in line for line in lines)
+    assert read and {(action.title, action.body) for action in read} == {(None, None)}
     act.run("reject", first)
-    lines = act.run("status").splitlines()
-    assert [line[:8] for line in lines] == [second, "1 ended;"]
-    assert f"{first}  rejected  open_pr  acme/shop · fix/login\n" in act.run("status", "--all")
+    assert [line[:8] for line in act.run("status").splitlines()] == [second]
+    assert "Proposal " + first + " · rejected" in act.run("status", first)
+
+
+@pytest.mark.parametrize("home", ["new", "old"])
+def test_reading_changes_nothing_in_a_home_without_proposals(act, home):
+    def content():
+        with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+            return list(connection.iterdump())
+
+    if home == "old":
+        database.init_db()
+        with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+            found = connection.execute("PRAGMA table_info(workflow_plan_request)").fetchall()
+            marks = ", ".join("'2026-01-01T00:00:00+00:00'" for _ in found)
+            connection.execute(f"INSERT INTO workflow_plan_request VALUES ({marks})")
+        before = content()
+    assert act.run("status") == "Nothing waits for a person\n"
+    act.run("status", "01234567", exit_code=1)
+    act.run("reject", "01234567", exit_code=1)
+    if home == "old":
+        assert content() == before
+        database.init_db()
+        assert content() != before  # A start of CAO does change this one.
+    else:
+        assert not constants.DATABASE_FILE.exists() and act.folders == []
 
 
 def test_a_reject_removes_the_texts_and_the_copy(act):
@@ -736,13 +765,23 @@ def test_only_a_waiting_proposal_can_be_rejected(act):
     assert len(act.rows()) == 1 and len(act.events()) == 2
 
 
+def test_a_reason_with_a_key_is_refused_and_one_with_a_word_is_shown(act):
+    action_id = act.new()
+    output = act.run("reject", action_id, "--reason", f"has {SECRET}", exit_code=2)
+    assert "aws_access_key" in output and SECRET not in output
+    assert act.rows()[0]["state"] == "asked" and act.folders == [action_id]
+    act.run("reject", action_id, "--reason", "set token = read_it_from_the_file()")
+    assert "Reason: set token = read_it_from_the_file()" in act.run("status", action_id)
+
+
 def test_a_copy_that_can_not_be_removed_is_said_and_removed_later(act, monkeypatch):
     action_id = act.new()
     with monkeypatch.context() as patch:
         patch.setattr(snapshot.shutil, "rmtree", lambda *args, **kwargs: None)
-        assert "could not be removed" in act.run("reject", action_id)
+        for args in (["reject", action_id], ["status", action_id]):
+            assert f"tries again: the copy in {act.home}" in act.run(*args)
     assert act.folders == [action_id]
-    act.run("status")
+    assert "tries again" not in act.run("status", action_id)
     assert act.folders == []
 
 
@@ -751,48 +790,60 @@ def test_after_three_days_a_proposal_ends_by_itself(act, monkeypatch, command):
     action_id = act.new()
     created, real = act.rows()[0]["created_at"], time.time
     monkeypatch.setattr(time, "time", lambda: created + 3 * 24 * 60 * 60 - 1)
-    assert f"{action_id}  waiting" in act.run("status")
+    assert f"{action_id}  open_pr" in act.run("status")
     monkeypatch.setattr(time, "time", lambda: created + 3 * 24 * 60 * 60)
     if command == "reject":
         act.run("reject", action_id, exit_code=1)
     elif command == "propose":
         assert act.new() != action_id
     else:
-        assert "Nothing waits for a person\n1 ended" in act.run("status")
+        assert act.run("status") == "Nothing waits for a person\n"
+    assert action_id not in act.folders  # The same command removes the copy, too.
     monkeypatch.setattr(time, "time", real)
     old = next(row for row in act.rows() if row["id"] == action_id)
     assert (old["outcome"], old["title"], old["body"]) == ("expired", None, None)
     assert {"event": "act.ended", "outcome": "expired"}.items() <= act.events()[1].items()
-    act.run("status")
-    assert action_id not in act.folders
 
 
-def test_a_sweep_keeps_what_waits_and_what_is_in_work(act, tmp_path):
+def test_a_sweep_keeps_what_waits_and_what_is_in_work(act):
     waiting = act.new()
     parent = act.home / "act" / "shop" / "actions"
-    outside = tmp_path / "outside"
-    for folder in (parent / "leftover", parent / "in-work", outside):
-        folder.mkdir()
-    (parent / "link").symlink_to(outside)
-    lock = snapshot._lock(parent / "in-work")
+    for name in ("0000aaaa", "0000bbbb"):
+        (parent / name).mkdir()
+    lock = os.open(parent / "0000bbbb", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
     act.run("status")
-    assert act.folders == sorted([waiting, "in-work", "link"]) and outside.is_dir()
+    assert act.folders == sorted([waiting, "0000bbbb"])
     os.close(lock)
     act.run("status")
-    assert act.folders == sorted([waiting, "link"])
+    assert act.folders == [waiting]
+
+
+def test_a_sweep_between_the_folder_and_its_lock_waits(act, monkeypatch):
+    act.make_database()
+    real, sweeps = os.mkdir, []
+
+    def mkdir(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if len(Path(path).name) == 8 and not sweeps:
+            sweeps.append(threading.Thread(target=snapshot.sweep, args=(store.is_waiting,)))
+            sweeps[0].start()
+            sweeps[0].join(timeout=0.3)
+
+    monkeypatch.setattr(os, "mkdir", mkdir)
+    action_id = act.new()
+    sweeps[0].join(timeout=30)
+    assert act.folders == [action_id]
 
 
 # --- The database and the programs ------------------------------------------------------------
 
 
-def test_a_database_without_the_table_gets_it_and_keeps_its_rows(act, monkeypatch):
-    with monkeypatch.context() as patch:
-        patch.setattr(database, "_migrate_act_actions", lambda: None)
-        database.init_db()
+def test_a_database_without_the_table_gets_it_and_keeps_its_rows(act):
+    database.init_db()
     with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
         tables = "SELECT name, sql FROM sqlite_master ORDER BY name"
         before = dict(connection.execute(tables))
-        assert "act_actions" not in before
         connection.execute(
             "INSERT INTO workflow_plan_approval VALUES ('plan', '2026-01-01', 'someone')"
         )
@@ -841,3 +892,170 @@ def test_without_git_nothing_is_saved_and_a_proposal_can_be_listed(act, tmp_path
     output = act.run("status", action_id)
     assert said in output and "Title: Fix the login" in output
     assert action_id in act.run("status")
+
+
+# --- Findings of the first review -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("disk I/O error")])
+def test_a_saved_proposal_keeps_its_copy_if_the_command_is_interrupted(act, monkeypatch, error):
+    real = store.save
+
+    def save(action):
+        real(action)
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", save)
+        act.run(*act.arguments(), exit_code=1)
+    [row] = act.rows()
+    assert row["state"] == "asked" and act.folders == [row["id"]]
+    assert act.new() == row["id"]
+    assert "Outgoing commits: 1" in act.run("status", row["id"])
+
+
+def test_a_row_that_can_not_be_read_leaves_the_copy_for_later(act, monkeypatch):
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    act.new()
+    act.run("reject", act.rows()[0]["id"])
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", fail)
+        patch.setattr(store, "is_waiting", fail)
+        assert "database is locked" in act.run(*act.arguments(), exit_code=1)
+    assert len(act.folders) == 1
+    act.run("status")
+    assert act.folders == []
+
+
+def test_a_failed_clean_up_does_not_deny_what_was_saved(act, monkeypatch):
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "is_waiting", fail)
+    action_id = act.new()
+    assert act.folders == [action_id] == [act.rows()[0]["id"]]
+
+
+def tables() -> set[str]:
+    with closing_transaction(sqlite3.connect(constants.DATABASE_FILE)) as connection:
+        return {name for name, in connection.execute("SELECT name FROM sqlite_master")}
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_a_start_of_cao_makes_no_table(act, monkeypatch, enabled):
+    ConfigService.set("act.enabled", enabled)
+    monkeypatch.setattr(store, "migrate", lambda *args: pytest.fail("not at a start"))
+    database.init_db()
+    assert "cao_events" in tables() and "act_actions" not in tables()
+
+
+def test_a_home_that_was_switched_off_keeps_its_proposals(act):
+    act.new()
+    before = act.rows()
+    ConfigService.set("act.enabled", False)
+    database.init_db()
+    assert act.rows() == before and act.folders == [before[0]["id"]]
+
+
+@pytest.mark.parametrize("level", ["act", "act/shop", "act/shop/actions", "the proposal"])
+@pytest.mark.parametrize("command", ["propose", "status", "reject"])
+def test_no_command_follows_a_link(act, tmp_path, level, command):
+    action_id = act.new()
+    actions = act.home / "act" / "shop" / "actions"
+    shutil.copytree(actions / action_id, actions / "deadbeef")  # Looks like a left-over copy.
+    link = actions / action_id if level == "the proposal" else act.home / level
+    link.rename(tmp_path / "outside")
+    link.symlink_to(tmp_path / "outside")
+    before = sorted((tmp_path / "outside").rglob("*"))
+    if command == "propose":
+        output = act.run(*act.arguments(title="Another"), exit_code=1)
+    else:
+        output = act.run(command, action_id, exit_code=1)
+    assert "is a link" in output
+    assert sorted((tmp_path / "outside").rglob("*")) == before and link.is_symlink()
+    [row] = act.rows()
+    assert (row["id"], row["state"]) == (action_id, "asked")
+
+
+def test_a_link_inside_a_copy_is_not_read_and_its_target_stays(act, tmp_path):
+    action_id = act.new()
+    git = act.home / "act" / "shop" / "actions" / action_id / ".git"
+    git.rename(tmp_path / "outside")
+    git.symlink_to(tmp_path / "outside")
+    before = sorted((tmp_path / "outside").rglob("*"))
+    assert "is a link" in act.run("status", action_id, exit_code=1)
+    act.run("reject", action_id)
+    assert act.folders == [] and sorted((tmp_path / "outside").rglob("*")) == before
+
+
+def test_only_the_folder_of_a_proposal_is_removed(act):
+    act.run("reject", act.new())
+    actions = act.home / "act" / "shop" / "actions"
+    for name in ("notes", "0123abc", "0123ABCD", "0123abcd", "89abcdef"):
+        (actions / name / ".git").mkdir(parents=True)
+    (actions / "0123abcd" / "notes.txt").write_text("mine")
+    (actions / "76543210").write_text("a file")
+    act.run("status")
+    assert act.folders == ["0123ABCD", "0123abc", "0123abcd", "76543210", "notes"]
+
+
+def test_the_same_proposal_shows_what_was_saved_after_the_base_moved(act, repo, gh):
+    old_base, first_commit = repo.oid("main"), repo.oid("HEAD")
+    repo.commit("a second one", {"other.txt": "x\n"})
+    first = act.propose()
+    assert first["measurement"]["commits"] == 2 and first["action"]["new_base"] is None
+    gh.says(first_commit)  # GitHub's main now has the first of the two commits.
+    again = act.propose()
+    assert again["measurement"] == first["measurement"]
+    assert again["measurement"]["base"] == old_base == act.rows()[0]["base_oid"]
+    assert again["action"] == {**first["action"], "new_base": first_commit}
+    output = act.run(*act.arguments())
+    assert f"GitHub's main has moved since, to {first_commit}" in output
+    assert "Outgoing commits: 2" in output and first["action"]["id"] in output
+    gh.says(old_base)
+    assert "has moved" not in act.run(*act.arguments())
+
+
+def shown_by(command: str, output: str) -> str:
+    """What the ``git`` command prints that a status names. Nothing of the caller changes it."""
+    [line] = [line for line in output.splitlines() if line.startswith(f"{command}: ")]
+    arguments = shlex.split(line.partition(": ")[2])
+    return subprocess.run(arguments, capture_output=True, text=True, check=True).stdout
+
+
+def test_the_commands_show_the_diff_that_was_measured(act, repo, tmp_path, monkeypatch):
+    repo.commit("hide", {".gitattributes": "app.py -diff\n", "app.py": "1\n2\n", "b.txt": "b\n"})
+    marker, program = tmp_path / "ran", tmp_path / "program"
+    program.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    program.chmod(0o755)
+    action_id = act.new()
+    for name, value in (
+        ("diff.external", program),
+        ("diff.noprefix", "true"),
+        ("diff.x.textconv", program),
+        ("core.pager", program),
+        ("core.attributesFile", tmp_path / "attributes"),
+    ):
+        repo.git("config", "--global", name, str(value))
+    (tmp_path / "attributes").write_text("*.txt diff=x\n")
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", str(program))
+    monkeypatch.setenv("GIT_DIR", str(repo.path / ".git"))
+    output = act.run("status", action_id)
+    assert "lines unknown" in output
+    for command in ("Changes", "History"):
+        shown = shown_by(command, output)
+        assert "Binary files a/app.py and b/app.py differ" in shown and "\n+b\n" in shown
+        assert "\n+2\n" not in shown
+    assert not marker.exists()
+
+
+def test_the_history_command_shows_what_a_merge_adds(act, repo, gh):
+    repo.git("switch", "-q", "-c", "side", "main")
+    repo.commit("side", {"side.txt": "side\n"})
+    repo.git("switch", "-q", "fix/login")
+    repo.git("merge", "-q", "--no-ff", "--no-commit", "side")
+    (repo.path / "side.txt").write_text("only in the merge\n")
+    repo.git("commit", "-qam", "merge")
+    assert "only in the merge" in shown_by("History", act.run("status", act.new()))
