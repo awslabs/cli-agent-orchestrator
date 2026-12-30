@@ -6594,7 +6594,9 @@ def redeliver_dropped_message_with_boundary(
     into. The bare Enter does NOT go through ``dispatch_input``, so it checks
     ``_dialog_blocks_orchestrated_input`` itself and sends nothing when a dialog
     is open (#896) -- otherwise the one recovery that submits without pasting
-    would be the one recovery that can answer a human's question.
+    would be the one recovery that can answer a human's question. It is sent on
+    status ERROR, but ``send_special_key`` raises ``ProviderExitedInputBlockedError``
+    when the pane is back at its launch shell (#2166).
 
     Returns ``(started, boundary)``. ``started`` is True when the worker was
     found already running and nothing was sent; False when a redelivery was
@@ -8085,7 +8087,8 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     providers that do not record a baseline keep the status-only guard. A
     failed lookup is also None -- it is not evidence of an exit, and the
     status guard still applies -- but it is logged, because silently skipping a
-    safety check is how #1018 happened in the first place.
+    safety check is how #1018 happened in the first place. Special keys have no
+    status guard to fall back on (see ``send_special_key``).
     """
     baseline = getattr(provider, "shell_baseline", None) if provider is not None else None
     if not isinstance(baseline, str) or not baseline:
@@ -8099,7 +8102,7 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     except Exception as exc:  # noqa: BLE001 - a failed probe must not block delivery
         logger.warning(
             "Could not read the pane's foreground process before delivering input (%r); "
-            "relying on the status guard alone",
+            "skipping the bare-shell check",
             exc,
         )
         return None
@@ -8129,6 +8132,17 @@ def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str
             f"Terminal {terminal_id} provider is in ERROR state "
             "(provider process may have exited). Refusing to deliver input."
         )
+    _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+
+
+def _refuse_if_pane_back_at_shell(
+    terminal_id: str, provider: Any, metadata: Dict[str, Any]
+) -> None:
+    """Raise ``ProviderExitedInputBlockedError`` when the pane is the pre-launch shell again.
+
+    Check 2 of ``_refuse_if_provider_gone``, on its own for ``send_special_key``,
+    which does not refuse on status ERROR (#2166).
+    """
     shell = _pane_back_at_shell(provider, metadata)
     if shell is not None:
         logger.error(
@@ -8606,6 +8620,8 @@ def send_special_key(terminal_id: str, key: str) -> bool:
 
     Raises:
         ValueError: If terminal not found
+        ProviderExitedInputBlockedError: If the pane is back at the shell that
+            was running before the provider launched
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -8618,6 +8634,15 @@ def send_special_key(terminal_id: str, key: str) -> bool:
         refusal = terminal_input_refusal(terminal_id, metadata)
         if refusal is not None:
             raise refusal
+
+        # A key can run what is on a bare shell's line (#2166). Unlike in
+        # dispatch_input, status ERROR does not refuse: a live CLI can read ERROR
+        # after a swallowed Enter, and still needs the recovery Enter and C-c.
+        try:
+            provider = provider_manager.get_provider(terminal_id)
+        except Exception:
+            provider = None
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
 
         # Arm StatusMonitor stickiness: special keys (Enter on a permission
         # prompt, C-c interrupting work, C-d sending EOF) all initiate a new
