@@ -70,14 +70,20 @@ class Rig:
     def data(self) -> Path:
         return self.hermes_home / "plugin-data" / "cao-shelf"
 
-    def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, cwd: Path | None = None, install: Path = INSTALL, **env: str
+    ) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", str(INSTALL), *args],
+            ["bash", str(install), *args],
             env={**self.env, **env},
             capture_output=True,
             text=True,
             timeout=120,
+            cwd=cwd,
         )
+
+    def backups(self) -> list[Path]:
+        return sorted(self.hermes_home.glob("cao-shelf-desktop-backup-*"))
 
     def calls(self) -> list[str]:
         log = self.state / "calls.log"
@@ -326,7 +332,8 @@ def test_a_failed_enable_is_exit_5(rig: Rig) -> None:
     out = rig.run(STUB_FAIL="enable")
     assert out.returncode == 5
     assert "hermes plugins enable cao-shelf failed" in out.stderr
-    assert "The links are in place" in out.stderr
+    assert "The plugin link is in place" in out.stderr
+    assert not rig.desktop.exists() and not rig.desktop.is_symlink(), "the page waits for enable"
 
 
 def test_accept_relay_risk_is_refused_in_this_version(rig: Rig) -> None:
@@ -417,7 +424,9 @@ def test_a_home_below_a_folder_named_profiles_is_not_a_profile(rig: Rig, tmp_pat
     assert (home / ".hermes" / "plugins" / "cao-shelf").is_symlink()
 
 
-@pytest.mark.parametrize("args", [["--purge-data"], ["--bogus"], ["--cao-url"]])
+@pytest.mark.parametrize(
+    "args", [["--purge-data"], ["--bogus"], ["--cao-url"], ["--uninstall", "--replace"]]
+)
 def test_bad_options_are_usage_errors(rig: Rig, args: list[str]) -> None:
     out = rig.run(*args)
     assert out.returncode == 2
@@ -563,3 +572,210 @@ def test_uninstall_when_nothing_is_installed_runs_no_hermes_command(rig: Rig) ->
     out = rig.run("--uninstall")
     assert out.returncode == 0, out.stderr
     assert rig.calls() == []
+
+
+# --- the old desktop folder, links of other checkouts, and the owner lock ---
+
+
+def _hermes_copy(desktop: Path, page: str = "// a page someone edited\n") -> None:
+    """A copy Hermes made of this package, with an edited plugin.js: desktop_is_replaceable accepts it."""
+    desktop.mkdir(parents=True)
+    (desktop / "plugin.js").write_text(page, encoding="utf-8")
+    (desktop / ".hermes-package.json").write_text(
+        json.dumps({"package": "cao-shelf", "source": "/x"}), encoding="utf-8"
+    )
+
+
+def _checkout(root: Path) -> Path:
+    """A second checkout: its own install.sh and page, the shared backend of this one."""
+    shelf = root / "apps" / "cao-shelf"
+    (shelf / "hermes" / "desktop").mkdir(parents=True)
+    (shelf / "hermes" / "install.sh").write_bytes(INSTALL.read_bytes())
+    (shelf / "hermes" / "desktop" / "plugin.js").write_text("// checkout A\n", encoding="utf-8")
+    (shelf / "shelf-core").symlink_to(HERMES_DIR.parent / "shelf-core")
+    return (shelf / "hermes").resolve()
+
+
+def test_an_edited_desktop_copy_is_moved_to_a_backup_not_deleted(rig: Rig) -> None:
+    _hermes_copy(rig.desktop)
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink() and rig.desktop.resolve() == HERMES_DIR / "desktop"
+    [backup] = rig.backups()
+    assert (backup / "plugin.js").read_text(encoding="utf-8") == "// a page someone edited\n"
+    assert str(backup) in out.stdout
+    # Hermes loads a page from every folder in desktop-plugins, so the backup is not there
+    assert sorted(p.name for p in rig.desktop.parent.iterdir()) == ["cao-shelf"]
+
+
+def test_a_failed_enable_leaves_the_old_desktop_folder_in_place(rig: Rig) -> None:
+    _hermes_copy(rig.desktop)
+    out = rig.run(STUB_FAIL="enable")
+    assert out.returncode == 5
+    assert not rig.desktop.is_symlink()
+    assert (rig.desktop / "plugin.js").read_text(encoding="utf-8") == "// a page someone edited\n"
+    assert rig.backups() == []
+    assert f"{rig.desktop} is not changed" in out.stderr
+
+
+def test_each_backup_gets_its_own_name(rig: Rig) -> None:
+    _hermes_copy(rig.desktop, "// first\n")
+    assert rig.run().returncode == 0
+    rig.desktop.unlink()
+    _hermes_copy(rig.desktop, "// second\n")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    pages = sorted((b / "plugin.js").read_text(encoding="utf-8") for b in rig.backups())
+    assert pages == ["// first\n", "// second\n"]
+
+
+def test_a_dry_run_moves_no_old_folder(rig: Rig) -> None:
+    _hermes_copy(rig.desktop)
+    before = rig.snapshot()
+    out = rig.run("--dry-run")
+    assert out.returncode == 0, out.stderr
+    assert rig.snapshot() == before
+    assert "+ mv " in out.stdout
+
+
+@pytest.mark.parametrize("which", ["plugin", "desktop"])
+def test_install_does_not_take_over_another_checkouts_link(
+    rig: Rig, tmp_path: Path, which: str
+) -> None:
+    other = tmp_path / "checkout-a" / "hermes"
+    (other / "desktop").mkdir(parents=True)
+    link, target = (
+        (rig.plugin_link, other) if which == "plugin" else (rig.desktop, other / "desktop")
+    )
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    before = rig.snapshot()
+    out = rig.run()
+    assert out.returncode == 2
+    assert str(link) in out.stderr and str(target) in out.stderr and str(HERMES_DIR) in out.stderr
+    assert "--replace" in out.stderr
+    assert rig.snapshot() == before
+    assert rig.calls() == ["--version"]
+
+
+def test_replace_takes_over_another_checkouts_links_and_says_so(rig: Rig, tmp_path: Path) -> None:
+    other = tmp_path / "checkout-a" / "hermes"
+    (other / "desktop").mkdir(parents=True)
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(other)
+    rig.desktop.parent.mkdir(parents=True)
+    rig.desktop.symlink_to(other / "desktop")
+    out = rig.run("--replace")
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.resolve() == HERMES_DIR
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    assert f"{rig.plugin_link} linked to {other}" in out.stderr
+    assert f"{rig.desktop} linked to {other / 'desktop'}" in out.stderr
+
+
+def test_a_dangling_link_from_a_moved_checkout_is_replaced(rig: Rig, tmp_path: Path) -> None:
+    gone = tmp_path / "moved-away" / "hermes"
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(gone)
+    rig.desktop.parent.mkdir(parents=True)
+    rig.desktop.symlink_to(gone / "desktop")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.resolve() == HERMES_DIR
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    assert f"{rig.plugin_link} linked to {gone}, which is gone" in out.stderr
+
+
+def test_two_checkouts_uninstalling_b_leaves_a_working(rig: Rig, tmp_path: Path) -> None:
+    a = _checkout(tmp_path / "checkout-a")
+    out = rig.run(install=a / "install.sh")
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.resolve() == a
+    out = rig.run()  # checkout B
+    assert out.returncode == 2
+    out = rig.run("--uninstall")  # checkout B
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.resolve() == a and rig.desktop.resolve() == a / "desktop"
+    assert (rig.state / "enabled").exists(), "A's install stays enabled"
+
+
+def test_purge_data_is_refused_while_the_desktop_link_belongs_to_another_checkout(
+    rig: Rig, tmp_path: Path
+) -> None:
+    other = tmp_path / "checkout-a" / "hermes" / "desktop"
+    other.mkdir(parents=True)
+    rig.desktop.parent.mkdir(parents=True)
+    rig.desktop.symlink_to(other)
+    rig.data.mkdir(parents=True)
+    (rig.data / "ledger.json").write_text("{}", encoding="utf-8")
+    before = rig.snapshot()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 2
+    assert "--purge-data refused" in out.stderr and str(rig.desktop) in out.stderr
+    assert rig.snapshot() == before
+    assert rig.calls() == []
+
+
+def test_install_dry_run_says_it_would_install(rig: Rig) -> None:
+    out = rig.run("--dry-run")
+    assert out.returncode == 0, out.stderr
+    assert "is installed" not in out.stdout
+    assert "Dry run: nothing was changed. The commands above would install CAO Shelf" in out.stdout
+
+
+def test_uninstall_names_what_it_removed_and_what_it_left(rig: Rig, tmp_path: Path) -> None:
+    assert rig.run().returncode == 0
+    other = tmp_path / "checkout-a" / "hermes"
+    other.mkdir(parents=True)
+    rig.plugin_link.unlink()
+    rig.plugin_link.symlink_to(other)
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert REMOVED not in out.stdout
+    assert f"Removed {rig.desktop}" in out.stdout
+    assert f"Left {rig.plugin_link} (it links to {other})" in out.stdout
+    assert "still enabled" in out.stdout
+    assert rig.plugin_link.is_symlink() and not rig.desktop.is_symlink()
+
+
+HOLDER = r"""
+import fcntl, json, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.write(fd, b"\n" + json.dumps({"pid": os.getpid(), "kind": "hermes gateway", "since": time.time()}).encode() + b"\n")
+print("ready", flush=True)
+sys.stdin.read()
+"""
+
+
+def test_purge_data_is_refused_while_a_hermes_process_holds_the_owner_lock(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    holder = subprocess.Popen(
+        ["python3", "-I", "-c", HOLDER, str(rig.data / "owner.lock")],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+        before, calls = rig.snapshot(), rig.calls()
+        out = rig.run("--uninstall", "--purge-data")
+        assert out.returncode == 2
+        assert "--purge-data refused" in out.stderr
+        assert f"pid {holder.pid}" in out.stderr
+        assert "hermes gateway stop" in out.stderr, "it says to quit Hermes first"
+        assert rig.snapshot() == before and rig.calls() == calls, "nothing was changed"
+    finally:
+        holder.communicate("", timeout=30)
+    # once that process has exited, the lock file left behind does not block
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert not rig.data.exists()
+
+
+def test_install_says_how_the_gateway_loads_the_rpc_methods(rig: Rig) -> None:
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    text = " ".join(out.stdout.split())
+    assert "if no Hermes gateway was running, run `hermes gateway restart` once" in text
+    assert "restart every Hermes process that loads it" in text
