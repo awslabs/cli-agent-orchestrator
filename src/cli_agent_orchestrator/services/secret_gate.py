@@ -16,11 +16,12 @@ heuristic deny-list, not entropy scoring; it errs toward catching common
 credential shapes.
 """
 
+import bisect
 import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Collection, Dict, List, Optional, Pattern, Tuple
+from typing import Any, Collection, Dict, Iterator, List, Optional, Pattern, Tuple
 
 # Ordered (name, compiled_regex) pairs. First match wins, so ordering is
 # stable and reproducible across calls. No entropy scoring. Vendor-specific
@@ -95,6 +96,46 @@ _SECRET_PATTERNS: List[Tuple[str, Pattern[str]]] = [
         re.compile(r"(?i)(?:password|passwd|secret|pwd)\s*[:=]\s*\S{6,}"),
     ),
 ]
+
+
+_AWS_SECRET_NAME = "aws_secret_access_key"
+_AWS_SECRET_LENGTH = 40
+_LINE_BREAK = re.compile(r"[\r\n]")
+# A keyword of ``bearer_token`` or ``secret_assignment`` that ends a match, with the start
+# of the separator after it. Add the keyword of a new pattern here if its value can stand
+# on the next line.
+_KEYWORD_AT_END = re.compile(r"(?i)(?:bearer|api[_-]?key|token|password|passwd|secret|pwd)[:=]*\Z")
+
+
+def _find_matches(name: str, pattern: Pattern[str], text: str) -> Iterator[Tuple[int, int, int]]:
+    """Every match as ``(start, end, reusable)``, also one that starts inside another.
+
+    A value can end in a keyword (``prod/db/api_token``) whose own value comes next. With
+    ``finditer`` the first match uses that keyword up, so what is found depends on where
+    the text starts. Here the search goes on from ``reusable``, the start of the text at
+    the end of a match that can also belong to a later one; it is ``end`` if there is none.
+
+    Not every position in a match is tried: that is quadratic on a long value full of
+    keywords. It is not needed either. A value goes on to the next blank, so a keyword
+    inside it leads to the same end, unless only ``:`` and ``=`` follow. The AWS secret
+    pattern has a value of fixed length and bounded gaps, so there every position is tried.
+    Its gaps can hold a keyword of another pattern on a later line (``aws secret``, CR,
+    ``token <value>``), so all of a match after its first line is reusable.
+    """
+    at = 0
+    while (match := pattern.search(text, at)) is not None:
+        start, end = match.span()
+        if name == _AWS_SECRET_NAME:
+            value = end - _AWS_SECRET_LENGTH
+            line_break = _LINE_BREAK.search(text, start, value)
+            reusable = line_break.end() if line_break else value
+            at = start + 1
+        else:
+            keyword = _KEYWORD_AT_END.search(text, start + 1, end)
+            reusable = keyword.start() if keyword else end
+            at = max(reusable, start + 1)
+        if end > start:
+            yield start, end, reusable
 
 
 # Characters that render as nothing. A credential with one of them inside its
@@ -206,11 +247,9 @@ def _strip_invisible_inside_matches(content: str) -> str:
             index_map.append(i)
     stripped = "".join(kept)
     drop: set[int] = set()
-    for _name, pattern in _SECRET_PATTERNS:
-        for m in pattern.finditer(stripped):
-            if m.end() <= m.start():
-                continue
-            lo, hi = index_map[m.start()], index_map[m.end() - 1]
+    for name, pattern in _SECRET_PATTERNS:
+        for start, end, _reusable in _find_matches(name, pattern, stripped):
+            lo, hi = index_map[start], index_map[end - 1]
             drop.update(j for j in range(lo, hi + 1) if _INVISIBLE.match(content[j]))
     if not drop:
         return content
@@ -303,14 +342,13 @@ def find_secret_matches(content: str) -> List[Tuple[str, int, str]]:
     matches: List[Tuple[str, int, str]] = []
     for name, pattern in _SECRET_PATTERNS:
         line, counted, covered = 1, 0, -1
-        for match in pattern.finditer(content):
-            if match.end() <= covered:
+        for match_start, end, _reusable in _find_matches(name, pattern, content):
+            if end <= covered:
                 continue
-            end = match.end()
             if name == "pem_private_key":
                 closing = content.find("-----END", end)
                 end = closing if closing >= 0 else len(content)
-            start = content.rfind("\n", 0, match.start()) + 1
+            start = content.rfind("\n", 0, match_start) + 1
             stop = content.find("\n", end)
             covered = stop if stop >= 0 else len(content)
             line += content.count("\n", counted, start)
@@ -353,6 +391,97 @@ def scan_json_for_secrets(node: Any) -> Optional[str]:
     return None
 
 
+def _cascade(text: str) -> Iterator[Tuple[str, List[Tuple[int, int]], str]]:
+    """Run the patterns in order, each over the text that the ones before it left.
+
+    Yields ``(name, spans, redacted)`` for each pattern that matched. ``spans`` are offsets
+    into the text before this pattern, in order. Matches that overlap are one span, so a
+    chain of names that are each the value of the one before becomes one marker.
+
+    A match must not use up text that a later pattern needs either: in ``token``, a line
+    end and ``prod/db/password: value``, the password is part of the token's value. So the
+    reusable end of each match is kept. Later patterns search the text as it is, where a
+    marker joins what is on both sides of it, and also a copy that has the kept text after
+    the marker. Kept text is never put back into the result.
+    """
+    kept: List[Tuple[int, str]] = []  # (offset into text, right after a marker; what it hid)
+    for name, pattern in _SECRET_PATTERNS:
+        found = [
+            (start, end, text[reusable:end])
+            for start, end, reusable in _find_matches(name, pattern, text)
+        ]
+        if kept:
+            found += _find_with_kept(name, pattern, text, kept)
+            found.sort(key=lambda match: match[0])
+        spans: List[Tuple[int, int]] = []
+        reusables: List[str] = []
+        for start, end, reusable_text in found:
+            if not spans or start >= spans[-1][1]:
+                spans.append((start, end))
+                reusables.append(reusable_text)
+            elif end > spans[-1][1]:
+                spans[-1] = (spans[-1][0], end)
+                reusables[-1] = reusable_text
+            elif end == spans[-1][1]:
+                reusables[-1] = max(reusables[-1], reusable_text, key=len)
+        if not spans:
+            continue
+
+        marker = f"[REDACTED:{name}]"
+        parts: List[str] = []
+        still_kept: List[Tuple[int, str]] = []
+        last = length = i = 0
+        for (start, end), reusable_text in zip(spans, reusables):
+            while i < len(kept) and kept[i][0] <= start:
+                still_kept.append((kept[i][0] - last + length, kept[i][1]))
+                i += 1
+            while i < len(kept) and kept[i][0] <= end:
+                i += 1
+            if i and kept[i - 1][0] > start:
+                # A keyword that ends this kept text can still have its value after the match.
+                at, hidden = kept[i - 1]
+                if not text[at:end].strip(":="):
+                    reusable_text = max(reusable_text, hidden + text[at:end], key=len)
+            parts += (text[last:start], marker)
+            length += start - last + len(marker)
+            last = end
+            if reusable_text:
+                still_kept.append((length, reusable_text))
+        still_kept += ((at - last + length, hidden) for at, hidden in kept[i:])
+        text = "".join((*parts, text[last:]))
+        kept = still_kept
+        yield name, spans, text
+
+
+def _find_with_kept(
+    name: str, pattern: Pattern[str], text: str, kept: List[Tuple[int, str]]
+) -> Iterator[Tuple[int, int, str]]:
+    """The matches in ``text`` with each kept string put in, as offsets into ``text``.
+
+    The third item is the reusable end of the match. A match inside a kept string is left
+    out: a marker stands for all of it already.
+    """
+    parts: List[str] = []
+    starts: List[int] = []  # where each kept string begins in the copy
+    added: List[int] = []  # how much longer the copy is after it
+    last = total = 0
+    for at, hidden in kept:
+        parts += (text[last:at], hidden)
+        starts.append(at + total)
+        total += len(hidden)
+        added.append(total)
+        last = at
+    copy = "".join((*parts, text[last:]))
+
+    def offset(at: int) -> int:
+        i = bisect.bisect_right(starts, at) - 1
+        return at if i < 0 else max(kept[i][0], at - added[i])
+
+    for start, end, reusable in _find_matches(name, pattern, copy):
+        if offset(end) > offset(start):
+            yield offset(start), offset(end), copy[reusable:end]
+
+
 def redact_secrets(content: str) -> Tuple[str, List[str]]:
     """Replace every match of every pattern with ``[REDACTED:<name>]``.
 
@@ -366,6 +495,11 @@ def redact_secrets(content: str) -> Tuple[str, List[str]]:
     marker and ``fired`` can include a pattern that only matched a marker.
     This is fail-safe — it never leaks original bytes.
 
+    What is redacted does not depend on earlier lines: if a value is redacted when the text
+    starts at the line of its keyword, it is redacted in any longer text too. One marker can
+    stand for a chain of several names and values (see ``_cascade``). One exception: a value
+    that is long enough for its pattern only if an invisible character in it counts.
+
     Invisible characters inside a credential are removed so the pattern can
     match the whole token; invisible characters anywhere else are kept.
     """
@@ -377,10 +511,8 @@ def redact_secrets(content: str) -> Tuple[str, List[str]]:
         # and redacts, the whole token. Invisible characters elsewhere stay.
         content = _strip_invisible_inside_matches(content)
     fired: List[str] = []
-    for name, pattern in _SECRET_PATTERNS:
-        content, count = pattern.subn(f"[REDACTED:{name}]", content)
-        if count:
-            fired.append(name)
+    for name, _spans, content in _cascade(content):
+        fired.append(name)
     return content, fired
 
 
@@ -498,26 +630,18 @@ class SecretFingerprints:
         text = content
         tags: List[Any] = list(range(len(content)))
         spans: List[_Span] = []
-        for name, pattern in _SECRET_PATTERNS:
-            parts: List[str] = []
+        for name, offsets, redacted in _cascade(content):
             new_tags: List[Any] = []
             last = 0
-            for match in pattern.finditer(text):
-                start, end = match.span()
-                if end <= start:
-                    continue
-                parts.append(text[last:start])
+            for start, end in offsets:
                 new_tags.extend(tags[last:start])
-                span = _Span(name, match.group(0), tags[start:end])
+                span = _Span(name, text[start:end], tags[start:end])
                 spans.append(span)
-                parts.append(span.marker)
                 new_tags.extend([span] * len(span.marker))
                 last = end
-            if last:
-                parts.append(text[last:])
-                new_tags.extend(tags[last:])
-                text = "".join(parts)
-                tags = new_tags
+            new_tags.extend(tags[last:])
+            text = redacted
+            tags = new_tags
         self._text = text
         self._tags = tags
         self._spans = spans
