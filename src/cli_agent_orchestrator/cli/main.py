@@ -38,7 +38,7 @@ _COMMANDS: tuple[tuple[str, str, str, str, bool], ...] = (
         "act",
         _PKG + "act",
         "act",
-        "Check what an outward action would make public, and keep proposals for a person.",
+        "Check an outward action, and keep proposals for a person.",
         False,
     ),
     ("agent", _PKG + "agent", "agent", "Orchestrate other agents from the shell.", False),

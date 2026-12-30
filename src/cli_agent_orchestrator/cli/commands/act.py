@@ -52,7 +52,7 @@ _TARGET = ("workplace", "host", "base_repo", "base_ref", "push_repo", "destinati
 
 @click.group()
 def act() -> None:
-    """Check what an outward action would make public, and keep proposals for a person."""
+    """Check an outward action, and keep proposals for a person."""
 
 
 def _require_enabled() -> None:
