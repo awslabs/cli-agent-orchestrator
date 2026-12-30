@@ -376,6 +376,7 @@ class InboxService:
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
         wait_for_lock: bool = True,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -390,6 +391,11 @@ class InboxService:
         With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
         that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
         so this result does not say that a message waits.
+
+        ``deferred_pane_hold_check`` replaces the blocking clear-pane check when the
+        readiness gate is closed. The herdr TUI event reader uses it to schedule that
+        read off its asyncio loop; the tmux and herdr-app paths keep the synchronous
+        check because their deliveries already run on worker threads.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -452,6 +458,7 @@ class InboxService:
                     on_outcome=on_outcome,
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
+                    deferred_pane_hold_check=deferred_pane_hold_check,
                 )
             finally:
                 # Only the attempt that got the lock may end the retry it marked.
@@ -471,6 +478,7 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
@@ -530,7 +538,10 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
-                end_pane_hold_if_clear(terminal_id)
+                if deferred_pane_hold_check is None:
+                    end_pane_hold_if_clear(terminal_id)
+                else:
+                    deferred_pane_hold_check(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 

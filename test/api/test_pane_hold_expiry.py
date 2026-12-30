@@ -206,6 +206,48 @@ class TestAHoldThatLasts:
         assert _levels(caplog, RELEASED) == ["INFO"]
         assert len(herdr.typed) == (0 if busy else 1)
 
+    def test_a_missed_delivery_lock_does_not_end_the_running_retry(self, herdr):
+        """Only the attempt that acquired the delivery lock may end the retry mark."""
+        db.create_inbox_message(SENDER, WORKER, "first")
+        assert inbox_service.deliver_pending(WORKER) == inbox_module.DELIVERY_DEFERRED
+        assert WORKER in ts._pane_check_holding
+
+        retry_started, finish_retry = threading.Event(), threading.Event()
+        results = []
+        errors = []
+
+        def slow_status(*_args, **_kwargs):
+            retry_started.set()
+            assert finish_retry.wait(30)
+            return TerminalStatus.PROCESSING
+
+        def retry() -> None:
+            try:
+                results.append(inbox_service.deliver_pending(WORKER))
+            except Exception as exc:  # pragma: no cover - asserted below
+                errors.append(exc)
+
+        herdr.backend.get_native_status.side_effect = slow_status
+        attempt_a = threading.Thread(target=retry)
+        attempt_a.start()
+        try:
+            assert retry_started.wait(10)
+            assert (
+                inbox_service.deliver_pending(WORKER, wait_for_lock=False)
+                == inbox_module.DELIVERY_DEFERRED
+            )
+            herdr.now += ts._PANE_HOLD_STALE_SECONDS + 1
+            hold = ts._pane_check_holding[WORKER]
+            assert hold.retrying
+            assert not hold.expired(herdr.now)
+        finally:
+            finish_retry.set()
+            attempt_a.join(10)
+
+        assert not attempt_a.is_alive()
+        assert errors == []
+        assert results == [inbox_module.DELIVERY_DEFERRED]
+
     def test_an_assign_refused_between_slow_sweeps_does_not_restart_a_hold(
         self, client, herdr, caplog
     ):
@@ -420,6 +462,76 @@ class TestAHungReadInTheEventReader:
             running.cancel()
 
         asyncio.run(go())
+
+
+class TestADeferredDeliveryCheckInTheHerdrEventReader:
+    """A busy-terminal retry must not read its held pane on herdr's event loop."""
+
+    @staticmethod
+    def _start_hold() -> None:
+        db.create_inbox_message(SENDER, WORKER, "first")
+        assert inbox_service.deliver_pending(WORKER) == inbox_module.DELIVERY_DEFERRED
+        assert WORKER in ts._pane_check_holding
+
+    @staticmethod
+    def _service() -> HerdrInboxService:
+        service: HerdrInboxService
+
+        def deliver(terminal_id: str, source: str) -> int:
+            return inbox_service.deliver_pending(
+                terminal_id,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=service.schedule_pane_hold_check,
+            )
+
+        service = HerdrInboxService(socket_path="/nonexistent", delivery_callback=deliver)
+        service.register_terminal(WORKER, f"pane-{WORKER}")
+        return service
+
+    def test_blocking_read_runs_later_off_the_calling_thread(self, herdr):
+        self._start_hold()
+        herdr.reports(TerminalStatus.PROCESSING)
+        started, release = threading.Event(), threading.Event()
+        read_threads = []
+
+        def read(*_args, **_kwargs):
+            read_threads.append(threading.get_ident())
+            started.set()
+            assert release.wait(30)
+            return DIALOG
+
+        herdr.backend.get_history.side_effect = read
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            calling_thread = threading.get_ident()
+            try:
+                result = service._deliver(WORKER, "herdr-event")
+                assert result == inbox_module.DELIVERY_DEFERRED
+                assert await asyncio.to_thread(started.wait, 10)
+                assert read_threads != [calling_thread]
+            finally:
+                release.set()
+                await service._hold_checks.drain()
+
+        asyncio.run(go())
+
+    def test_scheduled_clear_read_ends_the_hold(self, herdr, caplog):
+        self._start_hold()
+        herdr.reports(TerminalStatus.PROCESSING)
+        herdr.shows(READY)
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            assert service._deliver(WORKER, "herdr-event") == inbox_module.DELIVERY_DEFERRED
+            await service._hold_checks.drain()
+
+        asyncio.run(go())
+        assert WORKER not in ts._pane_check_holding
+        assert _levels(caplog, RELEASED) == ["INFO"]
 
 
 def _swept(status: TerminalStatus):

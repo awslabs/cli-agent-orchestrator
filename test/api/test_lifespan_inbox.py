@@ -182,7 +182,11 @@ class TestLifespanInboxWiring:
                 ) as deliver:
                     assert callback("tid1", "herdr-event") == 1
                 deliver.assert_called_once_with(
-                    "tid1", registry=ANY, source="herdr-event", wait_for_lock=False
+                    "tid1",
+                    registry=ANY,
+                    source="herdr-event",
+                    wait_for_lock=False,
+                    deferred_pane_hold_check=ANY,
                 )
 
     @pytest.mark.asyncio

@@ -2289,11 +2289,17 @@ async def lifespan(app: FastAPI):
     herdr_inbox_task: Optional[asyncio.Task] = None
     backend = get_backend()
     if isinstance(backend, HerdrBackend):
+        svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too, and a teardown can hold the lock for seconds.
+            # Runs on the event loop too. Do not wait for the delivery lock or
+            # read a held pane there: either can block events for every terminal.
             return inbox_service.deliver_pending(
-                terminal_id, registry=registry, source=source, wait_for_lock=False
+                terminal_id,
+                registry=registry,
+                source=source,
+                wait_for_lock=False,
+                deferred_pane_hold_check=svc.schedule_pane_hold_check,
             )
 
         svc = HerdrInboxService(
