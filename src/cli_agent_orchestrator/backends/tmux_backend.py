@@ -184,6 +184,7 @@ class TmuxBackend(TerminalBackend):
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._client.send_keys(
             session_name,
@@ -193,6 +194,7 @@ class TmuxBackend(TerminalBackend):
             force_bracketed_paste=force_bracketed_paste,
             submit_delay=submit_delay,
             pre_write_hook=pre_write_hook,
+            pre_submit_hook=pre_submit_hook,
         )
 
     def send_special_key(self, session_name: str, window_name: str, key: str) -> None:

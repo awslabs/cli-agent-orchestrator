@@ -3443,6 +3443,7 @@ class TestSendInput:
             force_bracketed_paste=True,
             submit_delay=0.3,
             pre_write_hook=ANY,
+            pre_submit_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 
@@ -3645,6 +3646,7 @@ class TestSendInput:
             force_bracketed_paste=True,
             submit_delay=0.3,
             pre_write_hook=ANY,
+            pre_submit_hook=ANY,
         )
         mock_update.assert_called_once_with("test1234")
 

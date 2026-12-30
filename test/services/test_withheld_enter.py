@@ -1,0 +1,314 @@
+"""A message whose Enter was kept back is listed, and the next one waits for it (issue #1523).
+
+The real ``deliver_pending``, ``dispatch_input``, database and ``GET /needs-you``
+list run on the pane, clock and status monitor of ``test_late_message_time``.
+The Claude Code provider reads the input box.
+"""
+
+from test.services.test_late_message_time import FIXTURES, _make_provider, rig  # noqa: F401
+from test.services.test_native_status_dialog_backstop import ASK_USER_QUESTION, DIALOG_PANES
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.models.inbox import MessageStatus
+from cli_agent_orchestrator.models.terminal import (
+    TerminalInputBlockedError,
+    TerminalInputBlockedReason,
+    TerminalStatus,
+)
+from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
+from cli_agent_orchestrator.services import inbox_service as inbox_module
+from cli_agent_orchestrator.services import needs_you
+from cli_agent_orchestrator.services import terminal_service as ts
+from cli_agent_orchestrator.services.inbox_service import DELIVERY_DEFERRED, InboxService
+from cli_agent_orchestrator.services.status_monitor import StatusObservation
+from cli_agent_orchestrator.utils.text import strip_terminal_escapes
+
+T = "term-1"
+RAIL = "─" * 40
+
+
+class _ProviderThatCannotReadItsBox(MagicMock):
+    extract_current_composer = BaseProvider.extract_current_composer
+
+
+@pytest.fixture
+def desk(rig, monkeypatch):  # noqa: F811
+    """``rig`` with a dialog that opens after each paste while ``rig.opens`` is True."""
+    service = InboxService()
+    monkeypatch.setattr(inbox_module, "inbox_service", service)
+    monkeypatch.setattr(needs_you, "inbox_service", service)
+    monkeypatch.setattr(needs_you, "_terminal_items", lambda: [])
+    monkeypatch.setattr(needs_you, "_plan_items", lambda: [])
+    monitor, pane = ts.status_monitor, rig.pane
+
+    def status(value):
+        monitor.get_status.return_value = value
+        monitor.status_observation.side_effect = lambda _tid: StatusObservation(value, 100)
+
+    def draw(composer):
+        if monitor.get_status.return_value == TerminalStatus.WAITING_USER_ANSWER:
+            return DIALOG_PANES[ASK_USER_QUESTION]
+        return f"● Done.\n\n{RAIL}\n❯\xa0{composer}\n{RAIL}\n"
+
+    def send_keys(_session, _window, text, *, pre_submit_hook=None, **_kwargs):
+        pane.pastes.append(text)
+        pane.composer += text
+        if rig.opens:
+            status(TerminalStatus.WAITING_USER_ANSWER)
+        if pre_submit_hook is not None and pre_submit_hook() is True:
+            return
+        pane.press_enter()
+
+    # On tmux the dialog itself counts as work on the last input.
+    monitor.started_on_last_input.return_value = True
+    rig.provider.blocks_orchestrated_input_while_waiting_user_answer = True
+    rig.provider.extract_current_composer = _make_provider("claude_code").extract_current_composer
+    pane.batches_inbox_messages = lambda: True
+    pane.draw, pane.send_keys = draw, send_keys
+    rig.opens, rig.status = True, status
+    rig.send = lambda: service.deliver_pending(T, registry=None)
+    rig.sweep = service.reconcile_orphaned_messages
+    return rig
+
+
+def _statuses():
+    return [m.status for m in database.get_inbox_messages(T, limit=10, after_id=0)]
+
+
+def _leave_first_message_unsubmitted(desk):
+    """Type "one" under a dialog, then answer the dialog: the agent is idle again."""
+    desk.queue("one")
+    assert desk.send() == 1
+    assert (desk.pane.pastes, desk.pane.submitted) == (["one"], [])
+    desk.opens = False
+    desk.status(TerminalStatus.COMPLETED)
+
+
+def test_the_terminal_is_listed_without_the_text(desk):
+    desk.queue("one")
+    assert desk.send() == 1
+    assert desk.pane.submitted == []
+    assert _statuses() == [MessageStatus.DELIVERED]
+    assert needs_you.collect() == [
+        {"kind": "unconfirmed_messages", "id": T, "waiting_since": desk.now.isoformat()}
+    ]
+
+
+def test_the_next_message_is_not_typed_onto_the_first(desk, caplog):
+    _leave_first_message_unsubmitted(desk)
+    desk.queue("two")
+    with caplog.at_level("INFO"):
+        assert [desk.send(), desk.send()] == [DELIVERY_DEFERRED] * 2
+    assert desk.pane.pastes == ["one"]
+    assert _statuses() == [MessageStatus.DELIVERED, MessageStatus.PENDING]
+    assert caplog.text.count("may still hold a message that was typed and not submitted") == 1
+    assert [item["id"] for item in needs_you.collect()] == [T]
+
+    desk.pane.press_enter()  # the person
+    assert desk.send() == 1
+    assert desk.pane.submitted == ["one", "two"]
+    assert needs_you.collect() == []
+
+
+def test_the_sweep_ends_the_item_without_a_next_message(desk):
+    """Enter in the window of an idle terminal causes no status event: only the sweep looks."""
+    _leave_first_message_unsubmitted(desk)
+    desk.sweep()
+    assert len(needs_you.collect()) == 1
+    desk.pane.press_enter()
+    desk.sweep()
+    assert needs_you.collect() == []
+
+
+def test_a_prompt_that_the_cli_suggests_does_not_hold_the_inbox(desk):
+    _leave_first_message_unsubmitted(desk)
+    desk.pane.press_enter()
+    draw = desk.pane.draw
+    desk.pane.draw = lambda composer: draw(composer or "now write the tests")
+    desk.queue("two")
+    assert desk.send() == 1
+    assert desk.pane.submitted == ["one", "two"]
+    assert needs_you.collect() == []
+
+
+LONG = "Please rename the module and " + "keep every import working, " * 12 + "then commit this"
+
+
+@pytest.mark.parametrize(
+    "text, box, held",
+    [
+        ("ok", "ok", True),
+        ("ok", "ok please", True),
+        ("ok", "› ok\n  gpt-5 · ~/repo", True),
+        ("ok", "look at the logs", True),  # in doubt it waits
+        ("ok", "now write the tests", False),
+        ("???", "???", True),
+        ("???", "now write the tests", True),
+        (LONG, "???", True),
+        (LONG, "", False),
+        (LONG, None, True),
+        (LONG, LONG.replace(" ", "\n  "), True),
+        (LONG, LONG + " and tell me", True),
+        (LONG, LONG[60:220], True),
+        (LONG, "working, then commit this\nand tell me", True),
+        (LONG, "Please rename the module and stop", True),
+        (LONG, "now write the tests", False),
+        (LONG, "[Pasted text #1 +299 lines] and tell me", True),
+        (LONG, "see [Pasted\n  Content 30000 chars]", True),
+        ("a\nb\nc", ComposerPasteToken("[Pasted text #1 +2 lines]", 2, "newlines"), True),
+    ],
+)
+def test_what_counts_as_the_text(desk, text, box, held):
+    desk.provider.extract_current_composer = lambda _view: box
+    assert ts.input_box_may_hold(T, text) is held
+
+
+MSG1 = "MSG1: refactor module A so the retry policy lives in one place"
+MSG2 = (
+    "MSG2: write tests for module B covering the retry policy, the backoff schedule, the "
+    "jitter bounds, the max-attempts ceiling, the circuit breaker reset, and the metrics "
+    "emitted on every attempt so the dashboard can show failures per minute"
+)
+MIGRATION = "Run the migration once.\n  Then report the row counts.\n\nDo not retry on failure."
+PONG = "Reply with exactly one word: PONG"
+CODEX_DRAFT = """\
+L01 quiet river carried small paper boats past the old mill
+L02 river carried small paper boats past the old mill while
+L03 carried small paper boats past the old mill while a hero
+L04 small paper boats past the old mill while a heron watche
+L05 paper boats past the old mill while a heron watched from
+L06 boats past the old mill while a heron watched from the r
+L07 past the old mill while a heron watched from the reeds t
+L08 the old mill while a heron watched from the reeds the qu
+L09 old mill while a heron watched from the reeds the quiet
+L10 mill while a heron watched from the  last word: marblefinch"""
+QWEN = "CAO record this retained draft only once"
+PASTE = "\n".join(f"a line {n} that no screen shows" for n in range(300))
+SCREENS = {
+    "claude_code": {
+        "claude_code_composer_single_line": MSG1,
+        "claude_code_composer_wrapped": MSG2,
+        "claude_code_composer_multi_line": MIGRATION,
+        "claude_code_composer_paste_token": PASTE,
+        "claude_code_974_turn_ended_queued_in_transcript": None,
+    },
+    "kiro_cli": {
+        "kiro_cli_tui_composer_single_line": MSG1,
+        "kiro_cli_tui_composer_wrapped": MSG2,
+        "kiro_cli_tui_composer_multi_line": MIGRATION,
+        "kiro_cli_tui_composer_paste_token": PASTE,
+        "kiro_cli_tui_composer_two_paste_tokens": PASTE,
+    },
+    "codex": {
+        "codex_composer_draft": CODEX_DRAFT,
+        "codex_composer_paste_token": PASTE,
+        "codex_composer_empty": None,
+    },
+    "kimi_cli": {
+        "kimi_code_composer_transcript_and_draft": MSG1,
+        "kimi_code_composer_wrapped": MSG2,
+        "kimi_code_composer_multiline": MIGRATION,
+        "kimi_code_composer_collapsed": PASTE,
+        "kimi_code_composer_transcript_only": None,
+    },
+    "omp": {
+        "omp_composer_band_draft": MSG1,
+        "omp_composer_box_draft": MSG1,
+        "omp_composer_band_wrapped": MSG2,
+        "omp_composer_box_multiline": MIGRATION,
+        "omp_composer_collapsed": PASTE,
+        "omp_composer_band_empty": None,
+        "omp_composer_box_hint": None,
+    },
+    "antigravity_cli": {
+        "agy_composer_transcript_and_draft": PONG,
+        "agy_composer_multiline": "Line one of a test message.\nLine two of a test message.",
+        "agy_composer_transcript_only": None,
+    },
+    "qwen_cli": {
+        "qwen_cli_composer_transcript_and_draft": QWEN,
+        "qwen_cli_composer_multiline": (
+            "第一行 retained draft\n\nsecond line with literal spacing"
+        ),
+        "qwen_cli_composer_transcript_only": None,
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "provider, screen, text",
+    [(cli, name, text) for cli, screens in SCREENS.items() for name, text in screens.items()],
+)
+def test_saved_screens_of_every_cli_whose_box_can_be_read(desk, provider, screen, text):
+    """``text`` is what the box on the screen holds, ``None`` if it is empty."""
+    desk.provider = _make_provider(provider)
+    view = strip_terminal_escapes((FIXTURES / f"{screen}.txt").read_text())
+    desk.pane.draw = lambda _composer: view
+    if text is None:
+        assert ts.input_box_may_hold(T, MSG1) is False
+        return
+    assert ts.input_box_may_hold(T, text) is True
+    # Another text is in the box. A collapsed paste hides whose it is.
+    assert ts.input_box_may_hold(T, "zebra quilts, please") is (text == PASTE)
+
+
+def test_a_deleted_terminal_is_forgotten(desk, monkeypatch):
+    _leave_first_message_unsubmitted(desk)
+    monkeypatch.setattr(ts, "get_terminal_metadata", lambda _id: None)
+    desk.sweep()
+    assert inbox_module.inbox_service.unconfirmed_since() == {}
+
+
+def test_a_box_that_is_not_on_screen_may_hold_the_text(desk):
+    _leave_first_message_unsubmitted(desk)
+    desk.queue("two")
+    desk.pane.draw = lambda _composer: "● Working"
+    assert desk.send() == DELIVERY_DEFERRED
+    assert len(needs_you.collect()) == 1
+
+
+def test_a_message_sent_in_the_middle_of_a_turn_waits_too(desk, monkeypatch):
+    _leave_first_message_unsubmitted(desk)
+    monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+    desk.provider.accepts_input_while_processing = True
+    desk.status(TerminalStatus.PROCESSING)
+    desk.queue("two")
+    assert desk.send() == DELIVERY_DEFERRED
+    assert desk.pane.pastes == ["one"]
+
+
+def test_a_cli_whose_box_is_never_readable_does_not_block_its_inbox(desk):
+    """KNOWN LIMIT, pinned: nothing can tell when the text is gone, so the two texts join."""
+    desk.provider = _ProviderThatCannotReadItsBox(
+        blocks_orchestrated_input_while_waiting_user_answer=True,
+        batches_inbox_messages=False,
+        supports_direct_status_probe=False,
+        assume_processing_on_dispatch=False,
+        paste_enter_count=1,
+        shell_baseline=None,
+    )
+    _leave_first_message_unsubmitted(desk)
+    desk.sweep()
+    desk.queue("two")
+    refusal = TerminalInputBlockedError(
+        "dialog", reason=TerminalInputBlockedReason.WAITING_USER_ANSWER
+    )
+    with patch.object(ts, "dispatch_input", side_effect=refusal):
+        assert desk.send() == DELIVERY_DEFERRED
+    assert len(needs_you.collect()) == 1, "nothing was typed, so the item stays"
+    assert desk.send() == 1
+    assert desk.pane.submitted == ["onetwo"]
+    assert needs_you.collect() == []
+
+
+def test_a_terminal_with_nothing_left_unsubmitted_is_not_read(desk):
+    desk.opens = False
+    desk.queue("one")
+    with patch.object(ts, "input_box_may_hold") as read:
+        assert desk.send() == 1
+        desk.sweep()
+    read.assert_not_called()
+    assert desk.pane.submitted == ["one"]

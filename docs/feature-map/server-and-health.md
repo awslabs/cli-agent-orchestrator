@@ -56,7 +56,8 @@ first.
   refusals (no readable plan identifier, approval store unreadable) record nothing. If the write
   fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
   deleted. An `unconfirmed_messages` is a terminal whose inbox messages
-  [may not have arrived](../inbox-delivery.md#messages-typed-together). With
+  [may not have arrived](../inbox-delivery.md#messages-typed-together), or where a text was typed
+  but [not submitted](../inbox-delivery.md#a-dialog-that-opens-after-the-paste). With
   `backlog.wake.needs_you_feed` on (off by default), `backlog_item` and `backlog_workplace` list
   what [waits for a person in the backlog](../backlog.md#what-needs-you), for a request that the
   backlog's own read routes accept. The needs-you record

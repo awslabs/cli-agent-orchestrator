@@ -104,6 +104,7 @@ class _Backend:
         force_bracketed_paste: bool = False,
         submit_delay: float = 0.3,
         pre_write_hook: Optional[Callable[[], None]] = None,
+        pre_submit_hook: Optional[Callable[[], bool]] = None,
     ) -> None:
         if self.before_hook is not None:
             self.before_hook()

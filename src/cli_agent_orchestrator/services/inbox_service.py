@@ -282,6 +282,9 @@ class InboxService:
         # ends when work is seen (not when messages could not be put back).
         self._unconfirmed_guard = threading.Lock()
         self._unconfirmed: Dict[str, Tuple[datetime, bool]] = {}
+        # Terminals whose input box may still hold text that got no Enter (#1523): since
+        # when, and the text. Not in _unconfirmed: the dialog itself counts as work there.
+        self._unsubmitted: Dict[str, Tuple[datetime, str]] = {}
         # When each terminal was last typed into without a submit confirmation
         # (#1495). Read and written under that terminal's delivery lock.
         self._typed_unconfirmed_at: Dict[str, float] = {}
@@ -494,6 +497,8 @@ class InboxService:
 
         messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
+            # A ready event or the sweep, after a person submitted the text: ends its item.
+            self._unsubmitted_text_waits(terminal_id)
             return 0
         keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
 
@@ -552,6 +557,16 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
+        if self._unsubmitted_text_waits(terminal_id):
+            if self._held_message.get(terminal_id) != messages[0].id:
+                self._held_message[terminal_id] = messages[0].id
+                logger.info(
+                    "Message %s waits: the input box of terminal %s may still hold a "
+                    "message that was typed and not submitted",
+                    messages[0].id,
+                    terminal_id,
+                )
+            return DELIVERY_DEFERRED
         if self._person_is_typing(terminal_id, messages[0].id):
             return DELIVERY_DEFERRED
 
@@ -617,6 +632,7 @@ class InboxService:
             typed = _batch_text(batch, now, tag)
 
         self.unconfirmed_since()  # this input replaces the one that it asks about
+        left_there = self._unsubmitted.get(terminal_id)  # only if the box can never be read
 
         # What is typed differs from the stored text only for a late message and
         # for messages typed together (#1904); any other dispatch is exactly the
@@ -657,6 +673,7 @@ class InboxService:
                     orchestration_type=OrchestrationType.SEND_MESSAGE,
                     **extra,
                 )
+            self._forget_unsubmitted(terminal_id, left_there)  # this Enter submitted it too
             if not eager and not will_confirm:
                 self._typed_unconfirmed_at[terminal_id] = time.monotonic()
             # Name the trigger when the caller supplied one: an event-driven
@@ -954,17 +971,50 @@ class InboxService:
             if not ends or terminal_id not in self._unconfirmed:
                 self._unconfirmed[terminal_id] = (now, ends)
 
+    def note_enter_withheld(self, terminal_id: str, text: str) -> None:
+        """List a terminal where CAO typed a text and kept back its Enter (#1523).
+
+        ``dispatch_input`` calls this for any orchestrated input, also during a
+        delivery that holds the delivery lock. Safe from any thread.
+        """
+        with self._unconfirmed_guard:
+            since, _ = self._unsubmitted.get(terminal_id, (_utc_now(), ""))
+            self._unsubmitted[terminal_id] = (since, text)
+
+    def _forget_unsubmitted(self, terminal_id: str, entry: Optional[Tuple[datetime, str]]) -> None:
+        """Drop ``entry``, but not one that another send has made meanwhile."""
+        with self._unconfirmed_guard:
+            if entry is not None and self._unsubmitted.get(terminal_id) is entry:
+                del self._unsubmitted[terminal_id]
+
+    def _unsubmitted_text_waits(self, terminal_id: str) -> bool:
+        """Whether the next message would join a text that got no Enter (#1523).
+
+        Reads the pane only for a terminal that ``note_enter_withheld`` listed. A box
+        without the text ends its item. For a CLI whose box CAO can never read,
+        waiting would block the inbox for good.
+        """
+        entry = self._unsubmitted.get(terminal_id)
+        if entry is None:
+            return False
+        held = terminal_service.input_box_may_hold(terminal_id, entry[1])
+        if held is False:
+            self._forget_unsubmitted(terminal_id, entry)
+        return held is True
+
     def unconfirmed_since(self) -> Dict[str, datetime]:
         """Terminals whose messages may not have arrived, and since when (``GET /needs-you``).
 
         One that has shown work since is forgotten here, unless its messages
-        could not be put back. Safe from any thread.
+        could not be put back or its text got no Enter (``_unsubmitted_text_waits``
+        ends that one). Safe from any thread.
         """
         with self._unconfirmed_guard:
             for terminal_id, (_, ends) in list(self._unconfirmed.items()):
                 if ends and status_monitor.started_on_last_input(terminal_id) is True:
                     del self._unconfirmed[terminal_id]
-            return {terminal_id: since for terminal_id, (since, _) in self._unconfirmed.items()}
+            listed = {terminal_id: since for terminal_id, (since, _) in self._unconfirmed.items()}
+            return {**{t: since for t, (since, _) in self._unsubmitted.items()}, **listed}
 
     def mark_read(
         self, terminal_id: str, message_ids: List[int], registry: PluginRegistry | None = None
@@ -1488,6 +1538,9 @@ class InboxService:
         are no longer left claiming PENDING either (#708): they are failed and
         logged, so an operator can tell an undeliverable message apart from one
         that is about to be delivered.
+
+        A terminal with text that got no Enter (#1523) is checked too: a person who
+        submits it in an idle terminal causes no status event either.
         """
         try:
             orphaned = fail_orphaned_pending_messages(INBOX_RECONCILE_GRACE_SECONDS)
@@ -1502,7 +1555,12 @@ class InboxService:
             logger.error(f"Failed to sweep orphaned inbox messages: {e}")
 
         self._deliver_to_each(
-            list_pending_receiver_ids_older_than(INBOX_RECONCILE_GRACE_SECONDS),
+            dict.fromkeys(
+                [
+                    *list_pending_receiver_ids_older_than(INBOX_RECONCILE_GRACE_SECONDS),
+                    *list(self._unsubmitted),
+                ]
+            ),
             registry,
             "Inbox reconciliation",
             source="reconcile-sweep",

@@ -114,6 +114,28 @@ A retry of the message in the hold continues it with the same start time, howeve
 - If CAO sees that the dialog is gone, the hold ends without a `released` line.
 - If the pane cannot be read, an assign, a handoff or a direct `send_message` input is typed on herdr's status. The waiting message is not: its own retry continues the hold. Only the retry of the message in the hold does that: a message queued behind it can be typed on herdr's status once the hold has expired.
 
+### A Dialog That Opens After the Paste
+
+CAO presses Enter up to 2 seconds after it pastes the text (Claude Code: 2 seconds on tmux and on the herdr TUI backend). A dialog that opens in between would be answered by that Enter. So on these two backends CAO checks for a dialog once more right before the Enter, with the same tests as before the paste, and for the same input and providers. If there is one, CAO does not press Enter (issue #1523).
+
+The text is typed, so it is not typed again: the message stays DELIVERED, and its sender is not told. The server log has one WARNING, `Input to <terminal> is typed but NOT submitted`, and [`GET /needs-you`](api.md#events-and-ag-ui) lists the terminal as `unconfirmed_messages`. This applies to a first task (`assign`) too.
+
+**What to do.** Answer the dialog. If the text is then in the input box, press Enter. If it is not there, the dialog took it, so ask the sender to send it again.
+
+**The next message waits.** Typed onto the first one, it would be submitted with it as one prompt. So before CAO types the next inbox message, it reads the input box. The message stays PENDING while the box may still hold the text, and the server log names it once. The text counts as gone when the box is empty or shows clearly different text, such as a prompt that the CLI suggests. The terminal leaves the list when CAO finds the text gone. CAO looks when the agent becomes idle or completes a turn, before the next message, and in each [reconciliation sweep](#reconciliation-sweep) (30 seconds apart).
+
+**Limits.**
+
+- **A box without the text does not prove that the agent got it.** The terminal also leaves the list if the dialog took the text or a person deleted it or rewrote it completely.
+- **When in doubt, the message waits.** A collapsed paste hides its text, so any collapsed paste in the box counts, also a person's own. So does a box with only symbols, or one that shares a line, the first or the last characters with the text. For a very short text that can be a suggested prompt too. Submit or empty the box to go on.
+- **Some input boxes can't be read.** For a CLI with [no composer reader](#submit-confirmation), the next message does not wait and can join the text. The terminal then leaves the list. For the other CLIs, a box that CAO can't find on the screen may hold the text, so the message waits until the box is back.
+- **Only inbox messages wait.** Input sent with `POST /terminals/{id}/input` is still typed onto the text.
+- **On tmux, CAO sees only a dialog that the status monitor has already reported** as WAITING_USER_ANSWER. It does not read the pane again.
+- **A dialog can still open** between the check and the Enter.
+- **A short message that quotes a dialog's footer** (for example `Enter to select · ↑/↓ to navigate · Esc to cancel`) can look like a dialog while it is in the input box. Its Enter is then not pressed either.
+- **The Herdr app backend has no such check.** It pastes and presses Enter in one call.
+- **The list is kept in memory.** After a restart it is empty, and the next message does not wait.
+
 ## While a Person Types
 
 On the tmux backend, a message waits while a person types in the receiver's window. CAO delivers a message by typing it into the agent's input box and pressing Enter. If the box held a person's unsent text, the message would join it, and the Enter would submit both as one prompt.

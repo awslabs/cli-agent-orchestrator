@@ -178,6 +178,13 @@ were not run in this check.
   If CAO can read the input box of this CLI, you can also empty it: the next trigger then
   types the message. For another CLI, the keys that clear the box start the 60 s again.
   `0` turns the check off.
+- **Symptom:** The same, and `GET /needs-you` lists the receiver as `unconfirmed_messages`.
+  **Cause:** A dialog opened after CAO pasted an earlier text, so CAO did not press Enter, and
+  the text may still be in the input box
+  ([inbox-delivery.md](../inbox-delivery.md#a-dialog-that-opens-after-the-paste)).
+  **Fix:** Press Enter in the receiver's window, or empty its input box. CAO notices at the
+  latest in its next sweep, normally within 30 s. For a CLI whose input box CAO can't read
+  (Grok, Hermes, MCode, Vibe), the entry ends only after the next message.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

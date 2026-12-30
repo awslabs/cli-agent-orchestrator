@@ -15,7 +15,8 @@ Three kinds of item, and two more on request, all metadata only:
   requests stay and show again if approval is turned back on.
 * ``unconfirmed_messages``: a terminal whose inbox messages may not have arrived: several typed
   together without a sign of work or with an error, or some that could be neither typed nor queued
-  again, or one whose delivery failed and that could not be marked as failed
+  again, or one whose delivery failed and that could not be marked as failed, or a text that was
+  typed but not submitted because a dialog opened after the paste
   (``inbox_service.unconfirmed_since``, kept in memory). ``waiting_since`` is the attempt.
 * ``backlog_item`` and ``backlog_workplace``: what the backlog's own needs-you list has, for every
   workplace. Only with wakes active and ``backlog.wake.needs_you_feed`` true (off by default); else
