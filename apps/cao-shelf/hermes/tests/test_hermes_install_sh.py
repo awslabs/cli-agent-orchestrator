@@ -723,6 +723,30 @@ def test_install_dry_run_says_it_would_install(rig: Rig) -> None:
     assert "Dry run: nothing was changed. The commands above would install CAO Shelf" in out.stdout
 
 
+def test_python_does_not_import_from_the_current_folder(rig: Rig, tmp_path: Path) -> None:
+    planted = tmp_path / "planted"
+    planted.mkdir()
+    for module in ("pathlib", "json", "fcntl", "errno"):
+        (planted / f"{module}.py").write_text(
+            f"open({str(tmp_path / 'ran')!r}, 'a').write({module!r} + '\\n')\n", encoding="utf-8"
+        )
+    _hermes_copy(rig.desktop)
+    assert rig.run("--dry-run", "--cao-url", "http://127.0.0.1:9890", cwd=planted).returncode == 0
+    assert rig.run("--cao-url", "http://127.0.0.1:9890", cwd=planted).returncode == 0
+    (rig.data / "owner.lock").write_text("\n", encoding="utf-8")
+    out = rig.run("--uninstall", "--purge-data", cwd=planted)
+    assert out.returncode == 0, out.stderr
+    assert not (tmp_path / "ran").exists(), (tmp_path / "ran").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("args", [["--cao-url", ""], ["--cao-url="]])
+def test_an_empty_cao_url_is_a_usage_error(rig: Rig, args: list[str]) -> None:
+    out = rig.run(*args)
+    assert out.returncode == 2
+    assert "--cao-url needs a value" in out.stderr
+    assert rig.calls() == []
+
+
 def test_uninstall_names_what_it_removed_and_what_it_left(rig: Rig, tmp_path: Path) -> None:
     assert rig.run().returncode == 0
     other = tmp_path / "checkout-a" / "hermes"

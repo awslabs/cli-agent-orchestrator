@@ -59,12 +59,13 @@ die() { # die CODE MESSAGE
 while [ $# -gt 0 ]; do
   case "$1" in
     --cao-url)
-      [ $# -ge 2 ] || die 2 "--cao-url needs a value"
+      [ $# -ge 2 ] && [ -n "$2" ] || die 2 "--cao-url needs a value"
       CAO_URL="$2"
       shift 2
       ;;
     --cao-url=*)
       CAO_URL="${1#--cao-url=}"
+      [ -n "$CAO_URL" ] || die 2 "--cao-url needs a value"
       shift
       ;;
     --replace) REPLACE=1; shift ;;
@@ -87,7 +88,7 @@ command -v python3 >/dev/null 2>&1 || die 2 "python3 is not on PATH."
 # ".." after links, so the home is the real path, not a text-collapsed one. Exit 3: a profile
 # (<root>/profiles/<name>). Exit 4: a folder inside ~/.hermes, which Hermes reads as ~/.hermes.
 set +e
-HOME_DIR="$(python3 - <<'PY'
+HOME_DIR="$(python3 -I - <<'PY'
 import os, sys
 from pathlib import Path
 native = Path(os.path.expanduser("~")) / (".hermes" + os.environ.get("HERMES_DATA_DIR_SUFFIX", ""))
@@ -140,7 +141,7 @@ is_our_link() { # is_our_link PATH TARGET
 
 # A file path that resolves to TARGET (after all links).
 resolves_to() { # resolves_to PATH TARGET
-  [ "$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")" = "$2" ]
+  [ "$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1")" = "$2" ]
 }
 
 # A link that is not ours stops the install unless --replace: it is another checkout's install,
@@ -175,7 +176,7 @@ backup_path() {
 # it when that process exits). Exit 0: none; 3: one does (its record on stdout); 4: cannot tell
 # (the error on stdout). The file is never created, and a link there is not followed.
 owner_lock_state() {
-  python3 - "$DATA_DIR/owner.lock" <<'PY'
+  python3 -I - "$DATA_DIR/owner.lock" <<'PY'
 import errno, fcntl, json, os, sys, time
 try:
     fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
@@ -234,7 +235,7 @@ desktop_is_replaceable() {
     [ -e "$DESKTOP_DIR/.hermes-package.json" ] || [ -L "$DESKTOP_DIR/.hermes-package.json" ] || return 0
   fi
   [ -f "$DESKTOP_DIR/.hermes-package.json" ] &&
-    python3 - "$DESKTOP_DIR/.hermes-package.json" <<'PY'
+    python3 -I - "$DESKTOP_DIR/.hermes-package.json" <<'PY'
 import json, sys
 try:
     marker = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -331,7 +332,7 @@ install() {
 
   if [ -n "$CAO_URL" ]; then
     # The same check the backend makes (http, loopback only); the normalised address is saved.
-    CAO_URL="$(python3 - "$SHELF_CORE" "$CAO_URL" <<'PY'
+    CAO_URL="$(python3 -I - "$SHELF_CORE" "$CAO_URL" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 try:
@@ -370,7 +371,7 @@ PY
   run ln -sfn "$HERE" "$PLUGIN_LINK"
 
   if [ -n "$CAO_URL" ]; then
-    run python3 - "$SHELF_CORE" "$DATA_DIR" "$CAO_URL" <<'PY'
+    run python3 -I - "$SHELF_CORE" "$DATA_DIR" "$CAO_URL" <<'PY'
 import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
