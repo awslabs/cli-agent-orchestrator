@@ -31,6 +31,8 @@ depth instead of copying it.
 
 - Write full CAO command paths and their flags together in backticks or a Bash
   block. Write HTTP method and path together, with braces for route parameters.
+  Use `fmap_run` for CAO and curl commands in server Drives. The test checks
+  these command forms and loopback curl URLs. Put output in a `text` block.
 - Commands assume a fresh install and the scratch server below where a server is needed.
 - Sample output is illustrative, reformatted and abbreviated with `…`. Ids such as
   `cao-<id>` and `<terminal-id>` stand for the random ids CAO prints.
@@ -38,41 +40,59 @@ depth instead of copying it.
   commit the entry was last checked against). An item that could not be checked against
   code, a doc or a run says "unverified", so a reader knows to check it before relying on it.
 
-Run CLI and HTTP checks from a checkout with CAO and tmux on PATH. Start a
-scratch server by copying this block into a fresh Bash shell. Keep the same shell
-for the Drive block. Its exit trap stops the server and tmux socket it started.
-Run `fmap_stop` to stop them sooner. The block chooses a free loopback port.
+Run server Drives from a checkout with CAO and tmux on PATH. Paste the setup
+and the Drive block into the same Bash shell. If your tool opens a new shell
+for each command, send both complete blocks in one command. The exit trap stops
+the scratch server and its tmux socket. You can also run `fmap_stop` when done.
 
 ```bash
+fmap_ready() {
+    [ -n "${fmap_root:-}" ] && [ -d "$fmap_root/tmux" ] &&
+        [ -n "${fmap_server_pid:-}" ] && kill -0 "$fmap_server_pid" 2>/dev/null &&
+        grep -Fq "Uvicorn running on $fmap_url" "$fmap_root/server.log"
+}
+
+fmap_run() {
+    if ! fmap_ready; then
+        echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+        return 1
+    fi
+    "${fmap_env[@]}" "$@"
+}
+
 fmap_stop() {
+    [ -n "${fmap_root:-}" ] || return 0
     if [ -n "${fmap_server_pid:-}" ]; then
         kill "$fmap_server_pid" 2>/dev/null || true
         wait "$fmap_server_pid" 2>/dev/null || true
     fi
-    (unset TMUX TMUX_PANE; tmux kill-server) 2>/dev/null || true
-    rm -r -- "$fmap_root"
+    tmux -S "$fmap_socket" kill-server 2>/dev/null || true
+    [ ! -d "$fmap_root" ] || rm -r -- "$fmap_root"
+    unset fmap_root fmap_server_pid fmap_socket fmap_url fmap_env
     trap - EXIT
 }
 
 fmap_start() {
-    CAO_API_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
-    export CAO_API_HOST=127.0.0.1 CAO_API_PORT
-    fmap_root=$(mktemp -d)
-    export CAO_HOME_DIR="$fmap_root/cao" TMUX_TMPDIR="$fmap_root/tmux"
-    unset TMUX TMUX_PANE CAO_SESSION_NAME CAO_TERMINAL_ID
-    unset CAO_AUTH_LOCAL_TOKEN CAO_AUTH_JWKS_URI AUTH0_DOMAIN
-    export CAO_TERMINAL_BACKEND=tmux
-    export PATH="$PWD/test/providers/fixtures/bin:$PATH"
-    mkdir -p "$TMUX_TMPDIR"
+    if [ -n "${fmap_root:-}" ]; then
+        echo "Run fmap_stop before starting another scratch server." >&2
+        return 1
+    fi
+    local fmap_port fmap_attempt
+    fmap_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])') || return 1
+    fmap_root=$(mktemp -d) || return 1
+    fmap_url="http://127.0.0.1:$fmap_port"
+    fmap_socket="$fmap_root/tmux/tmux-$(id -u)/default"
     trap fmap_stop EXIT
-    cao init || return 1
-    cao-server --host 127.0.0.1 --port "$CAO_API_PORT" --terminal tmux >"$fmap_root/server.log" 2>&1 &
+    mkdir -p "$fmap_root/tmux" || return 1
+    fmap_env=(env -i "PATH=$PWD/test/providers/fixtures/bin:$PATH"
+        CAO_API_HOST=127.0.0.1 "CAO_API_PORT=$fmap_port" CAO_TERMINAL_BACKEND=tmux
+        "CAO_HOME_DIR=$fmap_root/cao" "TMUX_TMPDIR=$fmap_root/tmux")
+    "${fmap_env[@]}" cao init || return 1
+    "${fmap_env[@]}" cao-server --host 127.0.0.1 --port "$fmap_port" --terminal tmux >"$fmap_root/server.log" 2>&1 &
     fmap_server_pid=$!
     for fmap_attempt in {1..50}; do
+        fmap_ready && return 0
         kill -0 "$fmap_server_pid" 2>/dev/null || break
-        if curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" >/dev/null 2>&1; then
-            return 0
-        fi
         sleep 0.2
     done
     cat "$fmap_root/server.log"

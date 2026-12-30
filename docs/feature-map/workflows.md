@@ -23,17 +23,23 @@ Start the [scratch server](README.md#conventions). This check exercises authorin
 without calling a provider or admitting a run.
 
 ```bash
-cao profile find --json -- "implement Python API pytest tests"
-cao profile preview --provider mock_cli -- developer
-cat > "$CAO_HOME_DIR/draft.py" <<'PYTHON'
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run cao profile find --json -- "implement Python API pytest tests"
+fmap_run cao profile preview --provider mock_cli -- developer
+cat > "$fmap_root/cao/draft.py" <<'PYTHON'
 from cao_workflow import step
 
 step(provider="mock_cli", agent="developer", prompt="Check the draft",
      step_id="check", recovery="manual")
 PYTHON
-cao workflow create map_draft --from-file "$CAO_HOME_DIR/draft.py"
-cao workflow validate "$CAO_HOME_DIR/workflows/map_draft.py"
-fmap_stop
+fmap_run cao workflow create map_draft --from-file "$fmap_root/cao/draft.py"
+fmap_run cao workflow validate "$fmap_root/cao/workflows/map_draft.py"
+)
 ```
 
 Expect `created map_draft` and `valid`. Preview the profile and its policy before

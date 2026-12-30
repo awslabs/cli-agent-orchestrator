@@ -90,9 +90,9 @@ and backend the server is using before checking server-backed features.
   herdr-app. A decision state is off, shadow or on.
 - `cao init`, `cao info`, `cao --version`.
 - `cao backlog status` and the operator commands in the backlog walkthrough.
-- `curl http://localhost:${CAO_API_PORT:-9889}/health`.
-- `curl "http://localhost:${CAO_API_PORT:-9889}/journal?limit=1"`.
-- `curl "http://localhost:${CAO_API_PORT:-9889}/needs-you"`.
+- `GET /health`.
+- `GET /journal?limit=1`.
+- `GET /needs-you`.
 - The web UI's server card reads `version` from `/health`.
 
 ## How to drive it
@@ -101,15 +101,21 @@ Start the [scratch server](README.md#conventions) for this check. It needs no
 provider login.
 
 ```bash
-cao --version
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run cao --version
+fmap_run curl -fsS "$fmap_url/health" |
     python3 -c 'import json,sys; h=json.load(sys.stdin); print(h["status"], h["terminal_backend"], h["version"])'
-cao info
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/journal?limit=1"
+fmap_run cao info
+fmap_run curl -fsS "$fmap_url/journal?limit=1"
 printf '\n'
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/needs-you"
+fmap_run curl -fsS "$fmap_url/needs-you"
 printf '\n'
-fmap_stop
+)
 ```
 
 Expect `ok tmux` and the version printed by `cao --version`. The database path

@@ -5,7 +5,7 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
-Code citations refer to the revisions that introduced the behavior. The linked provider guides carry version details.
+Unless noted, code citations were checked against `5a417bb55c4c32a1c7cc0255d20d274252603283`. The Claude Code and OpenCode citations refer to PR #1822 and `c864393fa465da00f31bd4b2c9d77874b8714907` respectively.
 
 ## What exists
 
@@ -57,18 +57,25 @@ Start the [scratch server](README.md#conventions). Its PATH includes the checkou
 `mock_cli` binary. This check needs no provider login.
 
 ```bash
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/agents/providers" |
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run curl -fsS "$fmap_url/agents/providers" |
     python3 -c 'import json,sys; print([row["name"] for row in json.load(sys.stdin)])'
-cao launch --session-name cao-map-provider --agents developer --provider mock_cli --headless "hello map"
-cao session status cao-map-provider --json |
+fmap_run cao launch --session-name cao-map-provider --agents developer --provider mock_cli --headless "hello map"
+fmap_run cao session status cao-map-provider --json |
     python3 -c 'import json,sys; row=json.load(sys.stdin)["conductor"]; print(row["provider"], row["status"], row["last_output"])'
-cao shutdown --session cao-map-provider
-fmap_stop
+fmap_run cao shutdown --session cao-map-provider
+)
 ```
 
 Expect `mock_cli completed hello map` after the provider list.
 For a real provider, first install the provider CLI, sign in and follow its linked
-setup guide. `GET /terminals/{terminal_id}/output?mode=last` reads the extracted
+setup guide. Real-provider tests skip unless selected with `-m live_provider` and
+`CAO_RUN_LIVE_PROVIDER_TESTS=1`. `GET /terminals/{terminal_id}/output?mode=last` reads the extracted
 answer. `mode=full` reads the raw buffer. `GET /terminals/{terminal_id}` can
 refresh status, while `GET /sessions/{session_name}/terminals` reads cached status.
 
@@ -87,7 +94,8 @@ refresh status, while `GET /sessions/{session_name}/terminals` reads cached stat
   saved screen is `logs/terminal/<terminal-id>.scrollback`
   (`services/terminal_service.py:6931-6932`).
 - **Inbox delivery usually takes one message per turn.** Eligible Claude Code and
-  Kiro v2 messages can share a turn on supported tmux versions. See
+  Kiro v2 messages can share a turn on tmux older than 3.7. With standard delivery a stop
+  reaches a busy worker after its current turn, so send one consolidated follow-up. See
   [messages typed together](../inbox-delivery.md#messages-typed-together).
 - **`mock_cli` is not on `PATH` in an installed CAO.** `cao launch --provider mock_cli`
   fails outside a repo checkout until you add `test/providers/fixtures/bin`

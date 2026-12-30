@@ -53,17 +53,23 @@ Start the [scratch server](README.md#conventions). The HTTP check uses two
 mock terminals and needs no provider login.
 
 ```bash
-cao launch --session-name cao-map-sender --agents developer --provider mock_cli --headless "sender ready"
-cao launch --session-name cao-map-receiver --agents developer --provider mock_cli --headless "receiver ready"
-fmap_sender=$(cao session status cao-map-sender --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
-fmap_receiver=$(cao session status cao-map-receiver --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
-curl -fsS -X POST "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_receiver/inbox/messages?sender_id=$fmap_sender&message=hello+from+sender&wait_for_outcome=true" |
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run cao launch --session-name cao-map-sender --agents developer --provider mock_cli --headless "sender ready"
+fmap_run cao launch --session-name cao-map-receiver --agents developer --provider mock_cli --headless "receiver ready"
+fmap_sender=$(fmap_run cao session status cao-map-sender --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+fmap_receiver=$(fmap_run cao session status cao-map-receiver --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+fmap_run curl -fsS -X POST "$fmap_url/terminals/$fmap_receiver/inbox/messages?sender_id=$fmap_sender&message=hello+from+sender&wait_for_outcome=true" |
     python3 -c 'import json,sys; row=json.load(sys.stdin); assert row["success"], row; print(row["delivery"])'
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_receiver/inbox/messages" |
+fmap_run curl -fsS "$fmap_url/terminals/$fmap_receiver/inbox/messages" |
     python3 -c 'import json,sys; row=json.load(sys.stdin)[0]; print(row["status"], row["message"])'
-cao shutdown --session cao-map-sender
-cao shutdown --session cao-map-receiver
-fmap_stop
+fmap_run cao shutdown --session cao-map-sender
+fmap_run cao shutdown --session cao-map-receiver
+)
 ```
 
 Expect `delivered` and `delivered hello from sender`. Marking a pending message

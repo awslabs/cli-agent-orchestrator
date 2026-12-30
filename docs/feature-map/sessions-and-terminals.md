@@ -48,14 +48,20 @@ Start the [scratch server](README.md#conventions). The mock provider needs no lo
 Use the session name you choose and read the terminal ID from the same run.
 
 ```bash
-cao launch --session-name cao-map-session --agents developer --provider mock_cli --headless "hello map"
-fmap_terminal=$(cao session status cao-map-session --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/terminals/$fmap_terminal/output?mode=last"
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run cao launch --session-name cao-map-session --agents developer --provider mock_cli --headless "hello map"
+fmap_terminal=$(fmap_run cao session status cao-map-session --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["id"])')
+fmap_run curl -fsS "$fmap_url/terminals/$fmap_terminal/output?mode=last"
 printf '\n'
-cao session send cao-map-session "follow up"
-cao shutdown --session cao-map-session
-test -s "$CAO_HOME_DIR/logs/terminal/$fmap_terminal.snapshot.json" && echo "Snapshot saved"
-fmap_stop
+fmap_run cao session send cao-map-session "follow up"
+fmap_run cao shutdown --session cao-map-session
+test -s "$fmap_root/cao/logs/terminal/$fmap_terminal.snapshot.json" && echo "Snapshot saved"
+)
 ```
 
 Expect `hello map`, `follow up` and `Snapshot saved`. To check restore, keep

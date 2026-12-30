@@ -107,7 +107,15 @@ def test_feature_map_readme_links_resolve():
 
 
 # Reference forms used in the map. A route parameter's spelling is immaterial.
-_COMMAND = re.compile(r"(?<![\w/.-])(cao(?:-server)?)(?=\s|$)")
+_COMMAND = re.compile(
+    r'(?:^|\$\(|&&|\|\||[;|])\s*(?:fmap_run\s+|"\$\{fmap_env\[@\]\}"\s+)?'
+    r"(cao(?:-server)?|curl)(?=\s|$)"
+)
+_CAO_URL = re.compile(
+    r"(?:\$(?:fmap_url|\{fmap_url\})|https?://(?:localhost|127\.0\.0\.1)"
+    r"(?::(?:\d+|\$CAO_API_PORT|\$\{CAO_API_PORT[^}]*\}))?)(/[^?#]*)"
+)
+_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?([a-zA-Z_]\w*)")
 _ROUTE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s\x60?'\"\[,;)]+)")
 _CODE_SPAN = re.compile(r"(?<!\x60)\x60([^\x60]+)\x60(?!\x60)")
 _PARAMETER = re.compile(r"\{[^}/]+\}|<[^>/]+>")
@@ -181,31 +189,106 @@ def surfaces(tmp_path, monkeypatch):
     return commands, routes
 
 
-def _command_errors(text, commands):
-    for match in _COMMAND.finditer(text):
-        lexer = shlex.shlex(text[match.end() :], posix=True, punctuation_chars="();&|")
-        lexer.whitespace_split = True
-        tokens = []
-        for token in lexer:
-            if token and token[0] in "();&|":
-                break
-            tokens.append(token.strip("[]"))
-        path = (match[1],)
-        while tokens and path in commands and commands[path][1]:
-            word = tokens[0]
-            if not re.fullmatch(r"[a-z][a-z0-9-]*", word):
-                break
-            path += (tokens.pop(0),)
-        command = " ".join(path)
-        if path not in commands:
-            yield f"unknown command {command!r}"
+def _shell_words(text):
+    lexer = shlex.shlex(text, posix=True, punctuation_chars="();&|")
+    lexer.whitespace_split = True
+    return lexer
+
+
+def _shell_statements(block, first_line):
+    """Keep continued and quoted lines together; skip literal heredoc data."""
+    parts = []
+    delimiter = None
+    for line, text in enumerate(block.splitlines(), first_line):
+        if delimiter:
+            if text.lstrip("\t") == delimiter:
+                delimiter = None
             continue
-        for token in tokens:
-            if token == "--":
-                break
-            option = token.split("=", 1)[0]
-            if option.startswith("-") and option != "-" and option not in commands[path][0]:
-                yield f"unknown option {option!r} on {command!r}"
+        if not parts:
+            if text.lstrip().startswith("#"):
+                continue
+            start = line
+        parts.append(text)
+        if text.endswith("\\"):
+            continue
+        statement = "\n".join(parts).replace("\\\n", "\n")
+        try:
+            list(_shell_words(statement))
+        except ValueError:
+            continue  # The next line may close a quoted prompt.
+        yield start, statement
+        parts.clear()
+        if heredoc := _HEREDOC.search(statement):
+            delimiter = heredoc[1]
+    if parts:
+        yield start, "\n".join(parts)
+
+
+def _route_exists(method, path, routes):
+    segments = path.split("/")
+    for verb, route in routes:
+        if verb != method:
+            continue
+        pattern = route.split("/")
+        if len(pattern) == len(segments) and all(
+            want == actual or (want == "{}" and actual) for want, actual in zip(pattern, segments)
+        ):
+            return True
+    return False
+
+
+def _curl_errors(tokens, routes):
+    method = "GET"
+    for index, word in enumerate(tokens):
+        if word in {"-X", "--request"} and index + 1 < len(tokens):
+            method = tokens[index + 1]
+        elif word.startswith("--request="):
+            method = word.partition("=")[2]
+        elif word.startswith("-X") and len(word) > 2:
+            method = word[2:]
+        elif word in {"-I", "--head"}:
+            method = "HEAD"
+    for word in tokens:
+        if url := _CAO_URL.fullmatch(word.split("?", 1)[0].split("#", 1)[0]):
+            path = url[1]
+            if not _route_exists(method, path, routes):
+                yield f"unknown route {method} {path}"
+
+
+def _cli_errors(command, tokens, commands):
+    path = (command,)
+    while tokens and path in commands and commands[path][1]:
+        word = tokens[0]
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", word):
+            break
+        path += (tokens.pop(0),)
+    name = " ".join(path)
+    if path not in commands:
+        yield f"unknown command {name!r}"
+        return
+    for token in tokens:
+        if token == "--":
+            break
+        option = token.split("=", 1)[0]
+        if option.startswith("-") and option != "-" and option not in commands[path][0]:
+            yield f"unknown option {option!r} on {name!r}"
+
+
+def _command_errors(text, commands, routes):
+    for match in _COMMAND.finditer(text):
+        tokens = []
+        try:
+            for token in _shell_words(text[match.end() :]):
+                if token and token[0] in "();&|":
+                    break
+                tokens.append(token.strip("[]"))
+        except ValueError as exc:
+            yield f"cannot read {match[1]} example: {exc}"
+            continue
+        if match[1] == "curl":
+            yield from _curl_errors(tokens, routes)
+        else:
+            yield from _cli_errors(match[1], tokens, commands)
 
 
 def _name_errors(source, path, commands, routes):
@@ -222,21 +305,17 @@ def _name_errors(source, path, commands, routes):
     for match in _CODE_SPAN.finditer(prose):
         if _COMMAND.match(match[1].lstrip()):
             line = prose.count("\n", 0, match.start()) + 1
-            for error in _command_errors(match[1], commands):
+            for error in _command_errors(match[1], commands, routes):
                 yield f"{path}:{line}: {error}"
     for match in _ROUTE.finditer(prose):
         method, route = match.groups()
-        if (method, _route_path(route)) not in routes:
+        if (method, _route_path(route.rstrip("."))) not in routes:
             line = prose.count("\n", 0, match.start()) + 1
             yield f"{path}:{line}: unknown route {method} {route}"
     for start, block in shell_blocks:
-        script = re.sub(r"\\\n", " \x00", block)
-        line = start
-        for statement in script.splitlines():
-            if not statement.lstrip().startswith("#"):
-                for error in _command_errors(statement.replace("\x00", ""), commands):
-                    yield f"{path}:{line}: {error}"
-            line += 1 + statement.count("\x00")
+        for line, statement in _shell_statements(block, start):
+            for error in _command_errors(statement, commands, routes):
+                yield f"{path}:{line}: {error}"
 
 
 def test_feature_map_names_resolve(surfaces):
@@ -275,3 +354,36 @@ def test_feature_map_name_errors(surfaces, reference, remove_command, remove_rou
         routes.remove(remove_route)
     [reported] = _name_errors(f"\n{reference}\n", "entry.md", commands, routes)
     assert reported.startswith(f"entry.md:2: {error}"), reported
+
+
+@pytest.mark.parametrize(
+    ("statement", "error"),
+    [
+        ('fmap_run curl -X POST "$fmap_url/flows/map-flow/start"', "POST /flows/map-flow/start"),
+        ('curl -fsS "http://127.0.0.1:$CAO_API_PORT/agents/provider"', "GET /agents/provider"),
+        ('fmap_run curl --request GET "$fmap_url/flows/map-flow/run"', "GET /flows/map-flow/run"),
+    ],
+)
+def test_feature_map_curl_errors(surfaces, statement, error):
+    source = f"heading\n\n```bash\n{statement}\n```\n"
+    assert list(_name_errors(source, "entry.md", *surfaces)) == [
+        f"entry.md:4: unknown route {error}"
+    ]
+
+
+def test_feature_map_ignores_shell_data(surfaces):
+    script = "echo 'start cao first'\ncat <<'TEXT'\ncao for help\nTEXT\n"
+    assert not list(_name_errors(f"```bash\n{script}```\n", "entry.md", *surfaces))
+
+
+@pytest.mark.parametrize(
+    ("command", "error"),
+    [
+        ('cao launch "first line\nsecond line" --unknown', "unknown option '--unknown'"),
+        ('cao launch "first line\nsecond line', "cannot read cao example: No closing quotation"),
+    ],
+)
+def test_feature_map_multiline_prompt_errors(surfaces, command, error):
+    source = f"heading\n\n```bash\n{command}\n```\n"
+    [reported] = _name_errors(source, "entry.md", *surfaces)
+    assert reported.startswith(f"entry.md:4: {error}"), reported

@@ -38,16 +38,23 @@ Start the [scratch server](README.md#conventions). It uses a private tmux socket
 and puts the mock provider on PATH. No provider login is needed.
 
 ```bash
-curl -fsS "http://127.0.0.1:$CAO_API_PORT/health" |
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+fmap_run curl -fsS "$fmap_url/health" |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["terminal_backend"])'
-cao launch --session-name cao-map-backend --agents developer --provider mock_cli --headless "hello map"
-tmux list-sessions
-cao shutdown --session cao-map-backend
-fmap_stop
+fmap_run cao launch --session-name cao-map-backend --agents developer --provider mock_cli --headless "hello map"
+fmap_run tmux -S "$fmap_socket" list-sessions
+fmap_run cao shutdown --session cao-map-backend
+)
 ```
 
 Expect `tmux`, `hello map` and the `cao-map-backend` session in the tmux listing.
-For Herdr, use the [Herdr setup guide](../herdr.md) with a separate Herdr session.
+For Herdr, use the [Herdr setup guide](../herdr.md) with a separate Herdr session. A running Herdr server keeps its original PATH, so
+start the scratch Herdr instance from a shell with `mock_cli` on PATH.
 For Herdr app, use a [dedicated CAO core](../herdr-app.md#a-dedicated-cao-window).
 Both checks need their backend binary installed and a distinct scratch instance.
 

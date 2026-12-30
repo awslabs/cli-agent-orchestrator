@@ -6,6 +6,8 @@ bundles portable skills and MCP servers as **agent plugins** conforming to Agent
 [event plugins](../plugins.md), which run inside `cao-server` and react to lifecycle
 events.
 
+Code citations were checked against commit `a463d90a`.
+
 ## What exists
 
 - **Skills store and resolution** (`src/cli_agent_orchestrator/utils/skills.py`):

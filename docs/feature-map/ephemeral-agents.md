@@ -37,8 +37,7 @@ CAO_API_PORT=1 CAO_TUI_AUTOBUILD=0 uv run --no-sync pytest --no-cov -q test/serv
 
 Expect the tests to pass, including `runtime_ephemeral_disabled_in_workflows`.
 To observe the refusal in a live workflow, first enable ephemeral agents in an
-isolated CAO home and sign in to a provider with the CAO MCP tool available. Run
-the draft once to obtain its refused plan ID. A person must approve that plan
+isolated CAO home and sign in to a provider with the CAO MCP tool available. Run a script workflow whose step calls `create_ephemeral_agent` to obtain the refused plan ID. A person must approve that plan
 before the second run can start the step. Follow [workflow plan approval](../workflows.md#plan-approval-script-tier)
 and [ephemeral helper setup](../ephemeral-agents.md) for the live check.
 

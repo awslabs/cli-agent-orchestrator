@@ -42,7 +42,13 @@ Start the [scratch server](README.md#conventions). The manual server run below
 uses the mock provider. Disable the schedule before the manual run to keep the daemon out of the check.
 
 ```bash
-cat > "$CAO_HOME_DIR/map-flow.md" <<'FLOW'
+(
+set -eo pipefail
+if ! declare -F fmap_ready >/dev/null || ! fmap_ready; then
+    echo "Run the feature-map scratch setup in this same Bash shell first." >&2
+    exit 1
+fi
+cat > "$fmap_root/cao/map-flow.md" <<'FLOW'
 ---
 name: map-flow
 schedule: "0 0 1 1 *"
@@ -52,20 +58,21 @@ provider: mock_cli
 
 The flow ran.
 FLOW
-cao schedule add "$CAO_HOME_DIR/map-flow.md"
-cao schedule disable map-flow
-curl -fsS -X POST "http://127.0.0.1:$CAO_API_PORT/flows/map-flow/run"
+fmap_run cao schedule add "$fmap_root/cao/map-flow.md"
+fmap_run cao schedule disable map-flow
+fmap_run curl -fsS -X POST "$fmap_url/flows/map-flow/run"
 printf '\n'
-cao session status cao-flow-map-flow --json |
+fmap_run cao session status cao-flow-map-flow --json |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["conductor"]["provider"])'
-cao schedule remove map-flow
-cao shutdown --session cao-flow-map-flow
-fmap_stop
+fmap_run cao schedule remove map-flow
+fmap_run cao shutdown --session cao-flow-map-flow
+)
 ```
 
 Expect `{"executed":true}` and `mock_cli`. The response confirms dispatch.
 Read the session's output to see the agent's reply. See [flow examples](../flows.md)
-for cron and script gates.
+for cron and script gates. The daemon checks once a minute, so an otherwise idle
+scheduler can dispatch a flow nearly a minute after its scheduled time.
 
 ## What usually lies
 

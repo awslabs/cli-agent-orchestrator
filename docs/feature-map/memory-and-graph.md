@@ -3,6 +3,8 @@
 This entry covers native notes first. See [memory](../memory.md) and
 [Obsidian vault operations](../obsidian-vault.md) for the other stores.
 
+Code citations were checked against `ce854a8b3fb06bc8dc8ff7e7bbb11073c22df895` and `fbeda2b864483a4b45ae956b1eb91dc3fe84186e`, with note-kind and ruling citations from PR #1640.
+
 ## What exists
 
 Native notes are Markdown topics; SQLite mirrors lookup metadata and provenance. Each native topic may carry `kind=fact|ruling|state` on a separate line below its original header. Unset and vault notes have no kind. A state note remains recallable but never enters a startup block. Related notes have scoped graph edges.
