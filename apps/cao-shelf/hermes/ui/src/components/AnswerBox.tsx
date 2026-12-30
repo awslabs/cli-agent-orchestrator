@@ -20,7 +20,15 @@ interface PromptData {
   tail: string[]
   suggested: Array<{ label: string; send: string }>
   prompt_token: string | null
+  /** Hermes only (option `screen_prompts`): the text above the options of a recognised Claude
+   *  Code dialog. Quoted instead of the last line, which on such a dialog is its footer. */
+  question?: string
 }
+
+/** What the box says about the question it shows: `cleared` when a draft written for an earlier
+ *  question was dropped, `new` when the question changed while the box was open and no draft was
+ *  dropped (the 10 s refresh, Read again, a move of the terminal). */
+type Notice = 'cleared' | 'new' | null
 
 const about = (since: string, now: string) => {
   const age = ageWords(since, now)
@@ -42,7 +50,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
   const [prompt, setPrompt] = useState<PromptData | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [show, setShow] = useState(false)
-  const [changed, setChanged] = useState(false)
+  const [notice, setNotice] = useState<Notice>(null)
   const [text, setText] = useDraft(session, answerSlot(ask.terminal_id), 'answer')
   const [shownToken, setShown] = useDraft(session, answerSlot(ask.terminal_id), 'prompt')
   const [busy, setBusy] = useState(false)
@@ -79,10 +87,14 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
           if (d.error) throw data
           const seen = typeof d.prompt_token === 'string' ? d.prompt_token : ''
           // A draft was typed for the prompt the user saw. When the terminal now shows another prompt,
-          // drop the draft so it cannot go out with the new prompt's token.
-          if (seen && shown.current && seen !== shown.current && typed.current.trim()) {
-            setText('')
-            setChanged(true)
+          // drop the draft so it cannot go out with the new prompt's token. Without a draft the box
+          // still says the question is new: two questions with the same options (1. Yes / 2. No)
+          // look alike, and their buttons send at once.
+          if (seen && shown.current && seen !== shown.current) {
+            if (typed.current.trim()) {
+              setText('')
+              setNotice('cleared')
+            } else setNotice(n => n ?? 'new')
           }
           if (seen && seen !== shown.current) {
             shown.current = seen
@@ -138,7 +150,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
       await api.answer(ask.terminal_id, { answer: value, expect_status: 'waiting_user_answer', prompt_token: token })
       setSent(true)
       clearSent()
-      setChanged(false) // the notice was about the draft that was cleared; this send is done
+      setNotice(null) // the notice was about the question this send answered
       announce(`Answer sent to ${ask.label}`)
       timer.current = setTimeout(() => setSent(false), 2000)
       setReads(n => n + 1) // the answered prompt is not offered again until it is read again
@@ -162,7 +174,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
         // the terminal asks something else now: show that question, and make the user answer it
         const said = `${ask.label} asks something new. Nothing was sent. Read the prompt and answer again.`
         clearSent()
-        setChanged(true)
+        setNotice('cleared')
         setError(said)
         announce(said)
         setReads(n => n + 1)
@@ -181,7 +193,9 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
   }
 
   const tail = (prompt && prompt.tail) || []
-  const question = [...tail].reverse().find(l => l.trim() !== '')
+  // the backend's question of a recognised dialog, else the last line of the tail
+  const asked = prompt && typeof prompt.question === 'string' && prompt.question.trim() ? prompt.question.trim() : null
+  const question = asked ?? [...tail].reverse().find(l => l.trim() !== '')
   const suggested = ((prompt && prompt.suggested) || []).filter(
     (s): s is { label: string; send: string } => s != null && typeof s.label === 'string' && typeof s.send === 'string',
   )
@@ -227,7 +241,8 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
             </p>
           ) : null}
           {heldText && !disabledReason ? <p className="cs-note">{heldText}</p> : null}
-          {changed ? <p className="cs-note">The question changed. Your typed answer was cleared. Read the new question first.</p> : null}
+          {notice === 'cleared' ? <p className="cs-note">The question changed. Your typed answer was cleared. Read the new question first.</p> : null}
+          {notice === 'new' ? <p className="cs-note">New question. Read it before you answer.</p> : null}
           {suggested.length > 0 ? (
             <div className="cs-row">
               <span>Sends at once:</span>
@@ -260,7 +275,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
               disabled={!!disabledReason}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                 setText(e.target.value)
-                setChanged(false)
+                setNotice(null)
               }}
             />
             <Button type="submit" size="sm" disabled={off || !text.trim()} title={why ?? undefined}>

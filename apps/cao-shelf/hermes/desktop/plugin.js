@@ -1736,7 +1736,7 @@ function AnswerBox({ session, ask }) {
   const [prompt, setPrompt] = useState(null);
   const [loadError, setLoadError] = useState(null);
   const [show, setShow] = useState(false);
-  const [changed2, setChanged] = useState(false);
+  const [notice, setNotice] = useState(null);
   const [text, setText] = useDraft(session, answerSlot(ask.terminal_id), "answer");
   const [shownToken, setShown] = useDraft(session, answerSlot(ask.terminal_id), "prompt");
   const [busy, setBusy] = useState(false);
@@ -1761,9 +1761,11 @@ function AnswerBox({ session, ask }) {
         const d = data;
         if (d.error) throw data;
         const seen = typeof d.prompt_token === "string" ? d.prompt_token : "";
-        if (seen && shown.current && seen !== shown.current && typed.current.trim()) {
-          setText("");
-          setChanged(true);
+        if (seen && shown.current && seen !== shown.current) {
+          if (typed.current.trim()) {
+            setText("");
+            setNotice("cleared");
+          } else setNotice((n) => n ?? "new");
         }
         if (seen && seen !== shown.current) {
           shown.current = seen;
@@ -1807,7 +1809,7 @@ function AnswerBox({ session, ask }) {
       await api.answer(ask.terminal_id, { answer: value, expect_status: "waiting_user_answer", prompt_token: token });
       setSent(true);
       clearSent();
-      setChanged(false);
+      setNotice(null);
       announce(`Answer sent to ${ask.label}`);
       timer.current = setTimeout(() => setSent(false), 2e3);
       setReads((n) => n + 1);
@@ -1828,7 +1830,7 @@ function AnswerBox({ session, ask }) {
       } else if (se.code === "prompt_changed") {
         const said = `${ask.label} asks something new. Nothing was sent. Read the prompt and answer again.`;
         clearSent();
-        setChanged(true);
+        setNotice("cleared");
         setError(said);
         announce(said);
         setReads((n) => n + 1);
@@ -1845,7 +1847,8 @@ function AnswerBox({ session, ask }) {
     }
   };
   const tail = prompt && prompt.tail || [];
-  const question = [...tail].reverse().find((l) => l.trim() !== "");
+  const asked = prompt && typeof prompt.question === "string" && prompt.question.trim() ? prompt.question.trim() : null;
+  const question = asked ?? [...tail].reverse().find((l) => l.trim() !== "");
   const suggested = (prompt && prompt.suggested || []).filter(
     (s) => s != null && typeof s.label === "string" && typeof s.send === "string"
   );
@@ -1882,7 +1885,8 @@ function AnswerBox({ session, ask }) {
         readAgain
       ] }) : null,
       heldText && !disabledReason ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: heldText }) : null,
-      changed2 ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
+      notice === "cleared" ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
+      notice === "new" ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "New question. Read it before you answer." }) : null,
       suggested.length > 0 ? /* @__PURE__ */ jsxs("div", { className: "cs-row", children: [
         /* @__PURE__ */ jsx("span", { children: "Sends at once:" }),
         suggested.map((s, i) => (
@@ -1916,7 +1920,7 @@ function AnswerBox({ session, ask }) {
                 disabled: !!disabledReason,
                 onChange: (e) => {
                   setText(e.target.value);
-                  setChanged(false);
+                  setNotice(null);
                 }
               }
             ),

@@ -7,6 +7,7 @@ import { register } from 'node:module'
 import { afterEach, beforeEach, test } from 'node:test'
 import { JSDOM } from 'jsdom'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 register('./hooks.mjs', import.meta.url)
 
@@ -469,7 +470,10 @@ function promptRoute(state) {
       status: 'waiting_user_answer',
       tail: state.tail,
       suggested: state.suggested || [],
-      prompt_token: tokenOf(state)
+      prompt_token: tokenOf(state),
+      // the Hermes backend's fields (option screen_prompts), when the test gives them
+      ...(state.question !== undefined ? { question: state.question } : {}),
+      ...(state.answer_in_terminal !== undefined ? { answer_in_terminal: state.answer_in_terminal } : {})
     }
   }
 }
@@ -504,6 +508,87 @@ test('a malformed suggestion is not offered and does not break the page', async 
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
   assert.ok(button('Deny'))
   assert.equal(button('Approve'), undefined)
+})
+
+// ------------------------------------- a Claude Code menu's question (@tedswinyar on #2048)
+// The recorded screens, as the backend reads them with mode=screen: the last 20 lines, trailing
+// blank lines dropped (prompts.clean_screen). `question` and `suggested` are what the backend
+// answers for them (shelf-core tests/test_cao_shelf_prompt_forms.py checks the same screens).
+const recorded = name => {
+  const lines = readFileSync(new URL(`../../../../../test/providers/fixtures/${name}`, import.meta.url), 'utf-8').split('\n')
+  while (lines.length && !lines.at(-1).trim()) lines.pop()
+  return lines.slice(-20)
+}
+const RECORDED_2351 = recorded('claude_code_2351_ask_user_question.txt')
+const MENU_BUTTONS = [{ label: '1. Red', send: '1' }, { label: '2. Blue', send: '2' }]
+const MENU_FOOTER = '\u2191/\u2193 to navigate \u00b7 enter to select \u00b7 esc to cancel'
+
+test('a recognised Claude Code menu (recorded 2.1.351) quotes its question, never the footer', async () => {
+  assert.equal(RECORDED_2351.at(-1).trim(), MENU_FOOTER, 'the recording ends with the menu footer')
+  const state = { tail: RECORDED_2351, suggested: MENU_BUTTONS, question: 'Which colour do you prefer?' }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({ delivered: true })
+  })
+  const head = card('ap').querySelector('[data-ask="w1"]').firstElementChild.textContent
+  assert.ok(head.includes('helper-a asks: \u201cWhich colour do you prefer?\u201d'), head)
+  assert.ok(!head.includes('to navigate'), 'the footer is not the question')
+  assert.ok(button('1. Red') && button('2. Blue'))
+  await click(button('2. Blue'))
+  assert.equal(sent('/terminals/w1/answer')[0].body.answer, '2')
+})
+
+test('without a question from the backend the card still quotes the last line', async () => {
+  const state = { tail: RECORDED_2351, suggested: MENU_BUTTONS }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  // the line as the screen has it, with its indent (what the card quoted before the question)
+  assert.ok(text().includes(`helper-a asks: \u201c${RECORDED_2351.at(-1)}\u201d`))
+})
+
+test('a new question with the same options is told apart: its own question and a New question notice', async () => {
+  const state = { tail: RECORDED_2351, suggested: MENU_BUTTONS, question: 'Which colour do you prefer?' }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  assert.ok(!text().includes('New question.'))
+  state.tail = RECORDED_2351.map(l => l.replace('Which colour do you prefer?', 'Which colour should the logo be?'))
+  state.question = 'Which colour should the logo be?'
+  await tick(10000) // the box's own refresh
+  assert.ok(text().includes('helper-a asks: \u201cWhich colour should the logo be?\u201d'))
+  assert.ok(text().includes('New question. Read it before you answer.'))
+  assert.ok(button('1. Red') && button('2. Blue'), 'the buttons stay: they carry the new token')
+  await click(button('1. Red'))
+  assert.deepEqual(sent('/terminals/w1/answer').at(-1)?.body, {
+    answer: '1',
+    expect_status: 'waiting_user_answer',
+    prompt_token: tokenOf(state)
+  })
+})
+
+test('the New question notice also comes from Read again, and the same question read again says nothing', async () => {
+  const state = { tail: ['Allow? [y/n]'], token: null }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  delete state.token
+  await click(button('Read again'))
+  assert.ok(!text().includes('New question.'), 'the first readable question is not new')
+  await tick(10000)
+  assert.ok(!text().includes('New question.'), 'the same question read again is not new')
+  state.gen = 2 // the same text asked again at a later generation: another prompt
+  await tick(10000)
+  assert.ok(text().includes('New question. Read it before you answer.'))
+  await type(input('Type an answer...'), 'y')
+  assert.ok(!text().includes('New question.'), 'typing an answer to it ends the notice')
+})
+
+test('a draft for the old question is still cleared, and the notice says so (not New question)', async () => {
+  const state = { tail: RECORDED_2351, suggested: MENU_BUTTONS, question: 'Which colour do you prefer?' }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  await type(input('Type an answer...'), 'Green')
+  state.question = 'Which colour should the logo be?'
+  state.tail = [...RECORDED_2351, '']
+  await tick(10000)
+  assert.equal(input('Type an answer...').value, '')
+  assert.ok(text().includes('The question changed. Your typed answer was cleared.'))
+  assert.ok(!text().includes('New question.'))
 })
 
 test('a new question on the same terminal is read by the refresh and clears a typed answer', async () => {
