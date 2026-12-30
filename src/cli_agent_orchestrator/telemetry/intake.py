@@ -13,18 +13,21 @@ import random
 import re
 import secrets
 import socket
+import stat
 import time
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.services import settings_service
-from cli_agent_orchestrator.utils.private_files import private_directory, write_exclusive
+from cli_agent_orchestrator.utils.private_files import write_exclusive
 
 TELEMETRY_DIR = CAO_HOME_DIR / "telemetry"
 HOST = "127.0.0.1"
-# After the end of a launch its last batch may still arrive; Claude Code retries for about 10 s.
-DRAIN_SECONDS = 15
+OUTPUT = "records.jsonl"
+# A Claude Code started by hand has no terminal whose end CAO sees, so its key has a last moment.
+MANUAL_SECONDS = 86_400
+MAX_MANUAL = 64
 LAUNCH_FILE = re.compile(r"([0-9a-f]{8})\.json")
 NO_EXTRA = "the otel extra is not installed: pip install 'cli-agent-orchestrator[otel]'"
 
@@ -37,6 +40,46 @@ def enabled() -> bool:
 
 def launches_dir() -> Path:
     return TELEMETRY_DIR / "launches"
+
+
+# ------------------------------------------------------------------ private files
+
+
+class NotPrivate(OSError):
+    """A file or folder that somebody else owns, can open, or can reach by another name."""
+
+
+def _require_private(path: Path, info: os.stat_result) -> None:
+    folder = path in (TELEMETRY_DIR, launches_dir())
+    kind = stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode)
+    alone = folder or info.st_nlink == 1
+    if not kind or not alone or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        what = "a folder of yours with mode 700" if folder else "your file, mode 600, one link"
+        raise NotPrivate(f"{path} must be {what}")
+
+
+def open_private(path: Path, flags: int) -> int:
+    """Open a file, and check the opened file itself before anything is read or changed."""
+    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+    try:
+        _require_private(path, os.fstat(fd))
+    except NotPrivate:
+        os.close(fd)
+        raise
+    return fd
+
+
+def prepare() -> None:
+    """Create the folders. Raise ``NotPrivate`` if they or a file in use are not ours alone."""
+    for folder in (TELEMETRY_DIR, launches_dir()):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        _require_private(folder, folder.lstat())
+    used = [TELEMETRY_DIR / name for name in (OUTPUT, "receiver.lock", "port")]
+    for path in [*used, *launches_dir().iterdir()]:
+        try:
+            _require_private(path, path.lstat())
+        except FileNotFoundError:
+            pass
 
 
 def read_json(path: Path) -> Optional[dict[str, Any]]:
@@ -57,27 +100,18 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _prepare_directories() -> None:
-    private_directory(TELEMETRY_DIR)
-    private_directory(launches_dir())
-
-
 # ------------------------------------------------------------------ the receiver process
 
 
 def intake_port() -> int:
-    """This home's port. It is chosen once and kept, because running senders hold the address."""
+    """This home's port, for the holder of the lock. It is chosen once and kept, because running
+    senders hold the address."""
     path = TELEMETRY_DIR / "port"
     if not path.exists():
-        _prepare_directories()
-        temporary = path.with_name(f"port.{secrets.token_hex(4)}.tmp")
+        temporary = path.with_name("port.tmp")
+        temporary.unlink(missing_ok=True)
         write_exclusive(temporary, str(_free_port()).encode(), [])
-        try:
-            os.link(temporary, path)  # Atomic, and the first writer wins.
-        except FileExistsError:
-            pass
-        finally:
-            temporary.unlink()
+        os.replace(temporary, path)
     port = int(path.read_text(encoding="ascii"))
     if not 1024 <= port <= 65535:
         raise ValueError("the saved port is out of range")
@@ -103,7 +137,7 @@ def receiver_port() -> Optional[int]:
     holds the lock writes the lock file, and it writes the port after it has bound it.
     """
     try:
-        fd = os.open(TELEMETRY_DIR / "receiver.lock", os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        fd = open_private(TELEMETRY_DIR / "receiver.lock", os.O_RDONLY)
     except OSError:
         return None
     try:
@@ -137,16 +171,30 @@ def launches() -> Iterator[tuple[str, dict[str, Any]]]:
             yield match[1], launch
 
 
-def ended_at(launch: dict[str, Any]) -> Optional[float]:
-    """When the launch ended, or None while it is live. The end of a manual one is set ahead."""
-    end = launch.get("ended")
-    return end if end is not None and end <= time.time() else None
+def works(launch: dict[str, Any]) -> bool:
+    """Whether the launch's key still works. After ``until`` it is over, without a rest."""
+    return bool(time.time() < launch.get("until", 0))
 
 
-def _register(launch_id: str, provider: str, **facts: Any) -> None:
-    _prepare_directories()
-    launch = {"provider": provider, "started": time.time(), **facts}
-    write_json(launches_dir() / f"{launch_id}.json", launch)
+def clean_up() -> int:
+    """Delete the files of every key that is over. Returns how many keys still work."""
+    working = 0
+    for launch_id, launch in launches():
+        if works(launch):
+            working += 1
+            continue
+        for path in sorted(launches_dir().glob(f"{launch_id}.*"), reverse=True):  # The key first.
+            path.unlink(missing_ok=True)
+    return working
+
+
+def proxies_in_the_way(environment: Mapping[str, str]) -> list[str]:
+    """The proxy variables that are set, unless every no-proxy list names 127.0.0.1."""
+    found = "https_proxy HTTPS_PROXY http_proxy HTTP_PROXY".split()
+    found = [name for name in found if environment.get(name)]
+    lists = [environment[name] for name in ("no_proxy", "NO_PROXY") if name in environment]
+    named = [text.strip() == "*" or HOST in re.split(r"[\s,]+", text) for text in lists]
+    return [] if named and all(named) else found
 
 
 def _route(port: int, launch_id: str, key: str) -> dict[str, str]:
@@ -168,12 +216,23 @@ def _route(port: int, launch_id: str, key: str) -> dict[str, str]:
     }
 
 
-def connect_claude(launch_id: str, port: int, settings: dict[str, Any], **facts: Any) -> str:
-    """Register a launch and write its private ``--settings`` file, the only place of its key."""
-    key = secrets.token_urlsafe(32)
-    _register(
-        launch_id, "claude_code", key_sha256=hashlib.sha256(key.encode()).hexdigest(), **facts
-    )
-    path = launches_dir() / f"{launch_id}.settings.json"
-    write_json(path, {**settings, "env": _route(port, launch_id, key)})
-    return str(path)
+def connect_claude(port: int) -> str:
+    """Register one Claude Code and write its ``--settings`` file, the only place of its key."""
+    prepare()
+    folder = os.open(launches_dir(), os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)  # Two commands at once must not pass the limit.
+        if clean_up() >= MAX_MANUAL:
+            raise ValueError(f"{MAX_MANUAL} keys still work, and that is the limit")
+        launch_id, key = secrets.token_hex(4), secrets.token_urlsafe(32)
+        launch = {
+            "provider": "claude_code",
+            "until": time.time() + MANUAL_SECONDS,
+            "key_sha256": hashlib.sha256(key.encode()).hexdigest(),
+        }
+        write_json(launches_dir() / f"{launch_id}.json", launch)
+        path = launches_dir() / f"{launch_id}.settings.json"
+        write_json(path, {"env": _route(port, launch_id, key)})
+        return str(path)
+    finally:
+        os.close(folder)

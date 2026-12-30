@@ -31,7 +31,8 @@ def export(numbers, extra=None, event="api_request"):
     scope = logs.scope_logs.add()
     scope.scope.name = "com.anthropic.claude_code.events"
     for number in numbers:
-        record = scope.log_records.add(time_unix_nano=time.time_ns())
+        now = time.time_ns()
+        record = scope.log_records.add(time_unix_nano=now, observed_time_unix_nano=now)
         record.body.string_value = f"claude_code.{event}"
         values = {
             "event.name": event,

@@ -44,18 +44,29 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(intake, "TELEMETRY_DIR", tmp_path / "telemetry")
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text('{"telemetry": {"enabled": true}}')
+    for name in "https_proxy HTTPS_PROXY http_proxy HTTP_PROXY no_proxy NO_PROXY".split():
+        monkeypatch.delenv(name, raising=False)
+    receiver._said.clear()
+    intake.prepare()
     register()
     return tmp_path
 
 
-def register(agent=AGENT, key=KEY, **more):
+def register(agent=AGENT, key=KEY, until=2**40):
     digest = hashlib.sha256(key.encode()).hexdigest()
-    facts = {"agent_profile": "dev", "key_sha256": digest, **more}
-    intake._register(agent, "claude_code", **facts)
+    launch = {"provider": "claude_code", "key_sha256": digest, "until": until}
+    intake.write_json(intake.launches_dir() / f"{agent}.json", launch)
 
 
 def url(agent=AGENT, key=KEY):
     return f"http://127.0.0.1:{intake.intake_port()}/ingest/{agent}/{key}/v1/logs"
+
+
+def raw(data, seconds=5):
+    """The whole answer to these bytes; the sender's side stays open."""
+    with socket.create_connection(("127.0.0.1", intake.intake_port()), seconds) as one:
+        one.sendall(data)
+        return b"".join(iter(lambda: one.recv(4096), b""))
 
 
 def lines(home):
@@ -108,34 +119,26 @@ def process(home):
 def test_a_record_is_on_disk_before_the_answer(server, home, monkeypatch):
     order = []
     monkeypatch.setattr(receiver, "_sync", lambda fd: order.append("disk"))
-    send_response = receiver.Handler.send_response
-    monkeypatch.setattr(
-        receiver.Handler,
-        "send_response",
-        lambda self, code: (order.append(code), send_response(self, code)),
-    )
+    answer = receiver.Handler.send_error
+    spy = lambda self, code: (order.append(code), answer(self, code))
+    monkeypatch.setattr(receiver.Handler, "send_error", spy)
     assert send(url(), export([0, 1]).SerializeToString()) == 200
     assert order == ["disk", 200] and numbers(home) == [0, 1]
-    found = {
-        a["key"]: a["value"] for a in lines(home)[0]["resourceLogs"][0]["resource"]["attributes"]
-    }
-    assert found["cao.terminal.id"] == {"stringValue": AGENT}
-    assert found["cao.agent.profile"] == {"stringValue": "dev"}
+    found = lines(home)[0]["resourceLogs"][0]["resource"]["attributes"]
+    assert {"key": "cao.manual.id", "value": {"stringValue": AGENT}} in found
     assert (home / "telemetry/records.jsonl").stat().st_mode & 0o777 == 0o600
 
 
-def test_a_key_works_only_for_its_own_live_launch_and_only_to_add_logs(server, home):
+def test_a_key_works_only_until_its_end_and_only_to_add_logs(server, home):
     body = export([0]).SerializeToString()
     register("bbbb0002", "b" * 43)
-    register("cccc0003", "c" * 43, ended=time.time() - intake.DRAIN_SECONDS - 1)
-    register("dddd0004", "d" * 43, ended=time.time())
+    register("cccc0003", "c" * 43, until=time.time())
     assert send(url(key="x" * 43), body) == 403
     assert send(url("bbbb0002"), body) == 403  # Another launch's key.
     assert send(url("cccc0003", "c" * 43), body) == 403
     assert send(url().replace("/v1/logs", "/v1/traces"), body) == 403
     assert send(url("../../etc"), body) == 403
     assert not (home / "telemetry/records.jsonl").read_bytes()
-    assert send(url("dddd0004", "d" * 43), body) == 200  # The last batch, during the drain.
 
 
 def test_bad_and_large_requests_are_refused_and_nothing_is_stored(server, home, monkeypatch):
@@ -145,13 +148,38 @@ def test_bad_and_large_requests_are_refused_and_nothing_is_stored(server, home, 
     assert send(url(), good, **{"Content-Type": "application/json"}) == 415
     assert send(url(), good, **{"Content-Encoding": "br"}) == 415
     assert send(url(), gzip.compress(b"\0" * 1_000_000), **{"Content-Encoding": "gzip"}) == 413
-    assert send(url(), gzip.compress(good)[:-9], **{"Content-Encoding": "gzip"}) == 400
+    for part in (gzip.compress(good)[:-9], gzip.compress(good) * 2):  # Cut off, and two in one.
+        assert send(url(), part, **{"Content-Encoding": "gzip"}) == 400
     assert send(url(), b"\0" * 3_000) in (413, 0)  # 0: closed while the client still sends.
     assert send(url(), b"", **{"Content-Length": "9999"}) == 413  # Said, not read.
     assert not (home / "telemetry/records.jsonl").read_bytes()
     assert send(url(), gzip.compress(good), **{"Content-Encoding": "gzip"}) == 200
-    assert send(url(), iter([good[:9], good[9:]])) == 200  # Chunked.
-    assert numbers(home) == [0, 0]
+    assert numbers(home) == [0]
+    monkeypatch.setattr(receiver, "MAX_LINE", 100)
+    assert send(url(), good) == 413  # Not 503: it would be too long the next time, too.
+
+
+def test_an_unclear_length_is_refused(server, home, capsys):
+    body = export([0]).SerializeToString()
+    path, kind = url()[url().index("/ingest") :], "Content-Type: application/x-protobuf"
+    chunked, length = "Transfer-Encoding: chunked", f"Content-Length: {len(body)}"
+    for headers, data, status in (
+        ([length], body, b"200"),
+        ([chunked], b"%x\r\n%s\r\n" % (len(body), body), b"411"),  # Without its last chunk.
+        ([chunked, length], body, b"411"),
+        ([], body, b"411"),
+        ([length, length], body, b"400"),
+        (["Content-Length: +1"], b"x", b"400"),
+    ):
+        head = "\r\n".join([f"POST {path} HTTP/1.1", kind, *headers, "\r\n"])
+        assert raw(head.encode() + data).split()[1] == status, headers
+    assert numbers(home) == [0] and "Update it" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("start", ["PLANT / HTTP/1.1", "GET /PLANT HTTP/1.1", "PLANT", "P P P/9"])
+def test_no_answer_repeats_the_request(server, start):
+    answer = raw(f"{start}\r\n\r\n".encode())
+    assert b"PLANT" not in answer and answer.endswith(b"Connection: close\r\n\r\n")
 
 
 def test_a_full_disk_is_a_retry_and_leaves_whole_lines(server, home, monkeypatch, capsys):
@@ -177,32 +205,44 @@ def test_a_slow_disk_and_too_many_connections_get_a_quick_answer(server, monkeyp
     idle = [socket.create_connection(address) for _ in range(receiver.MAX_CONNECTIONS)]
     wait_for(lambda: len(server.open) == receiver.MAX_CONNECTIONS)
     assert send(url(), export([0]).SerializeToString()) == 0
-    monkeypatch.setattr(receiver, "CONNECTION_SECONDS", 0)
-    server.tick()  # Housekeeping closes them.
-    wait_for(lambda: not server.open)
+    clock = time.monotonic
+    monkeypatch.setattr(receiver.time, "monotonic", lambda: clock() + receiver.HEADER_SECONDS)
+    server.tick()  # Housekeeping closes them, because their headers are late.
+    wait_for(lambda: not server.open, 2)
     assert send(url(), export([0]).SerializeToString()) == 200
     for one in idle:
         one.close()
 
 
-def test_files_are_bounded_in_size_and_number(home, monkeypatch):
+def test_archives_have_rising_numbers_and_the_oldest_goes(home, monkeypatch, capsys):
     monkeypatch.setattr(receiver, "MAX_FILE", 250)
     monkeypatch.setattr(receiver, "MAX_FILES", 3)
-    output = receiver.Output(home / "telemetry")
-    for number in range(20):
+    monkeypatch.setattr(receiver.time, "time_ns", lambda: 5)  # The clock doesn't matter.
+    folder = home / "telemetry"
+    (folder / "records-000098.jsonl").write_text("old\n")
+    output = receiver.Output(folder)
+    for number in range(8):
         output.append(b"%0100d\n" % number)
-    files = sorted((home / "telemetry").glob("records*.jsonl"))
-    assert len(files) == 3 and all(f.stat().st_size <= 250 for f in files)
-    assert (home / "telemetry/records.jsonl").read_bytes().endswith(b"19\n")
-    (home / "telemetry/records.jsonl").unlink()  # A person removes it.
+    files = sorted(folder.glob("records*.jsonl"), key=lambda path: (len(path.name), path.name))
+    names = ["records.jsonl", "records-000100.jsonl", "records-000101.jsonl"]
+    assert [file.name for file in files] == names
+    rows = [int(row) for file in files[1:] + files[:1] for row in file.read_text().split()]
+    assert rows == [2, 3, 4, 5, 6, 7]
+    said = capsys.readouterr().err
+    assert "deleted records-000098.jsonl" in said and "deleted records-000099.jsonl" in said
+    (folder / "records.jsonl").unlink()  # A person removes it.
     output.append(b"next\n")
-    assert (home / "telemetry/records.jsonl").read_bytes() == b"next\n"
+    assert (folder / "records.jsonl").read_bytes() == b"next\n"
 
 
-def test_old_ended_launches_are_forgotten(server, home):
-    register(ended=time.time() - intake.DRAIN_SECONDS - 1)
-    server.tick()
-    assert not list((home / "telemetry/launches").iterdir())
+def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsys):
+    for _ in range(300):
+        receiver.say("again")
+    clock = time.monotonic
+    monkeypatch.setattr(receiver.time, "monotonic", lambda: clock() + 3_601)
+    receiver.say("later")
+    said = capsys.readouterr().err
+    assert said.count("again") == 100 and "later" in said
 
 
 # ------------------------------------------------------------------ the process
@@ -234,12 +274,40 @@ def test_a_kill_at_any_moment_keeps_every_answered_record_and_the_address(proces
     assert set(numbers(home)) == set(range(len(answered)))
 
 
-def test_a_part_of_a_line_is_cut_at_the_next_start(home):
+def test_a_part_of_a_line_is_cut_at_the_next_start(home, capsys):
     path = home / "telemetry/records.jsonl"
     for whole in (b"", b'{"a":1}\n'):
+        path.touch(0o600)
         path.write_bytes(whole + b'{"b":' + b"x" * 100_000)
         receiver.Output(home / "telemetry")
-        assert path.read_bytes() == whole
+        assert path.read_bytes() == whole and "cut a half line" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["", "launches", "records.jsonl", "receiver.lock", "port", "key"])
+@pytest.mark.parametrize("fault", ["mode", "link", "symlink", "pipe"])
+def test_a_start_needs_private_files(home, tmp_path, monkeypatch, name, fault, capsys):
+    monkeypatch.setattr(receiver, "_lock", lambda: None)  # It would end here, with 0.
+    path = home / "telemetry" / (name if name != "key" else f"launches/{AGENT}.json")
+    other = tmp_path / "other"
+    if not path.is_dir():
+        path.touch(0o600)
+    if fault == "mode":
+        path.chmod(path.stat().st_mode | 0o040)
+    elif fault == "symlink":
+        path.rename(other)
+        path.symlink_to(other)
+    elif path.is_dir():
+        pytest.skip("a folder has no hard link")
+    elif fault == "pipe":
+        path.unlink()
+        os.mkfifo(path, 0o600)
+    else:
+        other.hardlink_to(path)
+    assert receiver.main([]) == receiver.main(["--connect-claude"]) == 1
+    assert f"{path} must be" in capsys.readouterr().err
+    if path.name == "records.jsonl":
+        with pytest.raises(OSError):  # The opened file is checked, too.
+            receiver.Output(home / "telemetry")
 
 
 def test_one_receiver_per_home_and_it_ends_when_telemetry_is_off(process, home):
@@ -247,9 +315,12 @@ def test_one_receiver_per_home_and_it_ends_when_telemetry_is_off(process, home):
     second = process(wait=False)
     assert second.wait(15) == 0 and first.poll() is None
     assert intake.receiver_port() == intake.intake_port()
-    register(ended=time.time())
+    register(until=time.time() + 1)
+    settings = home / f"telemetry/launches/{AGENT}.settings.json"
+    settings.touch()
     (home / "settings.json").write_text("{}")
     assert first.wait(15) == 0 and intake.receiver_port() is None
+    assert not list(settings.parent.iterdir())  # It waited for the end of the key.
     refused = process(wait=False)
     assert refused.wait(15) == 2 and b"telemetry is off" in refused.stderr.read()
 
@@ -272,6 +343,7 @@ def test_another_program_on_the_port_never_gets_a_key(process, home, capsys):
 
 def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home):
     path, me, dead = home / "telemetry/receiver.lock", os.getpid(), 2**22 + 1
+    path.touch(0o600)
     for pid, held, port in ((me, True, 4318), (me, False, None), (dead, True, None)):
         path.write_text(f"{pid} 4318")
         with path.open() as file:
@@ -293,13 +365,45 @@ def test_a_claude_started_by_hand(process, home, capsys, monkeypatch):
     assert '"cao.manual.id"' in text and '"cao.terminal.id"' not in text
     for file in home.rglob("*"):
         assert file == path or file.is_dir() or key not in file.read_text(), file
-    later = time.time() + receiver.MANUAL_SECONDS + 60  # Its key and its file end by themselves.
-    monkeypatch.setattr(receiver.time, "time", lambda: later)
-    found = receiver.Receiver(0)
-    assert found.launch_for(address[address.index("/ingest") :]) is None
-    found.tick()
-    found.server_close()
-    assert not path.exists()
+    later = time.time() + intake.MANUAL_SECONDS  # With telemetry off and no receiver, too.
+    (home / "settings.json").write_text("{}")
+    monkeypatch.setattr(intake.time, "time", lambda: later)
+    assert receiver.main([]) == 2 and not path.exists()
+
+
+def test_a_proxy_stops_before_a_key_exists(home, monkeypatch, capsys):
+    monkeypatch.setattr(intake, "receiver_port", lambda: 4318)
+    for number, (stops, name, more) in enumerate(
+        (
+            (1, "http_proxy", {}),
+            (1, "HTTPS_PROXY", {"NO_PROXY": "localhost, 127.0.0.10"}),
+            (1, "HTTP_PROXY", {"NO_PROXY": "127.0.0.1", "no_proxy": "example.com"}),
+            (0, "https_proxy", {"NO_PROXY": "example.com 127.0.0.1"}),
+            (0, "https_proxy", {"no_proxy": "*"}),
+        )
+    ):
+        with monkeypatch.context() as patch:
+            for key, value in {name: "PLANT", **more}.items():
+                patch.setenv(key, value)
+            assert receiver.main(["--connect-claude"]) == stops, (name, more)
+        said = capsys.readouterr().err
+        assert (f"({name})" in said) == bool(stops) and "PLANT" not in said
+        assert len(list((home / "telemetry/launches").glob("*.settings.json"))) == max(
+            0, number - 2
+        )
+
+
+def test_the_number_of_keys_is_limited(home, monkeypatch, capsys):
+    monkeypatch.setattr(intake, "MAX_MANUAL", 3)  # One is there already.
+    monkeypatch.setattr(intake, "receiver_port", lambda: 4318)
+    results = []
+    connect = lambda: results.append(receiver.main(["--connect-claude"]))
+    threads = [threading.Thread(target=connect) for _ in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == [0] * 2 + [1] * 10 and "that is the limit" in capsys.readouterr().err
 
 
 def test_the_help_says_that_the_records_change_their_way(capsys):

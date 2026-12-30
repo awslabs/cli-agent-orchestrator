@@ -2,14 +2,12 @@
 
 ## What exists
 
-`cao-telemetry-receiver` takes Claude Code's own log records on loopback and appends their metadata
-to `telemetry/records.jsonl` in the CAO home. The code is `receiver.py`, `intake.py` and
-`claude_filter.py` in `src/cli_agent_orchestrator/telemetry/`. See [telemetry](../telemetry.md).
+`cao-telemetry-receiver`, in `src/cli_agent_orchestrator/telemetry/`: `receiver.py` (the process),
+`intake.py` (its files), `claude_filter.py` (what is kept). See [telemetry](../telemetry.md).
 
 ## How a user reaches it
 
-`cao config set telemetry.enabled true`, then `cao-telemetry-receiver`, then
-`cao-telemetry-receiver --connect-claude` for a Claude Code that you start by hand.
+The setting `telemetry.enabled`, then the command, with `--connect-claude` in a second terminal.
 
 ## How to drive it
 
@@ -40,5 +38,5 @@ fake claude ready
 
 - **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
   in `intake.py` trusts only the lock file of the process that holds the lock.
-- **No record arrives and Claude Code says nothing.** A managed policy or a proxy can keep the
-  records away; Claude Code shows no error for that (unverified with the real CLI).
+- **No record arrives and Claude Code says nothing.** A managed policy or a proxy in Claude Code's
+  settings can keep them away; it shows no error for that (unverified with the real CLI).

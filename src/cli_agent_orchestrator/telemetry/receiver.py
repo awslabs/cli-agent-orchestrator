@@ -6,15 +6,14 @@ it never stores a request's headers, address or raw body. See docs/telemetry.md.
 """
 
 import argparse
+import collections
 import errno
 import fcntl
 import hashlib
 import hmac
-import itertools
 import json
 import os
 import re
-import secrets
 import shlex
 import signal
 import socket
@@ -35,27 +34,27 @@ MAX_LINE = 8 << 20
 MAX_FILE = 32 << 20
 MAX_FILES = 8
 MAX_CONNECTIONS = 16
+HEADER_SECONDS = 3  # Before a key is seen: slow senders must not hold the places.
 CONNECTION_SECONDS = 10
 BUSY_SECONDS = 1.0
 TICK_SECONDS = 2.0
-OUTPUT = "records.jsonl"
-# A Claude Code started by hand has no terminal whose end CAO sees, so its key has a last moment.
-MANUAL_SECONDS = 86_400
 _CONNECT_HELP = (
     "write a private settings file for one Claude Code that you start yourself, and print the "
     "command. It works for 24 hours. It does not look at whether this Claude Code already sends "
     "its records somewhere else: with this file they go to CAO instead."
 )
 _ROUTE = re.compile(r"/ingest/([0-9a-f]{8})/([A-Za-z0-9_-]{43})/v1/logs")
-_PROFILE = re.compile(r"(?!.*\d{6})[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+_ARCHIVE = re.compile(r"records-([0-9]{6,18})\.jsonl")
 _sync = getattr(os, "fdatasync", os.fsync)
 
 
-_said = itertools.count()
+_said: collections.deque[float] = collections.deque(maxlen=100)
 
 
 def say(text: str) -> None:
-    if next(_said) < 1_000:  # Bounded: a faulty client must not fill the log.
+    now = time.monotonic()  # Bounded: a faulty client must not fill the log.
+    if len(_said) < 100 or now - _said[0] > 3_600:
+        _said.append(now)
         print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {text}", file=sys.stderr, flush=True)
 
 
@@ -63,13 +62,12 @@ class Output:
     """The append-only file: whole lines only, a bounded size and a bounded number of files."""
 
     def __init__(self, folder: Path) -> None:
-        self.folder, self.path = folder, folder / OUTPUT
+        self.folder, self.path = folder, folder / intake.OUTPUT
         self.fd = self._open()
         self.whole = True  # False while the last write may have left a part of a line.
 
     def _open(self) -> int:
-        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
-        fd = os.open(self.path, flags, 0o600)
+        fd = intake.open_private(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND)
         # A kill during a write can leave a part of a line. It was never acknowledged: cut it.
         size = end = os.fstat(fd).st_size
         while end:
@@ -80,24 +78,32 @@ class Output:
                 break
         if end != size:
             os.ftruncate(fd, end)
+            say(f"cut a half line at the end of {intake.OUTPUT}")
         return fd
+
+    def _archives(self) -> list[tuple[int, Path]]:
+        """By number, the oldest first. The clock can go back; the numbers only rise."""
+        found = [(_ARCHIVE.fullmatch(path.name), path) for path in self.folder.iterdir()]
+        return sorted((int(match[1]), path) for match, path in found if match)
 
     def append(self, line: bytes) -> None:
         """Write one line to disk, or raise ``OSError`` and leave the file as it was."""
         try:
-            same = self.whole and os.path.samestat(os.stat(self.path), os.fstat(self.fd))
+            same = self.whole and os.path.samestat(os.lstat(self.path), os.fstat(self.fd))
         except FileNotFoundError:
             same = False
         size = os.fstat(self.fd).st_size
         if same and size and size + len(line) > MAX_FILE:
-            os.rename(self.path, self.folder / f"records-{time.time_ns():020d}.jsonl")
+            number = max((number for number, _ in self._archives()), default=0) + 1
+            os.rename(self.path, self.folder / f"records-{number:06d}.jsonl")
             same = False
         if not same:  # Rotated, removed by a person, or to be repaired.
             fresh = self._open()
             os.close(self.fd)
             self.fd, size, self.whole = fresh, os.fstat(fresh).st_size, True
-            for old in sorted(self.folder.glob("records-*.jsonl"))[: -(MAX_FILES - 1)]:
+            for _, old in self._archives()[: -(MAX_FILES - 1)]:
                 old.unlink(missing_ok=True)
+                say(f"deleted {old.name}: more than {MAX_FILES} files")
         self.whole = False
         try:
             if os.write(self.fd, line) != len(line):
@@ -121,7 +127,7 @@ class Receiver(socketserver.ThreadingTCPServer):
 
         self.message = logs_service_pb2.ExportLogsServiceRequest
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
-        self.open: dict[socket.socket, float] = {}
+        self.open: dict[socket.socket, float] = {}  # Each with its last moment.
         self.work = threading.Lock()
         self.failing = False
         super().__init__((intake.HOST, port), Handler)
@@ -133,7 +139,7 @@ class Receiver(socketserver.ThreadingTCPServer):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)  # Full: the CLI tries again.
             return
-        self.open[request] = time.monotonic()
+        self.open[request] = time.monotonic() + HEADER_SECONDS
         try:
             super().process_request(request, client_address)
         except Exception:
@@ -166,74 +172,56 @@ class Receiver(socketserver.ThreadingTCPServer):
         digest = hashlib.sha256(match[2].encode()).hexdigest()
         if not hmac.compare_digest(digest, str(launch.get("key_sha256"))):
             return None
-        if time.time() - launch.get("ended", time.time()) > intake.DRAIN_SECONDS:
-            return None
-        return match[1], launch
+        return (match[1], launch) if intake.works(launch) else None
 
-    def accept(self, terminal_id: str, launch: dict[str, Any], body: bytes) -> int:
+    def accept(self, launch_id: str, launch: dict[str, Any], body: bytes) -> int:
         """Filter and store one export request. Returns the HTTP status."""
         if not self.work.acquire(timeout=BUSY_SECONDS):
             return 503
         try:
+            now = time.time_ns()
+            facts = {
+                "cao.manual.id": launch_id,
+                "cao.provider": str(launch.get("provider")),
+                "cao.received_unix_nano": now,
+            }
             try:
-                request = self.message.FromString(body)
-                facts = self._facts(terminal_id, launch)
-                logs, count = filter_logs(request, facts)
+                logs, count = filter_logs(self.message.FromString(body), facts, now)
             except Exception as exc:  # Not a log export. The body is never quoted.
                 say(f"a request could not be read ({type(exc).__name__})")
                 return 400
-            if not count:
-                return 200
-            if not self._append(logs):
-                return 503
-            return 200
+            return self._append(logs) if count else 200
         finally:
             self.work.release()
 
-    @staticmethod
-    def _facts(terminal_id: str, launch: dict[str, Any]) -> dict[str, Any]:
-        name = "cao.manual.id" if launch.get("manual") else "cao.terminal.id"
-        facts = {name: terminal_id, "cao.provider": str(launch.get("provider"))}
-        profile = launch.get("agent_profile")
-        if isinstance(profile, str) and _PROFILE.fullmatch(profile):
-            facts["cao.agent.profile"] = profile
-        return {**facts, "cao.received_unix_nano": time.time_ns()}
-
-    def _append(self, logs: list[dict[str, Any]]) -> bool:
+    def _append(self, logs: list[dict[str, Any]]) -> int:
         line = json.dumps({"resourceLogs": logs}, separators=(",", ":"), allow_nan=False) + "\n"
+        if len(line) > MAX_LINE:
+            say("a request was refused: its line would be too long")
+            return 413
         try:
-            if len(line) > MAX_LINE:
-                raise OSError(errno.EFBIG, "line too long")
             self.output.append(line.encode())
         except OSError as exc:
             if not self.failing:
-                say(f"records can't be stored: {errno.errorcode.get(exc.errno or 0, 'error')}")
+                say(f"records can't be stored: {errno.errorcode.get(exc.errno or 0, str(exc))}")
             self.failing = True
-            return False
+            return 503
         if self.failing:
             say("records are stored again")
         self.failing = False
-        return True
+        return 200
 
     # -------------------------------------------------------------- housekeeping
 
-    def tick(self) -> bool:
-        """Close slow connections, forget ended launches. Returns whether a launch is live."""
-        for request, since in list(self.open.items()):
-            if time.monotonic() - since > CONNECTION_SECONDS:
+    def tick(self) -> int:
+        """Close slow connections, forget keys that are over. Returns how many still work."""
+        for request, last in list(self.open.items()):
+            if time.monotonic() > last:
                 try:
                     request.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-        live = False
-        for launch_id, launch in intake.launches():
-            ended = intake.ended_at(launch)
-            if ended is None:
-                live = True
-            elif time.time() - ended > intake.DRAIN_SECONDS:  # The key is dead: forget it.
-                for suffix in (".settings.json", ".json"):
-                    (intake.launches_dir() / f"{launch_id}{suffix}").unlink(missing_ok=True)
-        return live
+        return intake.clean_up()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -244,67 +232,59 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         """No access log: the path holds the launch key."""
 
-    def do_POST(self) -> None:
-        found = self.server.launch_for(self.path)
-        status = 403
-        if found:
-            status, body = self._body()
-            if status == 200:
-                status = self.server.accept(*found, body)
+    def send_error(self, code: int, message: Any = None, explain: Any = None) -> None:
+        """Every answer: a status and no text, because the usual text quotes the request."""
         self.close_connection = True
-        self.send_response(status)
+        self.send_response(code)
         self.send_header("Content-Type", "application/x-protobuf")
         self.send_header("Content-Length", "0")
         self.send_header("Connection", "close")
-        if status == 503:
+        if code == 503:
             self.send_header("Retry-After", "1")
         self.end_headers()
+
+    def do_POST(self) -> None:
+        self.server.open[self.connection] = time.monotonic() + CONNECTION_SECONDS
+        found = self.server.launch_for(self.path)
+        status, body = self._body() if found else (403, b"")
+        if found and status == 200:
+            status = self.server.accept(*found, body)
+        self.send_error(status)
 
     def _body(self) -> tuple[int, bytes]:
         encoding = self.headers.get("Content-Encoding", "identity").lower()
         kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
         if kind != "application/x-protobuf" or encoding not in ("identity", "gzip"):
             return 415, b""
-        try:
-            raw = self._raw()
-            if raw is not None and encoding == "gzip":
-                unpack = zlib.decompressobj(wbits=31)
-                raw = unpack.decompress(raw, MAX_BODY + 1)
-                if len(raw) <= MAX_BODY and not unpack.eof:
-                    return 400, b""
-        except (ValueError, zlib.error):
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or not lengths:
+            say("a request without a clear length was refused. An old Claude Code? Update it")
+            return 411, b""
+        if len(lengths) > 1 or not re.fullmatch("[0-9]{1,10}", lengths[0]):
             return 400, b""
-        return (413, b"") if raw is None or len(raw) > MAX_BODY else (200, raw)
-
-    def _raw(self) -> Optional[bytes]:
-        """The body as sent, or None if it is too large."""
-        if self.headers.get("Transfer-Encoding", "").lower() != "chunked":
-            return self._exactly(int(self.headers.get("Content-Length", "")))
-        data, total = bytearray(), 0
-        while size := int(self.rfile.readline(64).split(b";")[0], 16):
-            total += size
-            part = self._exactly(size) if total <= MAX_BODY else None
-            if part is None:
-                return None
-            data += part
-            self.rfile.readline(8)
-        return bytes(data)
-
-    def _exactly(self, size: int) -> Optional[bytes]:
-        if size < 0:
-            raise ValueError("bad length")
+        size = int(lengths[0])
         if size > MAX_BODY:
-            return None
-        data = self.rfile.read(size)
-        if len(data) != size:
-            raise ValueError("the body ended early")
-        return data
+            return 413, b""
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            return 400, b""
+        if encoding == "gzip":
+            unpack = zlib.decompressobj(wbits=31)
+            try:
+                raw = unpack.decompress(raw, MAX_BODY + 1)
+            except zlib.error:
+                return 400, b""
+            if len(raw) > MAX_BODY:
+                return 413, b""
+            if not unpack.eof or unpack.unused_data:
+                return 400, b""  # Cut off, or a second part that would be lost.
+        return 200, raw
 
 
 def _lock() -> Optional[int]:
     """The lock that makes this the only receiver of the CAO home, held until the process ends."""
     path = intake.TELEMETRY_DIR / "receiver.lock"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+    fd = intake.open_private(path, os.O_RDWR | os.O_CREAT)
     for _ in range(10):  # A status check holds a shared lock for a moment.
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -317,7 +297,7 @@ def _lock() -> Optional[int]:
 
 
 def _wait_for_the_end(server: Receiver, lock: int) -> None:
-    """Housekeeping until telemetry is off with no live launch, or the CAO home is gone."""
+    """Housekeeping until telemetry is off and no key works, or the CAO home is gone."""
     path = intake.TELEMETRY_DIR / "receiver.lock"
     while True:
         time.sleep(TICK_SECONDS)
@@ -340,11 +320,17 @@ def _connect() -> int:
     if port is None:
         say("no receiver runs for this CAO home. Start one first: cao-telemetry-receiver")
         return 1
-    end = time.time() + MANUAL_SECONDS
+    if proxies := intake.proxies_in_the_way(os.environ):
+        say(
+            f"a proxy is set ({', '.join(proxies)}), and NO_PROXY and no_proxy do not both leave "
+            f"out {intake.HOST}, so the records might not arrive. Add {intake.HOST} to both "
+            "variables, then run this command again and start Claude Code in the same shell."
+        )
+        return 1
     try:
-        path = intake.connect_claude(secrets.token_hex(4), port, {}, manual=True, ended=end)
-    except OSError as exc:
-        say(f"can't write the settings file: {errno.errorcode.get(exc.errno or 0, 'error')}")
+        path = intake.connect_claude(port)
+    except (OSError, ValueError) as exc:
+        say(f"can't write the settings file: {exc}")
         return 1
     print(f"claude --settings {shlex.quote(path)}")
     return 0
@@ -356,22 +342,27 @@ def main(arguments: Optional[list[str]] = None) -> int:
     parser.add_argument("--connect-claude", action="store_true", help=_CONNECT_HELP)
     connect = parser.parse_args(arguments).connect_claude
     if not intake.enabled():
+        intake.clean_up()
         say("telemetry is off. Turn it on: cao config set telemetry.enabled true")
         return 2
     if connect:
         return _connect()
     port = 0
     try:
-        port = intake.intake_port()
+        intake.prepare()
         lock = _lock()
         if lock is None:
             print("A receiver already runs for this CAO home.")
             return 0
+        port = intake.intake_port()
         server = Receiver(port)
         os.write(lock, f"{os.getpid()} {port}".encode())  # See intake.receiver_port.
     except ImportError:
         say(intake.NO_EXTRA)
         return 2
+    except intake.NotPrivate as exc:
+        say(f"can't start: {exc}")
+        return 1
     except (OSError, ValueError) as exc:
         name = errno.errorcode.get(getattr(exc, "errno", None) or 0, type(exc).__name__)
         say(f"can't start on {intake.HOST}, port {port or 'unknown'} ({name})")
