@@ -1,8 +1,11 @@
 """What ``redact_secrets`` hides must not depend on where the text starts.
 
 A value can end in a keyword: in a list of names such as ``prod/db/api_token``, each name is
-the value of the one before. The property: if a value is redacted when the text starts at the
-line of its keyword, it is redacted in any longer text too.
+the value of the one before. Two rules are tested here:
+
+* What the cascade of patterns hides stays hidden, and a text that it blocks in the vault stays
+  blocked. The cascade is written down again in this file, so a change to it is seen.
+* What is hidden when the text starts at a line is hidden in any longer text too.
 """
 
 import random
@@ -13,11 +16,16 @@ import pytest
 
 from cli_agent_orchestrator.services.secret_gate import (
     _SECRET_PATTERNS,
+    _cascade_step,
+    _merged,
+    _overlapping_matches,
     _strip_invisible,
+    _strip_invisible_inside_matches,
     find_secret_matches,
     fingerprint_secrets,
     redact_secrets,
     redact_secrets_with_acceptances,
+    span_sha256,
 )
 
 ALPHABET = string.ascii_letters + string.digits
@@ -85,9 +93,19 @@ class TestNamesBeforeAValue:
         With the longer text both gaps of the pattern have their full length.
         """
         first = "aZ" + "b" * 12 + "secret" + "c" * 20
-        text = f"aws secret aws{between}{first}\n{AWS_VALUE}\n"
-        assert AWS_VALUE not in redact_secrets(text[text.index("aws", 1) :])[0]
-        assert AWS_VALUE not in redact_secrets(text)[0]
+        line = f"aws{between}{first}\n{AWS_VALUE}\n"
+        assert AWS_VALUE not in redact_secrets(line)[0]
+        assert AWS_VALUE not in redact_secrets(f"aws secret\r{line}")[0]
+
+    def test_a_text_in_which_no_match_goes_over_a_line_end_is_not_changed(self):
+        """There the lines before make no difference, so the result is that of the cascade."""
+        one_line = f"api_key: {VALUE}token {VALUE[::-1]} aws_secret: '{AWS_VALUE}', next\n"
+        for text in (one_line, one_line * 3):
+            assert redact_secrets(text) == cascade(text)[:2]
+        # Next to a match that does, the other lines are not changed either.
+        assert redact_secrets(f"{one_line}token\n{VALUE}\n{one_line}")[0] == (
+            f"{cascade(one_line)[0]}[REDACTED:bearer_token]\n{cascade(one_line)[0]}"
+        )
 
 
 class TestAcrossPatterns:
@@ -96,7 +114,7 @@ class TestAcrossPatterns:
     def test_the_keyword_of_a_password_ends_the_value_of_a_token(self):
         text = "api_token\nprod/payments/db_password: hunter2hunter2\ndone"
         assert redact_secrets(text) == (
-            "api_[REDACTED:bearer_token][REDACTED:secret_assignment]\ndone",
+            "api_[REDACTED:secret_assignment]\ndone",
             ["bearer_token", "secret_assignment"],
         )
 
@@ -121,8 +139,8 @@ class TestAcrossPatterns:
         text = f'aws_secret: "{AWS_VALUE}", next'
         assert redact_secrets(text)[0] == '[REDACTED:aws_secret_access_key]", next'
 
-    def test_a_blank_in_the_kept_text_does_not_end_a_value(self):
-        """The kept text of the AWS match has a blank, and the marker in its place has none.
+    def test_a_blank_that_a_marker_hides_does_not_end_a_value(self):
+        """The AWS match has a blank, and the marker in its place has none.
 
         The pair below it is for a chain, which main does not hide at all.
         """
@@ -131,27 +149,27 @@ class TestAcrossPatterns:
         assert VALUE not in redact_secrets(names("api_token", 2) + VALUE + "\n" + text)[0]
 
     @pytest.mark.parametrize("line_end", ["\r", "\r\n"], ids=["CR", "CRLF"])
-    def test_a_token_ends_after_the_separator_of_a_password_in_the_kept_text(self, line_end):
+    def test_a_token_ends_after_the_separator_of_a_password_in_an_aws_match(self, line_end):
         line = f"{AWS_VALUE[:32]}password: hunter2x\n"
         text = f"api_key\nprod/payments/aws_secret aws{line_end}{line}"
         assert "hunter2x" not in redact_secrets(line)[0]
         assert "hunter2x" not in redact_secrets(text)[0]
 
     def test_a_match_that_starts_after_a_marker_keeps_its_own_end(self):
-        """The first token match takes over the kept text that the second one starts in."""
+        """A match of a third pattern stands between the two keywords."""
         pat = "gh" + "p_" + "a1" * 18 + "token"
         text = f"token: {pat}\nprod/payments/pwd=\nhunter2x=\n"
         assert "hunter2x" not in redact_secrets(text[text.index("prod") :])[0]
         assert "hunter2x" not in redact_secrets(text)[0]
 
-    def test_kept_text_does_not_make_a_gap_longer(self):
+    def test_a_key_id_marker_is_a_context_up_to_its_full_gap(self):
         """The marker of a key ID is a context for an AWS secret, up to a number of characters."""
         key_id = KEY_ID[:-5] + "TOKEN"
         for gap in (1, 15):
             text = f"{key_id}{'.' * (gap - 1)}={AWS_VALUE}\n"
             assert AWS_VALUE not in redact_secrets(text)[0], gap
 
-    def test_a_match_that_starts_in_the_kept_text_leaves_the_rest_of_it(self):
+    def test_a_token_that_an_aws_secret_cuts_is_found_as_a_whole(self):
         header = "ey" + "J" + "a1B" * 12 + "c"
         line = f"api_key=\n{header}{JWT_REST}={VALUE}\n"
         assert VALUE not in redact_secrets(line)[0]
@@ -162,7 +180,7 @@ class TestAcrossPatterns:
         header = "ey" + "J" + "a1B" * 12 + "c"
         assert len(header) == 40
         result, fired = redact_secrets(f"aws secret\n{header}{JWT_REST}\n")
-        assert result == "[REDACTED:aws_secret_access_key][REDACTED:jwt]\n"
+        assert result == "[REDACTED:jwt]\n"
         assert fired == ["aws_secret_access_key", "jwt"]
 
     def test_text_joined_to_a_marker_stays_hidden_after_a_chain(self):
@@ -172,16 +190,21 @@ class TestAcrossPatterns:
         for count in range(4):
             assert rest not in redact_secrets(names("api_token", count) + line)[0], count
 
-    def test_kept_text_is_carried_over_the_patterns_between(self):
-        """More than one kept text, with matches of other patterns around them."""
+    def test_each_match_is_put_in_its_own_place(self):
+        """More than one chain, with matches of other patterns around them."""
         secret = AWS_VALUE[:35] + "token"
         pat = "gh" + "p_" + "a1" * 18
         block = f"aws secret\n{secret}\n{VALUE}\n{pat} ok\n"
         result = redact_secrets(f"{pat} first\n{block * 3}")[0]
-        one = (
-            "[REDACTED:aws_secret_access_key][REDACTED:bearer_token]\n" "[REDACTED:github_pat] ok\n"
-        )
+        one = "[REDACTED:bearer_token]\n[REDACTED:github_pat] ok\n"
         assert result == "[REDACTED:github_pat] first\n" + one * 3
+
+    def test_a_key_id_is_the_context_of_an_aws_secret(self):
+        """Its marker is. The value before it uses it up as a part of its own context."""
+        line = f"{KEY_ID} token {AWS_VALUE}\n"
+        assert AWS_VALUE not in redact_secrets(line)[0]
+        for before in ("api_key\n", f"api_key\n{VALUE[:12]}/api_key\n", "aws secret\r"):
+            assert AWS_VALUE not in redact_secrets(before + line)[0], before
 
     @pytest.mark.parametrize("word", ["password", "passwd", "secret", "pwd", "PWD"])
     @pytest.mark.parametrize("separator", ["= ", ":\n"])
@@ -193,16 +216,59 @@ class TestAcrossPatterns:
     @pytest.mark.parametrize("separator", ["", ":", "=:", "==="])
     def test_each_token_word_can_end_a_value(self, word, separator):
         """Its separator can begin in the match and go on after it."""
-        text = f"apikey\t{VALUE}{word}{separator}\n{VALUE[::-1]}\n"
+        text = f"apikey\n{VALUE}{word}{separator}\n{VALUE[::-1]}\n"
         assert VALUE[::-1] not in redact_secrets(text)[0]
 
-    def test_the_kept_text_of_a_match_that_needs_kept_text(self):
-        """Three patterns in a row: each finds its keyword at the end of the match before."""
-        key = "sk-" + "ant-" + "a1" * 12 + "api-key"
-        text = f"{key}\npayments-service/pwd= hunter2x\n"
-        assert redact_secrets(text)[0] == (
-            "[REDACTED:anthropic_api_key][REDACTED:bearer_token][REDACTED:secret_assignment]\n"
-        )
+    def test_a_match_that_starts_before_a_line_and_goes_over_it(self):
+        """The marker of the AWS secret has no line end, so the first keyword reaches the end."""
+        secret = "aZ" + "b1" * 19
+        line = f"{secret}zz{'pass'}wd=hunter2x"
+        text = f"awssecret:\r{line}\n"
+        assert "hunter2x" not in redact_secrets(line)[0]
+        assert "hunter2x" not in redact_secrets(text)[0]
+
+
+M_AWS, M_KEY_ID, M_TOKEN, M_PASSWORD, M_GITLAB, M_PEM = (
+    f"[REDACTED:{name}]"
+    for name in (
+        "aws_secret_access_key",
+        "aws_access_key",
+        "bearer_token",
+        "secret_assignment",
+        "gitlab_pat",
+        "pem_private_key",
+    )
+)
+PWD = "pass" + "word"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        # A key ID is a context, also when another value uses up the keyword before it.
+        (f"api_key\nprod/x_{PWD}: {KEY_ID} {AWS_VALUE}_{VALUE}", M_PASSWORD),
+        # The blanks that the separator of a keyword inside an AWS match needs, in any case.
+        (f"aws\rsecret ={AWS_VALUE}-{VALUE}", M_PASSWORD),
+        (f"aws\rsecret  ={AWS_VALUE}-{VALUE}", M_PASSWORD),
+        (f"AWSSECRET\rTOKEN {AWS_VALUE}.{VALUE}", M_TOKEN),
+        (f"{PWD}:\nPASSWD=\nhunter2x", M_PASSWORD),
+        # Invisible characters outside a value stay where they are.
+        ("\u00ad" * 12 + f"api_key\n{VALUE}", "\u00ad" * 12 + M_TOKEN),
+        # The second keyword is on the same line as the first, so this is as in the cascade.
+        (f"pwd=passwd=\r{VALUE}\u200b", f"{M_PASSWORD}\r{VALUE}\u200b"),
+        # A long match and a shorter one inside it, both over a line end.
+        (f"api_key\nawsaccess\n{AWS_VALUE}[\ufe0f{PWD} =hunter2x", M_PASSWORD),
+        # The text between two spans stays, and spans that only touch stay two.
+        (f"api_key:{VALUE}{PWD}:\nhunter2x\u202e", f"{M_TOKEN}\n{M_PASSWORD}\u202e"),
+        (
+            f"{'gl'}pat-{VALUE[:20]}_awspwd=secret\n{AWS_VALUE},",
+            f"{M_GITLAB}{M_PASSWORD}",
+        ),
+        (f"aws\rSecret={AWS_VALUE}{KEY_ID}", f"{M_AWS}{M_KEY_ID}"),
+    ],
+)
+def test_the_exact_text(text, expected):
+    assert redact_secrets(text)[0] == expected
 
 
 # A path of 40 characters that is a context for a second AWS secret, in the place of a first one.
@@ -254,42 +320,6 @@ class TestAKeywordBetweenTwoValues:
         assert redact_secrets_with_acceptances(text, pairs)[0] == text
 
 
-class TestInvisibleCharactersThatCount:
-    """An invisible character in a value counts for its shortest length, as on main."""
-
-    SHORT = VALUE[:15]
-
-    def test_it_counts_after_another_match_removed_it(self):
-        line = f"{AWS_VALUE[:35]}token=\u00ad{self.SHORT}\n"
-        assert self.SHORT not in redact_secrets(line)[0]
-        assert self.SHORT not in redact_secrets(f"aws_secret=\n{line}")[0]
-
-    def test_it_does_not_hide_the_keyword_at_the_end_of_a_match(self):
-        line = f"\ufeff\ufeff\ufeffprod/db/pwd:\u200b {self.SHORT}\n"
-        assert self.SHORT not in redact_secrets(line)[0]
-        assert self.SHORT not in redact_secrets(f"token\n{line}")[0]
-
-    def test_an_accepted_token_stays_blocked(self):
-        jwt = "ey" + "J" + "a1" * 6 + JWT_REST
-        line = f"prod/payments/api_token = \n{jwt}\ufeff:\n"
-        for text in (line, f"api_token\n{line}"):
-            pairs = [pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "jwt"]
-            assert len(pairs) == 1
-            assert jwt not in redact_secrets_with_acceptances(text, pairs)[0]
-
-    def test_it_counts_for_a_password_too(self):
-        text = "secret='pwd\u200b= hunter2x\n"
-        assert redact_secrets(text)[0] == "[REDACTED:secret_assignment]\n"
-
-    def test_it_counts_after_a_keyword_in_the_kept_text(self):
-        """The value of the token has 15 other characters, and its keyword is in a marker."""
-        text = "gl" + f"pat-{VALUE[:17]}token\nprod-dbase-pwd\u200b=\nhunter2x\n"
-        assert redact_secrets(text) == (
-            "[REDACTED:gitlab_pat][REDACTED:bearer_token][REDACTED:secret_assignment]\n",
-            ["gitlab_pat", "bearer_token", "secret_assignment"],
-        )
-
-
 class TestInvisibleCharactersAroundAnAwsSecret:
     """The AWS pattern looks at the character after the secret, so a removed one can end it."""
 
@@ -317,166 +347,349 @@ class TestInvisibleCharactersAroundAnAwsSecret:
         assert len(pairs) == 1
         assert key not in redact_secrets_with_acceptances(text, pairs)[0]
 
-    @INVISIBLE
-    def test_it_ends_a_secret_that_only_a_nested_match_goes_past(self, hidden):
-        """An accepted key in the context stays blocked by the secret."""
-        text = f"{KEY_ID}pwd=secret= {AWS_VALUE}{hidden}{self.TAIL}\n"
-        pairs = [
-            pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "aws_access_key"
-        ]
-        assert len(pairs) == 1
-        redacted = redact_secrets_with_acceptances(text, pairs)[0]
-        assert KEY_ID not in redacted
-        assert self.TAIL not in redacted
+    def test_a_token_that_ends_in_the_context_stays_hidden(self):
+        """Without the first invisible character the gap of the AWS pattern is short enough.
 
-    @INVISIBLE
-    def test_it_still_ends_the_secret_after_an_earlier_marker(self, hidden):
-        """The marker of the key ID is what makes the context, and moves the text after it."""
-        text = f"{KEY_ID}=SECRET:passwd= {AWS_VALUE}{hidden}x\n"
-        assert redact_secrets(text)[0].startswith("[REDACTED:[REDACTED:aws_secret_access_key]")
+        The match for the secret would then start inside the token before it.
+        """
+        body = f"{VALUE}Q" + "aws"
+        text = f"{'gh'}p_{body} pwd=abcpwd =\u200bxxxxxxxaccess {AWS_VALUE}\u200btail\n"
+        assert body[:8] in text
+        assert body[:8] not in redact_secrets(text)[0]
 
-    @INVISIBLE
-    def test_a_secret_found_only_without_it_takes_no_keyword(self, hidden):
-        rest = f"-{self.TAIL}"
-        text = f"{KEY_ID[:-6]}APIKEY:{KEY_ID}apikey\n{hidden}{AWS_VALUE}{rest}\n"
-        assert self.TAIL not in redact_secrets(text)[0]
+    def test_a_removed_character_is_not_what_separates_two_lines(self):
+        """The step that removes these characters has matches that go over a line end too.
 
-    @INVISIBLE
-    def test_a_longer_value_takes_no_part_of_another_token(self, hidden):
-        """The token before it ends in the "aws" of the context."""
-        text = f"{'gl'}pat-{VALUE[:17]}aws secret token={AWS_VALUE}{hidden}{self.TAIL}\n"
-        redacted = redact_secrets(text)[0]
-        assert VALUE[:17] not in redacted
-        assert self.TAIL not in redacted
-
-    @INVISIBLE
-    def test_a_keyword_cut_by_another_token_does_not_change_what_ends_it(self, hidden):
-        """The "api" is part of the token. Before that is redacted, "api-key" is a keyword."""
-        line = f"{KEY_ID}={AWS_VALUE}{hidden}x\n"
-        assert AWS_VALUE not in redact_secrets(line)[0]
-        assert AWS_VALUE not in redact_secrets(f"{'gh'}u_{VALUE}xapi-key\n{line}")[0]
-
-    @INVISIBLE
-    def test_the_lines_before_do_not_change_what_ends_it(self, hidden):
-        line = f"aws_secret_access_key=Bearer = {AWS_VALUE}{hidden}{self.TAIL}\n"
-        assert self.TAIL not in redact_secrets(line)[0]
-        assert self.TAIL not in redact_secrets(f"api_key\n{line}")[0]
-        line = f"aws_secret_access_key = token=\n{hidden}{AWS_VALUE}{hidden}-{self.TAIL}\n"
-        assert self.TAIL not in redact_secrets(line)[0]
-        assert self.TAIL not in redact_secrets(f"bearer\n{line}")[0]
+        The token uses the first keyword up, so in the cascade no match does.
+        """
+        line = f"prod/payments/x_{'pass'}word:\u200b\n{VALUE}\n"
+        text = f"{'gl'}pat-{VALUE[:20]}{'pass'}word:\u200b\n{line}"
+        assert VALUE not in redact_secrets(line.replace("\u200b", ""))[0]
+        assert VALUE not in redact_secrets(text)[0]
 
 
-class TestTextAtTheStartOfAMatch:
-    """What stands right before a match, with nothing between, is not in the match."""
+def test_a_value_long_enough_only_by_an_invisible_character_is_a_known_limit():
+    """It counts for the shortest length, unless a match before it removes it. As in the cascade.
 
-    @pytest.mark.parametrize("hidden", ["\u200b", "\u00ad", "\ufeff"], ids=ascii)
-    def test_an_invisible_character_there_still_counts(self, hidden):
-        """The marker and the colon are one character too short for a token."""
-        jwt = "ey" + "J" + "a1" * 6 + JWT_REST
-        assert redact_secrets(f"token\n{hidden}{jwt}:\n") == (
-            "[REDACTED:bearer_token]\n",
-            ["jwt", "bearer_token"],
-        )
-
-    def test_kept_text_there_stays_before_the_match(self):
-        """An accepted header stays blocked by the token that starts in the kept text."""
-        text = f"api-key\n{KEY_ID}bearer\n\u200b{AWS_VALUE}{PEM_HEADER}\n"
-        pairs = [
-            pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "pem_private_key"
-        ]
-        assert len(pairs) == 1
-        assert PEM_HEADER not in redact_secrets_with_acceptances(text, pairs)[0]
-
-    def test_kept_text_there_stays_with_the_match(self):
-        """The match of the password ends in a keyword too, which a longer one still needs."""
-        token = "xo" + f"xp-5-{VALUE[:12]}api_key"
-        value = f"aZ{'b3' * 14}Awssecret"
-        text = f"aws access password={value}b\u200b{token}\n{VALUE[:16]}\n"
-        assert VALUE[:16] not in redact_secrets(text)[0]
-
-    def test_a_token_in_the_kept_text_is_part_of_the_password_around_it(self):
-        secret = f"{AWS_VALUE[:35]}token"
-        assert redact_secrets(f"aws\rsecret:TOKEN:{secret}-\n") == (
-            "[REDACTED:aws_secret_access_key][REDACTED:secret_assignment]\n",
-            ["aws_secret_access_key", "bearer_token", "secret_assignment"],
-        )
+    If this fails because the value is now hidden, remove the limit from the docs.
+    """
+    line = f"{AWS_VALUE[:35]}token=\u00ad{VALUE[:15]}\n"
+    assert VALUE[:15] not in redact_secrets(line)[0]
+    text = f"aws_access_key\n{line}"
+    assert VALUE[:15] in redact_secrets(text)[0]
+    assert VALUE[:15] in cascade(text)[0]
 
 
-def random_text(rng: random.Random) -> tuple[str, list[str]]:
-    """Names, values and separators in a random order, and the values."""
+def cascade(text, accepted=()):
+    """The cascade alone: the text, the patterns, what is shown, and the fingerprints.
+
+    Written down as it was before the second search. What is shown is a set of offsets into the
+    text without the invisible characters that are removed.
+    """
+    content = _strip_invisible_inside_matches(text)
+    now, origin = content, list(range(len(content)))
+    fired, pairs = [], []
+    for name, pattern in _SECRET_PATTERNS:
+        parts, new_origin, last = [], [], 0
+        for match in pattern.finditer(now):
+            start, end = match.span()
+            pairs.append((name, span_sha256(match[0])))
+            marker = f"[REDACTED:{name}]"
+            inside = (len(marker), pairs[-1] in accepted, match[0], origin[start:end])
+            parts += (now[last:start], marker)
+            new_origin += origin[last:start] + [inside] * len(marker)
+            last = end
+        if last:
+            fired.append(name)
+            now, origin = "".join(parts) + now[last:], new_origin + origin[last:]
+    return now, fired, set(_served(origin)), pairs
+
+
+def _served(origin):
+    """The offsets in ``origin``, also those in a match that is accepted and stands there whole."""
+    i = 0
+    while i < len(origin):
+        if isinstance(origin[i], int):
+            yield origin[i]
+            i += 1
+            continue
+        end = i
+        while end < len(origin) and origin[end] is origin[i]:
+            end += 1
+        length, is_accepted, _text, inside = origin[i]
+        if is_accepted and end - i == length:
+            yield from _served(inside)
+        i = end
+
+
+def served(text, accepted=()):
+    """What the code under test shows, as offsets like those of ``cascade``.
+
+    The content is swapped for one of unique characters, so each can be told in the result.
+    """
+    found = fingerprint_secrets(text)
+    result, _matches = found.render(accepted)
+    content = found._content
+    found._content = "".join(chr(0xF0000 + i) for i in range(len(content)))
+    marked = found.render(accepted)[0]
+    offsets = {ord(c) - 0xF0000 for c in marked if ord(c) >= 0xF0000}
+    assert "".join(content[ord(c) - 0xF0000] if ord(c) >= 0xF0000 else c for c in marked) == result
+    return offsets
+
+
+def random_text(rng: random.Random, invisible: bool = True) -> str:
+    """Names, values, tokens and separators in a random order."""
 
     def run(length: int) -> str:
         return "".join(rng.choices(ALPHABET, k=length))
 
-    keywords = (*TOKEN_WORDS, *PASSWORD_WORDS, "aws_secret")
-    values: list[str] = []
+    keywords = (*TOKEN_WORDS, *PASSWORD_WORDS, "aws_secret", "awsaccess")
     parts: list[str] = []
     for _ in range(rng.randrange(3, 10)):
         kind = rng.randrange(10)
         if kind < 4:
             parts.append(f"prod/{run(rng.choice((3, 12)))}/{rng.choice(keywords)}")
         elif kind == 4:
-            values.append(run(20))
-            parts.append(PEM_HEADER + values[-1])
+            tokens = (
+                PEM_HEADER + run(20),
+                KEY_ID[:-3] + "PWD",
+                "gh" + "p_" + run(36) + rng.choice(("aws", "token", "")),
+                "gl" + "pat-" + run(17) + rng.choice(("aws", "pwd", "secret")),
+                "ey" + "J" + run(37) + JWT_REST,
+            )
+            parts.append(rng.choice(tokens))
         elif kind == 5:
-            values.append(f"aZ{run(33)}{rng.choice(('token', run(5)))}")
-            parts.append(values[-1])
+            parts.append(f"aZ{run(33)}{rng.choice(('token', run(5)))}")
         elif kind == 6:
             context = f"aZ{run(rng.choice((4, 14)))}aws{rng.choice(('Access', 'secret'))}{run(40)}"
-            values += (context[:40], f"aZ{run(38)}", run(12))
             gap = f"{rng.choice(' :.')}{rng.choice(keywords)}{rng.choice('= ')}"
-            parts.append(f"aws secret {values[-3]}{gap}{values[-2]}-{values[-1]}")
+            parts.append(f"aws secret {context[:40]}{gap}aZ{run(38)}-{run(12)}")
         elif kind == 7:
-            values += (f"aZ{run(38)}", run(12))
-            hidden = rng.choice("\u200b\u00ad\ufeff")
-            gap = f"{rng.choice(keywords)}{rng.choice((' ', '=', chr(10)))}"
-            gap += rng.choice(("", hidden))
-            parts.append(f"aws secret {gap}{values[-2]}{hidden}{values[-1]}")
+            gap = f"{rng.choice(keywords)}{rng.choice(' =' + chr(10) + chr(13))}"
+            parts.append(f"aws secret {gap}aZ{run(38)}{rng.choice(('', '-'))}{run(12)}")
         else:
-            values.append(run(rng.choice((8, 16, 32))))
-            parts.append(values[-1])
-        separator = rng.choice(("\n", "\n", "\r\n", "\r", " ", ": ", "=", ":\n", " = \n"))
-        if rng.random() < 0.2:
-            at = rng.randrange(len(separator) + 1)
-            separator = separator[:at] + rng.choice("\u200b\u200d\ufeff") + separator[at:]
-        parts.append(separator)
-    return "".join(parts), values
+            parts.append(run(rng.choice((8, 16, 32))))
+        parts.append(rng.choice(("\n", "\n", "\r\n", "\r", " ", ": ", "=", ":\n", " = \n")))
+    text = "".join(parts)
+    while invisible and rng.random() < 0.6:
+        at = rng.randrange(len(text) + 1)
+        text = text[:at] + rng.choice("\u200b\u00ad\ufeff") + text[at:]
+    return text
 
 
-def shown(text: str, values: list[str]) -> set[str]:
-    result = _strip_invisible(redact_secrets(text)[0])
-    return {value for value in values if value in result}
-
-
-def test_no_value_depends_on_the_lines_before_its_keyword():
+def test_what_the_cascade_hides_stays_hidden():
+    """The first rule. It holds whatever the second search finds, so no shape is left out."""
     rng = random.Random(20261230)
+    added = 0
+    for _ in range(1_500):
+        text = random_text(rng)
+        _result, fired, cascade_shows, pairs = cascade(text)
+        shown = served(text)
+        assert shown <= cascade_shows, ascii(text)
+        added += shown != cascade_shows
+        result, kinds = redact_secrets(text)
+        found = fingerprint_secrets(text)
+        assert found.render(())[0] == result, ascii(text)
+        # The patterns are those of the cascade and those of the added spans, in order.
+        assert set(kinds) == {*fired, *(pair[0] for pair in found.fingerprints)}
+        assert [name for name in dict(_SECRET_PATTERNS) if name in kinds] == kinds
+        # The fingerprints of the cascade stay as they are, and come first.
+        assert list(found.fingerprints[: len(pairs)]) == pairs, ascii(text)
+        if shown == cascade_shows:
+            assert (result, kinds) == (_result, fired)
+            assert len(found.fingerprints) == len(pairs)
+    assert added > 300, "the texts must hold values that only the second search finds"
+
+
+def test_what_the_cascade_blocks_in_the_vault_stays_blocked():
+    """The same for acceptances: a text is served only if both searches serve it."""
+    rng = random.Random(20261231)
+    kept_back = 0
+    for _ in range(1_000):
+        text = random_text(rng)
+        everything = fingerprint_secrets(text).fingerprints
+        old = set(cascade(text)[3])
+        for _ in range(3):
+            accepted = {pair for pair in everything if rng.random() < 0.7}
+            shown = served(text, accepted)
+            cascade_serves = cascade(text, accepted)[2]
+            assert shown <= cascade_serves, ascii((text, accepted))
+            kept_back += shown != cascade_serves
+        # With the old pairs alone, an added span that has no old pair is not served.
+        found = fingerprint_secrets(text)
+        shown = served(text, old)
+        for span in found._added:
+            if span.pair not in old:
+                assert shown.isdisjoint(range(span.start, span.end)), ascii(text)
+        assert served(text, everything) == cascade(text, everything)[2], ascii(text)
+    assert kept_back > 100, "the texts must hold added spans that are not accepted"
+
+
+@pytest.mark.parametrize("invisible", [False, True], ids=["plain", "invisible"])
+def test_no_character_depends_on_the_lines_before_it(invisible):
+    """The second rule, for every line start and every character."""
+    rng = random.Random(20270101)
     hidden = 0
     for _ in range(1_500):
-        text, values = random_text(rng)
-        shown_in_full = shown(text, values)
+        text = random_text(rng, invisible)
+        shown = _visible(text, served(text))
         for line_end in re.finditer(r"\r\n|\r|\n", text):
-            rest = text[line_end.end() :]
-            here = [value for value in values if value in rest]
-            shown_alone = shown(rest, here)
-            hidden += len(here) - len(shown_alone)
-            assert shown_in_full.intersection(here) <= shown_alone, ascii((text, rest))
-    assert hidden > 1_000, "the texts must hold values that are redacted"
+            line = text[line_end.end() :]
+            rest = _strip_invisible(line)
+            before = len(_strip_invisible(text)) - len(rest)
+            # A character that is hidden only if the invisible ones count is the known limit above.
+            alone = {before + offset for offset in _visible(line, served(line)) | served(rest)}
+            hidden += len(rest) - len(alone)
+            assert {offset for offset in shown if offset >= before} <= alone, ascii((text, line))
+    assert hidden > 100_000, "the texts must hold values that are redacted"
 
 
-class TestSharedMatching:
-    """The other users of the same matches."""
+def _visible(text, offsets):
+    """Offsets into the text without any invisible character."""
+    content = _strip_invisible_inside_matches(text)
+    return {len(_strip_invisible(content[:i])) for i in offsets if _strip_invisible(content[i])}
 
-    def test_the_fingerprint_of_a_chain_covers_all_of_it(self):
-        for text in (
-            names("api_token", 4) + VALUE,
-            "api_token\nprod/payments/db_password: hunter2hunter2\ndone",
-            f"aws secret\n{AWS_VALUE[:35]}token\n{VALUE}\n",
-        ):
-            assert VALUE not in redact_secrets_with_acceptances(text, ())[0]
-            assert "hunter2" not in redact_secrets_with_acceptances(text, ())[0]
-            assert redact_secrets_with_acceptances(text, ())[0] == redact_secrets(text)[0]
-            pairs = fingerprint_secrets(text).fingerprints
-            assert redact_secrets_with_acceptances(text, pairs)[0] == text
+
+class TestVaultReport:
+    """What the vault tells the operator about a chain."""
+
+    CHAIN = names("api_token", 2) + VALUE + "\n"
+
+    def test_an_added_span_needs_its_own_acceptance(self):
+        found = fingerprint_secrets(self.CHAIN)
+        first, second = found.fingerprints
+        assert first == cascade(self.CHAIN)[3][0]
+        text, matches = found.render([first])
+        assert (
+            text
+            == "prod/payments-svc-000/api_token\nprod/payments-svc-001/api_[REDACTED:bearer_token]\n"
+        )
+        # The two share the second keyword, so neither is served whole.
+        assert [match.passed for match in matches] == [False, False]
+        assert [match.accepted for match in matches] == [True, False]
+        assert [match.blocked_by for match in matches] == ["bearer_token", None]
+        text, matches = found.render([second])
+        assert text == f"prod/payments-svc-000/api_[REDACTED:bearer_token]\n{VALUE}\n"
+        assert [match.passed for match in matches] == [False, False]
+        assert [match.blocked_by for match in matches] == [None, "bearer_token"]
+        text, matches = found.render([first, second])
+        assert text == self.CHAIN
+        assert all(match.passed and match.blocked_by is None for match in matches)
+        # The object can be rendered again with less.
+        assert found.render(()) == redact_secrets_with_acceptances(self.CHAIN, ())
+
+    def test_the_fingerprint_is_of_the_text_as_it_is(self):
+        text = f"api_token\nprod/x_{'pass'}word: hunter2\u200bhunter2x\ndone"
+        for case in (self.CHAIN, text, f"aws secret\n{AWS_VALUE[:35]}token\n{VALUE}\n"):
+            for span in fingerprint_secrets(case)._added:
+                assert span.text in case or "\u200b" in case
+                assert span.pair == (span.pattern, span_sha256(span.text))
+
+    @staticmethod
+    def report(text, *accepted):
+        """The matches when those of the patterns or pairs in ``accepted`` are accepted."""
+        found = fingerprint_secrets(text)
+        pairs = [pair for pair in found.fingerprints if pair[0] in accepted or pair in accepted]
+        return found.render(pairs)
+
+    def test_a_match_that_only_touches_an_added_span_is_served(self):
+        text = f"api_key\n{KEY_ID}api_key\t{VALUE}"
+        outer, added = fingerprint_secrets(text).fingerprints[1:]
+        result, matches = self.report(text, "aws_access_key", outer)
+        assert result == f"api_key\n{KEY_ID}{M_TOKEN}"
+        assert [(match.passed, match.blocked_by) for match in matches] == [
+            (True, None),
+            (False, "bearer_token"),
+            (False, None),
+        ]
+
+    def test_an_accepted_added_span_opens_no_other_one(self):
+        other = names("api_token", 2) + VALUE[::-1]
+        text = f"{self.CHAIN}\n{other}\n"
+        first, second, added, _other = fingerprint_secrets(text).fingerprints
+        result, _matches = self.report(text, first, second, added)
+        assert VALUE in result
+        assert VALUE[::-1] not in result
+
+    def test_the_nearest_match_that_is_not_accepted_is_named(self):
+        """As in the cascade before: the parent, and the match that blocks."""
+        text = f"passwd=api_key {'xo'}xa-6-{VALUE}"
+        _result, matches = self.report(text, "slack_token", "bearer_token")
+        assert [(m.enclosed_by, m.blocked_by) for m in matches] == [
+            ("bearer_token", "secret_assignment"),
+            ("secret_assignment", "secret_assignment"),
+            (None, None),
+        ]
+        # A key ID whose marker is the context of an AWS secret, in a token.
+        _result, matches = self.report(f'token\r{KEY_ID}"{AWS_VALUE}', "aws_access_key")
+        assert [m.enclosed_by for m in matches] == ["aws_secret_access_key", "bearer_token", None]
+
+    def test_a_line_end_in_a_match_has_one_fingerprint(self):
+        line_feed = fingerprint_secrets(f"api_key\n{VALUE}").fingerprints
+        assert line_feed == fingerprint_secrets(f"api_key\r{VALUE}").fingerprints
+        assert line_feed == fingerprint_secrets(f"api_key\r\n{VALUE}").fingerprints
+
+    @pytest.mark.parametrize(
+        "text, patterns",
+        [
+            # A line start is after its line end, and is one only inside a match.
+            (f"\u2060api_key\n{VALUE}", [M_TOKEN]),
+            (f"api_key\nprod/payments/api_key:\n{VALUE}\u2060", [M_TOKEN, M_TOKEN]),
+            # A match that goes over a line start counts for the matches that start inside it.
+            (
+                f"awssecret:t\n{AWS_VALUE}\u00ad{PEM_HEADER}",
+                [M_AWS, M_PEM, M_PASSWORD, M_PASSWORD],
+            ),
+            # An invisible character before a match is not a part of it.
+            (
+                f"api_key\nzQzGzapi-\u200bkey:\u2060:\r\u2060{PEM_HEADER}",
+                [M_PEM, M_TOKEN, M_TOKEN],
+            ),
+            # Each AWS secret is listed for its first contexts, not for every one.
+            (
+                f"awssecret\r{AWS_VALUE[:26]}awsaccessQQQQQ:\u00adSecretAccessKey={AWS_VALUE}",
+                [M_AWS, M_AWS, M_AWS],
+            ),
+        ],
+    )
+    def test_the_exact_fingerprints(self, text, patterns):
+        found = fingerprint_secrets(text).fingerprints
+        assert [f"[REDACTED:{name}]" for name, _digest in found] == patterns
+
+
+def test_a_match_that_cuts_a_marker_covers_all_that_the_marker_stands_for():
+    """No pattern ends inside a marker now. If one ever does, it must not show the rest."""
+    text = "aa key=abcdefgh bb"
+    for case, cut in enumerate((r"aa \[RED", r"rst\] bb", r"DAC")):
+        now, runs, _spans = _cascade_step("first", re.compile(r"key=\w+"), text, [])
+        now, runs, spans = _cascade_step("second", re.compile(cut), now, runs)
+        assert now == re.sub(cut, "[REDACTED:second]", "aa [REDACTED:first] bb")
+        for start, end, span in runs:
+            assert now[start:end] in span.marker
+        # The parts of the marker that are left stand for all of it, and so does a cut one.
+        key, end = text.index("key"), text.index(" bb")
+        hidden = {i for *_, span in runs for i in range(span.start, span.end)}
+        assert hidden >= set(range(key, end))
+        assert (spans[0].start, spans[0].end) == {0: (0, end), 1: (key, len(text)), 2: (key, end)}[
+            case
+        ]
+
+
+def test_merged_ranges():
+    assert _merged([(5, 6), (0, 9), (9, 10), (12, 13)]) == [(0, 10), (12, 13)]
+
+
+class TestFindSecretMatches:
+    """The other user of the second search."""
+
+    def test_the_matches_of_one_pattern_are_in_order(self):
+        text = f"bearer\n{VALUE}token=\ntoken={VALUE}"
+        assert [line for _name, line, _text in find_secret_matches(text)] == [1, 2]
+
+    def test_the_match_that_goes_furthest_over_a_line_counts(self):
+        text = f"pwd:aws secret\r{AWS_VALUE[:9]}awsaccess{AWS_VALUE[18:]}"
+        names_found = [name for name, _line, _text in find_secret_matches(text)]
+        assert names_found == ["aws_secret_access_key", "secret_assignment"]
 
     def test_every_line_of_a_chain_is_in_a_match(self):
         found = find_secret_matches(names("api_token", 2) + VALUE)
@@ -486,10 +699,8 @@ class TestSharedMatching:
         ]
         assert VALUE in found[1][2]
 
-    def test_a_long_value_full_of_keywords_is_one_match(self):
+    def test_a_long_value_full_of_keywords_is_read_once(self):
         """Trying every keyword in it would read it to its end each time."""
-        from cli_agent_orchestrator.services.secret_gate import _find_matches
-
         pattern = dict(_SECRET_PATTERNS)["bearer_token"]
         text = "token:" * 50_000
-        assert len(list(_find_matches("bearer_token", pattern, text))) == 1
+        assert len(list(_overlapping_matches("bearer_token", pattern, text))) == 1
