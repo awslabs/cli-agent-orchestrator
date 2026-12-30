@@ -44,8 +44,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(intake, "TELEMETRY_DIR", tmp_path / "telemetry")
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
     (tmp_path / "settings.json").write_text('{"telemetry": {"enabled": true}}')
-    for name in "https_proxy HTTPS_PROXY http_proxy HTTP_PROXY no_proxy NO_PROXY".split():
+    for name in ("https_proxy", "http_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
     receiver._said.clear()
     intake.prepare()
     register()
@@ -283,7 +284,10 @@ def test_a_part_of_a_line_is_cut_at_the_next_start(home, capsys):
         assert path.read_bytes() == whole and "cut a half line" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("name", ["", "launches", "records.jsonl", "receiver.lock", "port", "key"])
+@pytest.mark.parametrize(
+    "name",
+    ["", "launches", "records.jsonl", "records-000001.jsonl", "receiver.lock", "port", "key"],
+)
 @pytest.mark.parametrize("fault", ["mode", "link", "symlink", "pipe"])
 def test_a_start_needs_private_files(home, tmp_path, monkeypatch, name, fault, capsys):
     monkeypatch.setattr(receiver, "_lock", lambda: None)  # It would end here, with 0.
@@ -377,6 +381,8 @@ def test_a_proxy_stops_before_a_key_exists(home, monkeypatch, capsys):
         (
             (1, "http_proxy", {}),
             (1, "HTTPS_PROXY", {"NO_PROXY": "localhost, 127.0.0.10"}),
+            (1, "ALL_PROXY", {}),
+            (1, "all_proxy", {"NO_PROXY": "example.com"}),
             (1, "HTTP_PROXY", {"NO_PROXY": "127.0.0.1", "no_proxy": "example.com"}),
             (0, "https_proxy", {"NO_PROXY": "example.com 127.0.0.1"}),
             (0, "https_proxy", {"no_proxy": "*"}),
@@ -389,7 +395,7 @@ def test_a_proxy_stops_before_a_key_exists(home, monkeypatch, capsys):
         said = capsys.readouterr().err
         assert (f"({name})" in said) == bool(stops) and "PLANT" not in said
         assert len(list((home / "telemetry/launches").glob("*.settings.json"))) == max(
-            0, number - 2
+            0, number - 4
         )
 
 

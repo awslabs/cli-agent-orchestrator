@@ -70,12 +70,12 @@ def open_private(path: Path, flags: int) -> int:
 
 
 def prepare() -> None:
-    """Create the folders. Raise ``NotPrivate`` if they or a file in use are not ours alone."""
+    """Create the folders. Raise ``NotPrivate`` if they or a file in them are not ours alone."""
     for folder in (TELEMETRY_DIR, launches_dir()):
         folder.mkdir(mode=0o700, exist_ok=True)
         _require_private(folder, folder.lstat())
     used = [TELEMETRY_DIR / name for name in (OUTPUT, "receiver.lock", "port")]
-    for path in [*used, *launches_dir().iterdir()]:
+    for path in [*used, *TELEMETRY_DIR.glob("records-*.jsonl"), *launches_dir().iterdir()]:
         try:
             _require_private(path, path.lstat())
         except FileNotFoundError:
@@ -190,7 +190,7 @@ def clean_up() -> int:
 
 def proxies_in_the_way(environment: Mapping[str, str]) -> list[str]:
     """The proxy variables that are set, unless every no-proxy list names 127.0.0.1."""
-    found = "https_proxy HTTPS_PROXY http_proxy HTTP_PROXY".split()
+    found = "https_proxy HTTPS_PROXY http_proxy HTTP_PROXY all_proxy ALL_PROXY".split()
     found = [name for name in found if environment.get(name)]
     lists = [environment[name] for name in ("no_proxy", "NO_PROXY") if name in environment]
     named = [text.strip() == "*" or HOST in re.split(r"[\s,]+", text) for text in lists]
