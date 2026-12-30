@@ -262,6 +262,15 @@ The design behind the `release-deploy` environment and the three jobs that decla
     holds `environment` too: without `release-deploy`, no step may get the key. Only the pin
     holds the rest, such as `permissions`, `needs`, `concurrency`, the job's `if`, and the
     values of `BASE_SHA` and `VERSION`.
+  - **Updating a pin does not lift these rules** either. They are separate named tests in
+    the same file, which read the workflows and not the pins:
+    - in every job that names the key, `source` included, no step sets `if`,
+      `continue-on-error` or `shell`, and neither the job nor its workflow sets `defaults`. The
+      job itself sets no `continue-on-error` or `strategy`;
+    - `release-key-proof.yml` starts only by hand and none of its jobs holds a write
+      permission;
+    - `proof` fails on an empty key before its push. `with_deploy_key.sh` makes that check
+      before it runs the push, and every push in `proof` runs through it.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package

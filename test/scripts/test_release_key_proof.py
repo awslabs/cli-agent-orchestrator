@@ -93,6 +93,7 @@ PREFLIGHT_BUMP = "${{ needs.preflight.outputs.bump }}"
 CHECKED_COMMIT = "${{ steps.verify.outputs.commit }}"
 EVENT_COMMIT = "${{ github.sha }}"
 KEY_SCRIPT = REPO_ROOT / "scripts" / "with_deploy_key.sh"
+EMPTY_KEY_TEST = 'if [ -z "${DEPLOY_KEY:-}" ]; then'
 KEY_TRAP = "trap 'rm -f -- \"$key_file\"' EXIT"
 # Reads only whether the secret is set, outside the environment.
 SOURCE = (PROOF_FILE, "source")
@@ -141,6 +142,16 @@ READERS: Set[Tuple[str, str]] = {
             "secrets.KEY_TOKEN: value\n",
             {"key_token"},
             id="mapping-key",
+        ),
+        pytest.param(
+            "value: ${{ secrets . SPACED }}\n",
+            {"spaced"},
+            id="spaces-around-dot",
+        ),
+        pytest.param(
+            "value: \"${{ secrets[ 'SPACED_BRACKET' ] }}\"\n",
+            {"spaced_bracket"},
+            id="spaces-inside-brackets",
         ),
     ],
 )
@@ -806,6 +817,102 @@ def the_key_script_removes_the_key_file_on_every_exit(tree: Tree) -> None:
     assert not [line for line in code if line.split()[0] == "exec"]
 
 
+def no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail(tree: Tree) -> None:
+    """Holds for the reviewed copies too. Otherwise the proof's write check could be turned
+    off and a read-only key would pass, or a push could go on past a failed bundle check.
+
+    A job's own ``if`` is allowed: it decides whether any of the job runs.
+    """
+    for file, name in sorted(tree.readers()):
+        job = tree.job(file, name)
+        where = f"{file}: job {name!r}"
+        for key in ("continue-on-error", "strategy"):
+            assert key not in job, f"{where} holds the key, so it may not set {key!r}"
+        for index, step in enumerate(job.get("steps", [])):
+            for key in ("if", "continue-on-error"):
+                assert key not in step, (
+                    f"{where} holds the key, so no step may set {key!r}: "
+                    f"step {index} ({step.get('name') or step.get('uses')!r}) does"
+                )
+
+
+def every_step_of_a_key_job_keeps_the_default_shell(tree: Tree) -> None:
+    """Holds for the reviewed copies too. With no ``shell``, a step runs ``bash -e {0}``.
+
+    A custom shell such as ``bash {0}`` drops ``-e``, and a failed command in the middle of
+    a step would then no longer fail it. ``defaults`` can set one for every step.
+    """
+    for file, name in sorted(tree.readers()):
+        job = tree.job(file, name)
+        where = f"{file}: job {name!r}"
+        assert (
+            "defaults" not in tree.workflows[file]
+        ), f"{where} holds the key, so its workflow may not set 'defaults'"
+        assert "defaults" not in job, f"{where} holds the key, so it may not set 'defaults'"
+        for index, step in enumerate(job.get("steps", [])):
+            assert "shell" not in step, (
+                f"{where} holds the key, so no step may set 'shell': "
+                f"step {index} ({step.get('name') or step.get('uses')!r}) does"
+            )
+
+
+def the_proof_workflow_starts_only_by_hand(tree: Tree) -> None:
+    """Holds for the reviewed copies too."""
+    on = tree.workflows[PROOF_FILE].get("on") or []
+    triggers = {on} if isinstance(on, str) else set(on)
+    assert triggers == {
+        "workflow_dispatch"
+    }, f"{PROOF_FILE} may start only by hand (workflow_dispatch), not on {sorted(triggers)}"
+
+
+def the_proof_workflow_holds_no_write_permission(tree: Tree) -> None:
+    """Holds for the reviewed copies too. ``source`` gets nothing. Every other job sets no
+    permissions of its own, so it inherits the workflow's read access.
+    """
+    document = tree.workflows[PROOF_FILE]
+    found = {
+        "the workflow": document.get("permissions"),
+        **{f"job {name!r}": job.get("permissions") for name, job in document["jobs"].items()},
+    }
+    allowed = {"the workflow": {"contents": "read"}, "job 'source'": {}}
+    for where in sorted({*found, *allowed}):
+        permissions = allowed.get(where)
+        assert found.get(where) == permissions, (
+            f"{PROOF_FILE} may hold no write permission: {where} must have "
+            f"permissions {permissions}, not {found.get(where)}"
+        )
+
+
+def the_proof_checks_that_the_key_is_set_before_its_push(tree: Tree) -> None:
+    """Holds for the reviewed copies too. When checkout got the key, an empty one made it fall
+    back to the workflow token, so the check had to come before the checkout. Now only the push
+    step gets the key, so the check has to come before the push. ``with_deploy_key.sh`` makes
+    it: every push in the proof runs through that script, with the key, and the script stops on
+    an empty key before it writes a key file, sets up ssh or runs the command.
+    """
+    rule = f"{PROOF_FILE}: job 'proof' must fail on an empty key before its push"
+    steps = tree.workflows[PROOF_FILE]["jobs"].get("proof", {}).get("steps", [])
+    pushes = [step for step in steps if "push" in str(step.get("run", ""))]
+    assert pushes, f"{rule}: no step pushes"
+    for step in pushes:
+        label = step.get("name")
+        assert step["run"].startswith(WITH_KEY), f"{rule}: {label!r} skips with_deploy_key.sh"
+        key = (step.get("env") or {}).get("DEPLOY_KEY")
+        assert key == KEY_VALUE, f"{rule}: {label!r} gives the script {key!r} as the key"
+    lines = [line.strip() for line in tree.key_script.splitlines()]
+    code = [line for line in lines if line and not line.startswith("#")]
+    first = next((i for i, line in enumerate(code) if "DEPLOY_KEY" in line), len(code))
+    check = code[first : first + 4]
+    assert (
+        check[:1] == [EMPTY_KEY_TEST]
+        and check[1].startswith("echo ")
+        and check[2:] == ["exit 1", "fi"]
+    ), f"{rule}: with_deploy_key.sh does not start with a check that ends in `exit 1`: {check}"
+    uses = ("mktemp", "GIT_SSH_COMMAND", '"$@"')
+    early = [line for line in code[:first] if any(use in line for use in uses)]
+    assert early == [], f"{rule}: with_deploy_key.sh runs this before the check: {early}"
+
+
 def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None:
     """Holds for the reviewed copies too. It sees only the word ``push`` in a ``run``.
 
@@ -850,10 +957,11 @@ def every_push_with_the_key_is_made_the_way_the_proof_makes_it(tree: Tree) -> No
     def pushes(job: Dict[str, Any]) -> List[Dict[str, Any]]:
         return [step for step in job["steps"] if str(step.get("run", "")).startswith(WITH_KEY)]
 
-    (proof,) = pushes(tree.job(PROOF_FILE, "proof"))
+    proofs = pushes(tree.job(PROOF_FILE, "proof"))
+    assert len(proofs) == 1, f"the proof pushes with the key in {len(proofs)} steps, not one"
     for file, name in sorted(tree.readers()):
         for step in pushes(tree.job(file, name)):
-            assert mechanism(step) == mechanism(proof), f"{file}: job {name!r}"
+            assert mechanism(step) == mechanism(proofs[0]), f"{file}: job {name!r}"
 
 
 def the_key_is_named_only_inside_jobs(tree: Tree) -> None:
@@ -891,6 +999,11 @@ GUARDS: Tuple[Callable[[Tree], None], ...] = (
     a_release_check_takes_the_bump_from_the_preflight,
     no_job_in_a_key_file_restores_a_cache,
     the_key_script_removes_the_key_file_on_every_exit,
+    no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail,
+    every_step_of_a_key_job_keeps_the_default_shell,
+    the_proof_workflow_starts_only_by_hand,
+    the_proof_workflow_holds_no_write_permission,
+    the_proof_checks_that_the_key_is_set_before_its_push,
     the_only_push_named_in_the_proof_workflow_is_the_dry_run,
     the_proof_workflow_has_only_the_known_jobs,
     the_proof_workflow_names_no_other_secret,
@@ -951,6 +1064,11 @@ CHECKED = a_key_job_pushes_only_the_commit_that_passed_the_check
 BUMP = a_release_check_takes_the_bump_from_the_preflight
 NO_CACHE = no_job_in_a_key_file_restores_a_cache
 KEY_REMOVED = the_key_script_removes_the_key_file_on_every_exit
+NO_SKIP = no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail
+DEFAULT_SHELL = every_step_of_a_key_job_keeps_the_default_shell
+PROOF_BY_HAND = the_proof_workflow_starts_only_by_hand
+PROOF_READ_ONLY = the_proof_workflow_holds_no_write_permission
+PROOF_KEY_CHECK = the_proof_checks_that_the_key_is_set_before_its_push
 PROOF_PUSH = the_only_push_named_in_the_proof_workflow_is_the_dry_run
 PROOF_JOBS = the_proof_workflow_has_only_the_known_jobs
 PROOF_SECRETS = the_proof_workflow_names_no_other_secret
@@ -1060,6 +1178,14 @@ def _create_the_key_file_before_the_trap(tree: Tree) -> None:
     _edit_key_script("unset DEPLOY_KEY\n", f"{KEY_TRAP}\nunset DEPLOY_KEY\n")(tree)
 
 
+def _check_the_key_after_the_command(tree: Tree) -> None:
+    (check,) = re.findall(
+        rf"^{re.escape(EMPTY_KEY_TEST)}\n.*?^fi\n", tree.key_script, re.MULTILINE | re.DOTALL
+    )
+    _edit_key_script(check, "")(tree)
+    tree.key_script += check
+
+
 def _rename_the_release_job(tree: Tree) -> None:
     jobs = tree.workflows["release.yml"]["jobs"]
     jobs["renamed"] = jobs.pop(RELEASE[1])
@@ -1148,7 +1274,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     "release-runs-on": (_set_job(RELEASE, **{"runs-on": ["self-hosted", "x"]}), {JOB, RUNNER}),
     "release-job-defaults": (
         _set_job(RELEASE, defaults={"run": {"shell": "sh"}}),
-        {JOB, KNOWN_KEYS},
+        {JOB, KNOWN_KEYS, DEFAULT_SHELL},
     ),
     "release-job-renamed": (_rename_the_release_job, {JOB, KNOWN_READERS}),
     "proof-job-env-bash-env": (_set_job(PROOF, env=BASH_ENV), {JOB, KNOWN_KEYS}),
@@ -1210,7 +1336,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "release-workflow-defaults": (
         _set_workflow("release.yml", "defaults", {"run": {"shell": "sh"}}),
-        {SETTINGS, KNOWN_KEYS},
+        {SETTINGS, KNOWN_KEYS, DEFAULT_SHELL},
     ),
     "release-workflow-concurrency": (
         _set_workflow("release.yml", "concurrency", "other"),
@@ -1220,7 +1346,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
         _set_workflow("release.yml", "run-name", "<absent>"),
         {SETTINGS},
     ),
-    "proof-trigger": (_set_workflow(PROOF_FILE, "on", "push"), {SETTINGS}),
+    "proof-trigger": (_set_workflow(PROOF_FILE, "on", "push"), {SETTINGS, PROOF_BY_HAND}),
     "repin-trigger": (_set_workflow("repin-agent-plugin.yml", "on", "push"), {SETTINGS}),
     # What a copy cannot show, because parsing drops it.
     "release-input-plain-3.10-copies-updated": (
@@ -1268,7 +1394,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "proof-push-copies-updated": (
         _with_copies_updated(_add_step(PROOF, GIT_PUSH_STEP)),
-        {PROOF_PUSH, COMMANDS},
+        {PROOF_PUSH, COMMANDS, PROOF_KEY_CHECK},
     ),
     "bundle-job-push-copies-updated": (
         _with_copies_updated(_add_step(BUNDLE, GIT_PUSH_STEP)),
@@ -1356,7 +1482,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "proof-other-shell-copies-updated": (
         _with_copies_updated(_set_step(PROOF, PROOF_DRY_RUN, shell="sh")),
-        {SAME_PUSH, KNOWN_KEYS},
+        {SAME_PUSH, KNOWN_KEYS, DEFAULT_SHELL},
     ),
     "key-is-set-in-a-key-job-copies-updated": (
         _with_copies_updated(_set_env(PROOF, "Check the bundle", "KEY_PRESENT", KEY_IS_SET)),
@@ -1455,11 +1581,11 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "release-check-may-fail-copies-updated": (
         _with_copies_updated(_set_step(RELEASE, RELEASE_CHECK, **{"continue-on-error": "true"})),
-        {CHECKED, KNOWN_KEYS},
+        {CHECKED, KNOWN_KEYS, NO_SKIP},
     ),
     "repin-pushes-after-a-failed-check-copies-updated": (
         _with_copies_updated(_set_step(REPIN, REPIN_PUSH, **{"if": "always()"})),
-        {CHECKED, KNOWN_KEYS},
+        {CHECKED, KNOWN_KEYS, NO_SKIP},
     ),
     "release-pushes-before-the-check-copies-updated": (
         _with_copies_updated(_push_before_the_check),
@@ -1493,7 +1619,10 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     # The reviewer's five, in each job with the key.
     **{
-        f"{key[1]}-{name}-copies-updated": (_with_copies_updated(change(key, check)), {KNOWN_KEYS})
+        f"{key[1]}-{name}-copies-updated": (
+            _with_copies_updated(change(key, check)),
+            {KNOWN_KEYS, DEFAULT_SHELL} if name == "step-shell" else {KNOWN_KEYS},
+        )
         for name, change in CODE_FROM_ELSEWHERE.items()
         for key, check in (
             (RELEASE, RELEASE_CHECK),
@@ -1509,7 +1638,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
         _with_copies_updated(
             _set_workflow("repin-agent-plugin.yml", "defaults", {"run": {"shell": "sh"}})
         ),
-        {KNOWN_KEYS},
+        {KNOWN_KEYS, DEFAULT_SHELL},
     ),
     # The jobs that make the bundles in the other two files have no reviewed copy.
     "release-setup-uv-with-its-default-cache": (
@@ -1540,6 +1669,75 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "key-file-created-before-the-trap": (_create_the_key_file_before_the_trap, {KEY_REMOVED}),
     "key-script-execs-the-command": (_edit_key_script('\n"$@"\n', '\nexec "$@"\n'), {KEY_REMOVED}),
+    # The rules stated by name for #2181. Where a rule of this file's design covers the same
+    # change, both fail.
+    **{
+        f"{key[1]}-{setting}-on-a-step-copies-updated": (
+            _with_copies_updated(_set_step(key, label, **{setting: value})),
+            {guard, *(also if setting != "shell" else also - {CHECKED})}
+            | ({SAME_PUSH} if key == PROOF and setting != "if" else set()),
+        )
+        for key, label, also in (
+            (RELEASE, RELEASE_CHECK, {KNOWN_KEYS, CHECKED}),
+            (REPIN, "Check the repin bundle", {KNOWN_KEYS, CHECKED}),
+            (PROOF, PROOF_DRY_RUN, {KNOWN_KEYS, CHECKED}),
+            (SOURCE, "Look for the key outside the environment", set()),
+        )
+        for setting, value, guard in (
+            ("if", "always()", NO_SKIP),
+            # Even written as false: a later edit of the value would be a smaller change.
+            ("continue-on-error", "false", NO_SKIP),
+            ("shell", "bash {0}", DEFAULT_SHELL),
+        )
+    },
+    "proof-job-continue-on-error-copies-updated": (
+        _with_copies_updated(_set_job(PROOF, **{"continue-on-error": "true"})),
+        {NO_SKIP, KNOWN_KEYS},
+    ),
+    "release-job-strategy-copies-updated": (
+        _with_copies_updated(_set_job(RELEASE, strategy={"matrix": {"n": ["1", "2"]}})),
+        {NO_SKIP, KNOWN_KEYS},
+    ),
+    "repin-job-defaults-copies-updated": (
+        _with_copies_updated(_set_job(REPIN, defaults={"run": {"shell": "sh"}})),
+        {DEFAULT_SHELL, KNOWN_KEYS},
+    ),
+    "release-workflow-defaults-copies-updated": (
+        _with_copies_updated(_set_workflow("release.yml", "defaults", {"run": {"shell": "sh"}})),
+        {DEFAULT_SHELL, KNOWN_KEYS},
+    ),
+    "proof-second-trigger-copies-updated": (
+        _with_copies_updated(
+            _set_workflow(PROOF_FILE, "on", {"workflow_dispatch": "", "push": ""})
+        ),
+        {PROOF_BY_HAND},
+    ),
+    "proof-workflow-write-permission-copies-updated": (
+        _with_copies_updated(_set_workflow(PROOF_FILE, "permissions", {"contents": "write"})),
+        {PROOF_READ_ONLY},
+    ),
+    "proof-job-write-permission-copies-updated": (
+        _with_copies_updated(_set_job(PROOF, permissions="write-all")),
+        {PROOF_READ_ONLY},
+    ),
+    "source-job-write-permission-copies-updated": (
+        _with_copies_updated(_set_job(SOURCE, permissions={"contents": "write"})),
+        {PROOF_READ_ONLY},
+    ),
+    "bundle-job-write-permission-copies-updated": (
+        _with_copies_updated(_set_job(BUNDLE, permissions={"contents": "write"})),
+        {PROOF_READ_ONLY},
+    ),
+    "proof-push-without-the-script-copies-updated": (
+        _with_copies_updated(_set_step(PROOF, PROOF_DRY_RUN, run=THE_PUSH.replace(WITH_KEY, ""))),
+        {PROOF_KEY_CHECK, PROOF_PUSH, PLACEMENT, COMMANDS, SAME_PUSH},
+    ),
+    "key-checked-after-the-command": (_check_the_key_after_the_command, {PROOF_KEY_CHECK}),
+    "key-check-only-warns": (_edit_key_script("  exit 1\n", "  true\n"), {PROOF_KEY_CHECK}),
+    "key-gets-a-default-before-the-check": (
+        _edit_key_script("set -euo pipefail\n", "set -euo pipefail\n: ${DEPLOY_KEY:=none}\n"),
+        {PROOF_KEY_CHECK},
+    ),
     # Places that hold no reviewed copy.
     "proof-third-job": (_add_job(PROOF_FILE, SCRIPT_STEP), {PROOF_JOBS}),
     "key-in-another-workflows-env": (
