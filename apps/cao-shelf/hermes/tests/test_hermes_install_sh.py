@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -32,7 +33,14 @@ case "${1:-}" in
     if [ "${STUB_FAIL:-}" = "$2" ]; then echo "stub: $2 failed" >&2; exit 1; fi
     case "$2" in
       enable) touch "$STUB_STATE/enabled" ;;
-      disable) rm -f "$STUB_STATE/enabled" ;;
+      disable)
+        rm -f "$STUB_STATE/enabled"
+        # a Hermes process that starts running the plugin after the installer's first lock check
+        if [ -n "${STUB_HOLD:-}" ]; then
+          python3 -I -c "$STUB_HOLDER" "$STUB_HOLD" >"$STUB_STATE/holder.out" 2>&1 </dev/null &
+          echo $! >"$STUB_STATE/holder.pid"
+          for _ in $(seq 100); do grep -q ready "$STUB_STATE/holder.out" 2>/dev/null && break; sleep 0.1; done
+        fi ;;
       *) echo "stub: unexpected $*" >&2; exit 9 ;;
     esac ;;
   *) echo "stub: unexpected $*" >&2; exit 9 ;;
@@ -101,6 +109,15 @@ class Rig:
 @pytest.fixture
 def rig(tmp_path: Path) -> Rig:
     return Rig(tmp_path)
+
+
+def _plugin_folder(path: Path) -> Path:
+    """The CAO Shelf plugin folder of another checkout that still exists: routes and a page."""
+    (path / "dashboard").mkdir(parents=True)
+    (path / "dashboard" / "plugin_api.py").write_text("# routes\n", encoding="utf-8")
+    (path / "desktop").mkdir()
+    (path / "desktop" / "plugin.js").write_text("// page\n", encoding="utf-8")
+    return path
 
 
 def test_install_links_the_plugin_and_the_desktop_folder_and_enables_it(rig: Rig) -> None:
@@ -467,8 +484,7 @@ def test_uninstall_with_purge_data_removes_the_settings(rig: Rig) -> None:
 
 
 def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -> None:
-    other = tmp_path / "other-checkout"
-    other.mkdir()
+    other = _plugin_folder(tmp_path / "other-checkout")
     rig.plugin_link.parent.mkdir(parents=True)
     rig.plugin_link.symlink_to(other)
     out = rig.run("--uninstall")
@@ -479,8 +495,7 @@ def test_uninstall_leaves_a_link_to_another_checkout(rig: Rig, tmp_path: Path) -
 
 
 def test_purge_data_is_refused_for_another_checkouts_install(rig: Rig, tmp_path: Path) -> None:
-    other = tmp_path / "other-checkout"
-    other.mkdir()
+    other = _plugin_folder(tmp_path / "other-checkout")
     rig.plugin_link.parent.mkdir(parents=True)
     rig.plugin_link.symlink_to(other)
     rig.data.mkdir(parents=True)
@@ -532,8 +547,7 @@ def test_uninstall_says_removed_only_when_it_removed_a_link(rig: Rig, tmp_path: 
     assert NOT_FOUND in out.stdout and REMOVED not in out.stdout
     assert "Settings and history stay" not in out.stdout, "no data folder: nothing stays"
     # another checkout's link is left, so nothing was removed
-    other = tmp_path / "other-checkout"
-    other.mkdir()
+    other = _plugin_folder(tmp_path / "other-checkout")
     rig.plugin_link.symlink_to(other)
     out = rig.run("--uninstall")
     assert NOT_FOUND in out.stdout and REMOVED not in out.stdout
@@ -589,9 +603,8 @@ def _hermes_copy(desktop: Path, page: str = "// a page someone edited\n") -> Non
 def _checkout(root: Path) -> Path:
     """A second checkout: its own install.sh and page, the shared backend of this one."""
     shelf = root / "apps" / "cao-shelf"
-    (shelf / "hermes" / "desktop").mkdir(parents=True)
+    _plugin_folder(shelf / "hermes")
     (shelf / "hermes" / "install.sh").write_bytes(INSTALL.read_bytes())
-    (shelf / "hermes" / "desktop" / "plugin.js").write_text("// checkout A\n", encoding="utf-8")
     (shelf / "shelf-core").symlink_to(HERMES_DIR.parent / "shelf-core")
     return (shelf / "hermes").resolve()
 
@@ -642,8 +655,7 @@ def test_a_dry_run_moves_no_old_folder(rig: Rig) -> None:
 def test_install_does_not_take_over_another_checkouts_link(
     rig: Rig, tmp_path: Path, which: str
 ) -> None:
-    other = tmp_path / "checkout-a" / "hermes"
-    (other / "desktop").mkdir(parents=True)
+    other = _plugin_folder(tmp_path / "checkout-a" / "hermes")
     link, target = (
         (rig.plugin_link, other) if which == "plugin" else (rig.desktop, other / "desktop")
     )
@@ -659,8 +671,7 @@ def test_install_does_not_take_over_another_checkouts_link(
 
 
 def test_replace_takes_over_another_checkouts_links_and_says_so(rig: Rig, tmp_path: Path) -> None:
-    other = tmp_path / "checkout-a" / "hermes"
-    (other / "desktop").mkdir(parents=True)
+    other = _plugin_folder(tmp_path / "checkout-a" / "hermes")
     rig.plugin_link.parent.mkdir(parents=True)
     rig.plugin_link.symlink_to(other)
     rig.desktop.parent.mkdir(parents=True)
@@ -702,8 +713,7 @@ def test_two_checkouts_uninstalling_b_leaves_a_working(rig: Rig, tmp_path: Path)
 def test_purge_data_is_refused_while_the_desktop_link_belongs_to_another_checkout(
     rig: Rig, tmp_path: Path
 ) -> None:
-    other = tmp_path / "checkout-a" / "hermes" / "desktop"
-    other.mkdir(parents=True)
+    other = _plugin_folder(tmp_path / "checkout-a" / "hermes") / "desktop"
     rig.desktop.parent.mkdir(parents=True)
     rig.desktop.symlink_to(other)
     rig.data.mkdir(parents=True)
@@ -749,8 +759,7 @@ def test_an_empty_cao_url_is_a_usage_error(rig: Rig, args: list[str]) -> None:
 
 def test_uninstall_names_what_it_removed_and_what_it_left(rig: Rig, tmp_path: Path) -> None:
     assert rig.run().returncode == 0
-    other = tmp_path / "checkout-a" / "hermes"
-    other.mkdir(parents=True)
+    other = _plugin_folder(tmp_path / "checkout-a" / "hermes")
     rig.plugin_link.unlink()
     rig.plugin_link.symlink_to(other)
     out = rig.run("--uninstall")
@@ -787,7 +796,7 @@ def test_purge_data_is_refused_while_a_hermes_process_holds_the_owner_lock(rig: 
         assert out.returncode == 2
         assert "--purge-data refused" in out.stderr
         assert f"pid {holder.pid}" in out.stderr
-        assert "hermes gateway stop" in out.stderr, "it says to quit Hermes first"
+        assert "hermes --profile default gateway stop" in out.stderr, "it says to quit Hermes first"
         assert rig.snapshot() == before and rig.calls() == calls, "nothing was changed"
     finally:
         holder.communicate("", timeout=30)
@@ -801,5 +810,265 @@ def test_install_says_how_the_gateway_loads_the_rpc_methods(rig: Rig) -> None:
     out = rig.run()
     assert out.returncode == 0, out.stderr
     text = " ".join(out.stdout.split())
-    assert "if no Hermes gateway was running, run `hermes gateway restart` once" in text
+    restart = "hermes --profile default gateway restart"
+    assert f"if no Hermes gateway was running, run `{restart}` once" in text
+    assert "`hermes gateway restart`" not in text, "a bare restart follows a saved active_profile"
     assert "restart every Hermes process that loads it" in text
+
+
+# --- round 2: one rule for links, the lock held through the purge and the settings write ---
+
+HELD = r"""
+import fcntl, json, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+os.write(fd, b"\n" + json.dumps({"pid": os.getpid(), "kind": "hermes gateway", "since": time.time()}).encode() + b"\n")
+print("ready", flush=True)
+time.sleep(60)
+"""
+
+
+def _hold(path: Path) -> subprocess.Popen[str]:
+    """A process that holds ``path`` as the plugin's runtime holds owner.lock."""
+    holder = subprocess.Popen(
+        ["python3", "-I", "-c", HELD, str(path)], stdout=subprocess.PIPE, text=True
+    )
+    assert holder.stdout is not None and holder.stdout.readline().strip() == "ready"
+    return holder
+
+
+def test_a_link_to_a_folder_that_is_not_a_cao_shelf_plugin_is_replaced(
+    rig: Rig, tmp_path: Path
+) -> None:
+    # the old README linked the pre-move path, which now holds only the docs
+    old = tmp_path / "checkout" / "examples" / "ui" / "apps" / "cao-shelf" / "hermes"
+    old.mkdir(parents=True)
+    for name in ("README.md", "PROPOSAL.md"):
+        (old / name).write_text("docs\n", encoding="utf-8")
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(old)
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(old / "desktop" / "plugin.js")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.plugin_link.resolve() == HERMES_DIR
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    assert (
+        f"{rig.plugin_link} linked to {old}, which is not a CAO Shelf plugin folder" in out.stderr
+    )
+
+
+def test_uninstall_removes_a_dangling_link_disables_and_purges(rig: Rig, tmp_path: Path) -> None:
+    gone = tmp_path / "moved-away" / "hermes"
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(gone)
+    rig.desktop.parent.mkdir(parents=True)
+    rig.desktop.symlink_to(gone / "desktop")
+    rig.data.mkdir(parents=True)
+    (rig.data / "config.json").write_text("{}", encoding="utf-8")
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert not rig.plugin_link.is_symlink() and not rig.desktop.is_symlink()
+    assert "--profile default plugins disable cao-shelf" in rig.calls()
+    assert not rig.data.exists()
+    assert "CAO Shelf is removed from Hermes" in out.stdout
+
+
+def test_uninstall_goes_on_when_disable_fails_for_a_stale_link(rig: Rig, tmp_path: Path) -> None:
+    # Hermes cannot find a plugin behind a dangling link, so its disable fails
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(tmp_path / "moved-away" / "hermes")
+    out = rig.run("--uninstall", STUB_FAIL="disable")
+    assert out.returncode == 0, out.stderr
+    assert "could not disable" in out.stderr
+    assert not rig.plugin_link.is_symlink()
+
+
+def test_a_legacy_page_link_to_another_live_checkout_needs_replace(
+    rig: Rig, tmp_path: Path
+) -> None:
+    other = _plugin_folder(tmp_path / "checkout-a" / "apps" / "cao-shelf" / "hermes")
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(other / "desktop" / "plugin.js")
+    before = rig.snapshot()
+    out = rig.run()
+    assert out.returncode == 2
+    assert str(rig.desktop / "plugin.js") in out.stderr and str(other) in out.stderr
+    assert "--replace" in out.stderr
+    assert rig.snapshot() == before
+    out = rig.run("--replace")
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    [backup] = rig.backups()
+    assert (backup / "plugin.js").resolve() == other / "desktop" / "plugin.js"
+
+
+def test_purge_is_refused_while_a_legacy_page_link_belongs_to_another_checkout(
+    rig: Rig, tmp_path: Path
+) -> None:
+    other = _plugin_folder(tmp_path / "checkout-a" / "apps" / "cao-shelf" / "hermes")
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(other / "desktop" / "plugin.js")
+    rig.data.mkdir(parents=True)
+    (rig.data / "ledger.json").write_text("{}", encoding="utf-8")
+    before = rig.snapshot()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 2
+    assert "--purge-data refused" in out.stderr and str(rig.desktop / "plugin.js") in out.stderr
+    assert rig.snapshot() == before
+    assert rig.calls() == []
+
+
+def test_purge_is_refused_when_the_owner_lock_cannot_be_tested(rig: Rig, tmp_path: Path) -> None:
+    assert rig.run().returncode == 0
+    rig.data.mkdir(parents=True)
+    (rig.data / "ledger.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "elsewhere").write_text("\n", encoding="utf-8")
+    (rig.data / "owner.lock").symlink_to(tmp_path / "elsewhere")  # the plugin cannot lock it either
+    before, calls = rig.snapshot(), rig.calls()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 2
+    assert "cannot tell whether a Hermes process holds" in out.stderr
+    assert rig.snapshot() == before and rig.calls() == calls
+
+
+def test_a_linked_data_folder_is_refused_for_purge(rig: Rig, tmp_path: Path) -> None:
+    assert rig.run().returncode == 0
+    target = tmp_path / "data-elsewhere"
+    target.mkdir()
+    (target / "ledger.json").write_text("{}", encoding="utf-8")
+    rig.data.parent.mkdir(parents=True)
+    rig.data.symlink_to(target)
+    before, calls = rig.snapshot(), rig.calls()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 2
+    assert f"{rig.data} is a link to {target}" in out.stderr
+    assert rig.snapshot() == before and rig.calls() == calls
+    assert (target / "ledger.json").exists()
+
+
+def test_purge_takes_the_lock_again_after_the_disable(rig: Rig) -> None:
+    """A Hermes process that starts running the plugin after the first check keeps its data."""
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    out = rig.run(
+        "--uninstall",
+        "--purge-data",
+        STUB_HOLD=str(rig.data / "owner.lock"),
+        STUB_HOLDER=HELD,
+    )
+    pid = int((rig.state / "holder.pid").read_text(encoding="utf-8"))
+    try:
+        assert out.returncode == 1
+        assert "took owner.lock" in out.stderr
+        assert (rig.data / "config.json").exists() and (rig.data / "owner.lock").exists()
+    finally:
+        os.kill(pid, 15)
+
+
+def test_purge_removes_owner_lock_too(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert not rig.data.exists()
+
+
+def test_cao_url_is_refused_while_a_hermes_process_holds_the_owner_lock(rig: Rig) -> None:
+    rig.data.mkdir(parents=True)
+    (rig.data / "config.json").write_text('{"cao_url": "http://127.0.0.1:9889"}', encoding="utf-8")
+    holder = _hold(rig.data / "owner.lock")
+    try:
+        before = rig.snapshot()
+        out = rig.run("--cao-url", "http://127.0.0.1:9890")
+        assert out.returncode == 2
+        assert f"pid {holder.pid}" in out.stderr and "Settings" in out.stderr
+        assert rig.snapshot() == before
+        assert not any("plugins enable" in c for c in rig.calls())
+    finally:
+        holder.kill()
+        holder.wait(timeout=30)
+    out = rig.run("--cao-url", "http://127.0.0.1:9890")
+    assert out.returncode == 0, out.stderr
+    config = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
+    assert config["cao_url"] == "http://127.0.0.1:9890"
+
+
+def test_the_settings_write_holds_the_owner_lock(rig: Rig) -> None:
+    """While the installer writes config.json, a runtime that starts cannot take the lock."""
+    import fcntl
+
+    rig.data.mkdir(parents=True)
+    fifo = rig.data / "config.json.tmp"
+    os.mkfifo(fifo)  # the write blocks in its open of the temporary file until we read it
+    proc = subprocess.Popen(
+        ["bash", str(INSTALL), "--cao-url", "http://127.0.0.1:9890"],
+        env=rig.env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while not (rig.data / "owner.lock").exists():
+            assert proc.poll() is None and time.monotonic() < deadline, "no owner.lock was taken"
+            time.sleep(0.05)
+        time.sleep(0.5)
+        fd = os.open(rig.data / "owner.lock", os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        with open(fifo, encoding="utf-8") as pipe:  # let the write finish
+            assert json.loads(pipe.read())["cao_url"] == "http://127.0.0.1:9890"
+        out, err = proc.communicate(timeout=60)
+        assert proc.returncode == 0, err
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=30)
+
+
+def test_cao_url_warns_when_the_environment_names_another_address(rig: Rig) -> None:
+    out = rig.run("--cao-url", "http://127.0.0.1:9890", CAO_SHELF_CAO_URL="http://127.0.0.1:9999")
+    assert out.returncode == 0, out.stderr
+    text = " ".join(out.stderr.split())
+    assert "CAO_SHELF_CAO_URL" in text and "http://127.0.0.1:9999" in text
+    assert "before config.json" in text
+
+
+def test_no_warning_without_the_environment_variable(rig: Rig) -> None:
+    out = rig.run("--cao-url", "http://127.0.0.1:9890")
+    assert out.returncode == 0, out.stderr
+    assert "CAO_SHELF_CAO_URL" not in out.stderr
+
+
+@pytest.mark.parametrize("step", ["mkdir", "plugin-link", "settings", "uninstall-rm"])
+def test_each_failed_file_step_says_what_is_in_place(rig: Rig, step: str) -> None:
+    args: list[str] = []
+    if step == "mkdir":
+        rig.hermes_home.mkdir(parents=True)
+        locked = rig.hermes_home
+        expected = f"could not create {rig.hermes_home}/plugins"
+    elif step == "plugin-link":
+        (rig.hermes_home / "plugins").mkdir(parents=True)
+        locked = rig.hermes_home / "plugins"
+        expected = f"could not link {rig.plugin_link}"
+    elif step == "settings":
+        rig.data.mkdir(parents=True)
+        (rig.data / "owner.lock").write_text("\n", encoding="utf-8")
+        locked = rig.data
+        args = ["--cao-url", "http://127.0.0.1:9890"]
+        expected = f"could not save the CAO address in {rig.data / 'config.json'}"
+    else:
+        assert rig.run().returncode == 0
+        locked = rig.hermes_home / "plugins"
+        args = ["--uninstall"]
+        expected = f"could not remove {rig.plugin_link}. The plugin is disabled"
+    locked.chmod(0o500)
+    try:
+        out = rig.run(*args)
+    finally:
+        locked.chmod(0o700)
+    assert out.returncode == 1, out.stderr
+    assert expected in " ".join(out.stderr.split())
+    assert "Nothing else was changed" in out.stderr or step == "uninstall-rm"
