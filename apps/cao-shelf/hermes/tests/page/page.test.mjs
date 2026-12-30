@@ -591,6 +591,90 @@ test('a draft for the old question is still cleared, and the notice says so (not
   assert.ok(!text().includes('New question.'))
 })
 
+// ------------------------- forms only the terminal answers (recorded live on Claude Code 2.1.358)
+// "1" + Enter ticked one choice and submitted a multi-select question, and was recorded as the
+// text "1" of the first of two questions: the card offers no answer for them.
+const MULTISELECT_2358 = recorded('claude_code_2358_ask_multiselect.txt')
+const TWO_QUESTIONS_2358 = recorded('claude_code_2358_ask_two_questions.txt')
+const REVIEW_2358 = recorded('claude_code_2358_ask_two_questions_after_1.txt')
+
+test('a multi-select question (recorded 2.1.358): its question, no buttons, no typed answer, answer in the terminal', async () => {
+  const state = { tail: MULTISELECT_2358, question: 'Pick toppings', answer_in_terminal: 'multi_select' }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  assert.ok(text().includes('helper-a asks: \u201cPick toppings\u201d'))
+  assert.ok(text().includes('This question lets you pick several answers. Answer it in the terminal'))
+  assert.equal(input('Type an answer...'), null, 'no typed answer')
+  assert.equal(button('Send answer'), undefined)
+  assert.ok(!text().includes('Sends at once:'))
+  await click(button('Show prompt'))
+  assert.ok(text().includes('[ ] Cheese'), 'the form is still shown')
+})
+
+test('a form of several questions (recorded 2.1.358): its question, answer in the terminal, even if suggestions came', async () => {
+  // a backend never sends buttons with answer_in_terminal; the card offers none either way
+  const state = {
+    tail: TWO_QUESTIONS_2358,
+    question: 'Pick a colour',
+    answer_in_terminal: 'multi_question',
+    suggested: [{ label: '1. Red', send: '1' }]
+  }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  assert.ok(text().includes('helper-a asks: \u201cPick a colour\u201d'))
+  assert.ok(text().includes('This prompt asks several questions in one form. Answer it in the terminal'))
+  assert.equal(button('1. Red'), undefined)
+  assert.equal(input('Type an answer...'), null)
+  assert.ok(button('Show prompt'))
+})
+
+test('the review screen of a form (recorded 2.1.358): no question quoted, never the footer, answer in the terminal', async () => {
+  const state = { tail: REVIEW_2358, answer_in_terminal: 'multi_question' }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  const head = card('ap').querySelector('[data-ask="w1"]').firstElementChild.textContent
+  assert.ok(head.startsWith('helper-a asks '), head)
+  assert.ok(!head.includes('to navigate') && !head.includes('\u201c'), head)
+  assert.ok(text().includes('Answer it in the terminal'))
+  assert.equal(button('1. Submit answers'), undefined)
+  assert.equal(input('Type an answer...'), null)
+})
+
+test('a form after a plain menu: the typed answer goes away, and comes back for the next plain question', async () => {
+  const state = { tail: RECORDED_2351, suggested: MENU_BUTTONS, question: 'Which colour do you prefer?' }
+  await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })
+  assert.ok(input('Type an answer...'))
+  Object.assign(state, { tail: MULTISELECT_2358, suggested: [], question: 'Pick toppings', answer_in_terminal: 'multi_select' })
+  await tick(10000)
+  assert.ok(text().includes('New question.'))
+  assert.equal(input('Type an answer...'), null)
+  Object.assign(state, { tail: RECORDED_2351, suggested: MENU_BUTTONS, question: 'Which colour do you prefer?' })
+  delete state.answer_in_terminal
+  await tick(10000)
+  assert.ok(input('Type an answer...'))
+  assert.ok(button('1. Red'))
+})
+
+test('an answer the backend refuses with answer_in_terminal says so and reads the prompt again', async () => {
+  // another page sent the answer before its read showed the form
+  const state = { tail: ['Pick one?'] }
+  await mount({
+    'GET /shelf': () => waitingShelf(),
+    'GET /terminals/w1/prompt': promptRoute(state),
+    'POST /terminals/w1/answer': () => ({
+      error: {
+        code: 'answer_in_terminal',
+        message: 'This question has several choices or several questions, and an answer typed from here would be read wrongly, so nothing was typed. Answer it in the terminal.',
+        retryable: false,
+        detail: { form: 'multi_select' }
+      }
+    })
+  })
+  const reads = () => calls.filter(c => c.path === '/terminals/w1/prompt').length
+  await type(input('Type an answer...'), '1')
+  const before = reads()
+  await click(button('Send answer'))
+  assert.ok(card('ap').querySelector('[role=alert]').textContent.includes('so nothing was typed. Answer it in the terminal.'))
+  assert.ok(reads() > before, 'read again at once')
+})
+
 test('a new question on the same terminal is read by the refresh and clears a typed answer', async () => {
   const state = { tail: ['Running tool: rm -rf build', 'Allow? [y/n]'] }
   await mount({ 'GET /shelf': () => waitingShelf(), 'GET /terminals/w1/prompt': promptRoute(state) })

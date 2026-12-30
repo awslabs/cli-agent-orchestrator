@@ -1726,6 +1726,11 @@ function AllHistory() {
   );
 }
 const PROMPT_REFRESH_MS = 1e4;
+const IN_TERMINAL = {
+  multi_select: "This question lets you pick several answers. Answer it in the terminal: an answer sent from here would pick one and submit the form.",
+  multi_question: "This prompt asks several questions in one form. Answer it in the terminal: an answer sent from here would be recorded wrongly."
+};
+const IN_TERMINAL_ANY = "Answer this prompt in the terminal: an answer sent from here would be read wrongly.";
 const about = (since, now) => {
   const age = ageWords(since, now);
   return age === "age unknown" ? age : `about ${age}`;
@@ -1835,6 +1840,10 @@ function AnswerBox({ session, ask }) {
         announce(said);
         setReads((n) => n + 1);
         refresh();
+      } else if (se.code === "answer_in_terminal") {
+        clearSent();
+        setError(se.message);
+        setReads((n) => n + 1);
       } else if (resultUnknown(e)) {
         clearSent();
         setError(se.message);
@@ -1848,8 +1857,9 @@ function AnswerBox({ session, ask }) {
   };
   const tail = prompt && prompt.tail || [];
   const asked = prompt && typeof prompt.question === "string" && prompt.question.trim() ? prompt.question.trim() : null;
-  const question = asked ?? [...tail].reverse().find((l) => l.trim() !== "");
-  const suggested = (prompt && prompt.suggested || []).filter(
+  const form = prompt && typeof prompt.answer_in_terminal === "string" && prompt.answer_in_terminal ? prompt.answer_in_terminal : null;
+  const question = asked ?? (form ? void 0 : [...tail].reverse().find((l) => l.trim() !== ""));
+  const suggested = (form ? [] : prompt && prompt.suggested || []).filter(
     (s) => s != null && typeof s.label === "string" && typeof s.send === "string"
   );
   const off = busy || !!disabledReason || !token || held;
@@ -1887,6 +1897,7 @@ function AnswerBox({ session, ask }) {
       heldText && !disabledReason ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: heldText }) : null,
       notice === "cleared" ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "The question changed. Your typed answer was cleared. Read the new question first." }) : null,
       notice === "new" ? /* @__PURE__ */ jsx("p", { className: "cs-note", children: "New question. Read it before you answer." }) : null,
+      form ? /* @__PURE__ */ jsx("p", { className: "cs-note", role: "note", children: IN_TERMINAL[form] ?? IN_TERMINAL_ANY }) : null,
       suggested.length > 0 ? /* @__PURE__ */ jsxs("div", { className: "cs-row", children: [
         /* @__PURE__ */ jsx("span", { children: "Sends at once:" }),
         suggested.map((s, i) => (
@@ -1896,7 +1907,7 @@ function AnswerBox({ session, ask }) {
           /* @__PURE__ */ jsx(Button, { variant: "chip", size: "xs", disabled: off, title: why || `Sends "${s.send}" now`, onClick: () => send(s.send), children: s.label }, `${s.send}-${i}`)
         ))
       ] }) : null,
-      /* @__PURE__ */ jsxs(
+      form ? null : /* @__PURE__ */ jsxs(
         "form",
         {
           className: "cs-form",

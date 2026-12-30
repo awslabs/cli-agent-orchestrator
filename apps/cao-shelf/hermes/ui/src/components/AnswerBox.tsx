@@ -23,7 +23,21 @@ interface PromptData {
   /** Hermes only (option `screen_prompts`): the text above the options of a recognised Claude
    *  Code dialog. Quoted instead of the last line, which on such a dialog is its footer. */
   question?: string
+  /** Hermes only: an AskUserQuestion form that a typed answer answers wrongly (several choices,
+   *  or several questions). The backend refuses an answer to it (`answer_in_terminal`). */
+  answer_in_terminal?: string
 }
+
+/** Why a form must be answered in the terminal, by `answer_in_terminal`. Recorded on Claude Code
+ *  2.1.358: a number and Enter ticked one choice and submitted the form, or was taken as the text
+ *  of the first answer. Any other value gets the general text. */
+const IN_TERMINAL: Record<string, string> = {
+  multi_select:
+    'This question lets you pick several answers. Answer it in the terminal: an answer sent from here would pick one and submit the form.',
+  multi_question:
+    'This prompt asks several questions in one form. Answer it in the terminal: an answer sent from here would be recorded wrongly.',
+}
+const IN_TERMINAL_ANY = 'Answer this prompt in the terminal: an answer sent from here would be read wrongly.'
 
 /** What the box says about the question it shows: `cleared` when a draft written for an earlier
  *  question was dropped, `new` when the question changed while the box was open and no draft was
@@ -179,6 +193,11 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
         announce(said)
         setReads(n => n + 1)
         refresh()
+      } else if (se.code === 'answer_in_terminal') {
+        // the terminal shows a form the shelf cannot answer (another page may not know it yet)
+        clearSent()
+        setError(se.message)
+        setReads(n => n + 1)
       } else if (resultUnknown(e)) {
         // it may have been typed (the backend keeps it as answered): read the question again
         clearSent()
@@ -195,8 +214,11 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
   const tail = (prompt && prompt.tail) || []
   // the backend's question of a recognised dialog, else the last line of the tail
   const asked = prompt && typeof prompt.question === 'string' && prompt.question.trim() ? prompt.question.trim() : null
-  const question = asked ?? [...tail].reverse().find(l => l.trim() !== '')
-  const suggested = ((prompt && prompt.suggested) || []).filter(
+  // a form only the terminal answers: no buttons and no typed answer, its tail still shown
+  const form = prompt && typeof prompt.answer_in_terminal === 'string' && prompt.answer_in_terminal ? prompt.answer_in_terminal : null
+  // a form without a question (its review screen) quotes nothing: its last line is the footer
+  const question = asked ?? (form ? undefined : [...tail].reverse().find(l => l.trim() !== ''))
+  const suggested = (form ? [] : (prompt && prompt.suggested) || []).filter(
     (s): s is { label: string; send: string } => s != null && typeof s.label === 'string' && typeof s.send === 'string',
   )
   const off = busy || !!disabledReason || !token || held
@@ -243,6 +265,11 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
           {heldText && !disabledReason ? <p className="cs-note">{heldText}</p> : null}
           {notice === 'cleared' ? <p className="cs-note">The question changed. Your typed answer was cleared. Read the new question first.</p> : null}
           {notice === 'new' ? <p className="cs-note">New question. Read it before you answer.</p> : null}
+          {form ? (
+            <p className="cs-note" role="note">
+              {IN_TERMINAL[form] ?? IN_TERMINAL_ANY}
+            </p>
+          ) : null}
           {suggested.length > 0 ? (
             <div className="cs-row">
               <span>Sends at once:</span>
@@ -256,6 +283,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
               ))}
             </div>
           ) : null}
+          {form ? null : (
           <form
             className="cs-form"
             onSubmit={e => {
@@ -282,6 +310,7 @@ export function AnswerBox({ session, ask }: { session: string; ask: Ask }) {
               {sent ? 'Sent' : 'Send answer'}
             </Button>
           </form>
+          )}
           {/* the prompt is read again after an answer, so the note does not hang on the suggestions */}
           {sent ? (
             <p className="cs-note" role="status">
