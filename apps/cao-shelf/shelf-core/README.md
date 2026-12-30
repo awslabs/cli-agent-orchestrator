@@ -14,7 +14,7 @@ page. Each host imports them through a build alias (see `ui/README.md`).
 | Host | How it imports `cao_shelf` |
 |------|---------------------------|
 | [Kiro Crew](../kiro-crew/README.md) | `install.sh` copies `cao_shelf/` into the installed App's `backend/`. When you run from the repository, `backend/server.py` imports it from this folder. |
-| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` imports it from this folder. |
+| [Hermes](../hermes/README.md) | `dashboard/plugin_api.py` (the REST routes) and `dashboard/plugin_rpc.py` (the `plugin.cao-shelf.*` RPC methods the gateway calls, registered by `__init__.py`) import it from this folder. Both make the same `cao_shelf` calls, on one runtime per data directory (the Hermes host's own `dashboard/runtimes.py`). |
 
 ## Version
 
@@ -29,6 +29,7 @@ and a steering module that is the only writer to CAO.
 
 ```
  Host HTTP routes (Kiro Crew: http.py + auth.py; Hermes: plugin_api.py + the Hermes auth_middleware)
+ Host RPC methods (Hermes: plugin_rpc.py, called by the gateway, which checks session:control)
        │
        ├── reads ──► Poller cache (poller.py)
        │                  │
@@ -40,9 +41,12 @@ and a steering module that is the only writer to CAO.
 ```
 
 Each host supplies its own authentication. The Kiro Crew host requires the gateway's
-proxy signature on every request except `GET /health`; the Hermes host relies on the
-Hermes server's `auth_middleware`. The check runs before the route. The request body
-must be at most 64 KiB.
+proxy signature on every request except `GET /health`. The Hermes host has two doors. Its REST
+routes rely on the Hermes server's `auth_middleware`. Its RPC methods (`plugin_rpc.py`) are
+called by the Hermes gateway, which runs a plugin method only for a connection that has the
+`session:control` capability (Hermes `gateway/session_plugin_rpc.py` `call_plugin_rpc`), the
+gate of a plugin slash command. Each check runs before the route or the method. A request body
+(an RPC method's `body` too) must be at most 64 KiB.
 
 The package uses only the Python standard library (3.11 or newer). Nothing in it needs installing.
 
@@ -65,6 +69,8 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
 | `cao_shelf/errors.py` | Error envelope and the codes the API contract allows. |
+| `cao_shelf/served.py` | Hermes only: the profile a host served a call in (`served_profile`) and the check of the profile a write expects (`expect_profile`, `wrong_profile`); the backend clock on every RPC answer and on the REST shelf route's (`served_at`; `stamped`) and a write's time limit in it (`expires_at`, `request_expired`), which `actions.py` keeps before each CAO call. |
+| `cao_shelf/options.py` | `HostOptions`: what a host turns on beyond the behaviour every host shares, all off by default. Kiro Crew's server (`http.App`) turns none on, so it behaves as it always has. The Hermes host turns them all on (`hermes/dashboard/plugin_api.py`, `OPTIONS`): `result_unknown` for a write CAO got but did not answer, the ask's check budget and the stop lock wait (`write_bounds`), and connecting to `localhost`'s loopback numbers resolved once (`loopback_numbers`). See api-contract.md, "Hermes only". |
 
 ## Files
 

@@ -1,0 +1,8 @@
+╭── 📄 #1 ───╮
+│1           │
+│2           │
+│3           │
+│4           │
+╰ +35 lines ─╯
+ π > ⬢ Local Model > 🗑 cao-omp.sample/fixture ▶─7%───╎┃100K─
+╰─ 📄 #1

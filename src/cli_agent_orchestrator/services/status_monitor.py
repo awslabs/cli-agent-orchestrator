@@ -1870,6 +1870,10 @@ class StatusMonitor:
         provider, whose get_status() consults backend.get_native_status(). Doing
         it here means every caller (API status, init waits, busy checks, curator
         liveness) works on herdr without each having to special-case the backend.
+
+        For the same reason a WAITING_USER_ANSWER answer is counted here as a dialog
+        sighting for the terminal's pane-check hold, whoever asked (#2126). Only an
+        event-inbox backend can have such a hold.
         """
         from cli_agent_orchestrator.backends.registry import get_backend
 
@@ -1887,10 +1891,18 @@ class StatusMonitor:
                     # get_native_status()==None fallback still gets what we have.
                     # provider.get_status may shell out to the herdr CLI — call
                     # it outside the lock.
-                    return provider.get_status(buffer)
+                    status = provider.get_status(buffer)
                 except Exception as e:
                     logger.error(f"Error deriving native status for {terminal_id}: {e}")
                     return TerminalStatus.UNKNOWN
+                if status == TerminalStatus.WAITING_USER_ANSWER:
+                    # Imported here to avoid a cycle: terminal_service uses this module.
+                    from cli_agent_orchestrator.services.terminal_service import (
+                        note_dialog_sighting,
+                    )
+
+                    note_dialog_sighting(terminal_id)
+                return status
 
         revoked_ready = False
         revoke_write: Optional[Future] = None

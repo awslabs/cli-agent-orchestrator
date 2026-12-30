@@ -37,6 +37,7 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "minimatch": "^11.0.10"
+    "minimatch": "^11.0.10",
+    "parse5": "^8.1.1"
   }
 }

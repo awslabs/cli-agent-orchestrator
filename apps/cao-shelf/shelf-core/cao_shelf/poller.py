@@ -22,6 +22,7 @@ from . import tiering
 from .cao import SESSION_PREFIX, CaoClient, cao_session_name, validate_cao_url
 from .errors import TRANSPORT_CODES, ShelfError
 from .ledger import Ledger
+from .options import DEFAULTS, HostOptions
 from .validation import NAME_RE, TERMINAL_ID_RE
 
 log = logging.getLogger("cao_shelf.poller")
@@ -98,10 +99,14 @@ class Poller:
         *,
         clock: Callable[[], float] = time.time,
         wait: Optional[Callable[[float], Any]] = None,
+        options: HostOptions = DEFAULTS,
     ) -> None:
         self._factory = client_factory
         self._settings = settings
         self._ledger = ledger
+        # the host's options (``options.HostOptions``): only ``loopback_numbers`` is read here; all
+        # off, the poller is Kiro Crew's as it always was
+        self._options = options
         self._clock = clock
         self._lock = threading.RLock()
         self._tick_lock = threading.Lock()
@@ -146,7 +151,7 @@ class Poller:
     def client(self) -> CaoClient:
         """The read client for the configured CAO address (rebuilt when the address changes)."""
         url = self._settings()["cao_url"]
-        wanted = validate_cao_url(url)
+        wanted = validate_cao_url(url, once=self._options.loopback_numbers)
         with self._lock:
             if self._client is None or self._client.base_url != wanted:
                 self._client = self._factory(url, self.observe)

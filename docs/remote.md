@@ -367,7 +367,7 @@ aws ec2 stop-instances --profile <profile> --region <region> --instance-ids <ins
 aws ec2 start-instances --profile <profile> --region <region> --instance-ids <instance-id>
 ```
 
-**Take it down.** Get an OK before you terminate the instance, and a separate OK before you delete any data (the data volume, the snapshots, the bucket, the KMS key). The data volume survives termination on purpose. The sample's [teardown section](../examples/deploy/ec2/README.md#teardown-and-cost) has the commands. Then remove the `cao-box` and `cao-box-dash` entries from `~/.ssh/config`, run `ssh-keygen -R <instance-id>`, and run `herdr machine remove cao-box`.
+**Take it down.** Get an OK before you terminate the instance, and a separate OK before you delete any data (the data volume, the snapshots, the bucket, the KMS key). The data volume survives termination on purpose. The sample's [teardown section](../examples/deploy/ec2/README.md#teardown-and-cost) has the commands. Then remove the `cao-box` and `cao-box-dash` entries from `~/.ssh/config`, run `ssh-keygen -R <instance-id>`, and remove the saved machine: `herdr machine list` shows the profile ID beside `cao-box`, and `herdr machine remove <profile-id>` takes that ID, not the label.
 
 ## Security in short
 

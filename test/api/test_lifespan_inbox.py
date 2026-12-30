@@ -11,7 +11,8 @@ watcher ONLY for the herdr backend:
 
 These tests pin the herdr startup wiring and its matching shutdown teardown.
 Everything external is mocked, so no herdr socket, database, or real background
-task is created.
+task is created. The exception is the test with a busy delivery lock: it delivers
+for real, from a database of its own.
 
 Mocking notes:
 - ``asyncio.create_task`` is replaced with a fake that returns a ``_FakeTask``.
@@ -23,6 +24,7 @@ Mocking notes:
 """
 
 import asyncio
+import threading
 from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -32,7 +34,11 @@ import pytest
 from cli_agent_orchestrator.api.main import app, lifespan
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+from cli_agent_orchestrator.clients.database import create_inbox_message, create_terminal
+from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.plugins import PluginRegistry
+from cli_agent_orchestrator.services import herdr_inbox_service
+from cli_agent_orchestrator.services import inbox_service as inbox_module
 
 # --- Test doubles -------------------------------------------------------
 
@@ -175,7 +181,65 @@ class TestLifespanInboxWiring:
                     return_value=1,
                 ) as deliver:
                     assert callback("tid1", "herdr-event") == 1
-                deliver.assert_called_once_with("tid1", registry=ANY, source="herdr-event")
+                deliver.assert_called_once_with(
+                    "tid1", registry=ANY, source="herdr-event", wait_for_lock=False
+                )
+
+    @pytest.mark.asyncio
+    async def test_a_herdr_event_does_not_wait_for_a_worker_that_is_being_closed(
+        self, isolated_memory_db, monkeypatch
+    ) -> None:
+        """The event runs on the API's loop, and a teardown can hold the delivery lock for seconds.
+
+        The lock is free again only after another callback of the loop has run. The settle
+        retry then types the waiting message. Real: the herdr service, the delivery and the
+        database. Replaced: the status, the paste and the retry interval.
+        """
+        create_terminal("worker", "cao-s", "w1", "claude_code")
+        create_inbox_message("boss", "worker", "report")
+        backend = MagicMock(spec=HerdrBackend, herdr_session="cao")
+        monitor = MagicMock()
+        monitor.get_status.return_value = TerminalStatus.IDLE
+        paste = MagicMock(return_value=0)
+        monkeypatch.setattr("cli_agent_orchestrator.backends.registry._backend", backend)
+        monkeypatch.setattr(inbox_module, "status_monitor", monitor)
+        monkeypatch.setattr(inbox_module.terminal_service, "dispatch_input", paste)
+        monkeypatch.setattr(herdr_inbox_service, "_SETTLE_RETRY_INTERVAL", 0)
+        locked, other_callback = threading.Event(), threading.Event()
+        ran_in_time = []
+
+        def close_worker() -> None:
+            with inbox_module.inbox_service.hold_delivery_if_idle("worker"):
+                locked.set()
+                ran_in_time.append(other_callback.wait(5))
+
+        closing = threading.Thread(target=close_worker)
+        with _patched_lifespan(backend, []) as mocks:
+            async with lifespan(app):
+                callback = mocks.herdr_cls.call_args.kwargs["delivery_callback"]
+
+                def deliver(terminal_id: str, source: str) -> int:
+                    if source == "herdr-settle":  # in a thread, so the loop goes on
+                        closing.join()
+                    return callback(terminal_id, source)
+
+                service = herdr_inbox_service.HerdrInboxService(delivery_callback=deliver)
+                service._loop = asyncio.get_running_loop()
+                service.register_terminal("worker", "w1:p1")
+                closing.start()
+                assert locked.wait(5)
+                service._loop.call_soon(other_callback.set)
+                await service._dispatch_event(
+                    {
+                        "event": "pane.agent_status_changed",
+                        "data": {"pane_id": "w1:p1", "agent_status": "idle"},
+                    }
+                )
+                await asyncio.gather(*service._settle_tasks.values())
+
+        assert ran_in_time == [True]
+        paste.assert_called_once()
+        assert paste.call_args.args == ("worker", "report")
 
     @pytest.mark.asyncio
     async def test_tmux_backend_skips_herdr_service(self) -> None:
