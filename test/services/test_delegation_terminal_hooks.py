@@ -92,6 +92,7 @@ class TestArmingOnConfirmedDelivery:
 
 class TestDeferredFailureClosesEdges:
     def test_failure_notice_closes_edges_without_a_second_notice(self, edge_db):
+        create_terminal(CALLER, "cao-s", CALLER, "claude_code")
         create_delegation_edge(CALLER, WORKER, EdgeSource.ASSIGN)
         with (
             patch.object(
@@ -99,14 +100,19 @@ class TestDeferredFailureClosesEdges:
                 "get_terminal_metadata",
                 return_value={"caller_id": CALLER, "tmux_session": "cao-s"},
             ),
-            patch.object(terminal_service, "create_inbox_message") as create_msg,
             patch.object(terminal_service, "ephemeral_service"),
         ):
             terminal_service._notify_caller_of_deferred_failure(
                 WORKER, "failed to start", None, delete_worker=False
             )
 
-        create_msg.assert_called_once()
+        # The notice is queued in the same commit that closes the caller's wait,
+        # so it is not written through create_inbox_message: read the inbox.
+        messages = get_inbox_messages(CALLER)
+        assert len(messages) == 1
+        assert messages[0].is_system_notice == 1
+        assert messages[0].sender_id == WORKER
+        assert "failed to start" in messages[0].message
         assert list_open_edges_into(WORKER) == []
 
 
