@@ -7,11 +7,12 @@ only by hand, it declares the ``release-deploy`` environment (so the key is
 given only on a ref that environment allows), it holds no write permission,
 and its only push is a dry run.
 
-A second job, ``source``, runs outside the environment and learns only whether
-a secret of that name is visible there. It is what lets a run say where the
-key came from, which the ``proof`` job cannot tell.
+The ``Is the key visible outside the environment`` (``source``) job runs outside
+the environment and learns only whether a secret of that name is visible there.
+It is what lets a run say where the key came from, which the ``proof`` job cannot
+tell.
 
-They also pin WHO reads the key, across every workflow file, so a new reader
+These tests also pin WHO reads the key, across every workflow file, so a new reader
 has to be added here on purpose.
 """
 
@@ -19,8 +20,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from test._support.workflow_secrets import secret_names
 from typing import Any, Dict, Set, Tuple
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +43,50 @@ EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 KEY_VALUE = "secrets.RELEASE_DEPLOY_KEY"
 KEY_IS_SET = "secrets.RELEASE_DEPLOY_KEY != ''"
 THE_PUSH = "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "name: clean\n# see ${{ secrets.COMMENT_ONLY }}\n",
+            set(),
+            id="yaml-comment",
+        ),
+        pytest.param(
+            "run: |\n  # ${{ secrets.SHELL_COMMENT }}\n",
+            {"shell_comment"},
+            id="shell-comment",
+        ),
+        pytest.param(
+            "value: ${{ SECRETS.CODECOV_TOKEN }}\n",
+            {"codecov_token"},
+            id="uppercase-dot",
+        ),
+        pytest.param(
+            "value: \"${{ Secrets['X'] }}\"\n",
+            {"x"},
+            id="titlecase-bracket",
+        ),
+        pytest.param(
+            "if: ${{ secrets.IF_TOKEN != '' }}\n",
+            {"if_token"},
+            id="if-value",
+        ),
+        pytest.param(
+            "env:\n  TOKEN: ${{ secrets.ENV_TOKEN }}\n",
+            {"env_token"},
+            id="env-value",
+        ),
+        pytest.param(
+            '"${{ secrets.KEY_TOKEN }}": value\n',
+            {"key_token"},
+            id="mapping-key",
+        ),
+    ],
+)
+def test_secret_names_scan_evaluated_yaml(text, expected):
+    assert secret_names(text) == expected
 
 
 def _job() -> Dict[str, Any]:
@@ -105,7 +152,7 @@ class TestTheProofCannotDoHarm:
         assert not any("push" in str(step.get("run", "")) for step in _source()["steps"])
 
     def test_it_reads_no_other_secret(self):
-        assert set(re.findall(r"secrets\.(\w+)", PROOF_TEXT)) == {"RELEASE_DEPLOY_KEY"}
+        assert secret_names(PROOF_TEXT) == {"release_deploy_key"}
 
     def test_the_only_action_is_the_checkout_the_release_uses(self):
         used = {step["uses"] for step in _job()["steps"] if "uses" in step}
@@ -259,15 +306,17 @@ class TestWhoReadsTheReleaseKey:
         for path in self._files():
             text = path.read_text(encoding="utf-8")
             assert not re.search(r"toJSON\(\s*secrets\s*\)", text, re.IGNORECASE), path.name
-            assert not re.search(r"secrets\s*:\s*inherit", text), path.name
-            for index in re.findall(r"secrets\s*\[([^\]]*)\]", text):
+            assert not re.search(r"secrets\s*:\s*inherit", text, re.IGNORECASE), path.name
+            for index in re.findall(r"secrets\s*\[([^\]]*)\]", text, re.IGNORECASE):
                 assert re.fullmatch(r"\s*'[A-Za-z0-9_]+'\s*", index), (path.name, index)
             # Inside an expression, `secrets` must be followed by one name:
             # `secrets.NAME` or `secrets['NAME']`. That rules out the object
             # filter `secrets.*`, which yields every secret value, and
             # `secrets` passed whole to any function.
             for expression in EXPRESSION.findall(text):
-                for match in re.finditer(r"\bsecrets\b(.{0,3})", expression, re.DOTALL):
+                for match in re.finditer(
+                    r"\bsecrets\b(.{0,3})", expression, re.DOTALL | re.IGNORECASE
+                ):
                     assert re.match(r"\s*(\.\s*[A-Za-z_]|\[)", match.group(1)), (
                         path.name,
                         expression.strip(),

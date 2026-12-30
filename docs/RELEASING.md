@@ -160,8 +160,12 @@ The wheel artifact includes this per `[tool.hatch.build].artifacts` in
 ### 5. Check the release deploy key
 
 `release.yml` and the repin job in `repin-agent-plugin.yml` push to `main` with the
-deploy key in `RELEASE_DEPLOY_KEY`. The repin job first uses it after the PyPI
-upload, so a wrong key would be found only once a release is out.
+deploy key in `RELEASE_DEPLOY_KEY`. `release.yml` checks out with the key, then pushes
+the version bump and tag with it before the GitHub Release exists. The repin job first
+uses the key after the PyPI upload. The repin job can be the first to use a key that
+does not work: when the release's tag was not cut by `release.yml`, or when the key or
+its deploy key entry changed between the release and repin runs. In those cases, the
+problem shows only after the release is out.
 
 To check the key with nothing at stake, run **Release key proof**
 (`release-key-proof.yml`) from `main`, with its strict input:
@@ -178,16 +182,16 @@ first (section 2).
 A green strict run means that the environment holds a key that can read and write this
 repository. A red one says which job failed:
 
-- **The first job:** a repository or organization secret named `RELEASE_DEPLOY_KEY`
+- **Is the key visible outside the environment** (`source`): a repository or organization secret named `RELEASE_DEPLOY_KEY`
   exists. Delete it, and run the proof again. If it held a deploy key that still works,
   treat that key as leaked and rotate it ("Rotating the key", section 2).
-- **The proof job:** check first that the environment admits `main` ("Deployment branches
+- **Check out with the release key** (`proof`): check first that the environment admits `main` ("Deployment branches
   and tags", section 2). If it does, the environment secret is missing or does not work, so
   put in a new key ("Rotating the key", section 2).
 
-The first job is there because a job in an environment gets the repository or
+The `source` job is there because a job in an environment gets the repository or
 organization secret of the same name when the environment has none, and cannot tell which
-it got. So the first job runs outside the environment and reports whether such a secret is
+it got. So the `source` job runs outside the environment and reports whether such a secret is
 visible. Without the strict input it only warns, and a green run then shows that a key
 works, not that the environment holds it.
 
