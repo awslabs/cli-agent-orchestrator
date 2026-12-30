@@ -123,7 +123,10 @@ In GitHub: **Settings → Environments**.
       neither the job nor its workflow sets `defaults`. The job itself sets no
       `continue-on-error` or `strategy`;
     - `release-key-proof.yml` starts only by hand and holds no write permission;
-    - `proof` fails on an empty key before its checkout.
+    - both jobs in `release-key-proof.yml` run in this repository and only there. Neither may
+      have another `if`, because a skipped job does not make the run red;
+    - `proof` fails on an empty key before its checkout, and on a remote that is not SSH
+      before it reads or pushes with the key. The scripts of both checks are compared whole.
 - **Deployment branches and tags:** must be set to selected branches and tags, with the
   branch `main` and nothing else. A job that declares the environment on any other ref is
   then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
