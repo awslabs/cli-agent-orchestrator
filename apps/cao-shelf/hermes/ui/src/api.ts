@@ -144,7 +144,29 @@ export function restEnvelope(e: unknown): { status: number; error: ApiError } | 
   return { status: Number(m[1]), error: error as unknown as ApiError }
 }
 
-async function call<T>(rest: PluginRest, path: string, options?: RestOptions): Promise<T> {
+/** Asked right before each request of an adapter pinned to one route (Copilot on f4a3beec):
+ *  null while it still goes there, else why nothing is sent. A Start makes two requests (its wait,
+ *  then the Start), and the focus can move between them. */
+export type RestGate = () => string | null
+
+/** A request its gate refused: nothing was sent, so it is a known failure (never `result_unknown`). */
+class GateRefused extends Error {}
+
+/** The page's deadline (ms, `performance.now`) of each Start body sent over REST whose answer did
+ *  not come: when its POST was sent, plus the wait it was sent with (Copilot on f4a3beec). Its
+ *  backend is done with that Start by then, so it holds its machine to it (`starts.ts`). Once its
+ *  backend answers (its own `result_unknown` too), the backend is done: no deadline. */
+const REST_DEADLINES = new WeakMap<object, number>()
+
+/** The page's deadline of the Start sent over REST with `body`, else undefined (not sent over REST). */
+export function restDeadline(body: unknown): number | undefined {
+  return body && typeof body === 'object' ? REST_DEADLINES.get(body) : undefined
+}
+
+async function call<T>(rest: PluginRest, path: string, options?: RestOptions, gate?: RestGate, sending?: () => void): Promise<T> {
+  const refused = gate?.() ?? null
+  if (refused !== null) throw new GateRefused(refused)
+  sending?.()
   let result: unknown
   try {
     result = await rest(path, options)
@@ -166,6 +188,7 @@ async function call<T>(rest: PluginRest, path: string, options?: RestOptions): P
  *  still make that session (its create call takes up to its Start wait). A failed wait lookup
  *  before it is not this: no Start was sent, so it keeps its own error. */
 function startFailure(e: unknown): unknown {
+  if (e instanceof GateRefused) return e // nothing was sent
   const env = e as { error?: { code?: unknown } } | null
   if (env?.error && typeof env.error.code === 'string') return e
   if (/^4\d\d: /.test(bareMessage(e))) return e
@@ -173,17 +196,19 @@ function startFailure(e: unknown): unknown {
   return Object.assign(new Error(text), { error: { code: 'result_unknown', message: text, retryable: false } })
 }
 
-export function makeApi(rest: PluginRest): ShelfApi {
+/** The REST adapter. `gate`: asked right before each request (`RestGate`); none: every request goes. */
+export function makeApi(rest: PluginRest, gate?: RestGate): ShelfApi {
+  const req = <T,>(path: string, options?: RestOptions) => call<T>(rest, path, options, gate)
   return {
     // the shelf route names the backend's clock (`served_at`): for the Start anyway mark only
-    shelf: (since: number | null) => call<ShelfResponse | Unchanged>(rest, since === null ? '/shelf' : `/shelf?since=${since}`).then(apartFromClock),
-    history: (name: string) => call<HistoryResponse>(rest, `/sessions/${enc(name)}/history`),
-    historyRows: (name: string, terminalId: string) => call<HistoryRows>(rest, `/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
-    allHistory: () => call<AllHistory>(rest, '/history'),
-    prompt: (id: string) => call<PromptResponse>(rest, `/terminals/${enc(id)}/prompt`),
-    ask: (name: string, body: AskRequest) => call<AskResponse>(rest, `/sessions/${enc(name)}/ask`, { method: 'POST', body }),
-    answer: (id: string, body: AnswerRequest) => call<AnswerResponse>(rest, `/terminals/${enc(id)}/answer`, { method: 'POST', body }),
-    profiles: () => call<Profiles>(rest, '/profiles'),
+    shelf: (since: number | null) => req<ShelfResponse | Unchanged>(since === null ? '/shelf' : `/shelf?since=${since}`).then(apartFromClock),
+    history: (name: string) => req<HistoryResponse>(`/sessions/${enc(name)}/history`),
+    historyRows: (name: string, terminalId: string) => req<HistoryRows>(`/sessions/${enc(name)}/history/${enc(terminalId)}/rows`),
+    allHistory: () => req<AllHistory>('/history'),
+    prompt: (id: string) => req<PromptResponse>(`/terminals/${enc(id)}/prompt`),
+    ask: (name: string, body: AskRequest) => req<AskResponse>(`/sessions/${enc(name)}/ask`, { method: 'POST', body }),
+    answer: (id: string, body: AnswerRequest) => req<AnswerResponse>(`/terminals/${enc(id)}/answer`, { method: 'POST', body }),
+    profiles: () => req<Profiles>('/profiles'),
     // Only the Start waits past the host's default: CAO answers it after the CLI is ready. Its wait
     // is asked for right before each Start, with the dialog's idempotency key, and the backend's
     // Start with that key waits exactly that many seconds (Actions._start_wait), so the page, which
@@ -191,19 +216,29 @@ export function makeApi(rest: PluginRest): ShelfApi {
     // the Start is not sent: the lookup's error shows in the Start dialog, where it can be retried.
     start: async (body: StartRequest) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`
-      const seconds = startWaitOf(await call<{ start_timeout_seconds?: unknown }>(rest, path))
-      return call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs: startTimeoutMs(seconds) }).catch((e: unknown) => {
-        throw startFailure(e)
-      })
+      const seconds = startWaitOf(await req<{ start_timeout_seconds?: unknown }>(path))
+      const timeoutMs = startTimeoutMs(seconds)
+      // its deadline counts from the POST's own send, with the wait it is sent with
+      const send = () => { REST_DEADLINES.set(body, performance.now() + timeoutMs) }
+      // An answer of its backend (a success, its envelope, a 4xx) means it is done with the Start:
+      // the deadline is kept only for a failure with no answer
+      return call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs }, gate, send).then(
+        r => { REST_DEADLINES.delete(body); return r },
+        (e: unknown) => {
+          const failure = startFailure(e)
+          if (failure === e) REST_DEADLINES.delete(body)
+          throw failure
+        },
+      )
     },
-    stopPlan: (body: StopPlanRequest) => call<StopPlan>(rest, '/stop/plan', { method: 'POST', body }),
-    stopExecute: (body: StopExecuteRequest) => call<StopExecuteResponse>(rest, '/stop/execute', { method: 'POST', body }),
-    getConfig: () => call<Config>(rest, '/config'),
-    putConfig: (body: ConfigPatch) => call<Config>(rest, '/config', { method: 'PUT', body }),
-    relays: () => call<RelayList>(rest, '/relays'),
-    relayCreate: (body: RelayCreateRequest) => call<RelaySummary>(rest, '/relays', { method: 'POST', body }),
-    relayEnd: (id: string, body: RelayEndRequest) => call<RelayEndResponse>(rest, `/relays/${enc(id)}/end`, { method: 'POST', body }),
-    relayTakeover: (id: string, body: RelayTakeoverRequest) => call<RelaySummary>(rest, `/relays/${enc(id)}/takeover`, { method: 'POST', body }),
+    stopPlan: (body: StopPlanRequest) => req<StopPlan>('/stop/plan', { method: 'POST', body }),
+    stopExecute: (body: StopExecuteRequest) => req<StopExecuteResponse>('/stop/execute', { method: 'POST', body }),
+    getConfig: () => req<Config>('/config'),
+    putConfig: (body: ConfigPatch) => req<Config>('/config', { method: 'PUT', body }),
+    relays: () => req<RelayList>('/relays'),
+    relayCreate: (body: RelayCreateRequest) => req<RelaySummary>('/relays', { method: 'POST', body }),
+    relayEnd: (id: string, body: RelayEndRequest) => req<RelayEndResponse>(`/relays/${enc(id)}/end`, { method: 'POST', body }),
+    relayTakeover: (id: string, body: RelayTakeoverRequest) => req<RelaySummary>(`/relays/${enc(id)}/takeover`, { method: 'POST', body }),
   }
 }
 

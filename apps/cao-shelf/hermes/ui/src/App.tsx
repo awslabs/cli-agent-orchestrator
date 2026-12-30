@@ -10,11 +10,11 @@ import { useShelfCore } from './shared/useShelf'
 import { MACHINE_TEXT, machineView } from './shared/machines'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, reasonOf, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, placeKey, readKey, restDisconnected, restStillAt, restTarget } from './machines'
 import { restOnly } from './rpc'
-import { clearStarts, heldReason, onMachine, useStarts } from './starts'
+import { awaitingRead, clearStarts, heldReason, onMachine, useStarts } from './starts'
 import { StartHold } from './components/StartHold'
 import { useNeedsNotice } from './needs'
 import { makeApi, toShelfError } from './api'
@@ -51,6 +51,9 @@ const hostTimer: PollTimer = {
  *  focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
+/** Clean up stale's target: one object, so the dialog's plan is read once. */
+const STALE = { scope: 'stale' } as const
+
 /** The id of the banner that says why actions are off; the controls it turns off point at it. */
 const REASON_ID = 'cs-reason'
 
@@ -77,13 +80,15 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
   const owner = usePageOwner()
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, reasons } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
-  // Clean up stale: the page's own Stop dialog, with the cards' adapter (the read's route)
-  const [cleanup, setCleanup] = useState(false)
+  // Clean up stale: the page's own Stop dialog. It keeps what it opened with (Copilot on f4a3beec):
+  // the cards' adapter (pinned to the read's route) and that route's Stop key, so after the focus
+  // and a read move to another profile it sends nothing there and its Stop is off
+  const [cleanup, setCleanup] = useState<{ api: ShelfApi; key: string } | null>(null)
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
@@ -100,13 +105,15 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // on main. A form (Start, Settings) is pinned to where REST goes when it opens (`pin`). On a
   // Desktop without the door: `api` itself, as on main, but for its record of Starts. Its Starts
   // are that machine's (`onMachine`); without the door, `LOCAL`'s.
+  // The route is asked again right before each request it makes (Copilot on f4a3beec): a Start asks
+  // its wait first, and the focus can move before its POST.
   const pinTo = useCallback(
-    (at: RestTarget): ShelfApi => onMachine(restOnly(
-      api,
-      () => !offNow() && restStillAt(getHost(), at),
-      () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)()),
-    ), at.connectionId),
-    [api, offNow],
+    (at: RestTarget): ShelfApi => {
+      const reaches = () => !offNow() && restStillAt(getHost(), at)
+      const why = () => (offNow() ? MACHINE_TEXT.notConnected : pinRefusal(at)())
+      return onMachine(restOnly(makeApi(getCtx().rest, () => (reaches() ? null : why())), reaches, why), at.connectionId)
+    },
+    [offNow],
   )
   const local = useMemo(() => onMachine(api, LOCAL), [api])
   const pin = useCallback((): ShelfApi => (door ? pinTo(restTarget(getHost())) : local), [local, door, pinTo])
@@ -115,14 +122,17 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // as a short answer, only while that answer can be the shown cards' own: on a Desktop without the
   // door (one machine), or while REST still goes to the route the shown read came from. After the
   // route moved, or before it is known, a full read, as on main: another backend's "unchanged" is
-  // not these cards'.
+  // not these cards'. While a Start of that machine is not known and waits for a read of CAO after
+  // its time ran out, a full read too (Copilot on f4a3beec): an unchanged answer is not shown, so on
+  // a quiet shelf it would never end the hold (`awaitingRead`).
   const shown = useRef<ShelfResponse | null>(null)
   const apiFn = useMemo(() => (since: number | null) => {
     if (offNow()) return Promise.reject(new Error(MACHINE_TEXT.notConnected))
     const at = restTarget(getHost())
     const was = shown.current && READ_AT.get(shown.current)
     const same = !door || Boolean(was && restStillAt(getHost(), was))
-    return onMachine(api, door ? at.connectionId : LOCAL).shelf(same ? since : null).then(r => {
+    const machine = door ? at.connectionId : LOCAL
+    return onMachine(api, machine).shelf(same && !awaitingRead(machine) ? since : null).then(r => {
       if (r && typeof r === 'object') READ_AT.set(r, at)
       return r
     })
@@ -141,9 +151,11 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const read = readAt !== null
   const readConnection = readAt?.connectionId ?? null
   const readProfile = readAt?.profile ?? null
+  // Without the door, the page's machine (`local`): an Ask on its way is then held by the page owner
+  // (`askKey`), so closing and reopening the form, or the card's Stop, sees it (Copilot on f4a3beec)
   const cardApi = useMemo(
-    () => (read ? pinTo({ connectionId: readConnection, profile: readProfile }) : api),
-    [read, readConnection, readProfile, pinTo, api],
+    () => (read ? pinTo({ connectionId: readConnection, profile: readProfile }) : door ? api : local),
+    [read, readConnection, readProfile, pinTo, api, door, local],
   )
   // the cards and All history are the read route's (Copilot 5066347171, 5066347195): after a read of
   // another connection or profile they mount again, so no draft, busy state or history of the old
@@ -400,8 +412,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
                 variant="destructiveOutline"
                 size="sm"
                 aria-haspopup="dialog"
-                onClick={() => setCleanup(true)}
-                disabled={Boolean(cleanupOff) || staleCount === 0 || cleanup}
+                onClick={() => setCleanup({ api: cardApi, key: stopKey })}
+                disabled={Boolean(cleanupOff) || staleCount === 0 || cleanup !== null}
                 title={cleanupOff ?? undefined}
                 aria-describedby={disabledReason ? reasonId : undefined}
               >
@@ -431,7 +443,17 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
             <StartDialog onClose={() => setStartApi(null)} onNotice={setNotice} />
           </ShelfContext.Provider>
         ) : null}
-        {cleanup ? <StopDialog target={{ scope: 'stale' }} onClose={() => setCleanup(false)} /> : null}
+        {cleanup ? (
+          // with the adapter it opened with; with the door its Stop is off once that route is not
+          // this page's (the key's reason, as for a card's Stop the page owner holds)
+          <ShelfContext.Provider value={{ ...ctx, api: cleanup.api }}>
+            <StopDialog
+              target={STALE}
+              off={door ? reasonOf(reasons, cleanup.key, MACHINE_TEXT.routeMoved) : null}
+              onClose={() => setCleanup(null)}
+            />
+          </ShelfContext.Provider>
+        ) : null}
       </div>
     </ShelfContext.Provider>
     </PanelScopeContext.Provider>

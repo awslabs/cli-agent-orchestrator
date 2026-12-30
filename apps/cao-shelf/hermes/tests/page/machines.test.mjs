@@ -3992,3 +3992,67 @@ test('5082074245: a Stop planned before the route comes, its plan after: the dia
   await click(stopButton())
   assert.equal(rest.filter(r => r.path === '/stop/execute').length, 1, `the Stop was not sent: ${text()}`)
 })
+
+// ------------------------------------------- Copilot on f4a3beec (the rebase merge with #2040)
+test('Copilot f4a3beec App.tsx:434: one machine, Clean up stale keeps the route it opened on: after the focus and a read move to another profile, nothing is planned or stopped there', async () => {
+  const plans = []
+  const stops = []
+  const staleShelf = () => {
+    const s = shelf(up(focus.profile === 'ops' ? '2.o' : '2.a'), [session('old', { tier: 'stale' })])
+    s.counts.by_tier = { needs_you: 0, live: 0, parked: 0, stale: 1 }
+    return s
+  }
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: {
+      'GET /shelf': staleShelf,
+      'GET /config': () => config0,
+      // the same session name on both profiles
+      'POST /stop/plan': () => { plans.push(focus.profile); return { plan_id: `p-${focus.profile}`, sessions: [{ name: 'old', last_active: 't', working: false, terminals: [] }] } },
+      'POST /stop/execute': () => { stops.push(focus.profile); return { results: [{ name: 'old', outcome: 'stopped' }] } }
+    }
+  })
+  await click(button('Clean up stale (1)...'))
+  assert.deepEqual(plans, ['default'])
+  assert.ok(stopButton() && !stopButton().disabled, 'default\'s session is ticked and Stop is on')
+  setFocus(OPS)
+  await polls() // a read of ops: its cards, the same name
+  assert.ok(text().includes('2.o'), 'ops was not read')
+  assert.deepEqual(plans, ['default'], 'the open dialog read ops\'s plan')
+  assert.equal(stopButton().disabled, true, 'Stop stayed on for another profile')
+  const off = document.querySelector('[data-testid=stop-off]')
+  assert.ok(off && off.textContent.includes(MOVED), off && off.textContent)
+  await click(stopButton())
+  assert.deepEqual(stops, [], 'default\'s selection stopped ops\'s session')
+  assert.equal(sent('/stop/execute').length, 0)
+  // closed and opened again on ops: ops's own plan, and its Stop goes to ops
+  await click(button('Cancel'))
+  await click(button('Clean up stale (1)...'))
+  assert.deepEqual(plans, ['default', 'ops'])
+  await click(stopButton())
+  assert.deepEqual(stops, ['ops'])
+})
+
+test('Copilot f4a3beec api.ts:195: one machine, the focus moves to another profile while the Start\'s wait lookup is pending: its POST is not sent anywhere', async () => {
+  const lookup = deferred()
+  await mount({
+    machines: { local: { label: 'MacBook', backend: {}, routes: ROUTES2 } },
+    focused: LOCAL,
+    restRoutes: twoProfiles({
+      'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+      'GET /profiles/dev/start-timeout': () => lookup.promise,
+      'POST /sessions': body => ({ session: 'second', conductor_id: 'c2', body })
+    })
+  })
+  await click(button('Start session'))
+  await type(dialog().querySelector('input[placeholder="Working directory"]'), '/w')
+  await click(button('Start'))
+  assert.equal(sent('/profiles/dev/start-timeout').length, 1, 'the lookup was not sent')
+  setFocus(OPS) // pluginCtx.rest() now goes to ops
+  await act(async () => lookup.resolve(START_WAIT))
+  await flush()
+  assert.equal(sent('/sessions').filter(r => r.method === 'POST').length, 0, 'default\'s Start was sent to ops')
+  assert.ok(dialog() && dialog().textContent.includes(MOVED), dialog() && dialog().textContent)
+  assert.equal(document.querySelector('[data-start-held]') === null, true, 'a Start that was not sent holds the machine')
+})

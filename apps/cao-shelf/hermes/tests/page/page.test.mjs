@@ -1971,3 +1971,114 @@ test('the page carries the shared stylesheet on tokens of its own, read from the
   assert.ok(document.querySelector('.cs-root .cs-grid article.cs-card'), 'cards sit in the grid')
   assert.ok(text().includes('http://127.0.0.1:9889 · 2.x'), 'the CAO address and version line stays')
 })
+
+// ------------------------------------------- Copilot on f4a3beec (the rebase merge with #2040)
+test('Copilot f4a3beec StopDialog.tsx:80: polls and clock ticks while a slow plan is read do not read it again; the list comes and its ticks stay', async () => {
+  const waits = []
+  const plan = { plan_id: 'p1', sessions: [{ name: 'pay', last_active: 't', working: true, terminals: [] }] }
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /stop/plan': () => new Promise(resolve => waits.push(resolve)),
+    'POST /stop/execute': () => ({ results: [{ name: 'pay', outcome: 'stopped' }] })
+  })
+  await click(button('Stop...'))
+  assert.equal(sent('/stop/plan').length, 1)
+  // the card renders again: polls (a new session object each) and the 15 s clock
+  for (let i = 0; i < 3; i += 1) {
+    await poll()
+    await tick(15000)
+  }
+  assert.equal(sent('/stop/plan').length, 1, 'a render of the card read the plan again')
+  assert.ok(dialog().textContent.includes('Making the list...'))
+  await act(async () => waits[0](plan))
+  await flush()
+  assert.ok(!dialog().textContent.includes('Making the list...'), 'the first plan\'s answer was dropped')
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  await click(dialog().querySelector('[data-testid=ack]'))
+  await poll()
+  await tick(15000)
+  assert.equal(sent('/stop/plan').length, 1)
+  assert.equal(dialog().querySelector('ul.cs-list input[type=checkbox]').checked, true, 'the tick was lost')
+  assert.equal(button('Stop 1 session (0 terminals)').disabled, false)
+  await click(button('Stop 1 session (0 terminals)'))
+  assert.equal(sent('/stop/execute')[0].body.plan_id, 'p1')
+})
+
+test('Copilot f4a3beec App.tsx:434: Clean up stale reads its plan once, through polls and clock ticks', async () => {
+  const waits = []
+  const stale = () => {
+    const s = shelf(UP, [session('old', { tier: 'stale' })])
+    s.counts.by_tier = { needs_you: 0, live: 0, parked: 0, stale: 1 }
+    return s
+  }
+  await mount({
+    'GET /shelf': stale,
+    'POST /stop/plan': () => new Promise(resolve => waits.push(resolve))
+  })
+  await click(button('Clean up stale (1)...'))
+  for (let i = 0; i < 3; i += 1) {
+    await poll()
+    await tick(15000)
+  }
+  assert.equal(sent('/stop/plan').length, 1, 'a render of the page read the plan again')
+  await act(async () => waits[0]({ plan_id: 'p9', sessions: [{ name: 'old', last_active: 't', working: false, terminals: [] }] }))
+  await flush()
+  assert.ok(dialog().querySelector('ul.cs-list input[type=checkbox]'), 'the plan did not show')
+})
+
+test('Copilot f4a3beec AskForm.tsx:32: without the multi-machine door, an Ask on its way is the page\'s: a closed and reopened form sends no second one, and Stop waits', async () => {
+  let answer = null
+  await mount({
+    'GET /shelf': () => shelf(UP, [session('pay')]),
+    'POST /sessions/pay/ask': () => new Promise(resolve => { answer = resolve })
+  })
+  await click(button('Ask'))
+  await type(input('Ask the conductor...'), 'status?')
+  await click(button('Send'))
+  assert.equal(sent('/sessions/pay/ask').length, 1)
+  assert.equal(button('Stop...').disabled, true, 'Stop is on while the Ask is on its way')
+  await click(button('Ask')) // close the form
+  assert.equal(input('Ask the conductor...'), null)
+  await click(button('Ask')) // and open it again
+  await type(input('Ask the conductor...'), 'status again?')
+  assert.equal(button('Send').disabled, true, 'the reopened form offers a second Ask')
+  await click(button('Send'))
+  assert.equal(sent('/sessions/pay/ask').length, 1, 'a second Ask was sent')
+  assert.equal(button('Stop...').disabled, true)
+  await act(async () => answer({ delivery: 'delivered' }))
+  await flush()
+  assert.equal(button('Stop...').disabled, false, 'Stop stayed off after the Ask settled')
+  assert.equal(button('Send').disabled, false)
+})
+
+test('Copilot f4a3beec App.tsx:125: on a quiet shelf the revision poll answers "unchanged"; while a Start is not known the page reads in full, so Start anyway comes', async () => {
+  const unknown = { error: { code: 'result_unknown', message: 'CAO did not answer the start.', retryable: false } }
+  const full = () => ({ ...shelf(UP, []), snapshot_age_seconds: 0, last_good_at: isoSeconds(backendNow() - 500) })
+  await mount({
+    // the backend's answer to a poll with its revision: nothing of the sessions changed
+    'GET /shelf': () => (calls[calls.length - 1].path.includes('since=') ? { revision: 1, unchanged: true } : full()),
+    'GET /profiles': () => ({ profiles: [{ name: 'dev' }] }),
+    'POST /sessions': () => { throw new Error(`502: ${JSON.stringify(unknown)}`) }
+  })
+  await poll()
+  const shelfPaths = (from = 0) => calls.slice(from).filter(c => c.path.startsWith('/shelf')).map(c => c.path)
+  assert.ok(shelfPaths().includes('/shelf?since=1'), 'the poll sends its revision')
+  await click(button('Start session'))
+  await type(field('Working directory (required)'), '/tmp/x')
+  await click(button('Start'))
+  const held = () => document.querySelector('[data-start-held]')
+  assert.equal(held() && held().textContent, START_HELD)
+  const from = calls.length
+  monoLater(50000) // past the Start's time
+  for (let i = 0; i < 3; i += 1) {
+    await poll()
+    monoLater(5000)
+  }
+  assert.ok(held() && held().textContent.startsWith(START_CHECK), held() && held().textContent)
+  assert.ok(shelfPaths(from).slice(0, 2).every(p => p === '/shelf'), 'a revision poll while the Start waited for a read')
+  await click([...document.querySelectorAll('[data-start-held] button')].find(b => b.textContent === 'Start anyway'))
+  const after = calls.length
+  await poll()
+  await poll()
+  assert.ok(shelfPaths(after).includes('/shelf?since=1'), 'the revision poll did not come back')
+})

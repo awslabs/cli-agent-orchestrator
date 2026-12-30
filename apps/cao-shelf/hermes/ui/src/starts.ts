@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import { MACHINE_TEXT } from './shared/machines'
-import { servedAt } from './api'
+import { restDeadline, servedAt } from './api'
 import { RPC_TIMEOUT_MS, noReply, resultUnknown, rpcDeadline } from './rpc'
 
 /** The page's record of its Starts, by machine (Copilot 5064659182, 5064659197). It is module
@@ -51,10 +51,13 @@ function changed(): void {
 /** The time a Start sent at `sent` with `body` and settled now does nothing after: the page's
  *  deadline of it (its backend refuses it after its `expires_at`, which comes before that), or now
  *  when its answer came later (a REST Start answers once its backend is done). The deadline is the
- *  one its RPC call was sent with (`rpcDeadline`: its machine's Start wait plus the margins, #2048);
- *  a Start that went out over REST has none, and gets at least the fixed RPC deadline from `sent`. */
+ *  one its RPC call was sent with (`rpcDeadline`: its machine's Start wait plus the margins, #2048),
+ *  or for one whose POST went out over REST, directly or as the fallback, that POST's send plus the
+ *  wait it was sent with (`restDeadline`; Copilot on f4a3beec: an early disconnect of a REST Start
+ *  held only the fixed RPC deadline while its backend could still start it). A Start whose request
+ *  never left gets at least the fixed RPC deadline from `sent`. */
 const expiryOf = (sent: number, body: unknown) =>
-  Math.max(clock(), rpcDeadline(body) ?? sent + RPC_TIMEOUT_MS.start)
+  Math.max(clock(), rpcDeadline(body) ?? restDeadline(body) ?? sent + RPC_TIMEOUT_MS.start)
 
 /** Sends `start` as a Start on machine `connection`, recorded until its outcome is known. While
  *  that machine is held (`heldReason`), it is refused with that text: nothing is sent or recorded
@@ -215,6 +218,13 @@ export function onMachine(api: ShelfApi, connection: string | null): ShelfApi {
  *  held by every Start. */
 const holding = (connection: string | null): Start[] =>
   (connection === null ? starts : starts.filter(x => x.connection === connection))
+
+/** True while machine `connection` has a Start whose outcome is not known and that no read of CAO
+ *  since its mark has marked (Copilot on f4a3beec): the page reads that machine in full meanwhile,
+ *  since an unchanged answer (`since`) is not shown, so on a quiet shelf it never ends the hold. */
+export function awaitingRead(connection: string | null): boolean {
+  return holding(connection).some(x => x.expiry !== null && !x.read)
+}
 
 /** Why Start on that machine is off (see above), or null when it is on: it waits for its Start's
  *  time to run out and a read after it (`startHeld`); its answers carry no clock, so only a new

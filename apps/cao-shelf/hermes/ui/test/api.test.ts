@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { makeApi, toShelfError, messageOf, servedAt, startTimeoutMs, type RestOptions, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
+import { makeApi, restDeadline, toShelfError, messageOf, servedAt, startTimeoutMs, type RestOptions, START_TIMEOUT_MARGIN_SECONDS, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
 import { resultUnknown } from '../src/rpc'
 import { MACHINE_TEXT } from '../src/shared/machines'
 import { START_WAIT, isWaitPath } from './startWait'
@@ -376,5 +376,67 @@ describe('makeApi', () => {
         expect(c.body).not.toHaveProperty('expect_profile')
       }
     })
+  })
+})
+
+// Copilot on f4a3beec
+describe('makeApi with a gate', () => {
+  const START = { idempotency_key: 'k', agent_profile: 'dev', working_directory: '/w' }
+
+  it('the route is asked again right before the Start POST: moved after the wait lookup, nothing is sent and it is a known failure', async () => {
+    let here = true
+    const rest = vi.fn(async (path: string) => {
+      if (isWaitPath(path)) {
+        here = false // the focus moves to another machine while the lookup is pending
+        return START_WAIT
+      }
+      return { session: 'x', conductor_id: 'c' }
+    })
+    const api = makeApi(rest, () => (here ? null : MACHINE_TEXT.routeMoved))
+    const e = await api.start({ ...START }).catch(x => x)
+    expect(e.message).toBe(MACHINE_TEXT.routeMoved)
+    expect(resultUnknown(e)).toBe(false)
+    expect(rest).toHaveBeenCalledTimes(1)
+    expect(rest.mock.calls[0][0]).toContain('/start-timeout')
+  })
+
+  it('a refused gate sends no request of any kind; an open one sends each', async () => {
+    const rest = vi.fn(async () => ({ sessions: [] }))
+    let why: string | null = 'moved'
+    const api = makeApi(rest, () => why)
+    await expect(api.stopPlan({ scope: 'stale' })).rejects.toThrow('moved')
+    await expect(api.shelf(null)).rejects.toThrow('moved')
+    expect(rest).not.toHaveBeenCalled()
+    why = null
+    await api.stopPlan({ scope: 'stale' })
+    expect(rest).toHaveBeenCalledTimes(1)
+  })
+
+  it('a REST Start records its deadline at the POST send, with the wait it was sent with', async () => {
+    let clock = 100
+    const spy = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+    try {
+      const rest = vi.fn(async (path: string) => {
+        if (isWaitPath(path)) {
+          clock = 5100
+          return { start_timeout_seconds: 445 }
+        }
+        throw new Error('socket hang up')
+      })
+      const body = { ...START }
+      expect(restDeadline(body)).toBeUndefined()
+      await makeApi(rest).start(body).catch(() => null)
+      expect(restDeadline(body)).toBe(5100 + startTimeoutMs(445))
+      // an answer of its backend (its own result_unknown too) means it is done: no deadline
+      const answered = { ...START }
+      const envelope = { error: { code: 'result_unknown', message: 'x', retryable: false } }
+      await makeApi(vi.fn(async (path: string) => {
+        if (isWaitPath(path)) return { start_timeout_seconds: 445 }
+        throw new Error(`502: ${JSON.stringify(envelope)}`)
+      })).start(answered).catch(() => null)
+      expect(restDeadline(answered)).toBeUndefined()
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

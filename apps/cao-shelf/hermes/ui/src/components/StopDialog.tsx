@@ -42,7 +42,12 @@ export function StopPlanning({ session, onCancel }: { session: Session; onCancel
  *  own. `off`: why its machine takes no stop now (the page owner's view of the route it opened on;
  *  null: it does). `onNotice`: where the outcome is said (default: the context's `announce`). A
  *  stop whose answer did not come (`result_unknown`) may have stopped: the dialog says so and
- *  offers no second press. */
+ *  offers no second press.
+ *
+ *  It keeps the adapter it opened with (Copilot on f4a3beec): its plan and its stop go to the route
+ *  it was opened on, whatever the context gives later. Its own plan is read once, for the scope and
+ *  name of `target` (not the object: a parent that renders again passes a new one), so a poll or a
+ *  clock tick does not read it again, and the ticks always belong to the list shown. */
 export function StopDialog({ target, onClose, plan: given, off = null, onNotice }: {
   target: StopTarget
   onClose: () => void
@@ -51,7 +56,10 @@ export function StopDialog({ target, onClose, plan: given, off = null, onNotice 
   onNotice?: (msg: string) => void
 }) {
   useHoldPage()
-  const { api, now, announce, refresh } = useShelfCtx()
+  const { api: ctxApi, now, announce, refresh } = useShelfCtx()
+  const [api] = useState(() => ctxApi)
+  const scope = target.scope
+  const name = target.scope === 'named' ? target.name : null
   const say = onNotice ?? announce
   const id = useId()
   const doneId = `${id}-done`
@@ -73,11 +81,11 @@ export function StopDialog({ target, onClose, plan: given, off = null, onNotice 
     if (given) return
     let dead = false
     api
-      .stopPlan(target.scope === 'stale' ? { scope: 'stale' } : { scope: 'named', sessions: [target.name] })
+      .stopPlan(name === null || scope === 'stale' ? { scope: 'stale' } : { scope: 'named', sessions: [name] })
       .then(p => { if (!dead) setPlan(p) })
       .catch(e => { if (!dead) setError(toShelfError(e).message || 'The list could not be made.') })
     return () => { dead = true }
-  }, [api, target, given])
+  }, [api, scope, name, given])
 
   const sessions = (plan && plan.sessions) || []
   const picked = sessions.filter(s => ticked[s.name])
