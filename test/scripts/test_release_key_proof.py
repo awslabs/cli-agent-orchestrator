@@ -89,6 +89,16 @@ THE_PUSH = "git push --dry-run origin HEAD:refs/heads/release-key-proof-dry-run"
             {"key_token"},
             id="mapping-key",
         ),
+        pytest.param(
+            "value: ${{ secrets . SPACED }}\n",
+            {"spaced"},
+            id="spaces-around-dot",
+        ),
+        pytest.param(
+            "value: \"${{ secrets[ 'SPACED_BRACKET' ] }}\"\n",
+            {"spaced_bracket"},
+            id="spaces-inside-brackets",
+        ),
     ],
 )
 def test_secret_names_scan_evaluated_yaml(text, expected):
