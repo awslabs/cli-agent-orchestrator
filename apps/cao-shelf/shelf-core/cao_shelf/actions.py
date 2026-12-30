@@ -44,7 +44,6 @@ from .cao import (
     cao_session_name,
     check_cao_name,
     check_terminal_id,
-    extract_cao_start_failure,
 )
 from .errors import (
     ANSWER_IN_TERMINAL_MESSAGE,
@@ -254,10 +253,10 @@ _GENERIC_START_MESSAGE = (
 )
 
 # Why a Start failed is CAO's to say: ``POST /sessions`` answers a 400, 424 (a keyed replay of a
-# failed Start, with the first try's reason) or 500 with a ``reason`` code next to its ``detail``
-# (CAO's ``utils/start_failure.py``; CAO releases after 2.8.0). This app only chooses the message
-# for each code; CAO's text is never read. A code this app does not know, or no code (an older
-# CAO), is ``unknown`` with the generic message.
+# failed Start, with the first try's reason) or 500 with a code in its ``X-CAO-Start-Reason``
+# header, its body unchanged (CAO's ``utils/start_failure.py``; CAO releases after 2.8.0). This
+# app only chooses the message for each code; CAO's body is never read. A code this app does not
+# know, or no header (an older CAO), is ``unknown`` with the generic message.
 _START_REASON_MESSAGES: Dict[str, str] = {
     "name_taken": "A session with that name already exists.",
     "directory_missing": "The working directory does not exist or is not allowed.",
@@ -304,14 +303,14 @@ def _not_ready_message(
 
 
 def _start_error(
-    cao_body: bytes, request_provider: Optional[str], init_timeout: Optional[int] = None
+    failure: Dict[str, Any], request_provider: Optional[str], init_timeout: Optional[int] = None
 ) -> Tuple[str, str]:
-    """A refused Start's ``(reason, fixed_message)`` from the reason CAO declared.
+    """A refused Start's ``(reason, fixed_message)`` from the reason CAO declared (``failure``,
+    what ``extract_cao_start_failure`` read from CAO's ``X-CAO-Start-*`` headers).
 
     ``init_timeout`` is CAO's ``provider_init_timeout`` when /health said it; only that number,
     and a provider name this app knows, enter a message.
     """
-    failure = extract_cao_start_failure(cao_body)
     reason = failure.get("reason")
     if isinstance(reason, str) and reason in _START_REASON_MESSAGES:
         return reason, _START_REASON_MESSAGES[reason]
@@ -1136,8 +1135,12 @@ class Actions:
             # CAO's own text is never copied into a message (it could echo the request); the
             # reason CAO declared and the HTTP status stay in ``detail``, and the message is a
             # fixed string this app chooses for that reason.
-            cao_body = getattr(err, "_cao_body", b"")
-            reason, message = _start_error(cao_body, provider, self._poller.provider_init_timeout())
+            failure = getattr(err, "_cao_start_failure", None)
+            reason, message = _start_error(
+                failure if isinstance(failure, dict) else {},
+                provider,
+                self._poller.provider_init_timeout(),
+            )
             start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
             start_detail["reason"] = reason
             raise ShelfError("cao_error", message, detail=start_detail) from None

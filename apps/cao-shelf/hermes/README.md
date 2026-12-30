@@ -48,7 +48,8 @@ full rather than by revision, so a quiet shelf still ends the hold.
 The backend turns on the shared backend's host options (`HostOptions` in
 `../shelf-core/cao_shelf/options.py`, set once in `dashboard/plugin_api.py` as `OPTIONS` for
 the REST routes and the RPC door, so the backend of every machine has them): that long Start wait
-with `still_starting`, a reason for each refused Start (the one CAO declares on its error),
+with `still_starting`, a reason for each refused Start (the one CAO declares in the `X-CAO-Start-Reason` header of
+its error),
 prompts read from the rendered screen
 (`mode=screen`) with Claude Code numbered menus as quick answers, their question, and the
 Claude Code forms only the terminal can answer, a connect timeout counted as

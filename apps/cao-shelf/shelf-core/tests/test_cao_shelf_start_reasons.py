@@ -1,18 +1,18 @@
 """Why a Start failed comes from CAO; the Shelf only chooses the message (``start_error_reasons``).
 
-CAO's ``POST /sessions`` answers a 400, 424 or 500 with a ``reason`` code next to its ``detail``
-(CAO's ``utils/start_failure.py``, CAO releases after 2.8.0). Each body here carries the fields
-CAO's own ``start_failure_of`` gives for the exception thrown (CAO's api/main.py adds them to
-``detail``; test/api/test_create_session_start_reasons.py checks that), so a change to CAO's
-reasons shows here. CAO's text is never read: an older CAO, which says no reason, gets the
-generic message.
+CAO's ``POST /sessions`` answers a 400, 424 or 500 with its usual body (``detail`` only) and an
+``X-CAO-Start-Reason`` header, with ``X-CAO-Start-Provider`` and
+``X-CAO-Start-Init-Timeout-Follows-Setting`` where they apply (CAO's ``utils/start_failure.py``,
+CAO releases after 2.8.0). Each answer here carries the headers CAO's own ``start_failure_of``
+gives for the exception thrown (CAO's api/main.py sends them;
+test/api/test_create_session_start_reasons.py checks that), so a change to CAO's reasons shows
+here. CAO's body is never read: an older CAO, which sends no header, gets the generic message.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import io
-import json
 import urllib.error
 import urllib.parse
 from pathlib import Path
@@ -22,7 +22,7 @@ from unittest import mock
 import pytest
 from cao_shelf.errors import ShelfError
 from cao_shelf.options import HostOptions
-from cao_shelf_support import HERMES_OPTIONS, ActionsRig
+from cao_shelf_support import HERMES_OPTIONS, ActionsRig, WithHeaders
 
 GENERIC = (
     "CAO refused to start the session. Check that the name is not already used, the "
@@ -38,26 +38,37 @@ def _rig(
     return r.warm()
 
 
-def _answer(rig: ActionsRig, status: int, body: Dict[str, Any]) -> None:
+def _answer(rig: ActionsRig, status: int, answer: Any) -> None:
     real = rig.cao._route
 
     def route(method: str, path: str, query: Dict[str, str], req_body: Any) -> Any:
         if method == "POST" and path == "/sessions":
-            return status, body
+            return status, answer
         return real(method, path, query, req_body)
 
     rig.cao._route = route  # type: ignore[method-assign]
 
 
-def _cao_body(status: int, exc: BaseException) -> Dict[str, Any]:
-    """The body CAO's ``POST /sessions`` sends for ``exc`` (api/main.py ``_start_failed_response``)."""
+def _headers(**headers: str) -> WithHeaders:
+    """A CAO error body (``detail`` only, as CAO sends) with these ``X-CAO-Start-*`` headers."""
+    names = {
+        "reason": "X-CAO-Start-Reason",
+        "provider": "X-CAO-Start-Provider",
+        "follows": "X-CAO-Start-Init-Timeout-Follows-Setting",
+    }
+    return WithHeaders({"detail": "x"}, {names[k]: v for k, v in headers.items()})
+
+
+def _cao_answer(status: int, exc: BaseException) -> WithHeaders:
+    """What CAO's ``POST /sessions`` sends for ``exc`` (api/main.py ``create_session``): the
+    ``HTTPException`` body and the start failure's headers."""
     from cli_agent_orchestrator.utils.start_failure import start_failure_of
 
     detail = str(exc) if status == 400 else f"Failed to create session: {exc}"
-    return {"detail": detail, **start_failure_of(exc).as_fields()}
+    return WithHeaders({"detail": detail}, start_failure_of(exc).as_headers())
 
 
-def _replay_body(cause: BaseException, retained: bool) -> Dict[str, Any]:
+def _replay_answer(cause: BaseException, retained: bool) -> WithHeaders:
     """The 424 CAO sends for a keyed replay of a Start whose first try raised ``cause``."""
     from cli_agent_orchestrator.services import terminal_service
     from cli_agent_orchestrator.utils.start_failure import start_failure_of
@@ -68,11 +79,10 @@ def _replay_body(cause: BaseException, retained: bool) -> Dict[str, Any]:
     with mock.patch.object(terminal_service, "get_terminal", **found):
         failed = terminal_service._failed_replay_error("ab12cd34", "replay-key-0123", cause)
     # api/main.py ``_idempotent_create_failed_response``
-    return {
-        "detail": failed.detail,
-        "terminal_id": failed.terminal_id,
-        **start_failure_of(failed).as_fields(),
-    }
+    return WithHeaders(
+        {"detail": failed.detail, "terminal_id": failed.terminal_id},
+        start_failure_of(failed).as_headers(),
+    )
 
 
 def _start(rig: ActionsRig, provider: Optional[str] = None, key: int = 7) -> ShelfError:
@@ -198,8 +208,7 @@ def test_cao_says_the_reason_the_shelf_says_its_message(
     tmp_path: Path, make: Callable[[], BaseException], status: int, reason: str, message: str
 ) -> None:
     rig = _rig(tmp_path, {"provider_init_timeout": 60})
-    body = _cao_body(status, make())
-    _answer(rig, status, body)
+    _answer(rig, status, _cao_answer(status, make()))
     e = _start(rig)
     assert e.code == "cao_error"
     assert e.detail == {"cao_status": status, "reason": reason}
@@ -219,9 +228,9 @@ def test_a_keyed_replay_says_the_first_tries_reason(
     retained: bool,
 ) -> None:
     rig = _rig(tmp_path, {"provider_init_timeout": 60})
-    body = _replay_body(make(), retained)
-    assert ("retained" in body["detail"]) is retained
-    _answer(rig, 424, body)
+    answer = _replay_answer(make(), retained)
+    assert ("retained" in answer.payload["detail"]) is retained
+    _answer(rig, 424, answer)
     e = _start(rig)
     assert e.detail == {"cao_status": 424, "reason": reason}
     assert e.message == message
@@ -229,7 +238,7 @@ def test_a_keyed_replay_says_the_first_tries_reason(
 
 def test_without_a_health_value_the_message_names_no_number(tmp_path: Path) -> None:
     rig = _rig(tmp_path)
-    _answer(rig, 500, _cao_body(500, _not_ready("kiro_cli", True)))
+    _answer(rig, 500, _cao_answer(500, _not_ready("kiro_cli", True)))
     e = _start(rig)
     assert "(now" not in e.message
     assert e.message.endswith("Raise CAO's provider_init_timeout, or choose another provider.")
@@ -248,10 +257,7 @@ def test_the_provider_a_message_names(
     tmp_path: Path, said: Optional[str], chosen: Optional[str], named: Optional[str]
 ) -> None:
     rig = _rig(tmp_path)
-    body: Dict[str, Any] = {"detail": "x", "reason": "provider_failed"}
-    if said:
-        body["provider"] = said
-    _answer(rig, 400, body)
+    _answer(rig, 400, _headers(reason="provider_failed", **({"provider": said} if said else {})))
     e = _start(rig, chosen)
     assert e.detail["reason"] == "provider_failed"
     if named:
@@ -263,8 +269,7 @@ def test_the_provider_a_message_names(
 
 def test_a_not_ready_without_the_setting_fact_names_no_remedy(tmp_path: Path) -> None:
     rig = _rig(tmp_path, {"provider_init_timeout": 60})
-    _answer(rig, 500, {"detail": "x", "reason": "provider_not_ready", "provider": "omp",
-                       "init_timeout_follows_setting": "yes"})  # fmt: skip
+    _answer(rig, 500, _headers(reason="provider_not_ready", provider="omp", follows="yes"))
     e = _start(rig)
     assert e.detail["reason"] == "provider_not_ready"
     assert e.message == (
@@ -274,20 +279,20 @@ def test_a_not_ready_without_the_setting_fact_names_no_remedy(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    "body",
+    "answer",
     [
-        pytest.param({"detail": "Session 'cao-x' already exists"}, id="older CAO, no reason"),
-        pytest.param({"detail": "x", "reason": "a_reason_added_later"}, id="a code not known"),
-        pytest.param({"detail": "x", "reason": 3}, id="not a string"),
-        pytest.param({"detail": "x", "reason": "Name_Taken"}, id="not a code"),
+        pytest.param({"detail": "Session 'cao-x' already exists"}, id="older CAO, no header"),
+        pytest.param(_headers(reason="a_reason_added_later"), id="a code not known"),
+        pytest.param(_headers(reason="Name_Taken"), id="not a code"),
+        pytest.param(_headers(reason="name taken\tx"), id="not a word"),
+        pytest.param({"detail": "x", "reason": "name_taken"}, id="in the body, not a header"),
         pytest.param({"detail": {"reason": "name_taken"}}, id="inside detail"),
-        pytest.param({"detail": "x", "reason": "name_taken", "pad": "x" * 9000}, id="over 8 KiB"),
     ],
 )
-def test_a_body_that_says_no_known_reason_is_unknown(tmp_path: Path, body: Dict[str, Any]) -> None:
-    """An older CAO (2.8.0 or earlier) says no reason: its text is not matched."""
+def test_an_answer_that_says_no_known_reason_is_unknown(tmp_path: Path, answer: Any) -> None:
+    """An older CAO (2.8.0 or earlier) sends no header: its body is never read."""
     rig = _rig(tmp_path)
-    _answer(rig, 400, body)
+    _answer(rig, 400, answer)
     e = _start(rig)
     assert e.detail == {"cao_status": 400, "reason": "unknown"}
     assert e.message == GENERIC
@@ -311,7 +316,7 @@ def test_the_kiro_crew_host_keeps_one_message(tmp_path: Path) -> None:
     """``start_error_reasons`` off (Kiro Crew, the defaults): CAO's reason is not read."""
     options = dataclasses.replace(HERMES_OPTIONS, start_error_reasons=False)
     rig = _rig(tmp_path, options=options)
-    _answer(rig, 400, _cao_body(400, _name_taken()))
+    _answer(rig, 400, _cao_answer(400, _name_taken()))
     e = _start(rig)
     assert e.detail == {"cao_status": 400}
     assert e.message == GENERIC
@@ -320,13 +325,71 @@ def test_the_kiro_crew_host_keeps_one_message(tmp_path: Path) -> None:
 def test_every_reason_cao_can_say_has_its_message() -> None:
     """A code CAO adds must be given a message here (or it reads as ``unknown``)."""
     from cao_shelf.actions import _start_error
+    from cao_shelf.cao import extract_cao_start_failure
 
-    from cli_agent_orchestrator.utils.start_failure import StartReason
+    from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason
 
     for reason in StartReason:
-        body = json.dumps({"reason": reason.value, "provider": "codex"}).encode()
-        said, message = _start_error(body, None, 60)
+        headers = StartFailure(reason, provider="codex").as_headers()
+        said, message = _start_error(extract_cao_start_failure(headers), None, 60)
         if reason is StartReason.UNKNOWN:
             assert (said, message) == ("unknown", GENERIC)
         else:
             assert said != "unknown" and message != GENERIC, reason
+
+
+def test_the_header_names_are_caos() -> None:
+    """The Shelf reads the names CAO sends (``utils/start_failure.py``)."""
+    from cao_shelf import cao
+
+    from cli_agent_orchestrator.utils import start_failure
+
+    assert cao.START_REASON_HEADER == start_failure.START_REASON_HEADER
+    assert cao.START_PROVIDER_HEADER == start_failure.START_PROVIDER_HEADER
+    assert (
+        cao.START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER
+        == start_failure.START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER
+    )
+
+
+def test_the_header_names_are_read_in_any_case(tmp_path: Path) -> None:
+    """HTTP header names are case-insensitive: a proxy may lower-case them."""
+    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    _answer(rig, 500, WithHeaders({"detail": "x"}, {
+        "x-cao-start-reason": "provider_not_ready",
+        "x-cao-start-provider": "codex",
+        "x-cao-start-init-timeout-follows-setting": "true",
+    }))  # fmt: skip
+    e = _start(rig)
+    assert e.detail == {"cao_status": 500, "reason": "provider_not_ready"}
+    assert "Raise CAO's provider_init_timeout (now 60 s)" in e.message
+
+
+def test_the_headers_are_read_from_a_real_http_answer() -> None:
+    """Over a socket (``serve_fake_cao``), urllib's own ``HTTPError.headers`` carry the reason."""
+    from cao_shelf.actions import CaoWriter
+    from cao_shelf_support import FakeCao, serve_fake_cao
+
+    cao = FakeCao("busy")
+    real = cao._route
+    answer = _cao_answer(500, _not_ready("codex", False))
+
+    def route(method: str, path: str, query: Dict[str, str], req_body: Any) -> Any:
+        if method == "POST" and path == "/sessions":
+            return 500, answer
+        return real(method, path, query, req_body)
+
+    cao._route = route  # type: ignore[method-assign]
+    served = serve_fake_cao(cao)
+    try:
+        client = CaoWriter(f"http://127.0.0.1:{served.port}")
+        with pytest.raises(ShelfError) as exc:
+            client._request("POST", "/sessions", {"agent_profile": "x"})
+    finally:
+        served.close()
+    assert exc.value.detail == {"cao_status": 500}
+    assert getattr(exc.value, "_cao_start_failure") == {
+        "reason": "provider_not_ready",
+        "provider": "codex",
+        "init_timeout_follows_setting": False,
+    }

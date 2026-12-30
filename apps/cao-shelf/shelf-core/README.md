@@ -154,9 +154,10 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   on. See [api-contract.md](api-contract.md#host-options).
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. With the
   `start_error_reasons` option (Hermes) it also has `detail.reason`, the reason CAO declared
-  on its error (`reason` next to `detail`, CAO releases after 2.8.0; a body over 8 KiB is not
-  read; the list is in [api-contract.md](api-contract.md#status-codes)), and this app's fixed
-  message for that reason. A CAO that says no reason is `unknown`. CAO's text is never read. Start accepts an optional `model` (1 to 128 characters of
+  on its error (the `X-CAO-Start-Reason` header, with `X-CAO-Start-Provider` and
+  `X-CAO-Start-Init-Timeout-Follows-Setting`, CAO releases after 2.8.0; the list is in
+  [api-contract.md](api-contract.md#status-codes)), and this app's fixed message for that
+  reason. A CAO that sends no such header is `unknown`. CAO's body is never read. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.

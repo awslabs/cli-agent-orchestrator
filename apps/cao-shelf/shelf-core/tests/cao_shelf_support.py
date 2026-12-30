@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import email.message
 import hashlib
 import http.server
 import io
@@ -22,6 +23,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
@@ -413,6 +415,29 @@ class _Resp:
         return None
 
 
+@dataclass(frozen=True)
+class WithHeaders:
+    """A ``FakeCao`` answer's payload with the response headers it is sent with (CAO's
+    ``X-CAO-Start-*`` headers of a failed ``POST /sessions``)."""
+
+    payload: Any
+    headers: Dict[str, str]
+
+
+def _unwrap(payload: Any) -> Tuple[Any, Dict[str, str]]:
+    if isinstance(payload, WithHeaders):
+        return payload.payload, dict(payload.headers)
+    return payload, {}
+
+
+def _message_headers(headers: Dict[str, str]) -> email.message.Message:
+    """``headers`` as ``urllib`` gives them on an ``HTTPError`` (case-insensitive ``get``)."""
+    msg = email.message.Message()
+    for name, value in headers.items():
+        msg[name] = value
+    return msg
+
+
 class FakeOpener:
     """Looks like ``urllib.request.OpenerDirector`` for the client, backed by ``FakeCao``."""
 
@@ -428,11 +453,14 @@ class FakeOpener:
             raise urllib.error.URLError(socket.timeout("timed out"))
         parts = urllib.parse.urlsplit(req.full_url)
         target = parts.path + (f"?{parts.query}" if parts.query else "")
-        status, payload = self.cao.handle(req.get_method(), target, req.data)
+        status, answer = self.cao.handle(req.get_method(), target, req.data)
+        payload, headers = _unwrap(answer)
         raw = json.dumps(payload).encode()
         if status >= 400:
             body = io.BytesIO(raw)
-            raise urllib.error.HTTPError(req.full_url, status, "err", {}, body)  # type: ignore[arg-type]
+            raise urllib.error.HTTPError(
+                req.full_url, status, "err", _message_headers(headers), body
+            )
         return _Resp(status, raw)
 
 
@@ -490,11 +518,14 @@ def serve_fake_cao(cao: FakeCao) -> Served:
                 return
             if cao.mode == "slow":
                 threading.Event().wait(1.5)
-            status, payload = cao.handle(self.command, self.path, body)
+            status, answer = cao.handle(self.command, self.path, body)
+            payload, headers = _unwrap(answer)
             raw = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(raw)
 

@@ -45,10 +45,11 @@ _LOOPBACK_NAMES = ("127.0.0.1", "localhost", "::1")
 _CAO_NAME_RE = re.compile(r"cao-[A-Za-z0-9][A-Za-z0-9_-]{0,58}")
 _TERMINAL_ID_RE = re.compile(r"[a-f0-9]{8}")
 _OUTPUT_MODES = ("full", "last", "screen")
-# How much of a CAO error body is read. A start error's ``detail`` names the session, the
-# working directory and the profile, so the body can be long; it is never shown, and only its
-# start failure fields are read (``extract_cao_start_failure``).
-_CAO_DETAIL_MAX = 8192
+# The headers a failed CAO ``POST /sessions`` says its start failure in (CAO releases after
+# 2.8.0, CAO's ``utils/start_failure.py``). CAO's body (its ``detail`` text) is never read.
+START_REASON_HEADER = "X-CAO-Start-Reason"
+START_PROVIDER_HEADER = "X-CAO-Start-Provider"
+START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER = "X-CAO-Start-Init-Timeout-Follows-Setting"
 
 
 MAX_INIT_TIMEOUT = 86400  # a provider_init_timeout above a day is not believed
@@ -74,32 +75,29 @@ def start_allowance_value(raw: Any) -> Optional[int]:
 _START_FAILURE_WORD = re.compile(r"[a-z][a-z_]{0,39}")
 
 
-def extract_cao_start_failure(body: bytes) -> Dict[str, Any]:
-    """The start failure a CAO error body declares (``POST /sessions``; CAO releases after 2.8.0).
+def extract_cao_start_failure(headers: Any) -> Dict[str, Any]:
+    """The start failure a CAO error response declares in its ``X-CAO-Start-*`` headers
+    (``POST /sessions``; CAO releases after 2.8.0).
 
-    Returns ``reason`` (a lower-case code), with ``provider`` (a provider name) and
-    ``init_timeout_follows_setting`` (a bool) when CAO said them, and an empty dict for a body
-    that says no reason (an older CAO, or not JSON). ``detail`` is never read: CAO's text is not
-    this app's to show.
+    ``headers`` is the response's headers (anything with a case-insensitive ``get``, as
+    ``HTTPError.headers`` is). Returns ``reason`` (a lower-case code), with ``provider`` (a
+    provider name) and ``init_timeout_follows_setting`` (a bool) when CAO said them, and an empty
+    dict for a response that says no reason (an older CAO, or not CAO). The body is never read:
+    CAO's text is not this app's to show.
     """
-    if not body or len(body) > _CAO_DETAIL_MAX:
+    get = getattr(headers, "get", None)
+    if not callable(get):
         return {}
-    try:
-        obj = json.loads(body.decode("utf-8", "replace"))
-    except (ValueError, UnicodeDecodeError):
-        return {}
-    if not isinstance(obj, dict):
-        return {}
-    reason = obj.get("reason")
+    reason = get(START_REASON_HEADER)
     if not isinstance(reason, str) or not _START_FAILURE_WORD.fullmatch(reason):
         return {}
     failure: Dict[str, Any] = {"reason": reason}
-    provider = obj.get("provider")
+    provider = get(START_PROVIDER_HEADER)
     if isinstance(provider, str) and _START_FAILURE_WORD.fullmatch(provider):
         failure["provider"] = provider
-    follows = obj.get("init_timeout_follows_setting")
-    if isinstance(follows, bool):
-        failure["init_timeout_follows_setting"] = follows
+    follows = get(START_INIT_TIMEOUT_FOLLOWS_SETTING_HEADER)
+    if follows in ("true", "false"):
+        failure["init_timeout_follows_setting"] = follows == "true"
     return failure
 
 
@@ -464,13 +462,8 @@ class CaoClient:
             finally:
                 resp.close()
         except urllib.error.HTTPError as exc:
-            try:
-                err_body = exc.read(_CAO_DETAIL_MAX + 1)
-            except Exception:
-                err_body = b""
-            finally:
-                exc.close()
-            raise self._http_error(exc.code, err_body) from None
+            exc.close()
+            raise self._http_error(exc.code, exc.headers) from None
         except urllib.error.URLError as exc:
             raise self._transport_error(exc.reason) from None
         except (TimeoutError, OSError, http.client.HTTPException) as exc:
@@ -506,7 +499,7 @@ class CaoClient:
         return err
 
     @staticmethod
-    def _http_error(code: int, body: bytes = b"") -> ShelfError:
+    def _http_error(code: int, headers: Any = None) -> ShelfError:
         if code in (401, 403):
             return ShelfError("cao_auth_required", "CAO requires authentication")
         if code == 404:
@@ -515,7 +508,8 @@ class CaoClient:
             return ShelfError("cao_error", "CAO answered with a redirect, which is refused")
         detail: Dict[str, Any] = {"cao_status": code}
         err = ShelfError("cao_error", f"CAO answered {code}", detail=detail)
-        err._cao_body = body  # type: ignore[attr-defined]
+        # read by a Start with ``start_error_reasons`` (``actions._start_error``)
+        err._cao_start_failure = extract_cao_start_failure(headers)  # type: ignore[attr-defined]
         return err
 
     # ------------------------------------------------------------------ reads

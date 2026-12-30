@@ -483,8 +483,9 @@ answers are options of the shared backend that this plugin turns on (`HostOption
 off and keeps its own behaviour: a 30 s Start wait, one message for a refused Start, and quick
 answers for `mock_cli` only.
 
-The reason a Start was refused is CAO's: CAO releases after 2.8.0 say it next to their error, and
-the plugin shows its own message for it (CAO's text is never shown). An older CAO says none, so the
+The reason a Start was refused is CAO's: CAO releases after 2.8.0 say it in an
+`X-CAO-Start-Reason` header of their error, and the plugin shows its own message for it (CAO's
+text is never shown). An older CAO says none, so the
 Start error is the general one (the name may be in use, the folder missing or the profile not
 installed).
 
