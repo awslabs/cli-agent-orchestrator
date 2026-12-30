@@ -212,6 +212,7 @@ def status(session_name, terminal_id, workers, as_json):
                 "status": target.get("status"),
                 "ephemeral": target.get("ephemeral") is True,
                 "last_output": last_output,
+                **({"telemetry": target["telemetry"]} if target.get("telemetry") else {}),
             },
         }
         if workers and not terminal_id:
@@ -240,6 +241,10 @@ def status(session_name, terminal_id, workers, as_json):
     click.echo(f"Model:    {target_model}")
     click.echo(f"Honored:  {target_honored}")
     click.echo(f"Status:   {target.get('status', 'N/A')}")
+    if target.get("telemetry"):
+        from cli_agent_orchestrator.telemetry.coverage import describe
+
+        click.echo(f"Telemetry: {describe(target['telemetry'])}")
     if target.get("ephemeral") is True:
         click.echo("Ephemeral: yes")
 

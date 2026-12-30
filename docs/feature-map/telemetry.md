@@ -3,15 +3,19 @@
 ## What exists
 
 `cao-telemetry-receiver`, in `src/cli_agent_orchestrator/telemetry/`: `receiver.py` (the process),
-`intake.py` (its files), `claude_filter.py` (what is kept). See [telemetry](../telemetry.md).
+`intake.py` (its files), `claude_filter.py` (what is kept), `coverage.py` (what is missing) and
+`launch.py` (cao-server's side: it starts the receiver and connects each Claude Code agent). See
+[telemetry](../telemetry.md).
 
 ## How a user reaches it
 
-The setting `telemetry.enabled`, then the command, with `--connect-claude` in a second terminal.
+The setting `telemetry.enabled`. `cao session status` and the `telemetry` field of a terminal show what
+arrived. For a Claude Code started by hand: `cao-telemetry-receiver --connect-claude`.
 
 ## How to drive it
 
-In a checkout, with a scratch CAO home and a stand-in for Claude Code:
+The receiver alone, in a checkout, with a scratch CAO home and a stand-in for Claude Code. For an
+agent of CAO, put a `claude` that runs the same stand-in first on the `PATH` of a scratch cao-server.
 
 ```bash
 export CAO_HOME_DIR="$(mktemp -d)"
@@ -38,5 +42,8 @@ fake claude ready
 
 - **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
   in `intake.py` trusts only the lock file of the process that holds the lock.
-- **No record arrives and Claude Code says nothing.** A managed policy or a proxy in Claude Code's
-  settings can keep them away; it shows no error for that (unverified with the real CLI).
+- **No record arrives and Claude Code says nothing.** The state is `silent` after 2 minutes. A proxy
+  from a shell startup file can keep records away; Claude Code shows no error for that (unverified
+  with the real CLI).
+- **"No gap" is only shown when CAO knows it.** `gaps_unknown` means that the records of two
+  processes could not be told apart, for example after `/clear`.

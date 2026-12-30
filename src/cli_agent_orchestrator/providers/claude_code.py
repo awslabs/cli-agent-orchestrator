@@ -931,6 +931,8 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
+        # The launch's private settings file while telemetry is on; see _prepare_telemetry.
+        self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1088,8 +1090,11 @@ class ClaudeCodeProvider(BaseProvider):
             # exclusive on self.
             command_parts.extend(["--session-id", self._session_id])
 
-        # For every profile branch, and for this process only: no settings file is written.
-        if self._stop_hook_workplace:
+        # For every profile branch, and for this process only. With telemetry on (#2197) it is a
+        # private file that also holds the Stop hook; otherwise no settings file is written.
+        if self._telemetry_settings:
+            command_parts.extend(["--settings", self._telemetry_settings])
+        elif self._stop_hook_workplace:
             command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
 
         # Route based on profile state
@@ -1903,6 +1908,25 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
+    def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
+        """This launch's private settings file, or None. Telemetry never fails a launch."""
+        from cli_agent_orchestrator.telemetry import intake, launch
+
+        try:
+            if not intake.enabled():
+                return None
+            hook = self._stop_hook_workplace
+            return launch.prepare_claude(
+                self.terminal_id,
+                self._agent_profile,
+                get_backend().get_pane_working_directory(self.session_name, self.window_name),
+                contained=profile is not None and profile.container is not None,
+                base_settings=stop_hook_settings(hook) if hook else None,
+            )
+        except Exception as exc:
+            logger.warning("Telemetry is off for this launch (%s)", type(exc).__name__)
+            return None
+
     async def initialize(self) -> bool:
         """Initialize Claude Code provider by starting claude command."""
         from cli_agent_orchestrator.services.status_monitor import status_monitor
@@ -1924,6 +1948,8 @@ class ClaudeCodeProvider(BaseProvider):
         # _busy_with_evidence_of_real_work). Best-effort: no reading only means
         # a busy start is never accepted, the pre-#1277 behaviour.
         self._launch_shell = await asyncio.to_thread(self._read_pane_command)
+
+        self._telemetry_settings = await asyncio.to_thread(self._prepare_telemetry, profile)
 
         # Build properly escaped command string
         command = self._build_claude_command(profile)

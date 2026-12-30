@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from cli_agent_orchestrator.telemetry import claude_names as names
+from cli_agent_orchestrator.telemetry.coverage import Mark
 
 MAX_RECORDS = 5_000
 SCOPE = "com.anthropic.claude_code.events"
@@ -181,7 +182,7 @@ def _timestamp_fits(text: str, now: int) -> bool:
     return _plausible(seconds * 10**9, now)
 
 
-def _record(record: Any, now: int, dropped: list[str]) -> dict[str, Any]:
+def _record(record: Any, now: int, dropped: list[str]) -> tuple[dict[str, Any], Mark]:
     kept = _keep(record.attributes, _RECORD_RULES, dropped)
     if not _timestamp_fits(kept.get("event.timestamp", ""), now):
         if kept.pop("event.timestamp", None):
@@ -205,11 +206,15 @@ def _record(record: Any, now: int, dropped: list[str]) -> dict[str, Any]:
         dropped.append("body")
     if len(record.trace_id) == 16 and len(record.span_id) == 8:
         out.update(traceId=record.trace_id.hex(), spanId=record.span_id.hex())
-    return out
+    if "cao.time.replaced" in kept or not {"session.id", "event.sequence"} <= kept.keys():
+        return out, None
+    return out, (kept["session.id"], int(kept["event.sequence"]), record.time_unix_nano)
 
 
-def filter_logs(request: Any, facts: dict[str, Any], now: int) -> tuple[list[dict[str, Any]], int]:
-    """``(resourceLogs, record count)`` for one export request that arrived at ``now``.
+def filter_logs(
+    request: Any, facts: dict[str, Any], now: int
+) -> tuple[list[dict[str, Any]], list[Mark]]:
+    """``(resourceLogs, one mark for each record)`` for one request that arrived at ``now``.
 
     ``facts`` are CAO's own attributes, added to each resource. Raises ``ValueError`` for a request
     with more than ``MAX_RECORDS`` records, or as many empty groups.
@@ -218,19 +223,19 @@ def filter_logs(request: Any, facts: dict[str, Any], now: int) -> tuple[list[dic
     if groups > MAX_RECORDS:
         raise ValueError("too many groups")
     result: list[dict[str, Any]] = []
-    count = 0
+    marks: list[Mark] = []
     for resource_logs in request.resource_logs:
         dropped: list[str] = []
         kept = _keep(resource_logs.resource.attributes, _RESOURCE_RULES, dropped)
         scopes = []
         for scope_logs in resource_logs.scope_logs:
-            count += len(scope_logs.log_records)
-            if count > MAX_RECORDS:
+            if len(marks) + len(scope_logs.log_records) > MAX_RECORDS:
                 raise ValueError("too many records")
-            records = [_record(record, now, dropped) for record in scope_logs.log_records]
+            found = [_record(record, now, dropped) for record in scope_logs.log_records]
+            marks += [mark for _, mark in found]
             dropped += [item.key for item in scope_logs.scope.attributes]
             scope = {"name": SCOPE} if scope_logs.scope.name == SCOPE else {}
-            scopes.append({"scope": scope, "logRecords": records})
+            scopes.append({"scope": scope, "logRecords": [record for record, _ in found]})
         kept.update(facts)
         shown = _DOCUMENTED.intersection(dropped)
         if shown:
@@ -239,4 +244,4 @@ def filter_logs(request: Any, facts: dict[str, Any], now: int) -> tuple[list[dic
             kept["cao.dropped.other"] = other
         attributes = [attribute(name, value) for name, value in kept.items()]
         result.append({"resource": {"attributes": attributes}, "scopeLogs": scopes})
-    return result, count
+    return result, marks

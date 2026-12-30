@@ -216,6 +216,7 @@ from cli_agent_orchestrator.services.settings_service import (
 )
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
+from cli_agent_orchestrator.telemetry import launch as telemetry_launch
 from cli_agent_orchestrator.utils import agent_profiles, delegation
 from cli_agent_orchestrator.utils.delegation import (
     DelegationCeilingError,
@@ -3963,6 +3964,9 @@ async def _create_terminal_unguarded(
             provider_launch_options["ephemeral"] = True
         if stop_hook_workplace is not None:
             provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
+        # Claude Code registers its own launch, once its working directory is known.
+        if provider != ProviderType.CLAUDE_CODE.value:
+            telemetry_launch.note_unsupported(terminal_id, provider, agent_profile)
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This
@@ -7888,6 +7892,8 @@ def get_terminal(terminal_id: str) -> Dict:
             else:
                 status = reported_status(terminal_id, observed_status).value
 
+        telemetry = telemetry_launch.coverage_of(terminal_id)
+
         # #1225: a kept child (terminal.keep_finished) shows when its window ends.
         # Best-effort: an unreadable keep mark must not fail a status read.
         try:
@@ -7930,6 +7936,7 @@ def get_terminal(terminal_id: str) -> Dict:
             "kept": kept is not None,
             "kept_until": kept["kept_until"] if kept is not None else None,
             "last_active": metadata["last_active"],
+            **({"telemetry": telemetry} if telemetry else {}),
         }
 
     except Exception as e:

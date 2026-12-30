@@ -23,7 +23,7 @@ from test.telemetry.fake_claude import export, send
 
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.config_service import ConfigService
-from cli_agent_orchestrator.telemetry import intake, receiver
+from cli_agent_orchestrator.telemetry import coverage, intake, launch, receiver
 
 AGENT = "aaaa0001"
 KEY = "k" * 43
@@ -53,10 +53,11 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def register(agent=AGENT, key=KEY, until=2**40):
+def register(agent=AGENT, key=KEY, until=2**40, **more):
+    """A key for a Claude Code started by hand; with ``started``, for an agent of CAO."""
     digest = hashlib.sha256(key.encode()).hexdigest()
-    launch = {"provider": "claude_code", "key_sha256": digest, "until": until}
-    intake.write_json(intake.launches_dir() / f"{agent}.json", launch)
+    facts = {"provider": "claude_code", "key_sha256": digest, "until": until, **more}
+    intake.write_json(intake.launches_dir() / f"{agent}.json", facts)
 
 
 def url(agent=AGENT, key=KEY):
@@ -238,6 +239,52 @@ def test_archives_have_rising_numbers_and_the_oldest_goes(home, monkeypatch, cap
     (folder / "records.jsonl").unlink()  # A person removes it.
     output.append(b"next\n")
     assert (folder / "records.jsonl").read_bytes() == b"next\n"
+
+
+def test_an_agent_of_cao_is_named_and_its_coverage_shown_and_written(server, home, monkeypatch):
+    old = time.time() - coverage.SILENT_AFTER_SECONDS - 1
+    register(until=None, started=time.time(), agent_profile="dev")
+    register("eeee0005", "e" * 43, until=None, started=old)
+    launch.note_unsupported("ffff0006", "codex", "dev")
+    server.tick()
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    assert launch.coverage_of(AGENT) == {"state": "waiting"}
+    assert launch.coverage_of("eeee0005")["state"] == "silent"
+    assert launch.coverage_of("ffff0006")["state"] == "unsupported"
+    assert launch.coverage_of("00000000") is None
+    for part in ([0, 1], [5]):
+        assert send(url(), export(part).SerializeToString()) == 200
+    received = {"state": "received", "records": 3}
+    assert launch.coverage_of(AGENT) == received  # A late batch may still come.
+    monkeypatch.setattr(coverage, "DRAIN_SECONDS", 0)
+    assert launch.coverage_of(AGENT) == {**received, "gaps": [[2, 4]]}
+    server.tick()
+    server.tick()  # No change, no new line.
+    text = (home / "telemetry/records.jsonl").read_text()
+    states = [text.count(f'"stringValue":"{s}"') for s in ("waiting", "silent", "unsupported")]
+    assert states == [1, 1, 1] and text.count('"2-4"') == 1
+    for name, value in (("cao.terminal.id", AGENT), ("cao.agent.profile", "dev")):
+        assert f'{{"key":"{name}","value":{{"stringValue":"{value}"}}}}' in text.splitlines()[-1]
+    assert "CAO does not take telemetry from codex yet" in text and "gaps_unknown" not in text
+    other = export([3], {"session.id": "22222222-2222-4333-8444-555555555555"})
+    assert send(url(), other.SerializeToString()) == 200
+    server.tick()
+    last = (home / "telemetry/records.jsonl").read_text().splitlines()[-1]
+    assert '{"key":"cao.coverage.gaps_unknown","value":{"boolValue":true}}' in last
+    monkeypatch.setattr(intake, "receiver_port", lambda: None)
+    assert launch.coverage_of(AGENT)["reason"] == "the receiver is not running now"
+    register("abab0007", "f" * 43, until=None, started=time.time())
+    assert launch.coverage_of("abab0007")["state"] == "intake_unavailable"
+
+
+def test_the_record_of_an_ended_agent_waits_for_the_last_word(server, home):
+    register(until=time.time() - 1, started=1)
+    server.tick()
+    assert (home / f"telemetry/launches/{AGENT}.json").exists()
+    assert "silent" in (home / "telemetry/records.jsonl").read_text()
+    register(until=time.time() - intake.LAST_WORD_SECONDS - 1, started=1)
+    server.tick()
+    assert not list((home / "telemetry/launches").iterdir())
 
 
 def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsys):

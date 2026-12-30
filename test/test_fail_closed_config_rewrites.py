@@ -97,6 +97,15 @@ ALLOWLIST: Dict[str, str] = {
         "locked rewrite re-reads settings.json fail-closed. Pinned by "
         "test_memory_vault.py's unreadable-config init test."
     ),
+    "cli_agent_orchestrator/telemetry/launch.py::prepare_claude": (
+        "existing_route() returns a sentence (why CAO leaves Claude Code's telemetry alone), not a "
+        "loaded document, and an unreadable settings file is such a reason. The settings files it "
+        "reads are never written. The two files written here are new ones of CAO, built whole for "
+        "this launch. Pinned by test_claude_launch.py's test_an_existing_or_unclear_route_is_kept."
+    ),
+    "cli_agent_orchestrator/providers/claude_code.py::ClaudeCodeProvider._prepare_telemetry": (
+        "Writes only through prepare_claude, above; it passes on the path of the new file."
+    ),
     # --- Live instances of the #737 class, found by this guard. Each rewrites the
     # --- same file it read leniently. Recorded, not fixed here: they are separate
     # --- issues (see .sweep/out/guard.md for GH#737).

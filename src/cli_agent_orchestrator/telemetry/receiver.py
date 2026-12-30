@@ -1,8 +1,8 @@
 """``cao-telemetry-receiver``: take Claude Code's log records on loopback and append them to a file.
 
-One process per CAO home, decided by a lock, and apart from cao-server, so that a restart of
-cao-server loses no records. It answers a request only after the filtered records are on disk, and
-it never stores a request's headers, address or raw body. See docs/telemetry.md.
+One process per CAO home, decided by a lock. cao-server starts it detached and never stops it, so a
+restart of cao-server loses no records. It answers a request only after the filtered records are on
+disk, and it never stores a request's headers, address or raw body. See docs/telemetry.md.
 """
 
 import argparse
@@ -26,8 +26,8 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 
-from cli_agent_orchestrator.telemetry import intake
-from cli_agent_orchestrator.telemetry.claude_filter import filter_logs
+from cli_agent_orchestrator.telemetry import coverage, intake
+from cli_agent_orchestrator.telemetry.claude_filter import attribute, filter_logs
 
 MAX_BODY = 4 << 20
 MAX_LINE = 8 << 20
@@ -44,6 +44,7 @@ _CONNECT_HELP = (
     "its records somewhere else: with this file they go to CAO instead."
 )
 _ROUTE = re.compile(r"/ingest/([0-9a-f]{8})/([A-Za-z0-9_-]{43})/v1/logs")
+_PROFILE = re.compile(r"(?!.*[0-9]{6})[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 _ARCHIVE = re.compile(r"records-([0-9]{6,18})\.jsonl")
 _sync = getattr(os, "fdatasync", os.fsync)
 
@@ -130,6 +131,7 @@ class Receiver(socketserver.ThreadingTCPServer):
         self.open: dict[socket.socket, float] = {}  # Each with its last moment.
         self.work = threading.Lock()
         self.failing = False
+        self.seen: dict[str, dict[str, Any]] = {}
         super().__init__((intake.HOST, port), Handler)
         self.output = Output(intake.TELEMETRY_DIR)
 
@@ -179,20 +181,48 @@ class Receiver(socketserver.ThreadingTCPServer):
         if not self.work.acquire(timeout=BUSY_SECONDS):
             return 503
         try:
-            now = time.time_ns()
-            facts = {
-                "cao.manual.id": launch_id,
-                "cao.provider": str(launch.get("provider")),
-                "cao.received_unix_nano": now,
-            }
+            facts = self._facts(launch_id, launch)
             try:
-                logs, count = filter_logs(self.message.FromString(body), facts, now)
+                now = facts["cao.received_unix_nano"]
+                logs, marks = filter_logs(self.message.FromString(body), facts, now)
             except Exception as exc:  # Not a log export. The body is never quoted.
                 say(f"a request could not be read ({type(exc).__name__})")
                 return 400
-            return self._append(logs) if count else 200
+            status = self._append(logs) if marks else 200
+            if status == 200 and marks and "started" in launch:
+                seen = self._seen(launch_id, launch)
+                before = coverage.gaps(seen)
+                for mark in marks:
+                    coverage.add(seen, mark)
+                if coverage.gaps(seen) != before:
+                    seen["changed"] = time.time()
+                self._save(launch_id, seen)
+            return status
         finally:
             self.work.release()
+
+    @staticmethod
+    def _facts(launch_id: str, launch: dict[str, Any]) -> dict[str, Any]:
+        name = "cao.terminal.id" if "started" in launch else "cao.manual.id"
+        facts = {name: launch_id, "cao.provider": str(launch.get("provider"))}
+        profile = launch.get("agent_profile")
+        if isinstance(profile, str) and _PROFILE.fullmatch(profile):
+            facts["cao.agent.profile"] = profile
+        return {**facts, "cao.received_unix_nano": time.time_ns()}
+
+    def _seen(self, launch_id: str, launch: dict[str, Any]) -> dict[str, Any]:
+        path = intake.launches_dir() / f"{launch_id}.seen.json"
+        seen = self.seen.get(launch_id) or intake.read_json(path) or {}
+        if seen.get("started") != launch["started"]:
+            seen = coverage.new_seen(launch)
+        self.seen[launch_id] = seen
+        return seen
+
+    def _save(self, launch_id: str, seen: dict[str, Any]) -> None:
+        try:
+            intake.write_json(intake.launches_dir() / f"{launch_id}.seen.json", seen)
+        except OSError as exc:
+            say(f"coverage can't be stored: {errno.errorcode.get(exc.errno or 0, 'error')}")
 
     def _append(self, logs: list[dict[str, Any]]) -> int:
         line = json.dumps({"resourceLogs": logs}, separators=(",", ":"), allow_nan=False) + "\n"
@@ -214,14 +244,46 @@ class Receiver(socketserver.ThreadingTCPServer):
     # -------------------------------------------------------------- housekeeping
 
     def tick(self) -> int:
-        """Close slow connections, forget keys that are over. Returns how many still work."""
+        """Close slow connections, write changed coverage, forget launches that are over.
+
+        Returns how many keys still work."""
         for request, last in list(self.open.items()):
             if time.monotonic() > last:
                 try:
                     request.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-        return intake.clean_up()
+        known = {name: launch for name, launch in intake.launches() if "started" in launch}
+        for launch_id, launch in known.items():
+            with self.work:
+                seen = self._seen(launch_id, launch)
+                found = coverage.judge(launch, seen, True)
+                report = {name: value for name, value in found.items() if name != "records"}
+                if seen.get("reported") != report and self._report(launch_id, launch, found):
+                    seen["reported"] = report
+                    self._save(launch_id, seen)
+        with self.work:
+            for launch_id in self.seen.keys() - known.keys():
+                del self.seen[launch_id]
+        return len(intake.clean_up())
+
+    def _report(self, launch_id: str, launch: dict[str, Any], found: dict[str, Any]) -> bool:
+        values = {"event.name": "cao.telemetry.coverage", "cao.coverage.state": found["state"]}
+        if found.get("reason"):
+            values["cao.coverage.reason"] = found["reason"]
+        if found.get("gaps"):
+            values["cao.coverage.gaps"] = [f"{low}-{high}" for low, high in found["gaps"]]
+        if found.get("gaps_unknown"):
+            values["cao.coverage.gaps_unknown"] = True
+        facts = self._facts(launch_id, launch)
+        record = {
+            "timeUnixNano": str(facts["cao.received_unix_nano"]),
+            "body": {"stringValue": "cao.telemetry.coverage"},
+            "attributes": [attribute(name, value) for name, value in values.items()],
+        }
+        resource = {"attributes": [attribute(name, value) for name, value in facts.items()]}
+        scope = {"scope": {"name": "cao.telemetry"}, "logRecords": [record]}
+        return self._append([{"resource": resource, "scopeLogs": [scope]}]) == 200
 
 
 class Handler(BaseHTTPRequestHandler):
