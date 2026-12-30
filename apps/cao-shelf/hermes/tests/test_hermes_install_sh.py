@@ -5,6 +5,7 @@ The real-Hermes run of the same script is ``test_hermes_install_rig.py`` (marked
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import json
 import os
@@ -48,7 +49,8 @@ case "${1:-}" in
         rm -f "$STUB_STATE/enabled"
         # a Hermes process that starts running the plugin after the installer's first lock check
         if [ -n "${STUB_HOLD:-}" ]; then
-          python3 -I -c "$STUB_HOLDER" "$STUB_HOLD" >"$STUB_STATE/holder.out" 2>&1 </dev/null &
+          # without fd 9, as Hermes starts its children (subprocess closes inherited fds)
+          python3 -I -c "$STUB_HOLDER" "$STUB_HOLD" >"$STUB_STATE/holder.out" 2>&1 </dev/null 9<&- &
           echo $! >"$STUB_STATE/holder.pid"
           for _ in $(seq 100); do grep -q ready "$STUB_STATE/holder.out" 2>/dev/null && break; sleep 0.1; done
         fi ;;
@@ -1088,8 +1090,10 @@ def _held(path: Path) -> bool:
 def test_the_settings_write_holds_the_owner_lock(rig: Rig) -> None:
     """While the installer writes config.json, a runtime that starts cannot take the lock."""
     rig.data.mkdir(parents=True)
-    fifo = rig.data / "config.json.tmp"
-    os.mkfifo(fifo)  # the write blocks in its open of the temporary file until we read it
+    fifo = rig.data / "config.json"
+    # the installer reads the settings only once it holds the lock, and its read of this FIFO
+    # waits for us: a writer can open it only then, so the probe never races the lock
+    os.mkfifo(fifo)
     proc = subprocess.Popen(
         [BASH, str(INSTALL), "--cao-url", "http://127.0.0.1:9890"],
         env=rig.env,
@@ -1098,17 +1102,27 @@ def test_the_settings_write_holds_the_owner_lock(rig: Rig) -> None:
         text=True,
     )
     try:
-        # the installer's write cannot end before we read the FIFO, so once it holds the lock it
-        # keeps it: wait for that, as a runtime that starts would see it
         deadline = time.monotonic() + 30
-        while not _held(rig.data / "owner.lock"):
+        while True:
+            try:  # succeeds once the installer has the FIFO open for its read
+                writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                break
+            except OSError as exc:
+                assert exc.errno == errno.ENXIO, exc
             assert proc.poll() is None, proc.communicate()[1]
-            assert time.monotonic() < deadline, "the installer never held owner.lock"
+            assert time.monotonic() < deadline, "the installer never read config.json"
             time.sleep(0.05)
-        with open(fifo, encoding="utf-8") as pipe:  # let the write finish
-            assert json.loads(pipe.read())["cao_url"] == "http://127.0.0.1:9890"
+        try:
+            assert _held(
+                rig.data / "owner.lock"
+            ), "the installer reads the settings without the lock"
+            os.write(writer, b"{}\n")
+        finally:
+            os.close(writer)  # the installer's read ends; it saves the address and exits
         out, err = proc.communicate(timeout=60)
         assert proc.returncode == 0, err
+        saved = json.loads(fifo.read_text(encoding="utf-8"))  # now the saved file
+        assert saved["cao_url"] == "http://127.0.0.1:9890"
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -1253,7 +1267,7 @@ def test_a_second_installer_is_refused_while_one_runs(rig: Rig, tmp_path: Path) 
     assert rig.desktop.resolve() == HERMES_DIR / "desktop"
 
 
-def test_a_killed_installer_leaves_no_lock(rig: Rig) -> None:
+def test_a_killed_installer_keeps_the_lock_until_its_hermes_command_ends(rig: Rig) -> None:
     first = subprocess.Popen(
         [BASH, str(INSTALL)],
         env={**rig.env, "STUB_BLOCK": "1"},
@@ -1263,12 +1277,30 @@ def test_a_killed_installer_leaves_no_lock(rig: Rig) -> None:
     )
     try:
         _wait_for(rig.state / "blocked", first)
-        first.kill()  # kill -9; its hermes (the stub) still runs, without the lock
+        first.kill()  # kill -9 of the installer; its hermes enable (the stub) still runs
         first.wait(timeout=30)
-        out = rig.run()
-        assert out.returncode == 0, out.stderr
+        before = rig.snapshot()
+        out = rig.run("--uninstall")
+        assert out.returncode == 2, out.stderr
+        assert "another install.sh" in out.stderr, "the enable in flight still holds the lock"
+        assert rig.snapshot() == before
     finally:
         (rig.state / "go").touch()
+    # once that enable has ended, the lock is free: no lock is left behind
+    deadline = time.monotonic() + 30
+    while True:
+        out = rig.run("--uninstall")
+        if out.returncode != 2 or "another install.sh" not in out.stderr:
+            break
+        assert time.monotonic() < deadline, "the lock outlived the hermes command"
+        time.sleep(0.1)
+    assert out.returncode == 0, out.stderr
+    plugin_calls = [c for c in rig.calls() if "plugins" in c]
+    assert plugin_calls[-2:] == [
+        "--profile default plugins enable cao-shelf",
+        "--profile default plugins disable cao-shelf",
+    ], "the uninstall's disable runs after the surviving enable, not before it"
+    assert not (rig.state / "enabled").exists()
 
 
 def test_after_a_purge_no_settings_are_said_to_stay(rig: Rig) -> None:
@@ -1278,3 +1310,103 @@ def test_after_a_purge_no_settings_are_said_to_stay(rig: Rig) -> None:
     out = rig.run("--uninstall")
     assert out.returncode == 0, out.stderr
     assert "Settings and history stay" not in out.stdout, "the folder holds only owner.lock"
+
+
+def test_uninstall_without_a_hermes_home_ends_at_once(rig: Rig) -> None:
+    assert not rig.hermes_home.exists()
+    out = rig.run("--uninstall", "--purge-data")
+    assert out.returncode == 0, out.stderr
+    assert f"{rig.hermes_home} does not exist. Nothing to remove." in out.stdout
+    assert not rig.hermes_home.exists() and rig.calls() == []
+
+
+def test_a_legacy_page_link_to_another_checkout_anywhere_follows_the_ownership_rule(
+    rig: Rig, tmp_path: Path
+) -> None:
+    # another checkout's plugin folder that is not at a */cao-shelf/hermes path
+    other = _plugin_folder(tmp_path / "checkout" / "hermes")
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(other / "desktop" / "plugin.js")
+    out = rig.run()
+    assert out.returncode == 2
+    text = " ".join(out.stderr.split())
+    assert "not to this checkout" in text and "--replace" in text
+    out = rig.run("--replace")
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+    [backup] = rig.backups()
+    assert (backup / "plugin.js").resolve() == other / "desktop" / "plugin.js"
+
+
+def test_a_legacy_page_link_through_another_path_to_this_checkout_is_ours(
+    rig: Rig, tmp_path: Path
+) -> None:
+    alias = tmp_path / "alias"
+    alias.symlink_to(HERMES_DIR)
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(alias / "desktop" / "plugin.js")
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.resolve() == HERMES_DIR / "desktop"
+
+
+def test_a_stale_legacy_page_link_elsewhere_is_still_not_ours(rig: Rig, tmp_path: Path) -> None:
+    page = tmp_path / "someone" / "page.js"
+    page.parent.mkdir(parents=True)
+    page.write_text("//\n", encoding="utf-8")
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(page)
+    out = rig.run()
+    assert out.returncode == 2
+    assert "holds other files" in out.stderr
+
+
+@needs_file_modes
+def test_a_failed_removal_without_hermes_does_not_say_the_plugin_is_disabled(rig: Rig) -> None:
+    assert rig.run().returncode == 0
+    (rig.bin / "hermes").unlink()
+    plugins = rig.hermes_home / "plugins"
+    plugins.chmod(0o500)
+    try:
+        out = rig.run("--uninstall")
+    finally:
+        plugins.chmod(0o700)
+    assert out.returncode == 1
+    text = " ".join(out.stderr.split())
+    assert "could not remove" in text and "The plugin is not disabled" in text
+    assert "The plugin is disabled" not in text
+
+
+@needs_file_modes
+def test_a_failed_removal_after_a_failed_stale_disable_says_it_is_not_disabled(
+    rig: Rig, tmp_path: Path
+) -> None:
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(tmp_path / "moved-away" / "hermes")
+    plugins = rig.hermes_home / "plugins"
+    plugins.chmod(0o500)
+    try:
+        out = rig.run("--uninstall", STUB_FAIL="disable")
+    finally:
+        plugins.chmod(0o700)
+    assert out.returncode == 1
+    text = " ".join(out.stderr.split())
+    assert "The plugin is not disabled" in text and "The plugin is disabled" not in text
+
+
+@needs_file_modes
+def test_a_failed_purge_without_hermes_does_not_say_the_plugin_is_disabled(rig: Rig) -> None:
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    (rig.bin / "hermes").unlink()
+    stuck = rig.data / "stuck"
+    stuck.mkdir()
+    (stuck / "file").write_text("x", encoding="utf-8")
+    stuck.chmod(0o500)  # its file cannot be removed
+    try:
+        out = rig.run("--uninstall", "--purge-data")
+    finally:
+        stuck.chmod(0o700)
+    assert out.returncode == 1
+    text = " ".join(out.stderr.split())
+    assert f"could not remove {rig.data}" in text
+    assert "The plugin is not disabled" in text and "The plugin is disabled" not in text

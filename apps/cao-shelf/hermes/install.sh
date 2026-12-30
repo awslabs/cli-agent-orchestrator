@@ -147,19 +147,20 @@ run() { # print the command; run it unless --dry-run
   printf '+'
   printf ' %q' "$@"
   printf '\n'
-  # without fd 9 (the installer lock): a process the command leaves running cannot keep the lock
-  [ "$DRY_RUN" = 1 ] || "$@" 9<&-
+  [ "$DRY_RUN" = 1 ] || "$@"
 }
 
 # One installer at a time in a Hermes home: two would each check the links, then each change them
 # (one checkout's plugin link beside another's page). The lock is a flock on the home folder,
 # opened on fd 9 of this shell: the python3 that takes it exits, and the lock stays with the open
-# folder until this shell ends. The OS drops it then, also on kill -9; no lock file is left.
+# folder until this shell ends. The OS drops it then, also on kill -9; no lock file is left. The
+# commands this shell runs inherit fd 9, so a hermes enable or disable that outlives a killed
+# installer keeps the lock until it ends. Hermes starts its detached children with close_fds, so
+# none of them keeps it.
 installer_lock() {
   local code=0 why
   [ "$DRY_RUN" = 0 ] || return 0
   if [ ! -d "$HOME_DIR" ]; then
-    [ "$UNINSTALL" = 0 ] || return 0
     mkdir -p "$HOME_DIR" || die 1 "could not create $HOME_DIR. Nothing else was changed."
   fi
   exec 9<"$HOME_DIR" || die 2 "cannot open $HOME_DIR to lock it against a second install.sh. Nothing was changed."
@@ -344,11 +345,18 @@ desktop_is_replaceable() {
     esac
   done
   if [ -L "$DESKTOP_DIR/plugin.js" ]; then
-    # the older per-file install linked a checkout's apps/cao-shelf/hermes/desktop/plugin.js (this
-    # checkout or a moved one); a link to any other page is not ours
-    case "$(readlink "$DESKTOP_DIR/plugin.js")" in
-      */cao-shelf/hermes/desktop/plugin.js) ;;
-      *) return 1 ;;
+    # the older per-file install linked a checkout's desktop/plugin.js. By where it resolves: this
+    # checkout (also through another path to it), or another checkout's CAO Shelf plugin folder,
+    # which check_link then names (--replace). A stale link (gone, or not into a CAO Shelf plugin
+    # folder) is ours only by its path: a moved checkout or the old examples/ path.
+    case "$(link_kind "$DESKTOP_DIR/plugin.js" "$HERE/desktop/plugin.js" 2)" in
+      ours | other) ;;
+      *)
+        case "$(readlink "$DESKTOP_DIR/plugin.js")" in
+          */cao-shelf/hermes/desktop/plugin.js) ;;
+          *) return 1 ;;
+        esac
+        ;;
     esac
     # a marker beside it must name this package too
     [ -e "$DESKTOP_DIR/.hermes-package.json" ] || [ -L "$DESKTOP_DIR/.hermes-package.json" ] || return 0
@@ -395,8 +403,22 @@ data_holds_more() {
   return 1
 }
 
+# What the uninstall did about plugins.enabled, for its messages.
+disable_note() {
+  if [ "$disabled" = 1 ]; then
+    echo "The plugin is disabled"
+  else
+    echo "The plugin is not disabled (plugins.enabled may still name it)"
+  fi
+}
+
 uninstall() {
-  local have_hermes=1 removed=() left=() item lock code pkind dkind
+  local have_hermes=1 disabled=0 removed=() left=() item lock code pkind dkind
+  # no Hermes home: nothing of this install can be there, and nothing is changed
+  if [ ! -d "$HOME_DIR" ]; then
+    echo "No CAO Shelf install was found: $HOME_DIR does not exist. Nothing to remove."
+    exit 0
+  fi
   installer_lock
   pkind="$(path_kind "$PLUGIN_LINK" "$HERE" 0)"
   dkind="$(path_kind "$DESKTOP_DIR" "$HERE/desktop" 1)"
@@ -431,17 +453,24 @@ uninstall() {
   fi
   case "$pkind" in
     ours)
-      [ "$have_hermes" = 0 ] || hermes_cmd plugins disable "$NAME"
-      run rm "$PLUGIN_LINK" || die 1 "could not remove $PLUGIN_LINK. The plugin is disabled; the links are still in place."
+      if [ "$have_hermes" = 1 ]; then
+        hermes_cmd plugins disable "$NAME"
+        disabled=1
+      fi
+      run rm "$PLUGIN_LINK" || die 1 "could not remove $PLUGIN_LINK. $(disable_note); the links are still in place."
       removed+=("$PLUGIN_LINK")
       ;;
     gone | foreign)
       echo "install.sh: $PLUGIN_LINK linked to $(readlink "$PLUGIN_LINK"), $(stale_why "$pkind"): it is removed." >&2
       # Hermes finds no plugin behind a stale link, so its disable can fail: that is not fatal
-      if [ "$have_hermes" = 1 ] && ! run hermes --profile default plugins disable "$NAME" </dev/null; then
-        echo "install.sh: hermes could not disable $NAME behind the stale link; plugins.enabled may still name it, and it loads nothing." >&2
+      if [ "$have_hermes" = 1 ]; then
+        if run hermes --profile default plugins disable "$NAME" </dev/null; then
+          disabled=1
+        else
+          echo "install.sh: hermes could not disable $NAME behind the stale link; plugins.enabled may still name it, and it loads nothing." >&2
+        fi
       fi
-      run rm "$PLUGIN_LINK" || die 1 "could not remove $PLUGIN_LINK. The plugin is disabled; the links are still in place."
+      run rm "$PLUGIN_LINK" || die 1 "could not remove $PLUGIN_LINK. $(disable_note); the links are still in place."
       removed+=("$PLUGIN_LINK")
       ;;
     other | real)
@@ -479,7 +508,8 @@ uninstall() {
     else
       code=0
       lock="$(owner_lock purge)" || code=$?
-      local done_so_far="The plugin is disabled and its links are removed"
+      local done_so_far
+      done_so_far="$(disable_note); its links are removed"
       [ "${#removed[@]}" -gt 0 ] || done_so_far="No link of this checkout was there"
       case "$code" in
         0) ;;
