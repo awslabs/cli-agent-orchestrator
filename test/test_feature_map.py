@@ -111,8 +111,18 @@ _COMMAND = re.compile(
     r'(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:fmap_run\s+|"\$\{fmap_env\[@\]\}"\s+)?'
     r"(cao(?:-server)?|curl)(?=\s|$)"
 )
-_CAO_URL = re.compile(r"\$fmap_url(/[^?#]*)")
-_HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?([a-zA-Z_]\w*)")
+_CAO_URL = re.compile(r"\$(?:fmap_url|\{fmap_url\})(/[^?#]*)")
+_LOOPBACK_URL = re.compile(r"https?://(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=[:/?#]|$)", re.I)
+_CURL_METHOD_FLAG = re.compile(
+    r"--(?:request|data(?:-[a-z]+)*|json|form(?:-string)?|head|get|upload-file)(?:=|$)"
+    r"|-[fsSv]*[XdFGIT]"
+)
+# Match quoted words, escapes, and comments as well, so their contents are never
+# searched for a heredoc operator. Only the operator branch captures a delimiter.
+_HEREDOC = re.compile(
+    r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.|(?<!\S)#[^\n]*"""
+    r"""|(?<!<)<<(?!<)-?[ \t]*(?P<quote>['"]?)(?P<delimiter>[a-zA-Z_]\w*)(?P=quote)"""
+)
 _ROUTE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s\x60?'\"\[,;)]+)")
 _CODE_SPAN = re.compile(r"(?<!\x60)\x60([^\x60]+)\x60(?!\x60)")
 _PARAMETER = re.compile(r"\{[^}/]+\}|<[^>/]+>")
@@ -215,8 +225,10 @@ def _shell_statements(block, first_line):
             continue  # The next line may close a quoted prompt.
         yield start, statement
         parts.clear()
-        if heredoc := _HEREDOC.search(statement):
-            delimiter = heredoc[1]
+        for match in _HEREDOC.finditer(statement):
+            if match["delimiter"]:
+                delimiter = match["delimiter"]
+                break
     if parts:
         yield start, "\n".join(parts)
 
@@ -229,10 +241,20 @@ def _route_exists(method, path, routes):
 
 
 def _curl_errors(tokens, routes):
-    method = next((value for flag, value in zip(tokens, tokens[1:]) if flag == "-X"), "GET")
+    if any(_LOOPBACK_URL.match(word) for word in tokens):
+        yield "use $fmap_url for loopback curl URLs"
+        return
+    paths = [url[1] for word in tokens if (url := _CAO_URL.match(word))]
+    if not paths:
+        return
     for word in tokens:
-        if (url := _CAO_URL.match(word)) and not _route_exists(method, url[1], routes):
-            yield f"unknown route {method} {url[1]}"
+        if word != "-X" and _CURL_METHOD_FLAG.match(word):
+            yield f"unsupported curl method flag {word!r}"
+            return
+    method = next((value for flag, value in zip(tokens, tokens[1:]) if flag == "-X"), "GET")
+    for path in paths:
+        if not _route_exists(method, path, routes):
+            yield f"unknown route {method} {path}"
 
 
 def _cli_errors(command, tokens, commands):
@@ -350,6 +372,29 @@ def test_feature_map_curl_errors(surfaces, statement, error):
     source = f"heading\n\n```bash\n{statement}\n```\n"
     assert list(_name_errors(source, "entry.md", *surfaces)) == [
         f"entry.md:4: unknown route {error}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "error"),
+    [
+        ('curl --request DELETE "$fmap_url/health"', "unsupported curl method flag '--request'"),
+        ('curl -XPOST "$fmap_url/health"', "unsupported curl method flag '-XPOST'"),
+        ('curl -d data "$fmap_url/health"', "unsupported curl method flag '-d'"),
+        ('curl "http://127.0.0.1:8000/health"', "use $fmap_url for loopback curl URLs"),
+        ('curl "${fmap_url}/does-not-exist"', "unknown route GET /does-not-exist"),
+    ],
+)
+def test_feature_map_curl_method_and_url_forms(surfaces, statement, error):
+    source = f"```bash\n{statement}\n```\n"
+    assert list(_name_errors(source, "entry.md", *surfaces)) == [f"entry.md:2: {error}"]
+
+
+@pytest.mark.parametrize("line", ['echo "use <<EOF"', "echo 'use <<EOF'", "echo use # <<EOF"])
+def test_feature_map_ignores_heredoc_markers_in_text(surfaces, line):
+    source = f"```bash\n{line}\ncao session list --bogus\n```\n"
+    assert list(_name_errors(source, "entry.md", *surfaces)) == [
+        "entry.md:3: unknown option '--bogus' on 'cao session list'"
     ]
 
 

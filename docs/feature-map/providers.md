@@ -5,7 +5,9 @@ screen into a CAO status, and every handoff, assign and inbox delivery depends o
 status being right. Most provider bugs look like "the agent is stuck" or "the answer
 never came", so this file is mostly about which signals to trust.
 
-Unless noted, code citations were checked against `5a417bb55c4c32a1c7cc0255d20d274252603283`. The Claude Code and OpenCode citations refer to PR #1822 and `c864393fa465da00f31bd4b2c9d77874b8714907` respectively.
+Unless noted, code citations were checked against `5a417bb55c4c32a1c7cc0255d20d274252603283`.
+The `providers/claude_code.py` line numbers refer to PR #1822. The OpenCode startup
+facts refer to `c864393fa465da00f31bd4b2c9d77874b8714907`.
 
 ## What exists
 

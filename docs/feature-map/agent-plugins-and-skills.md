@@ -81,7 +81,7 @@ skill, with no server or provider login.
 ```bash
 (
     set -eu
-    fmap_plugin_root=$(mktemp -d)
+    fmap_plugin_root=$(mktemp -d) || exit 1
     trap 'rm -r -- "$fmap_plugin_root"' EXIT
     export CAO_HOME_DIR="$fmap_plugin_root/cao"
     export CAO_AGENT_PLUGINS_ENABLED=1

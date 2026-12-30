@@ -72,7 +72,8 @@ and previews it for the mock provider without a server, provider binary or login
 
 ```bash
 (
-    export CAO_HOME_DIR="$(mktemp -d)"
+    CAO_HOME_DIR=$(mktemp -d) || exit 1
+    export CAO_HOME_DIR
     trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
     cao profile validate developer
     cao profile preview --provider mock_cli -- developer
@@ -119,6 +120,6 @@ Starting an actual OpenCode agent also needs a provider login.
   personal config do not carry over.
 - **Symptom:** editing the built-in profile in the repo changes nothing at
   launch. **Cause:** once installed, the local `agent-store/` copy shadows
-  the built-in (see the Drive output: `profile show` resolves the local
-  path). **Fix:** edit or remove the local copy (`cao profile remove`), or
+  the built-in (`utils/agent_profiles.py`, `_read_installed_agent_profile_source`).
+  **Fix:** edit or remove the local copy (`cao profile remove`), or
   reinstall after changing the source.

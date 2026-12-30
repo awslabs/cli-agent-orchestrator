@@ -3,7 +3,7 @@
 ## Why this exists
 
 Coding agents copy what they see and guess what things are called. CAO has many
-moving parts: 14 real providers plus a mock one (`ProviderType`, `models/provider.py:4-21`),
+moving parts: 14 real providers plus a mock one (`ProviderType`, `models/provider.py:4-22`),
 three terminal backends (`tmux`, `herdr`, `herdr-app`; `backends/factory.py:27-107`), sessions,
 terminals, an inbox, workflows and memory. The facts about how to check each part are
 spread across `docs/`, test files, skills and PR threads. Some of the most useful facts
@@ -31,8 +31,10 @@ depth instead of copying it.
 
 - Write full CAO command paths and their flags together in backticks or a Bash
   block. Write HTTP method and path together, with braces for route parameters.
-  Use `fmap_run` for CAO and curl commands in server Drives. The test checks
-  these command forms and loopback curl URLs. Put output in a `text` block.
+  Use `fmap_run` for CAO and curl commands in server Drives. For curl, use
+  `$fmap_url` or `${fmap_url}` for the server and give a separate `-X METHOD` when
+  the route uses a method other than GET. The test checks these forms.
+  Put sample output in a `text` block.
 - Commands assume a fresh install and the scratch server below where a server is needed.
 - Sample output is illustrative, reformatted and abbreviated with `…`. Ids such as
   `cao-<id>` and `<terminal-id>` stand for the random ids CAO prints.
@@ -40,7 +42,7 @@ depth instead of copying it.
   commit the entry was last checked against). An item that could not be checked against
   code, a doc or a run says "unverified", so a reader knows to check it before relying on it.
 
-Run server Drives from a checkout with CAO and tmux on PATH. Paste the setup
+Run server Drives from the repository root with CAO and tmux on PATH. Paste the setup
 and the Drive block into the same Bash shell. If your tool opens a new shell
 for each command, send both complete blocks in one command. The exit trap stops
 the scratch server and its tmux socket. You can also run `fmap_stop` when done.
@@ -144,7 +146,7 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 
 ## Adding an entry
 
-Copy the four headings from an existing file. Write the Drive step by running it, and
-paste the real output. For each "what usually lies" item, cite the code or doc that
+Copy the four headings from an existing file. Run the Drive commands and summarize
+the key expected values after the block. For each "what usually lies" item, cite the code or doc that
 backs it, or mark it "unverified". Then add the file to the table
 above.

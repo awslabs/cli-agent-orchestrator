@@ -24,7 +24,7 @@ This uses a scratch CAO home and a scratch repository, and stays offline:
 ```bash
 (
 set -eu
-fmap_action=$(mktemp -d)
+fmap_action=$(mktemp -d) || exit 1
 trap 'rm -r -- "$fmap_action"' EXIT
 export CAO_HOME_DIR="$fmap_action/cao"
 cd "$fmap_action"

@@ -88,7 +88,7 @@ Run `cd web && npm test -- src/test/xterm-session.test.ts` to check swipe direct
 tap focus, desktop wheel, multi-touch and listener cleanup.
 For the phone shell, run `cd web && npm test -- src/test/bottom-bar.test.tsx src/test/inbox-screen.test.tsx src/test/more-screen.test.tsx src/test/app-routes.test.tsx`.
 Expect four passing test files covering navigation, Inbox loading and failures, More, and hash routes.
-From `web/`, with the project’s Playwright browsers already installed, run
+From `web/`, run `npm run test:e2e:install` once to install the Playwright browsers, then run
 `npx playwright test e2e/phone.spec.ts e2e/desktop.spec.ts --project=chromium-390x844 --project=desktop-1280 --project=desktop-1024 --workers=1`.
 Expect phone and desktop Chromium checks to pass against the fixture-backed production build.
 To exercise the ephemeral marker, run:

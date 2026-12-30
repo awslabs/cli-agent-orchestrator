@@ -75,7 +75,8 @@ No server or provider login is needed.
 ```bash
 (
     set -eu
-    export CAO_HOME_DIR="$(mktemp -d)"
+    CAO_HOME_DIR=$(mktemp -d) || exit 1
+    export CAO_HOME_DIR
     trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
     cao init
     cao memory store 'Ship after review' --scope global --key release-check --kind ruling
@@ -146,7 +147,8 @@ Check a synthetic provider note without reading a real provider directory.
 ```bash
 (
     set -eu
-    export CAO_HOME_DIR="$(mktemp -d)"
+    CAO_HOME_DIR=$(mktemp -d) || exit 1
+    export CAO_HOME_DIR
     trap 'rm -r -- "$CAO_HOME_DIR"' EXIT
     cao init
     mkdir "$CAO_HOME_DIR/provider-notes"
