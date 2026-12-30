@@ -6,9 +6,9 @@
 #
 # Install:
 #   1. Find `hermes` on PATH.
-#   2. Check the CAO address (with --cao-url, or CAO_SHELF_CAO_URL).
-#   3. Link this folder into <home>/plugins/cao-shelf (the Python routes), save the CAO address in
-#      the plugin's settings, and run `hermes plugins enable cao-shelf`.
+#   2. Check the CAO address given with --cao-url.
+#   3. Save that address in the plugin's settings, link this folder into <home>/plugins/cao-shelf
+#      (the Python routes), and run `hermes plugins enable cao-shelf`.
 #   4. Link desktop/ into <home>/desktop-plugins/cao-shelf (the page). Hermes reads the page through
 #      a linked folder, not a linked plugin.js. The folder of an older install is moved, never
 #      deleted, to <home>/cao-shelf-desktop-backup-<time>: outside desktop-plugins, where Hermes
@@ -26,13 +26,18 @@
 # the root home Hermes uses: not a profile under profiles/, and not a folder inside ~/.hermes.
 # Remote control (a relay profile) is not in this version.
 #
+# One install.sh at a time per Hermes home: a second one refuses while the first runs (a lock on the
+# home folder, which the OS drops when the first ends, also when it is killed).
+#
 # --cao-url and --purge-data hold the plugin's own lock (<home>/plugin-data/cao-shelf/owner.lock)
-# while they write or remove that folder, so no Hermes process can start running this CAO Shelf in
+# while they write or empty that folder, so no Hermes process can start running this CAO Shelf in
 # between. While a Hermes process runs it (it holds the lock), both refuse: quit Hermes first
 # (`hermes --profile default gateway stop`, and any standalone dashboard or serve), or set the
-# address in Settings. Hermes reads an exported CAO_SHELF_CAO_URL before config.json.
-# --purge-data also refuses while a link belongs to another checkout, and when plugin-data/cao-shelf
-# is itself a link.
+# address in Settings. --purge-data removes everything in the folder but owner.lock, which stays
+# (empty) so that every Hermes process locks that same file. Hermes reads an exported
+# CAO_SHELF_CAO_URL before config.json. Both refuse while CAO_SHELF_DATA_DIR is set: the plugin then
+# keeps its settings in that folder, not in plugin-data/cao-shelf. --purge-data also refuses while
+# a link belongs to another checkout, and when plugin-data/cao-shelf is itself a link.
 #
 # The page with several machines calls the plugin's RPC methods, which the gateway registers only
 # when it loads its plugins: run `hermes --profile default gateway restart` if no gateway was
@@ -41,7 +46,7 @@
 # Exit codes: 0 done; 1 a file step failed (mkdir, ln, mv, rm or the settings write); 2 usage, and
 # nothing was changed (hermes or python3 missing, shelf-core missing, bad CAO address, a home or path
 # that is not ours, another checkout's link, a held or untestable owner.lock, a linked data
-# folder); 5 a hermes command failed.
+# folder, CAO_SHELF_DATA_DIR set, another install.sh running); 5 a hermes command failed.
 
 set -euo pipefail
 
@@ -54,8 +59,7 @@ UNINSTALL=0
 PURGE=0
 REPLACE=0
 ENV_CAO_URL="${CAO_SHELF_CAO_URL:-}"
-CAO_URL="$ENV_CAO_URL"
-CAO_URL_FLAG=0
+CAO_URL=""
 
 usage() {
   sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -71,13 +75,11 @@ while [ $# -gt 0 ]; do
     --cao-url)
       [ $# -ge 2 ] && [ -n "$2" ] || die 2 "--cao-url needs a value"
       CAO_URL="$2"
-      CAO_URL_FLAG=1
       shift 2
       ;;
     --cao-url=*)
       CAO_URL="${1#--cao-url=}"
       [ -n "$CAO_URL" ] || die 2 "--cao-url needs a value"
-      CAO_URL_FLAG=1
       shift
       ;;
     --replace) REPLACE=1; shift ;;
@@ -132,11 +134,50 @@ PLUGIN_LINK="$HOME_DIR/plugins/$NAME"
 DESKTOP_DIR="$HOME_DIR/desktop-plugins/$NAME"
 DATA_DIR="$HOME_DIR/plugin-data/$NAME"
 
+# Outside Kiro Crew the plugin keeps its settings and history in $CAO_SHELF_DATA_DIR when it is set
+# (dashboard/plugin_api.py _data_dir). This installer writes and empties only the default folder.
+if [ -n "${CAO_SHELF_DATA_DIR:-}" ] && [ -z "${KIROCREW_SPAWNED+set}" ]; then
+  [ -z "$CAO_URL" ] ||
+    die 2 "--cao-url refused: CAO_SHELF_DATA_DIR is set ($CAO_SHELF_DATA_DIR), so a Hermes process started with it reads its settings there, not in $DATA_DIR. Unset it and run this again, or set the address in Settings on the page. Nothing was changed."
+  [ "$PURGE" = 0 ] ||
+    die 2 "--purge-data refused: CAO_SHELF_DATA_DIR is set ($CAO_SHELF_DATA_DIR), so a Hermes process started with it keeps its settings and history there, not in $DATA_DIR. This installer empties only $DATA_DIR: unset the variable and run this again. Nothing was changed."
+fi
+
 run() { # print the command; run it unless --dry-run
   printf '+'
   printf ' %q' "$@"
   printf '\n'
-  [ "$DRY_RUN" = 1 ] || "$@"
+  # without fd 9 (the installer lock): a process the command leaves running cannot keep the lock
+  [ "$DRY_RUN" = 1 ] || "$@" 9<&-
+}
+
+# One installer at a time in a Hermes home: two would each check the links, then each change them
+# (one checkout's plugin link beside another's page). The lock is a flock on the home folder,
+# opened on fd 9 of this shell: the python3 that takes it exits, and the lock stays with the open
+# folder until this shell ends. The OS drops it then, also on kill -9; no lock file is left.
+installer_lock() {
+  local code=0 why
+  [ "$DRY_RUN" = 0 ] || return 0
+  if [ ! -d "$HOME_DIR" ]; then
+    [ "$UNINSTALL" = 0 ] || return 0
+    mkdir -p "$HOME_DIR" || die 1 "could not create $HOME_DIR. Nothing else was changed."
+  fi
+  exec 9<"$HOME_DIR" || die 2 "cannot open $HOME_DIR to lock it against a second install.sh. Nothing was changed."
+  why="$(python3 -I -c '
+import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(3)
+except OSError as exc:
+    print(exc)
+    sys.exit(4)
+')" || code=$?
+  case "$code" in
+    0) ;;
+    3) die 2 "another install.sh is installing or removing CAO Shelf in $HOME_DIR. Wait until it ends, then run this again. Nothing was changed." ;;
+    *) die 2 "cannot lock $HOME_DIR against a second install.sh (${why:-python3 failed}). Nothing was changed." ;;
+  esac
 }
 
 hermes_cmd() { # a hermes command on the root profile; exit 5 when it fails
@@ -209,9 +250,9 @@ backup_path() {
 # The plugin's own lock on <data>/owner.lock: the same non-blocking flock its runtime takes before
 # it reads or writes the folder (the OS drops it when that process exits; a link there is not
 # followed). MODE probe: only test it (the file is not created). MODE config URL: hold it while the
-# CAO address is saved. MODE purge: hold it while the folder is removed, owner.lock last. Exit 0
+# CAO address is saved. MODE purge: hold it while everything else in the folder is removed. Exit 0
 # done; 3 a live process holds it (its record on stdout); 4 cannot tell (the error on stdout);
-# 5 the step failed (the error on stdout); 6 a file appeared in the folder during the purge.
+# 5 the step failed (the error on stdout).
 owner_lock() { # owner_lock MODE [URL]
   python3 -I - "$1" "$DATA_DIR" "$SHELF_CORE" "${2:-}" <<'PY'
 import errno, fcntl, json, os, shutil, sys, time
@@ -264,6 +305,8 @@ try:
 
         ConfigStore(Path(data) / "config.json").update({"cao_url": url})
     elif mode == "purge":
+        # owner.lock stays: a process that opened it before this lock locks this same file after
+        # it, as every later one does. Removed, it would let one lock the old file and one a new.
         for entry in os.scandir(data):
             if entry.name == "owner.lock":
                 continue
@@ -271,14 +314,7 @@ try:
                 shutil.rmtree(entry.path)
             else:
                 os.unlink(entry.path)
-        os.unlink(lock)
-        try:
-            os.rmdir(data)
-        except OSError as exc:
-            if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                print(error(exc))
-                sys.exit(6)
-            raise
+        os.ftruncate(fd, 0)  # the record of the last owner
 except OSError as exc:
     print(error(exc))
     sys.exit(5)
@@ -349,8 +385,19 @@ path_kind() { # path_kind PATH OURS UP
   fi
 }
 
+# Whether the data folder holds anything but owner.lock: an earlier purge left only that file.
+data_holds_more() {
+  local f
+  for f in "$DATA_DIR"/* "$DATA_DIR"/.[!.]* "$DATA_DIR"/..?*; do
+    [ -e "$f" ] || [ -L "$f" ] || continue # a pattern that matched nothing
+    [ "$(basename "$f")" = owner.lock ] || return 0
+  done
+  return 1
+}
+
 uninstall() {
   local have_hermes=1 removed=() left=() item lock code pkind dkind
+  installer_lock
   pkind="$(path_kind "$PLUGIN_LINK" "$HERE" 0)"
   dkind="$(path_kind "$DESKTOP_DIR" "$HERE/desktop" 1)"
   if [ "$PURGE" = 1 ]; then
@@ -366,7 +413,7 @@ uninstall() {
     if [ -L "$DATA_DIR" ]; then
       die 2 "--purge-data refused: $DATA_DIR is a link to $(readlink "$DATA_DIR"). $QUIT_HERMES Then remove the settings and history there by hand, and the link with rm $DATA_DIR. Nothing was changed."
     fi
-    # a process that runs the plugin keeps writing the folder, and another could lock a new one beside it
+    # a process that runs the plugin keeps writing the folder
     if [ -d "$DATA_DIR" ]; then
       code=0
       lock="$(owner_lock probe)" || code=$?
@@ -428,7 +475,7 @@ uninstall() {
   local purged=0
   if [ "$PURGE" = 1 ] && [ -d "$DATA_DIR" ]; then
     if [ "$DRY_RUN" = 1 ]; then
-      echo "+ rm -rf $DATA_DIR (holding its owner.lock)"
+      echo "+ remove everything in $DATA_DIR but owner.lock (holding that lock)"
     else
       code=0
       lock="$(owner_lock purge)" || code=$?
@@ -437,7 +484,6 @@ uninstall() {
       case "$code" in
         0) ;;
         3) die 1 "a Hermes process took owner.lock$lock after the first check, so $DATA_DIR stays. $done_so_far. $QUIT_HERMES Then run --uninstall --purge-data again." ;;
-        6) die 1 "a Hermes process wrote into $DATA_DIR during the purge ($lock), so the folder stays. $done_so_far. $QUIT_HERMES Then run --uninstall --purge-data again." ;;
         4) die 1 "cannot tell whether a Hermes process holds $DATA_DIR/owner.lock ($lock), so the folder stays. $done_so_far." ;;
         *) die 1 "could not remove $DATA_DIR (${lock:-python3 failed}); part of it may be gone. $done_so_far." ;;
       esac
@@ -447,7 +493,7 @@ uninstall() {
   # say only what happened: nothing to remove, a dry run, or a removal
   if [ "${#removed[@]}" = 0 ]; then
     echo "No CAO Shelf install from this checkout was found in $HOME_DIR."
-    [ "$purged" = 0 ] || echo "$( [ "$DRY_RUN" = 1 ] && echo "Dry run: would remove" || echo "Removed") settings and history in $DATA_DIR."
+    [ "$purged" = 0 ] || echo "$( [ "$DRY_RUN" = 1 ] && echo "Dry run: would remove" || echo "Removed") settings and history in $DATA_DIR (its owner.lock stays)."
   elif [ "$DRY_RUN" = 1 ]; then
     echo "Dry run: nothing was changed. The commands above would remove CAO Shelf from Hermes."
   elif [ "${#left[@]}" = 0 ]; then
@@ -458,19 +504,15 @@ uninstall() {
     for item in "${left[@]}"; do echo "Left $item."; done
     echo "Run Reload desktop plugins in the Hermes app."
   fi
-  if [ "$PURGE" = 0 ] && [ -d "$DATA_DIR" ]; then
+  if [ "$PURGE" = 0 ] && data_holds_more; then
     echo "Settings and history stay in $DATA_DIR (remove them with --uninstall --purge-data)."
   fi
 }
 
-install() {
-  [ -f "$SHELF_CORE/cao_shelf/__init__.py" ] || die 2 "shelf-core not found at $SHELF_CORE. Run this script from the repository checkout."
-  [ -f "$HERE/desktop/plugin.js" ] || die 2 "the page is not built: $HERE/desktop/plugin.js is missing."
-  check_tools
-
-  if [ -n "$CAO_URL" ]; then
-    # The same check the backend makes (http, loopback only); the normalised address is saved.
-    CAO_URL="$(python3 -I - "$SHELF_CORE" "$CAO_URL" <<'PY'
+# The CAO address as the backend checks and saves it (http, loopback only), on stdout; exit 1 when it
+# is refused (the reason on stderr), 3 when python3 cannot import shelf-core.
+normal_cao_url() { # normal_cao_url URL
+  python3 -I - "$SHELF_CORE" "$1" <<'PY'
 import sys
 sys.path.insert(0, sys.argv[1])
 try:
@@ -485,13 +527,23 @@ except ShelfError as err:
     print(err.message, file=sys.stderr)
     sys.exit(1)
 PY
-)" || {
+}
+
+install() {
+  [ -f "$SHELF_CORE/cao_shelf/__init__.py" ] || die 2 "shelf-core not found at $SHELF_CORE. Run this script from the repository checkout."
+  [ -f "$HERE/desktop/plugin.js" ] || die 2 "the page is not built: $HERE/desktop/plugin.js is missing."
+  check_tools
+
+  if [ -n "$CAO_URL" ]; then
+    # the normalised address is saved
+    CAO_URL="$(normal_cao_url "$CAO_URL")" || {
       code=$?
       [ "$code" != 3 ] || die 2 "python3 cannot import shelf-core from $SHELF_CORE. Check the python3 on PATH and the checkout."
       die 2 "the CAO address is refused: it must be http on 127.0.0.1, localhost or ::1."
     }
   fi
 
+  installer_lock
   if [ -e "$PLUGIN_LINK" ] && [ ! -L "$PLUGIN_LINK" ]; then
     die 2 "$PLUGIN_LINK exists and is not a link. Move it away, then run this again."
   fi
@@ -508,7 +560,7 @@ PY
   fi
 
   # The settings come first, under the plugin's lock: refused while Hermes runs this CAO Shelf.
-  local saved="" code lock
+  local saved="" code lock env_url
   if [ -n "$CAO_URL" ]; then
     code=0
     if [ "$DRY_RUN" = 1 ]; then
@@ -524,7 +576,10 @@ PY
     esac
     echo "+ save cao_url=$CAO_URL in $DATA_DIR/config.json (holding its owner.lock)"
     saved=" The CAO address is saved in $DATA_DIR/config.json."
-    if [ "$CAO_URL_FLAG" = 1 ] && [ -n "$ENV_CAO_URL" ] && [ "$ENV_CAO_URL" != "$CAO_URL" ]; then
+    # compared as the backend reads it; Hermes ignores a value the check refuses
+    env_url=""
+    [ -z "$ENV_CAO_URL" ] || env_url="$(normal_cao_url "$ENV_CAO_URL" 2>/dev/null)" || env_url=""
+    if [ -n "$env_url" ] && [ "$env_url" != "$CAO_URL" ]; then
       echo "install.sh: CAO_SHELF_CAO_URL is set here ($ENV_CAO_URL). Hermes reads that variable before config.json: a Hermes process started with it uses $ENV_CAO_URL, not $CAO_URL. Unset it, or set it to $CAO_URL, where Hermes starts." >&2
     fi
   fi
