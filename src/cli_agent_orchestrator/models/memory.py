@@ -123,6 +123,13 @@ class SupersededMemory(BaseModel):
     undo: str
 
 
+class SimilarMemory(BaseModel):
+    """An existing note, in the same scope, that says nearly what a new note says (#1335)."""
+
+    key: str
+    hook: str
+
+
 class Memory(BaseModel):
     """Memory model — represents a stored memory entry."""
 
@@ -135,6 +142,11 @@ class Memory(BaseModel):
     scope_id: Optional[str] = Field(None, description="Auto-resolved scope identifier")
     file_path: str = Field(..., description="Path to wiki topic file")
     tags: str = Field(default="", description="Comma-separated tags")
+    kind: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Native topic kind: fact, ruling, or state; absent when unset",
+    )
     source_provider: Optional[str] = Field(None, description="Provider that created this memory")
     source_terminal_id: Optional[str] = Field(
         None, description="Terminal ID that created this memory"
@@ -211,6 +223,14 @@ class Memory(BaseModel):
         exclude=True,
         description=(
             "Transient store-result list of the versions this store superseded; "
+            "never persisted or serialized by model_dump."
+        ),
+    )
+    similar: list[SimilarMemory] = Field(
+        default_factory=list,
+        exclude=True,
+        description=(
+            "Transient store-result list of similar existing notes; "
             "never persisted or serialized by model_dump."
         ),
     )

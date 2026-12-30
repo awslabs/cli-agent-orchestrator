@@ -1561,7 +1561,9 @@ async def test_resume_refuses_cancel_while_final_journal_write_pending(
 
 
 @pytest.mark.asyncio
-async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: pytest.MonkeyPatch):
+async def test_resume_after_timeout_arm_refuses_a_later_cancel(monkeypatch: pytest.MonkeyPatch):
+    from fastapi import HTTPException
+
     from cli_agent_orchestrator.api import main as api_main
     from cli_agent_orchestrator.services import workflow_service
 
@@ -1592,11 +1594,12 @@ async def test_resume_after_timeout_arm_overwrites_finished_cancel(monkeypatch: 
     )
     try:
         await asyncio.wait_for(drive_in_sweep.wait(), 5)
-        assert (await api_main.cancel_workflow_run_endpoint(run_id, []))["success"]
+        with pytest.raises(HTTPException, match="409: .*finishing"):
+            await api_main.cancel_workflow_run_endpoint(run_id, [])
     finally:
         release_sweep.set()
     assert (await asyncio.wait_for(drive, 5)).state == RunState.FAILED
-    assert record.cancelled and record.state == RunState.FAILED
+    assert not record.cancelled and record.state == RunState.FAILED
     assert workflow_journal.get_run(run_id).state == "failed"
     assert run_id not in script_runner._cancels_in_progress
     assert run_id not in workflow_service._active_drives
@@ -3961,6 +3964,48 @@ async def test_insert_failure_refuses_when_enforcement_turns_on_after_capture(
     assert result.state == RunState.FAILED and result.kind == "error"
     assert script_runner.run_registry["posture-flipped"].finished_at is not None
     assert "posture-flipped" not in script_runner._active_drives
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("returncode", [0, 1])
+async def test_cancel_refuses_exited_process_before_drive_observes_exit(returncode):
+    process = _FakeProcess(exit_rc=returncode)
+    process.returncode = returncode
+    record = _make_record("exited-before-poll", process=process, generation="1")
+    await script_runner.cancel_script_run(record)
+    assert not record.cancelled
+    assert record.generation == "1"
+    assert process.signals == []
+
+
+@pytest.mark.asyncio
+async def test_cancel_wins_when_admission_insert_fails(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import approval_store, settings_service
+
+    settings_service.SETTINGS_FILE.write_text(json.dumps({"workflow": {"require_approval": True}}))
+    monkeypatch.setattr(approval_store, "approval_state", lambda plan: approval_store.APPROVED)
+    monkeypatch.setattr(
+        script_runner.launch_guard.agent_profiles, "list_agent_profiles", lambda: []
+    )
+    monkeypatch.setattr(settings_service, "is_memory_enabled", lambda: False)
+    loop = asyncio.get_running_loop()
+    run_id = "cancel-failed-insert"
+
+    def fail_insert(*args, **kwargs):
+        record = script_runner.run_registry[run_id]
+        asyncio.run_coroutine_threadsafe(script_runner.cancel_script_run(record), loop).result(
+            timeout=5
+        )
+        raise RuntimeError("journal unavailable")
+
+    monkeypatch.setattr(workflow_journal, "insert_run", fail_insert)
+    spawned = _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0))
+    result = await run_script_workflow(
+        _FakeScriptSpec(), {}, run_id, working_directory=str(tmp_path)
+    )
+    assert result.state == RunState.CANCELLED and result.kind == "cancelled"
+    assert script_runner.run_registry[run_id].state == RunState.CANCELLED
+    assert spawned == {}
 
 
 @pytest.mark.asyncio

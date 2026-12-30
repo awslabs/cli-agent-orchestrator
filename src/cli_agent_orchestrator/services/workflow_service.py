@@ -739,6 +739,16 @@ def _validate_inputs(spec: _HasInputs, inputs: Dict[str, Any]) -> Dict[str, Any]
         else:
             continue
 
+        # The CLI sends every ``--input`` value as a raw string (it cannot know the
+        # declared type), so a string for a bool/int input is parsed here. Any case,
+        # surrounding whitespace and a leading sign are accepted, as in the web launcher.
+        if isinstance(value, str) and name in inputs:
+            text = value.strip().lower()
+            if decl.type == "bool" and text in ("true", "false"):
+                value = text == "true"
+            elif decl.type == "int" and re.fullmatch(r"[+-]?[0-9]{1,4300}", text):
+                value = int(text)
+
         if decl.type == "bool":
             if not isinstance(value, bool):
                 raise ValueError(f"input '{name}' must be a bool")

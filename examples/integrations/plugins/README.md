@@ -1,12 +1,13 @@
 # Plugins — Example Plugins
 
-CAO plugins are observer-only extensions that react to server-side events (session/terminal lifecycle, message delivery) inside `cao-server`. They run in-process and are notified after each event occurs. For the full reference — installation, events, configuration, and troubleshooting — see [docs/plugins.md](../../../docs/plugins.md).
+CAO event plugins react to server-side events (session/terminal lifecycle, message delivery), add MCP tools, or do both. The event hooks only observe: they run inside `cao-server` and are notified after each event occurs. The [MCP tools](../../../docs/plugins.md#mcp-tool-surfaces) run in the process of the MCP server, so a plugin that adds them must be installed in the environment of that server. For the full reference — installation, events, configuration, and troubleshooting — see [docs/plugins.md](../../../docs/plugins.md).
 
 ## Available Examples
 
 | Example | Description |
 |---------|-------------|
 | **[cao-discord](cao-discord/)** | Forwards inter-agent messages to a Discord channel via webhook, rendering your CAO workflow as a live group chat in Discord. |
+| **[cao-account-quotas](cao-account-quotas/)** | Adds an MCP tool that reports how much quota is left on the accounts of your agent CLIs, so that a supervisor can choose a provider that still has room. |
 
 ## Authoring Your Own
 

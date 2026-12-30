@@ -259,14 +259,16 @@ class TestInstallCommand:
         assert result.exit_code == 2
         assert "Invalid value for --env" in result.output
         assert "Expected format KEY=VALUE" in result.output
+        assert "INVALID_FORMAT" not in result.output
 
     def test_install_empty_env_key_returns_click_error(self, runner: CliRunner) -> None:
         """Assignments with an empty key should fail validation."""
-        result = runner.invoke(install, ["developer", "--env", "=value"])
+        result = runner.invoke(install, ["developer", "--env", "=sk-secret"])
 
         assert result.exit_code == 2
         assert "Invalid value for --env" in result.output
         assert "Key must not be empty" in result.output
+        assert "sk-secret" not in result.output
 
 
 class TestReadLocalProfile:

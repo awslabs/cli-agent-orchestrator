@@ -39,6 +39,8 @@ class Reply:
         self._body = body
 
     def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
         return self._body
 
     def raise_for_status(self):
@@ -446,6 +448,7 @@ def test_attempts_that_are_not_active_are_named(api, person, attempts, said, uns
         Reply(200, {"mode": "effective", "attempts": "read_only"}),
         Reply(200, {"mode": "diagnostic"}),
         Reply(200, []),
+        Reply(200, ValueError("not JSON")),
         Reply(403, {}),
         Reply(503, {}),
         Unreachable("down"),
@@ -512,6 +515,43 @@ def test_a_server_that_runs_agents_on_cao_runners_passes_no_hook(api, person, mo
     assert not hook_sent(api)
     assert "cao-runners" in done.output.partition("Proceed?")[0]
     assert "backlog_list" in done.output
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude_code"])
+@pytest.mark.parametrize("path", ["off", "ok", "stalled", "failing"])
+def test_with_messages_on_any_provider_is_told_that_cao_wakes_it(api, person, provider, path):
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch(provider=provider)
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and hook_sent(api) is (provider == "claude_code")
+    assert ("types a message" in asked) is (path != "off")
+    assert ("can't be woken" in asked) is (path == "off" and provider == "codex")
+    assert ("passes its Stop hook" in asked) is (provider == "claude_code")
+    (status,) = api.sent("GET", "/backlog/status")
+    assert status["params"] == {"workplace": "demo"}
+
+
+@pytest.mark.parametrize("path", ["ok", "stalled", "failing"])
+@pytest.mark.parametrize(
+    ("name", "answer", "said"),
+    [
+        ("find_stop_hook", None, "no cao-stop-hook program"),
+        ("blocked_by_policy", True, "managed Claude Code settings block this hook"),
+    ],
+)
+def test_with_messages_on_a_missing_hook_is_still_named(
+    api, person, monkeypatch, name, answer, said, path
+):
+    from cli_agent_orchestrator.utils import stop_hook
+
+    monkeypatch.setattr(stop_hook, name, lambda: answer)
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch()
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0 and not hook_sent(api)
+    assert said in asked and "types a message" in asked
 
 
 @pytest.mark.parametrize("wake", ["dry_run", None, "unavailable", "invalid_settings"])

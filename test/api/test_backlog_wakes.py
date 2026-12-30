@@ -447,21 +447,21 @@ def test_the_wakes_leaf_hides_with_attempts_off(isolated):
 
 
 @pytest.mark.parametrize(
-    ("wake", "count"),
+    ("wake", "visible"),
     [
-        (None, 159),
-        ({"mode": "off"}, 159),
-        ({"mode": "bogus"}, 159),
-        ({"mode": "on"}, 159),
-        (DRY, 161),
+        (None, False),
+        ({"mode": "off"}, False),
+        ({"mode": "bogus"}, False),
+        ({"mode": "on"}, False),
+        (DRY, True),
     ],
 )
-def test_click_leaf_count_follows_the_wakes_predicate(isolated, wake, count):
-    from test.test_command_catalog_matches_click import _click_leaves
+def test_click_leaves_follow_the_wakes_predicate(isolated, wake, visible):
+    from test.test_command_catalog_matches_click import _assert_click_matches_catalog
 
     _, settings = isolated
     configure(settings, wake)
-    assert len(_click_leaves()) == count
+    _assert_click_matches_catalog(attempts=True, wakes=visible)
 
 
 # ------------------------------------------------------------------ B. migration

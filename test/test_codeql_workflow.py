@@ -41,8 +41,19 @@ def test_main_changes_are_scanned_without_path_filters(ci_workflow, event):
     if event == "pull_request":
         assert trigger == {}  # every pull request, whatever its base branch
     else:
-        assert "main" in trigger["branches"]
+        assert trigger["branches"] == ["main", "3.*"]
     assert "pull_request_target" not in events
+
+
+@pytest.mark.parametrize("filename", ["ci.yml", "cargo-deny.yml", "secret-scan.yml", "zizmor.yml"])
+def test_pr_gates_run_for_every_base_branch(filename):
+    """A PR into a release branch such as 3.0-beta1 runs the same gates as one into main."""
+    workflow = yaml.safe_load((WORKFLOWS / filename).read_text(encoding="utf-8"))
+    events = workflow.get("on", workflow.get(True))
+    assert "pull_request" in events
+    assert not events[
+        "pull_request"
+    ], f"{filename}: a pull_request branch filter skips CI for PRs into other branches"
 
 
 def test_codeql_is_part_of_each_ci_run(ci_workflow):

@@ -19,6 +19,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
+from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_reconciliation import (
     DEFAULTED_METADATA_FIELDS,
     MemoryIdentity,
@@ -30,6 +31,68 @@ from cli_agent_orchestrator.services.memory_reconciliation import (
     _MetadataIdentityAppeared,
 )
 from cli_agent_orchestrator.services.memory_service import MemoryService
+
+
+def test_add_headings_skips_listed_key_with_clear_reason(tmp_path: Path, engine: Any, monkeypatch):
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "approved-rule")
+    original = topic.read_text(encoding="utf-8").split("## 2026-07-15T01:00:00Z", 1)[0]
+    topic.write_text(original + "Legacy body without timestamp\n", encoding="utf-8")
+    previous = topic.read_bytes()
+    monkeypatch.setattr(
+        settings_service,
+        "get_memory_injection_v2_settings",
+        lambda: {"note_rulings": ["approved-rule"]},
+    )
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", lambda: ["approved-rule"])
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    record = next(
+        item for item in report.records if item.identity and item.identity.key == "approved-rule"
+    )
+    assert record.status == "skipped"
+    assert record.finding.kind == "approved_standing_rule"
+    assert "approved standing rule" in record.finding.message
+    assert topic.read_bytes() == previous
+
+
+def test_add_headings_refuses_unreadable_approval_settings(
+    tmp_path: Path, engine: Any, monkeypatch
+):
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "approved-rule")
+    topic.write_text(topic.read_text().split("## 2026-07-15T01:00:00Z", 1)[0] + "Legacy body\n")
+    before = topic.read_bytes()
+    settings_file = tmp_path / "home" / "settings.json"
+    settings_file.parent.mkdir()
+    settings_file.write_text("{")
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    assert topic.read_bytes() == before
+    assert any(
+        record.status == "skipped" and record.identity and record.identity.key == "approved-rule"
+        for record in report.records
+    )
+
+
+def test_add_headings_preserves_state_kind(tmp_path: Path, engine: Any):
+    from cli_agent_orchestrator.services.memory_kind import read_kind
+
+    base = tmp_path / "memory"
+    topic = _write_topic(base, "global", None, "status-note")
+    lines = topic.read_text().split("## 2026-07-15T01:00:00Z", 1)[0].splitlines()
+    topic.write_text(
+        "\n".join([*lines[:2], "<!-- cao-kind: state -->", "", "current status"]) + "\n"
+    )
+    assert read_kind(topic.read_text()) == "state"
+    report = MemoryReconciliationService(base, engine).apply(add_headings=True)
+    assert any(
+        record.status == "repaired" and record.identity and record.identity.key == "status-note"
+        for record in report.records
+    )
+    assert read_kind(topic.read_text()) == "state"
+    assert "current status" not in MemoryService(
+        base_dir=base, db_engine=engine
+    ).get_memory_context({"cwd": str(tmp_path)})
 
 
 @pytest.fixture
@@ -1834,6 +1897,53 @@ def test_phase2_contended_reload_refreshes_rows(
     assert load_calls == 4
     assert report.counts["failed"] == 0
     assert {row.key for row in _rows(engine)} == {"x-shared", "y-victim"}
+
+
+def test_phase2_checks_heading_approval_under_the_reacquired_lock(
+    tmp_path: Path, engine: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contextlib import contextmanager
+
+    base = tmp_path / "memory"
+    duplicate = _write_topic(base, "global", None, "x-shared")
+    topic = _write_topic(base, "global", None, "y-rule")
+    _seed_duplicate_global_rows(
+        base, engine, "x-shared", canonical_path=str(duplicate), stale_paths=(str(topic),)
+    )
+    original = topic.read_text().split("## 2026-07-15T01:00:00Z", 1)[0] + "Legacy rule\n"
+    service = MemoryReconciliationService(base, engine)
+    topic_lock = service._topic_lock
+    acquisitions = 0
+
+    @contextmanager
+    def rewrite_between_phases(path: Path):
+        nonlocal acquisitions
+        with topic_lock(path) as contended:
+            if path == topic:
+                acquisitions += 1
+            yield contended
+        if path == topic and acquisitions == 1:
+            with topic_lock(path):
+                topic.write_text(original, encoding="utf-8")
+
+    def approved_under_lock() -> list[str]:
+        assert acquisitions == 2
+        with topic.with_name(f".{topic.stem}.lock").open("r+") as lock:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return ["y-rule"]
+
+    monkeypatch.setattr(service, "_topic_lock", rewrite_between_phases)
+    monkeypatch.setattr(settings_service, "get_approved_note_rulings", approved_under_lock)
+    report = service.apply(add_headings=True)
+
+    record = next(
+        item for item in report.records if item.identity and item.identity.key == "y-rule"
+    )
+    assert record.status == "skipped"
+    assert record.finding and record.finding.kind == "approved_standing_rule"
+    assert topic.read_text() == original
+    assert not topic.with_suffix(".md.bak").exists()
 
 
 def test_apply_marks_records_failed_when_index_batch_raises(

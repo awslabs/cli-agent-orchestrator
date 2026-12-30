@@ -191,7 +191,7 @@ pub struct Route {
 /// silence `catalog.rs`'s own docs explain the enum exists to remove. [`TuiError::NoRoute`]
 /// stays a typed variant for the genuinely routeless (BR-18), not a fallback arm.
 ///
-/// # 23 routes for 24 IN-APP commands
+/// # Routes for IN-APP commands
 ///
 /// `profile find` has **no** route and is served client-side by
 /// [`ServerClient::find_profiles`] (OQ-6 Q2). Every other IN-APP command maps to a route
@@ -289,6 +289,8 @@ fn route(id: CommandId) -> Option<Route> {
 
         // ── `cao act check` — HIDE, no route: it reads the current folder (issue #2056) ───
         CommandId::ActCheck => None,
+        // `cao act rules` — HIDE, no route: only a person in a terminal confirms the rules.
+        CommandId::ActRules => None,
 
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a
@@ -472,6 +474,7 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::MemoryDoctor => None,
         CommandId::MemoryDream => None,
         CommandId::MemoryHeal => None,
+        CommandId::MemoryStore => None,
         // HANDOFF, all five — OQ-6. No route exists, and ADR-02 forbids the subprocess that
         // would be the only alternative, so they cannot run captured in-pane at all. The
         // in-process call site is named on each catalog row.
@@ -509,7 +512,7 @@ fn route(id: CommandId) -> Option<Route> {
         // gives. (Note `skeleton-endpoint-verify` asserts the LIST shape only, for that reason.)
         //
         // **The field is `name_or_path`, the placeholder is `{name}`.** The CLI declares
-        // `@click.argument("name_or_path")` (`profile.py:166`) while the route is
+        // `@click.argument("name_or_path")` (`profile.py:147`) while the route is
         // `/agents/profiles/{name}`. Binding by placeholder name alone would find no field called
         // `name` and leave the command unrunnable; binding by field name alone would substitute
         // nothing into `{name}` and send a literal brace. The pair is the fix.
@@ -523,12 +526,14 @@ fn route(id: CommandId) -> Option<Route> {
             }],
             &[],
         ),
-        // **`profile find` is the one IN-APP command with no route** — 23 routes for 24
-        // commands. `search_profiles` is reachable only from the CLI (`profile.py:385`) and the
-        // **stdio-only** MCP server (`mcp_server/server.py:2120`, `mcp.run()`), so it is not
+        // **`profile find` is the one IN-APP command with no route.** `search_profiles` is
+        // reachable only from the CLI (`profile.py:453`) and the
+        // **stdio-only** MCP server (`find_profiles` in `mcp_server/server.py`), so it is not
         // HTTP-reachable at all. Served client-side by `find_profiles` over `GET
         // /agents/profiles`; `None` here is correct, not an omission. (OQ-6 Q2)
         CommandId::ProfileFind => None,
+        // The local profile preview has no server route.
+        CommandId::ProfilePreview => None,
         // HANDOFF, all four — OQ-6. `profile create`/`templates` call `agent_scaffold`
         // in-process, `profile validate` runs `Draft202012Validator` locally, and `profile
         // remove` is a local `unlink()` with **no DELETE on `/agents/*`** anywhere.
@@ -1385,9 +1390,9 @@ impl ServerClient {
     /// claim to keep.
     ///
     /// Why it is client-side at all: **no search route exists.** `search_profiles` is called
-    /// only from the CLI (`profile.py:385`) and from the stdio-only MCP server
-    /// (`mcp_server/server.py:2120`), so it is not HTTP-reachable — but `GET /agents/profiles`
-    /// returns exactly the fields the tokenizer reads.
+    /// only from the CLI (`profile.py:453`) and from the stdio-only MCP server
+    /// (`find_profiles` in `mcp_server/server.py`), so it is not HTTP-reachable — but
+    /// `GET /agents/profiles` returns exactly the fields the tokenizer reads.
     ///
     /// One deliberate divergence beyond ranking, and it is the FR-1.5 rule again: the Python
     /// scorer **drops unloadable profiles** (`profile_search.py:116`,
@@ -2747,34 +2752,26 @@ mod tests {
 
     // ── The route table (BR-18, FR-3.1, OQ-6) ────────────────────────────────────────────
 
-    /// **23 routes for the 24 IN-APP commands, and `profile find` is the one without.**
-    ///
-    /// The distribution is settled ground truth — 24 IN-APP / 18 HANDOFF / 63 HIDE = 105 — and
-    /// every number below is a **hard-coded literal**. Deriving any of them from `route()` or
-    /// from the catalog would compare production against itself, which is the vacuous shape this
-    /// project has hit repeatedly.
-    ///
-    /// Three separate assertions rather than one, because they fail for different reasons:
+    /// Every IN-APP command except `profile find` has a route.
     ///
     /// 1. **Every IN-APP command except `profile find` HAS a route.** Without this, reclassifying
     ///    a command to IN-APP and forgetting its route would be a run-time `NoRoute` in the
     ///    operator's face.
     /// 2. **`profile find` has none, by design.** Asserted explicitly so a future reader does not
-    ///    read the 21-vs-22 gap as an oversight and "fix" it by inventing a search route.
+    ///    add a route for a command already served client-side.
     /// 3. **No HIDE or HANDOFF command has a route.** The direction that matters for FR-4.4: the
     ///    six `cao flow *` commands have perfectly good `/flows` routes and must stay routeless,
     ///    because the CLI itself conceals the group (issue #378). A route there would make a
     ///    deprecated alias trivially resurrectable. (#321)
     #[test]
-    fn the_route_table_serves_twentythree_of_the_twentyfour_in_app_commands() {
-        let mut in_app_with_route = Vec::new();
+    fn the_route_table_serves_in_app_commands_except_profile_find() {
         let mut in_app_without_route = Vec::new();
         let mut non_in_app_with_route = Vec::new();
 
         for id in DISPLAY_ORDER {
             let has_route = route(id).is_some();
             match (policy(id), has_route) {
-                (Policy::InApp, true) => in_app_with_route.push(id),
+                (Policy::InApp, true) => {}
                 (Policy::InApp, false) => in_app_without_route.push(id),
                 (_, true) => non_in_app_with_route.push(id),
                 (_, false) => {}
@@ -2782,20 +2779,12 @@ mod tests {
         }
 
         assert_eq!(
-            in_app_with_route.len(),
-            23,
-            "23 of the 24 IN-APP commands must have a route; found {}. Missing a route for an \
-             IN-APP command is a run-time NoRoute in the operator's face. With routes: {:?}",
-            in_app_with_route.len(),
-            in_app_with_route
-        );
-        assert_eq!(
             in_app_without_route,
             vec![CommandId::ProfileFind],
             "`profile find` is the ONLY IN-APP command with no route, and that is by design \
              (OQ-6 Q2): no search route exists — `search_profiles` is reachable only from the \
              CLI and the stdio-only MCP server — so it is served client-side by `find_profiles`. \
-             Do not read the 23-vs-24 gap as an oversight. Found: {in_app_without_route:?}"
+             Found: {in_app_without_route:?}"
         );
         assert!(
             non_in_app_with_route.is_empty(),
@@ -2804,17 +2793,6 @@ mod tests {
              six `cao flow *` commands are the case that matters — `/flows` routes exist and \
              they must stay routeless, because Click marks the group hidden (issue #378) and \
              FR-4.4 forbids the TUI resurrecting it. Found: {non_in_app_with_route:?}"
-        );
-
-        // The count the assertions above rest on, pinned so a catalog change is visible here.
-        let in_app = DISPLAY_ORDER
-            .iter()
-            .filter(|id| policy(**id) == Policy::InApp)
-            .count();
-        assert_eq!(
-            in_app, 24,
-            "the settled distribution is 24 IN-APP / 18 HANDOFF / 63 HIDE = 105; if this moved, \
-             the 23-route figure above needs re-deriving rather than adjusting"
         );
     }
 

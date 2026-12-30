@@ -31,7 +31,7 @@ cao --version           # Show version
 | `cao session` | Manage CAO sessions (list, status, send) |
 | `cao setup` | Browse packaged setup guides (list, show) |
 | `cao shutdown` | Shutdown sessions |
-| `cao profile` | Manage agent profiles (list, show, find, validate, remove, templates, create) |
+| `cao profile` | Manage agent profiles (list, show, find, preview, validate, remove, templates, create) |
 | `cao schedule` | Manage scheduled flows (add, list, remove, disable, enable, run) |
 | `cao config` | Configuration management |
 | `cao init` | Initialize CAO |
@@ -46,7 +46,7 @@ cao --version           # Show version
 | `cao workplace` | Set CAO up to work through a list (init). See [the backlog](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/backlog.md#set-it-up-with-three-commands) |
 | `cao update` | Update CAO to the latest version |
 | `cao decisions` | Manage launch decisions (status, set, tier, off, enable, list, match, …) |
-| `cao act` | Check what a push or a pull request would make public (check) |
+| `cao act` | Check what a push or a pull request would make public, by your rules (check, rules) |
 | `cao fleet` | Inspect and tear down a *remote* fleet's workers (status, shutdown) |
 | `cao worker` | Talk to one worker in a remote fleet (list, status, send, sessions, attach, logs, release) |
 | `cao flow` | **[Deprecated]** Alias for `schedule` |
@@ -237,6 +237,27 @@ Display the full contents of a profile.
 ```bash
 cao profile show NAME_OR_PATH
 ```
+
+### cao profile preview
+
+Inspect an installed worker's tool grants, delegation limits and workflow step
+arguments as JSON. Run this local check with the server's CAO installation and
+home. Use the lookup name after `--`. The command does not launch a provider or
+approve a workflow.
+
+```bash
+cao profile preview --provider mock_cli -- reviewer
+cao profile preview --provider mock_cli --step-tools-json '[]' -- reviewer
+```
+
+| Option | Description |
+|--------|-------------|
+| `--provider PROVIDER` | Required. Sets the provider in `step_args` without changing the profile's policy. |
+| `--step-tools-json JSON` | Supply an existing step's `allowed_tools` override as a JSON array of tool names. An empty array requests no tools. |
+
+The preview shows the worker's own policy. When a CAO terminal starts the workflow, CAO refuses the step if the worker's `allowedTools` exceed that terminal's delegation ceiling. Otherwise, CAO caps the worker's `delegateTools` at that ceiling.
+
+In an operator shell without `CAO_TERMINAL_ID`, `cao workflow run` sends no caller ID. The worker's policy applies with no extra caller cap. See [Preview a workflow worker](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/agent-profile.md#preview-a-workflow-worker) for the policy checks.
 
 ### cao profile validate
 
@@ -530,8 +551,10 @@ output, the exit codes and the limits.
 | Subcommand | What it does |
 |------------|--------------|
 | `check KIND --workplace NAME --repo OWNER/NAME [OPTIONS]` | Measure `open_pr` or `push_branch` and send nothing |
+| `rules [confirm] --workplace NAME` | Show your rules for a workplace, or confirm them in a terminal |
 
 ```bash
+cao act rules --workplace shop
 cao act check open_pr --workplace shop --repo acme/shop --base main --local-base origin/main \
   --branch fix/login --title-file title.txt --body-file body.txt
 cao act check push_branch --workplace shop --repo acme/shop --base main --branch fix/login --online

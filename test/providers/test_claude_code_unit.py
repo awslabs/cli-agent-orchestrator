@@ -1426,6 +1426,37 @@ class TestClaudeCodeProviderMisc:
         assert "claude --dangerously-skip-permissions" in command
         assert "--permission-mode" not in command
 
+    def test_build_claude_command_no_profile_emits_model_and_effort(self):
+        """No-profile launches still honor per-launch model and effort overrides."""
+        assert ClaudeCodeProvider.honors_model(None, None, "sonnet") is True
+        assert ClaudeCodeProvider.honors_effort(None, None) is True
+
+        provider = ClaudeCodeProvider(
+            "test123",
+            "test-session",
+            "window-0",
+            agent_profile=None,
+            model="sonnet",
+            effort="high",
+        )
+        command = provider._build_claude_command()
+        claude_cmd = command.split("; ", 1)[1]
+        parts = shlex.split(claude_cmd)
+
+        assert "--agent" not in parts
+        model_idx = parts.index("--model")
+        assert parts[model_idx + 1] == "sonnet"
+        effort_idx = parts.index("--effort")
+        assert parts[effort_idx + 1] == "high"
+
+    def test_build_claude_command_no_profile_omits_unset_model_and_effort(self):
+        """Pins existing behavior: no-profile launches without model/effort omit both flags."""
+        provider = ClaudeCodeProvider("test123", "test-session", "window-0", agent_profile=None)
+        command = provider._build_claude_command()
+
+        assert "--model" not in command
+        assert "--effort" not in command
+
     def test_build_claude_command_with_resume_session_id(self):
         """resume_session_id maps to `claude --resume <sid>` (durable-orchestra
         recovery: re-open a prior supervisor conversation in a new CAO session)."""

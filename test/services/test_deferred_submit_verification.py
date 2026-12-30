@@ -44,7 +44,7 @@ class TestMessageVisibleInBox:
             manager.get_provider.return_value = provider
             assert ts._capture_current_composer_region("t1") == "› Analyze the logs carefully"
         backend.get_history.assert_called_once_with(
-            "session", "window", strip_escapes=True, visible_only=True
+            "session", "window", strip_escapes=True, visible_only=True, input_pane=False
         )
         provider.extract_current_composer.assert_called_once_with(
             "old history\n› Analyze the logs carefully"

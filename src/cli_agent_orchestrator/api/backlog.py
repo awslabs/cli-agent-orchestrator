@@ -6,8 +6,9 @@ import ipaddress
 import json
 import sqlite3
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
-from typing import AsyncIterator, TypeVar, cast
+from typing import AsyncIterator, Callable, TypeVar, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
@@ -88,6 +89,17 @@ def _operator(request: Request) -> Principal:
 def _read_access(request: Request) -> None:
     if _local_installation():
         _require_direct_local(request)
+
+
+def _shared_needs_you(
+    coordinator: RefreshCoordinator, request: Request
+) -> Callable[[], list[dict]] | None:
+    """The backlog's rows for `GET /needs-you`, or None for a caller its own reads refuse."""
+    try:
+        _read_access(request)
+    except HTTPException:
+        return None
+    return coordinator.shared_needs_you
 
 
 def _intent_actor(request: Request) -> Principal:
@@ -435,6 +447,16 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
                 raise HTTPException(400, "valid Idempotency-Key required") from None
             return engine.wake_claim(slug, key, request.query_params.get("caller_id", ""))
 
+        if engine.wakes.sends:
+            # 3b. Without messages there is nothing to take back, so there is no route.
+
+            @router.post(WPATH + "/wakes/withdraw", dependencies=[WRITE])
+            def wake_withdraw(request: Request, workplace: str):
+                if "caller_id" in request.query_params:
+                    raise HTTPException(403, "advisory local operator required")
+                _operator(request)
+                return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
+
         @router.get(WPATH + "/needs-you", dependencies=[READ])
         def needs_you(request: Request, workplace: str):
             _read_access(request)
@@ -508,9 +530,14 @@ async def serve(
     app.router.routes[mount:] = [*added, *before[mount:]]
     app.openapi_schema = None
     job = asyncio.create_task(loop.run()) if loop is not None else None
+    if loop is not None and loop.coordinator.wakes is not None:
+        if loop.coordinator.wakes.needs_you_feed:
+            # On the app, so that `GET /needs-you` lists only the backlog of the app that answers.
+            app.state.backlog_needs_you = partial(_shared_needs_you, loop.coordinator)
     try:
         yield
     finally:
+        app.state.backlog_needs_you = None
         for route in added:
             app.router.routes.remove(route)
         app.openapi_schema = None

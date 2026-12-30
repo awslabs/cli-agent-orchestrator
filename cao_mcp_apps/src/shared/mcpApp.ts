@@ -152,7 +152,12 @@ export class McpApp {
         availableDisplayModes: ["inline", "fullscreen"],
         ...appCapabilities,
       },
-      clientInfo: { name: "cao-mcp-app", version: "0.1.0" },
+      // `appInfo`, not `clientInfo`: the ext-apps schema for `ui/initialize` names the View's
+      // identity `appInfo` and requires it. A host built on the SDK answers a handshake without
+      // it with JSON-RPC -32603 and leaves the view hidden (seen in MCPJam 3.31.0's Claude and
+      // Cursor panes). `clientInfo` is not sent beside it:
+      // no ext-apps release has ever read it, and the JSON Schema allows no other key.
+      appInfo: { name: "cao-mcp-app", version: "0.1.0" },
     });
     this.hostContext = (result?.hostContext as Record<string, unknown>) ?? {};
     this.hostCapabilities =

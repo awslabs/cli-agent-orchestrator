@@ -390,6 +390,11 @@ INBOX_BATCH_MAX_CHARS = 30_000
 # it is stored, and a message that opened a wait is typed alone.
 INBOX_BATCH_MIN_AGE_SECONDS = 5
 
+# A message waits this many seconds after a person last used the receiver's window (a
+# key, the mouse), unless its input box is empty: the paste would join their draft, and
+# the Enter would submit both. 0 or less turns the check off.
+INBOX_TYPING_QUIET_SECONDS = _env_int("CAO_INBOX_TYPING_QUIET_SECONDS", 60)
+
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the
 # receiving TUI is input-ready; when it guesses wrong the TUI swallows the Enter
@@ -415,6 +420,8 @@ INBOX_SUBMIT_CONFIRMATION = (
 )
 
 # Per-attempt wait for evidence that the receiver began processing this delivery.
+# Where no confirmation runs, the next message stays PENDING until the
+# first delivery attempt after this long (#1495).
 INBOX_SUBMIT_CONFIRM_TIMEOUT = 8.0
 
 # Re-submit attempts after the first unconfirmed wait. Kept lower than the
@@ -944,7 +951,7 @@ MEMORY_ARCHIVE_MAX_GZIP_RATIO = 100  # reject > 100x expansion
 # Tool Restriction Configuration
 # =============================================================================
 # Built-in role defaults. A role is a named bundle of allowedTools.
-# Users can define custom roles in settings.json under "roles".
+# Users can define custom roles in settings.json under "agents.roles".
 # CAO vocabulary: execute_bash, fs_read, fs_write, fs_list, fs_*, web_fetch,
 # @builtin, @cao-mcp-server, discovery.
 # web_fetch is granted only to developer: supervisor/reviewer/workflow_scout

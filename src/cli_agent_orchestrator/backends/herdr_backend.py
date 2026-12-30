@@ -799,6 +799,7 @@ class HerdrBackend(TerminalBackend):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         """Read pane output via herdr pane read.
 
@@ -806,6 +807,7 @@ class HerdrBackend(TerminalBackend):
         pane read`` has no rejoin flag, so a caller gets whatever line shape
         herdr returns. Callers that need a wrapped line intact must not rely
         on it here (codex._find_config_rejection reassembles as context only).
+        ``input_pane`` is ignored too: ``send_keys`` finds the pane in the same way.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
 

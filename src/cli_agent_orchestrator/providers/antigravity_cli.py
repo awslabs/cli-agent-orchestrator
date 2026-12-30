@@ -1030,7 +1030,9 @@ class AntigravityCliProvider(BaseProvider):
 
         The response is the text between the last echoed ``> <query>`` line and
         the next full-width separator (the top of the input box). TUI chrome
-        (banner, separators, footer, tips, spinner) is filtered out.
+        (banner, separators, footer, tips, spinner) is filtered out. agy's own
+        two-space margin is removed; indentation and blank lines inside the
+        response are kept.
 
         Raises:
             ValueError: When no response boundary is detected.
@@ -1071,12 +1073,16 @@ class AntigravityCliProvider(BaseProvider):
         response_lines: list[str] = []
         i = 0
         n = len(body)
+        after_chrome = False
         while i < n:
             line = body[i]
-            stripped = line.strip()
             i += 1
-            if not stripped:
+            if not line.strip():
+                # The blank lines below chrome belong to it, not to the response.
+                if not after_chrome:
+                    response_lines.append("")
                 continue
+            after_chrome = _is_chrome(line)
             if re.search(_THOUGHT_PATTERN, line):
                 # agy renders a collapsed thought as the "▸ Thought for Xs, N
                 # tokens" header immediately followed by one indented auto-
@@ -1090,11 +1096,11 @@ class AntigravityCliProvider(BaseProvider):
                 if i < n and not _is_chrome(body[i]):
                     i += 1
                 continue
-            if _is_chrome(line):
+            if after_chrome:
                 continue
-            response_lines.append(stripped)
+            response_lines.append(line.removeprefix("  ").rstrip())
 
-        response = "\n".join(response_lines).strip()
+        response = "\n".join(response_lines).strip("\n")
         if not response:
             raise ValueError("Empty Antigravity CLI response - no content found after query")
         return response

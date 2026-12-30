@@ -25,17 +25,26 @@ first.
 - **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
   launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
   next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
-  the same parent as an optional `parent` object. Drive: launch a team, then
+  the same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage`
+  walks these rows from one agent, up to who started it and down to whom it started.
+  Its nodes are launches, never terminal ids, because a later agent can reuse an id
+  ([api.md](../api.md#terminal-lineage); issue #1667). `truncated` is `true` when `depth`
+  or the 1000-node cap left a node out, so a caller that acts on a whole branch refuses
+  that result. Drive: launch a team, then
+  `curl -s 'localhost:9889/terminals/<terminal-id>/lineage'` and expect
+  `{"root": "launch:<n>", "nodes": […], "truncated": false}`, or
   `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
   parent_terminal_id from spawn_edges order by id"`, or
-  `curl -s 'localhost:9889/journal?kind=terminal.created'`.
+  `curl -s 'localhost:9889/journal?kind=terminal.created'`. Tests:
+  `test/services/test_lineage_service.py`, `test/api/test_lineage_route.py`.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed
   inbox delivery records each attempt (`final=false` for a retry); removing
   a terminal row records `terminal.ended`. Disabling events also pauses
   retention until recording is re-enabled.
 - **`GET /needs-you`**: one read-only list of what is waiting for a person, oldest first
-  (issue #1669, first step). Three kinds of item, metadata only: a `worker_question` is a
+  (issue #1669, first step). Metadata only, with three kinds of item that are always on and two
+  optional ones: a `worker_question` is a
   terminal whose cached status (the status monitor's last reading; on Herdr and Herdr app, the
   newest status row of its current launch) is `waiting_user_answer`, timed from
   `launch_status_events`; a
@@ -47,7 +56,22 @@ first.
   refusals (no readable plan identifier, approval store unreadable) record nothing. If the write
   fails, the 403 is returned as before. The table is not an approval and not a run. Nothing is
   deleted. An `unconfirmed_messages` is a terminal whose inbox messages
-  [may not have arrived](../inbox-delivery.md#messages-typed-together).
+  [may not have arrived](../inbox-delivery.md#messages-typed-together). With
+  `backlog.wake.needs_you_feed` on (off by default), `backlog_item` and `backlog_workplace` list
+  what [waits for a person in the backlog](../backlog.md#what-needs-you), for a request that the
+  backlog's own read routes accept. The needs-you record
+  doesn't have them. Tests: `test/api/test_backlog_needs_you_feed.py`.
+- **The needs-you record** (issue #1768): the `needs_you_record` table keeps when each refused
+  plan was raised and when it was approved, with no prompt or answer text. A refusal opens a row;
+  the next refusal or server start closes rows whose plan is approved. With events enabled, the
+  same transaction appends `needs_you.opened` or `needs_you.closed` to `cao_events`
+  ([event-store.md](../event-store.md#needs-you-events)); with events disabled, the table is
+  written exactly as before and `cao_events` is not touched. The table is the state; the events
+  are a copy that retention can prune. Drive: refuse a script plan, then
+  `curl -s 'localhost:9889/journal?kind=needs_you.*'` and
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select id, subject_id, raised_at, closed_at, outcome
+  from needs_you_record order by id"`. Tests: `test/services/test_needs_you_record.py`,
+  `test/services/test_needs_you_journal.py`.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
@@ -257,5 +281,16 @@ port 9889 at the socket boundary;
 - **The plan items vanished but the requests are still there.** Plan items are listed only while
   workflow approval is required. With `workflow.require_approval` off, no plan item is listed;
   the stored requests show again when it is turned back on (`services/needs_you.py`).
+- **`needs_you.closed` appears long after the approval.** Approving a plan writes no record row, so
+  the row is closed, and its event written, at the next refusal of any plan or the next database
+  start-up step. That runs at server start and in commands such as `cao init`, `cao task` and `cao
+  schedule`, and each process uses its own `events.enabled`, so a command run with events off can
+  close a row with no event. Read the payload's `closed_at` for the approval time, not the event's
+  `ts`. Likewise a `needs_you.opened` with `source` `backfill` carries the first refusal in
+  `raised_at` (`services/needs_you_record.py`, `services/plan_requests.py`,
+  [event-store.md](../event-store.md#needs-you-events)).
+- **No `needs_you.*` event for an item doesn't mean nothing waited.** Rows written while events were
+  disabled get no `needs_you.opened`, and pruned events are gone; read `needs_you_record`
+  (`services/event_store.py` `sweep`, [event-store.md](../event-store.md#needs-you-events)).
 - **A refused script start shows up in `/needs-you` but not in `GET /workflows/runs`.** A refused start still writes no run row. The item is a plan-level record,
   not a run (`services/plan_requests.py`).

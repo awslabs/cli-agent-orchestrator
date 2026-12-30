@@ -1168,6 +1168,44 @@ class TmuxClient:
         value = str(result.stdout[0]).strip()
         return int(value) if value.isdigit() else None
 
+    def has_recent_client_input(
+        self, session_name: str, terminal_name: str, within_seconds: float
+    ) -> bool:
+        """Whether a client that shows this terminal's pane sent input in ``within_seconds``.
+
+        tmux notes the time of a key, a mouse event, an attach or a window switch,
+        but not of what CAO pastes. The clients of every session are read, because a
+        browser terminal is a client of its own session (``web_view_attach_argv``).
+
+        Raises:
+            ValueError: The terminal has no pane.
+            TmuxLookupError: tmux could not be read.
+        """
+        result = self.server.cmd("list-clients", "-F", "#{client_activity} #{pane_id}")
+        if result.returncode != 0:
+            raise TmuxLookupError("; ".join(result.stderr) or "list-clients failed")
+        # Read after the listing: a key pressed just before it is not in the future.
+        now = time.time()
+        recent = set()
+        for client in result.stdout:
+            activity, _, pane_id = client.partition(" ")
+            if 0 <= now - int(activity) < within_seconds:
+                recent.add(pane_id)
+        return bool(recent) and self._pane_id(session_name, terminal_name) in recent
+
+    def _pane_id(self, session_name: str, terminal_name: str) -> str:
+        """Return the id of the pane that a paste to this terminal reaches.
+
+        Raises:
+            ValueError: The terminal has no pane.
+            TmuxLookupError: tmux could not be read.
+        """
+        session = self._find_session(session_name)
+        pane = self._resolve_pane(session, session_name, terminal_name) if session else None
+        if pane is None or not pane.pane_id:
+            raise ValueError(f"No pane found for {session_name}:{terminal_name}")
+        return pane.pane_id
+
     def select_pane(self, pane_id: str) -> None:
         """Make ``pane_id`` the active pane of its window.
 
@@ -2252,6 +2290,7 @@ class TmuxClient:
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         """Get window history.
 
@@ -2273,6 +2312,9 @@ class TmuxClient:
                 exact column -- often inside a word, as with codex's config
                 rejection at CAO's default 220 columns (#967). ``-J`` also keeps
                 trailing spaces, which the default capture trims.
+            input_pane: If True, return ``""`` when a paste would reach another pane
+                than the one read here. A window is read in its first pane, and typed
+                into in its active one. They can differ when a person has split it.
 
         Raises:
             ValueError: The session or window is genuinely gone.
@@ -2293,6 +2335,8 @@ class TmuxClient:
             pane = self._resolve_pane(session, session_name, window_name, first=True, required=True)
             if pane is None:
                 raise ValueError(f"Window '{window_name}' not found in session '{session_name}'")
+            if input_pane and pane.pane_id != self._pane_id(session_name, window_name):
+                return ""
             if visible_only:
                 # "-S 0" starts at the first line of the visible pane (default -E
                 # already ends at its last line): the rendered viewport, no scrollback.

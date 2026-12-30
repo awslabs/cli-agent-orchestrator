@@ -803,6 +803,49 @@ def test_validate_inputs_scriptspec_type_mismatch_rejected():
         ws._validate_inputs(spec, {"count": "not-an-int"})
 
 
+@pytest.mark.parametrize(
+    "type_, text, expected",
+    [
+        ("int", "7", 7),
+        ("int", "-3", -3),
+        ("int", "+5", 5),
+        ("int", " 5 ", 5),
+        ("bool", "true", True),
+        ("bool", "false", False),
+        ("bool", "True", True),
+        ("bool", " FALSE ", False),
+        ("string", " 02139 ", " 02139 "),
+        ("string", "True", "True"),
+    ],
+)
+def test_validate_inputs_converts_strings_by_declared_type(type_, text, expected):
+    from cli_agent_orchestrator.models.workflow import InputDecl
+
+    spec = _FakeScriptSpecInputs({"v": InputDecl(type=type_, required=True)})
+    got = ws._validate_inputs(spec, {"v": text})["v"]
+    assert got == expected
+    assert type(got) is type(expected)
+
+
+@pytest.mark.parametrize(
+    "type_, text",
+    [
+        ("int", "3.5"),
+        ("int", "1_000"),
+        ("int", ""),
+        ("int", "true"),
+        ("bool", "yes"),
+        ("bool", "1"),
+    ],
+)
+def test_validate_inputs_rejects_other_strings(type_, text):
+    from cli_agent_orchestrator.models.workflow import InputDecl
+
+    spec = _FakeScriptSpecInputs({"v": InputDecl(type=type_, required=True)})
+    with pytest.raises(ValueError, match=f"must be an? {type_}"):
+        ws._validate_inputs(spec, {"v": text})
+
+
 def test_validate_inputs_scriptspec_missing_required_rejected():
     from cli_agent_orchestrator.models.workflow import InputDecl
 
