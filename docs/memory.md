@@ -1406,8 +1406,9 @@ note and the line under `history may be incomplete`:
 
 - **In a folder:** the export goes on and exits 0. If the folder already has a history
   file for that note, CAO keeps the older file. A later export into that folder without
-  `--include-history` also keeps the file, so it names the note too. After you repair the
-  note, export with `--include-history` again: only that rewrites the file.
+  `--include-history` also keeps the file, and names the note too for as long as CAO can't
+  read that line. After you repair the note, export with `--include-history` again: only
+  that rewrites the file.
 - **In a `.tar.gz` file:** a new file gets the export, and the command exits 0. An
   existing file is not replaced: the command names the notes and exits 1. Choose another
   file name.
