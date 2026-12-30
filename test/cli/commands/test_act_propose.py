@@ -270,7 +270,12 @@ def test_a_save_looks_and_writes_in_one_step(act, monkeypatch):
             tries.append(where)
         return real(connection, where, *values, **options)
 
-    monkeypatch.setattr(store, "_find", find)
+    def save(action):
+        monkeypatch.setattr(store, "_find", find)
+        return save_it(action)
+
+    save_it = store.save
+    monkeypatch.setattr(store, "save", save)
     act.new()
     assert len(tries) == 2
 
@@ -897,13 +902,12 @@ def test_without_git_nothing_is_saved_and_a_proposal_can_be_listed(act, tmp_path
 # --- Findings of the first review -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("error", [KeyboardInterrupt(), sqlite3.OperationalError("disk I/O error")])
-def test_a_saved_proposal_keeps_its_copy_if_the_command_is_interrupted(act, monkeypatch, error):
+def test_a_saved_proposal_keeps_its_copy_if_the_command_is_interrupted(act, monkeypatch):
     real = store.save
 
     def save(action):
         real(action)
-        raise error
+        raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "save", save)
@@ -923,7 +927,7 @@ def test_a_row_that_can_not_be_read_leaves_the_copy_for_later(act, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(store, "save", fail)
         patch.setattr(store, "is_waiting", fail)
-        assert "database is locked" in act.run(*act.arguments(), exit_code=1)
+        assert "not clear whether" in act.run(*act.arguments(), exit_code=1)
     assert len(act.folders) == 1
     act.run("status")
     assert act.folders == []
@@ -1059,3 +1063,102 @@ def test_the_history_command_shows_what_a_merge_adds(act, repo, gh):
     (repo.path / "side.txt").write_text("only in the merge\n")
     repo.git("commit", "-qam", "merge")
     assert "only in the merge" in shown_by("History", act.run("status", act.new()))
+
+
+# --- Findings of the second review ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "case", ["base has the commits", "base is not here", "other letters", "clone renamed", "pushed"]
+)
+def test_the_same_proposal_always_gives_back_the_one_that_waits(
+    act, repo, gh, tmp_path, monkeypatch, case
+):
+    first = act.propose()
+    action_id, base, head = first["action"]["id"], repo.oid("main"), repo.oid("HEAD")
+    new_base, extra, exit_code = None, [], 0
+    if case == "base has the commits":
+        gh.says(new_base := head)
+    elif case == "base is not here":
+        gh.says(new_base := "1" * 40)
+    elif case == "other letters":
+        extra = ["--repo", "Acme/Shop"]
+    elif case == "pushed":
+        gh.says(base, destination=head)
+    else:
+        repo.path.rename(tmp_path / "renamed")
+        monkeypatch.chdir(tmp_path / "renamed")
+        exit_code = 3
+    again = json.loads(act.run(*act.arguments(), *extra, "--json", exit_code=exit_code))
+    assert again["action"] == {**first["action"], "new_base": new_base}
+    assert again["decision"]["answer"] == "ask" and again["target"] == first["target"]
+    output = act.run(*act.arguments(), *extra, exit_code=exit_code)
+    assert f"The same proposal is waiting already: {action_id}" in output
+    assert "Nothing was saved" not in output
+    if case == "clone renamed":
+        facts = again["measurement"]
+        assert (facts["base"], facts["head"], facts["files"]) == (base, head, None)
+        assert output.count(f"the copy of {action_id} needs the clone that it came from") == 1
+    else:
+        assert again["measurement"] == first["measurement"]
+    assert act.folders == [action_id] and len(act.rows()) == len(act.events()) == 1
+
+
+def test_a_proposal_that_waited_too_long_ends_also_if_the_next_one_is_refused(act, gh, monkeypatch):
+    action_id = act.new()
+    later = act.rows()[0]["created_at"] + 3 * 24 * 60 * 60
+    monkeypatch.setattr(time, "time", lambda: later)
+    gh.exit_file.write_text("1")
+    act.propose(exit_code=3)
+    assert act.rows()[0]["outcome"] == "expired" and action_id not in act.folders
+
+
+def test_a_sweep_removes_only_what_it_has_locked(act, tmp_path, monkeypatch):
+    parent, aside = act.home / "act" / "shop" / "actions", tmp_path / "aside"
+    (parent / "0000aaaa").mkdir(parents=True)
+    lock = os.open(parent / "0000aaaa", os.O_RDONLY)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    real = os.listdir
+
+    def listdir(folder):
+        names = real(folder)
+        if names == ["0000aaaa"] and not aside.exists():
+            parent.rename(aside)  # Another folder takes the place of the one that is open.
+            (parent / "0000aaaa").mkdir(parents=True)
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    snapshot.sweep(lambda _: False)
+    assert (aside / "0000aaaa").is_dir()
+    os.close(lock)
+
+
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("disk I/O error"), OSError("late")])
+@pytest.mark.parametrize("readable", [True, False])
+def test_an_error_after_the_save_does_not_say_that_nothing_was_saved(
+    act, monkeypatch, error, readable
+):
+    real = store.save
+
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    def save(action):
+        real(action)
+        if not readable:
+            monkeypatch.setattr(store, "is_waiting", fail)
+        raise error
+
+    monkeypatch.setattr(store, "save", save)
+    output = act.run(*act.arguments(), exit_code=0 if readable else 1)
+    action_id = act.rows()[0]["id"]
+    assert "nothing was saved" not in output.lower() and act.folders == [action_id]
+    said = f"Saved as {action_id}" if readable else f"not clear whether {action_id} was saved"
+    assert said in output
+
+
+def test_the_commands_have_the_full_ids(act, repo):
+    output = act.run("status", act.new())
+    base, head = repo.oid("main"), repo.oid("HEAD")
+    assert f"--attr-source={head} diff {base}...{head}\n" in output
+    assert f"--attr-source={head} log -c {base}..{head}\n" in output

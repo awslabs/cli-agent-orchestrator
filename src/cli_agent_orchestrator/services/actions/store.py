@@ -76,6 +76,10 @@ class StoreError(Exception):
     """The proposals can't be read or saved. The text says why."""
 
 
+class Unclear(StoreError):
+    """Nobody can tell now whether a proposal was saved."""
+
+
 def migrate(connection: sqlite3.Connection) -> None:
     """Add the table. There is no CHECK on the state, because SQLite can't change one later."""
     connection.execute("""CREATE TABLE IF NOT EXISTS act_actions (
@@ -162,15 +166,26 @@ def _expire(connection: sqlite3.Connection, now: int) -> None:
         _end(connection, old.id, "expired", now, None)
 
 
+def _same(connection: sqlite3.Connection, action: Action) -> Action | None:
+    same = " AND ".join(f"{name} IS ?" for name in _SAME)
+    values = [getattr(action, name) for name in _SAME]
+    found = _find(connection, f"state = 'asked' AND {same}", *values, texts=True)
+    return found[0] if found else None
+
+
+def find_same(action: Action) -> Action | None:
+    """The proposal with the same content that waits already."""
+    with _open() as connection:
+        return _same(connection, action)
+
+
 def save(action: Action) -> Action:
     """Save a proposal. If the same one waits already, nothing is saved and that one is returned."""
-    same = " AND ".join(f"{name} IS ?" for name in _SAME)
     values = asdict(action)
     with _open(write=True) as connection:
         _expire(connection, action.created_at)
-        wanted = [values[name] for name in _SAME]
-        if found := _find(connection, f"state = 'asked' AND {same}", *wanted, texts=True):
-            return found[0]
+        if found := _same(connection, action):
+            return found
         marks = ", ".join(f":{name}" for name in values)
         connection.execute(f"INSERT INTO act_actions ({_COLUMNS}) VALUES ({marks})", values)
         _record(connection, action)
@@ -188,9 +203,7 @@ def reject(action_id: str, reason: str | None) -> Action | None:
 def expire() -> None:
     """End the proposals that waited too long. Nothing is written if there are none."""
     now = int(time.time())
-    with _open() as connection:
-        late = _find(connection, "state = 'asked' AND created_at <= ?", now - WAIT_SECONDS)
-    if late:
+    if any(action.expires_at <= now for action in waiting()):
         with _open(write=True) as connection:
             _expire(connection, now)
 
@@ -210,3 +223,13 @@ def get(action_id: str) -> Action | None:
 def is_waiting(action_id: str) -> bool:
     with _open() as connection:
         return bool(_find(connection, "id = ? AND state = 'asked'", action_id))
+
+
+def was_saved(action_id: str) -> bool:
+    """Whether a proposal is there after an error."""
+    try:
+        return is_waiting(action_id)
+    except sqlite3.Error:
+        raise Unclear(
+            f"it is not clear whether {action_id} was saved; see cao act status"
+        ) from None

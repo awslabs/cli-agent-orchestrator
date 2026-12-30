@@ -71,7 +71,7 @@ both outputs.
 - Symptom: a push is always refused. Cause: CAO doesn't record yet who opened a branch
   (`branch_owner_unknown`, `services/actions/decision.py:88-90`). Fix: none yet.
 - Symptom: a secret is reported in a line you didn't touch. Cause: the file is new at that path, for
-  example renamed, or a line of the same match changed (`services/actions/git_facts.py:351-378`).
+  example renamed, or a line of the same match changed (`services/actions/git_facts.py:348-375`).
   Fix: look at the line.
 - Symptom: nothing was found, but it doesn't say `no pattern match`. Cause: not everything was
   scanned, for example offline or in a shallow clone (`services/actions/measure.py:120`). Fix: fetch,
@@ -83,11 +83,11 @@ both outputs.
   reports `content_opaque` and `lines_unknown` (`services/actions/git_facts.py:113-121`,
   `services/actions/measure.py:112-113`). Fix: none; look at the file yourself.
 - Symptom: a rule allows it, but the proposal still waits. Cause: `propose` saves everything that
-  isn't refused as waiting (`services/actions/proposals.py:86`). Fix: none; that is meant.
+  isn't refused as waiting (`services/actions/proposals.py:115`). Fix: none; that is meant.
 - Symptom: the branch has a new commit, but `status` shows the old one. Cause: a proposal is a copy
-  (`services/actions/proposals.py:81`). Fix: reject it and propose again.
+  (`services/actions/proposals.py:97`). Fix: reject it and propose again.
 - Symptom: `status ID` shows the text, but no size and no secret scan. Cause: the clone was deleted
-  or moved, and the copy borrows its older history (`services/actions/git_facts.py:166`). Fix:
+  or moved, and the copy borrows its older history (`services/actions/git_facts.py:163`). Fix:
   reject it and propose again.
 - Symptom: the same proposal gives back an old id. Cause: an identical one waits already
-  (`services/actions/store.py:165`). Fix: none; use that id.
+  (`services/actions/proposals.py:112`). Fix: none; use that id.

@@ -49,10 +49,7 @@ def _ref(node: Any) -> RemoteRef:
 
 
 def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
-    """The base ref, the destination ref and an open pull request from it, in one read.
-
-    ``gh`` is the program to run.
-    """
+    """The base ref, the destination ref and an open pull request from it, in one read by ``gh``."""
     owner, name = intent.base_repo.split("/")
     fields = {
         "query": _QUERY,
@@ -109,7 +106,7 @@ def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
         own = not all(crosses)
         if more and not own:
             cut_off = _unknown("github_truncated", "GitHub listed only some pull requests")
-            return replace(cut_off, base=base, destination=destination)
+            return replace(cut_off, base=base, destination=destination, repository_id=repository_id)
         pull_request: Literal["open", "none"] = "open" if own else "none"
         return RemoteFacts(base, destination, pull_request, repository_id=repository_id)
     except (ValueError, KeyError, TypeError, AttributeError):

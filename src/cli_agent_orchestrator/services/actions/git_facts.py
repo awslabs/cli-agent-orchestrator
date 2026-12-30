@@ -129,10 +129,7 @@ def _matches(text: str) -> list[tuple[str, int, bytes]]:
 
 
 class LocalRepository:
-    """The repository that holds ``directory``. Use it in a ``with`` block.
-
-    ``git`` is the program to run.
-    """
+    """The repository that holds ``directory``, for a ``with`` block. ``git`` is the program."""
 
     def __init__(self, directory: str, git: str = "git") -> None:
         self._directory = directory

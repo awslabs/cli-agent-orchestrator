@@ -97,9 +97,13 @@ commits. The title is one line without spaces around it, so write its file witho
 end.
 
 What is saved is a copy: the commits, the title and the text. If you change the branch later, the
-proposal stays as it was; reject it and propose again. The same proposal a second time gives back
-the first one, as long as that one waits, with what was measured for it. If the base branch has moved
-on GitHub since, one line says so.
+proposal stays as it was; reject it and propose again.
+
+The same proposal a second time gives back the first one, as long as that one waits, with what was
+measured for it. That is also so if GitHub would refuse it now, for example because the base branch
+has the commits already. If the base branch has moved on GitHub since, one line says so. If the saved
+copy can't be read, the answer has the id and what was saved, says what is missing and ends with exit
+code 3. CAO can only find the first one after GitHub has answered.
 
 ### Read and reject
 
@@ -141,7 +145,7 @@ that no text was given, `Text: empty` that its file was empty.
 `cao act reject ID --reason "Too big"` ends a proposal. A reason with a key in it is refused. A
 proposal that waited for three days ends when the next `propose`, `status` or `reject` runs; without
 one it stays. When a proposal ends, CAO clears its title and text and removes the copy of its commits.
-If a copy can't be removed, the answer says where it is, and the next command tries again. This is no
+If the copy of a proposal that you reject or look at is still there, the answer says where. This is no
 secure erasure: old bytes can stay on the disk or in a backup. The repository, the branches, the
 commit ids, the outcome and your reason stay; `cao act status ID` still shows them.
 
@@ -260,9 +264,11 @@ to read `decision`.
 | 2 | Wrong use, or `act.enabled` is off |
 | 3 | Something is unknown. The reasons say what |
 
-For `propose`, 0 means that the proposal is saved or waits already. 1 is a refusal or a failure, such
-as a full disk, 2 is wrong use or `act.enabled` is off, and 3 means that something is unknown. With
-these nothing is saved. If you interrupt the command, `cao act status` shows whether it was.
+For `propose`, 0 means that the proposal is saved, or waits already and is shown in full. 1 is a
+refusal or a failure, such as a full disk, and 2 is wrong use or `act.enabled` is off. 3 means that
+something is unknown: nothing was saved, or the same proposal waits already but its copy can't be
+measured. `action` in the JSON answer tells the two apart. If you interrupt the command, or it says
+that it is not clear whether the proposal was saved, look with `cao act status`.
 
 ## JSON
 
@@ -273,7 +279,7 @@ an error message.
 `propose --json` prints the same object with the `mode` `proposal` and one more field, `action`: the
 `id`, the `state` (`asked`), `expires_at` in Unix seconds and `new_base`. That is the commit of the
 base branch on GitHub now, if it moved since the same proposal was saved, else `null`; `measurement`
-is always about the saved base. `action` is `null` if nothing was saved. If
+is always about the saved base. `action` is `null` if nothing was saved and nothing waits. If
 a failure stopped it, there is no object, only an error message.
 
 In `decision`, `answer` is `allow`, `ask` or `refuse`, and `reasons` lists the codes that led to it.

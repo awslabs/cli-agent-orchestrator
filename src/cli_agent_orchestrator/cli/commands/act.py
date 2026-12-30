@@ -339,7 +339,8 @@ def _proposals(failed: str, make: bool = False) -> Iterator[bool]:
         yield store.prepare(make)
     except (sqlite3.Error, SQLAlchemyError, OSError, store.StoreError) as error:
         cause = getattr(error, "orig", None) or getattr(error, "strerror", None) or error
-        raise click.ClickException(f"{failed}: {printable(str(cause))}") from None
+        start = "" if isinstance(error, store.Unclear) else f"{failed}: "
+        raise click.ClickException(start + printable(str(cause))) from None
 
 
 def _when(seconds: int) -> str:
@@ -364,8 +365,8 @@ def propose(kind: str, workplace: str, as_json: bool, **target: Any) -> None:
     """Save a pull request that you want to open, for a person to read. Nothing is sent.
 
     KIND is open_pr. GitHub is asked at most once. The commits, the title and the text are copied,
-    so later changes in the clone don't change the proposal. Exit code 0: saved. 1: refused or
-    failed. 2: wrong use, or switched off. 3: something is unknown.
+    so later changes in the clone don't change the proposal. Exit code 0: saved, or it waits
+    already. 1: refused or failed. 2: wrong use, or switched off. 3: something is unknown.
     """
     _start(workplace)
     if kind != "open_pr":
@@ -380,8 +381,8 @@ def propose(kind: str, workplace: str, as_json: bool, **target: Any) -> None:
     _check_texts(intent)
     with _proposals("nothing was saved", make=True):
         proposal = proposals.propose(intent, os.getcwd())
-    action = proposal.action
-    exit_code = 0 if action else 1 if proposal.result.complete else 3
+    action, result = proposal.action, proposal.result
+    exit_code = 0 if action and result.diff and result.history else 1 if result.complete else 3
     ending, saved = ["Nothing was saved"], None
     if action:
         saved = {"id": action.id, "state": "asked", "expires_at": action.expires_at}
@@ -392,6 +393,7 @@ def propose(kind: str, workplace: str, as_json: bool, **target: Any) -> None:
         ending = [f"{moved}. The answer above is about the saved base"] if proposal.new_base else []
         ending.append(f"{first} {action.id} · {until}")
         ending.append(f"A person can read it with: cao act status {action.id}")
+    intent = result.intent or intent  # Of a proposal that waits, as it was saved.
     _show(intent, proposal, exit_code, as_json, "proposal", {"action": saved}, ending)
 
 
@@ -422,14 +424,11 @@ def _details(action: store.Action) -> list[str]:
         lines += [f"Reason: {quoted(action.reason)}"] if action.reason else []
         return lines + _copy_left(action)
     lines.append(f"Waits until: {_when(action.expires_at)}")
-    try:
-        result, commits = proposals.look_at(action)
-        git = shlex.quote(find_program("git"))
-    except Unmeasured as error:
+    result, commits = proposals.look_at(action)
+    if not (result.history and result.intent):
         lines.append("The commits can't be read, so their size and the secret scan are missing:")
-        lines.append(f"  {error.reason.detail}")
+        lines += [f"  {reason.detail}" for reason in result.reasons]
     else:
-        assert result.intent is not None  # Measured above.
         facts = _facts(result.intent, result)
         listed = [f"  | {oid[:12]} {quoted(line)}" for oid, line in commits[:_SHOWN_COMMITS]]
         if (more := len(commits) - _SHOWN_COMMITS) > 0:
@@ -438,7 +437,8 @@ def _details(action: store.Action) -> list[str]:
         lines += [*size, *listed, scan, *_found(facts)]
         lines += [f"{reason.effect}: {reason.code} · {reason.detail}" for reason in result.reasons]
         # As the measurement reads them: no settings but the attributes in the commit itself.
-        base, head = action.base_oid[:12], action.head_oid[:12]
+        base, head = action.base_oid, action.head_oid
+        git = shlex.quote(find_program("git"))
         folder = shlex.quote(str(snapshot.snapshot_path(action.workplace, action.id)))
         run = f"env -i GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 {git} --no-pager -C {folder}"
         lines.append(f"Changes: {run} --attr-source={head} diff {base}...{head}")

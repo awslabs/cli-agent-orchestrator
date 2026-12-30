@@ -25,6 +25,9 @@ from cli_agent_orchestrator.services.actions.programs import find_program
 from cli_agent_orchestrator.services.actions.rules import Rules, load_rules
 from cli_agent_orchestrator.services.actions.text import printable
 
+# What an intent and a row call by the same name.
+_SHARED = ("workplace", "kind", "base_ref", "destination_ref", "title", "body")
+
 
 @dataclass(frozen=True)
 class Proposal:
@@ -62,6 +65,17 @@ def _for_the_proposer(intent: ActionIntent, result: Measurement) -> Measurement:
     return replace(result, reasons=tuple(reasons))
 
 
+def _that_waits(action: store.Action, rules: Rules, now: RemoteFacts) -> Proposal:
+    """The answer for a proposal that waits already: what was saved, not what was measured now."""
+    result = look_at(action)[0]
+    assert result.intent is not None  # Set in every case there.
+    decision = decide(result.intent, result, rules, Context())
+    if decision.answer == "refuse":  # A person has it already, so only a person can refuse it.
+        decision = replace(decision, answer="ask")
+    moved = now.base.tip if now.base.tip != action.base_oid else None
+    return Proposal(result, rules, decision, action, new_base=moved)
+
+
 def propose(intent: ActionIntent, directory: str) -> Proposal:
     """Copy, measure and save ``intent`` from the clone in ``directory``, if nothing refuses it.
 
@@ -73,7 +87,9 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
     def answer(result: Measurement) -> Proposal:
         return Proposal(result, rules, decide(intent, result, rules, Context()))
 
+    store.expire()
     snapshot.sweep(store.is_waiting)
+    saving: Proposal | None = None
     try:
         git, gh = find_program("git"), find_program("gh")
         with LocalRepository(directory, git) as clone:
@@ -82,35 +98,33 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
                 folder = snapshot.snapshot_path(intent.workplace, action_id)
                 with LocalRepository(str(folder), git) as repository:
                     result = measure_action(intent, repository, lambda it: read_target(it, gh))
+                    wanted = store.Action(
+                        id=action_id,
+                        repo=intent.base_repo,
+                        repo_id=result.remote.repository_id or "",
+                        base_oid=result.base_oid or "",
+                        head_oid=intent.head,
+                        launch_id=_launch_id(),
+                        created_at=int(time.time()),
+                        **{name: getattr(intent, name) for name in _SHARED},
+                    )
+                    # Before anything can refuse: GitHub may have moved since the first time.
+                    if found := store.find_same(wanted):
+                        return _that_waits(found, rules, result.remote)
                     proposal = answer(_for_the_proposer(intent, result))
                     if proposal.decision.answer == "refuse":
                         return proposal
-                    # Not refused, so these three were read.
-                    base, head = str(result.base_oid), str(result.head_oid)
-                    repository.copy_outgoing(head, base)
-                wanted = store.Action(
-                    id=action_id,
-                    workplace=intent.workplace,
-                    kind=intent.kind,
-                    repo=intent.base_repo,
-                    repo_id=str(result.remote.repository_id),
-                    base_ref=intent.base_ref,
-                    base_oid=base,
-                    destination_ref=intent.destination_ref,
-                    head_oid=head,
-                    title=intent.title,
-                    body=intent.body,
-                    launch_id=_launch_id(),
-                    created_at=int(time.time()),
-                )
+                    repository.copy_outgoing(wanted.head_oid, wanted.base_oid)
+                saving = replace(proposal, action=wanted, is_new=True)
                 saved = store.save(wanted)
-        if saved.id == action_id:
-            return replace(proposal, action=saved, is_new=True)
-        # Its own measurement, not the new one: that belongs to a copy that isn't kept.
-        moved = base if base != saved.base_oid else None
-        return replace(answer(look_at(saved)[0]), action=saved, new_base=moved)
+                return saving if saved == wanted else _that_waits(saved, rules, result.remote)
     except Unmeasured as error:
         return answer(Measurement((error.reason,), intent=intent))
+    except (sqlite3.Error, OSError):
+        # The row may be there all the same. Then the proposal is saved.
+        if saving is None or not store.was_saved(action_id):
+            raise
+        return saving
     finally:
         # The rows decide which copies stay, also after an interrupt. If they can't be read now,
         # the next command does it.
@@ -121,31 +135,24 @@ def propose(intent: ActionIntent, directory: str) -> Proposal:
 def look_at(action: store.Action) -> tuple[Measurement, list[tuple[str, str]]]:
     """Measure a waiting proposal again from its copy, and list its commits: id and first line.
 
-    GitHub isn't asked: its state is the one that was read for the proposal. Raises
-    :class:`Unmeasured` if the copy, or the history that it borrows, can't be read.
+    GitHub isn't asked: its state is the one that was read for the proposal. If the copy, or the
+    history that it borrows, can't be read, the measurement has only what was saved, and the reason.
     """
-    intent = ActionIntent(
-        action.workplace,
-        action.kind,
-        GITHUB_HOST,
-        action.repo,
-        action.base_ref,
-        action.repo,
-        action.destination_ref,
-        action.head_oid,
-        action.title,
-        action.body,
-    )
+    shared = {name: getattr(action, name) for name in _SHARED}
+    repo, head = action.repo, action.head_oid
+    intent = ActionIntent(host=GITHUB_HOST, base_repo=repo, push_repo=repo, head=head, **shared)
     base = RemoteRef("present", action.base_oid)
     then = RemoteFacts(base, RemoteRef("absent"), "none", repository_id=action.repo_id)
     detail = f"the copy of {action.id} needs the clone that it came from. Reject it, propose again"
-    missing = Unmeasured("objects_missing", detail)
     try:
         folder = snapshot.checked_path(action.workplace, action.id)
+        with LocalRepository(str(folder), find_program("git")) as repository:
+            if not repository.has_commit(action.base_oid):
+                raise FileNotFoundError
+            result = measure_action(intent, repository, lambda _: then)
+            return result, repository.outgoing_commits(head, action.base_oid)
     except FileNotFoundError:
-        raise missing from None
-    with LocalRepository(str(folder), find_program("git")) as repository:
-        if not repository.has_commit(action.base_oid):
-            raise missing
-        result = measure_action(intent, repository, lambda _: then)
-        return result, repository.outgoing_commits(action.head_oid, action.base_oid)
+        reason = Reason("objects_missing", "incomplete", detail)
+    except Unmeasured as error:
+        reason = error.reason
+    return Measurement((reason,), then, head, action.base_oid, "github", intent=intent), []

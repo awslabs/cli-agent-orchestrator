@@ -28,6 +28,13 @@ def snapshot_path(workplace: str, action_id: str) -> Path:
     return workplace_folder(workplace) / "actions" / action_id
 
 
+def _open_in(folder: int, name: str) -> int:
+    """The folder ``name`` in an open one. A link is an error."""
+    if stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+        raise OSError(f"{name} in CAO's folder for proposals is a link; put a folder there")
+    return os.open(name, _FOLDER, dir_fd=folder)
+
+
 @contextmanager
 def _opened(*names: str, make: bool = False) -> Iterator[int]:
     """The folder with these names, one in the other, in CAO's home. A link is an error."""
@@ -40,9 +47,7 @@ def _opened(*names: str, make: bool = False) -> Iterator[int]:
             if make:
                 with suppress(FileExistsError):
                     os.mkdir(name, 0o700, dir_fd=folder)
-            if stat.S_ISLNK(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
-                raise OSError(f"{name} in CAO's folder for proposals is a link; put a folder there")
-            inner = os.open(name, _FOLDER, dir_fd=folder)
+            inner = _open_in(folder, name)
             os.close(folder)
             folder = inner
         yield folder
@@ -96,11 +101,14 @@ def sweep(is_waiting: Callable[[str], bool]) -> None:
     skipped = (FileNotFoundError, NotADirectoryError, PermissionError)
     with suppress(FileNotFoundError), _opened("act") as act:
         for workplace in filter(is_workplace, os.listdir(act)):
-            place = ("act", workplace, "actions")
-            with suppress(*skipped), _opened(*place) as parent:
+            with suppress(*skipped), _opened("act", workplace, "actions") as parent:
                 fcntl.flock(parent, fcntl.LOCK_EX)
                 for name in filter(_ID.fullmatch, os.listdir(parent)):
-                    with suppress(*skipped), _opened(*place, name) as folder:
-                        # Asked with the lock held: its maker saves before it lets go.
-                        if _is_left_over(folder) and not is_waiting(name):
-                            shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
+                    with suppress(*skipped):
+                        folder = _open_in(parent, name)
+                        try:
+                            # Asked with the lock held: its maker saves before it lets go.
+                            if _is_left_over(folder) and not is_waiting(name):
+                                shutil.rmtree(name, ignore_errors=True, dir_fd=parent)
+                        finally:
+                            os.close(folder)
