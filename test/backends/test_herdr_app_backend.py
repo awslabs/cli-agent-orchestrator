@@ -355,6 +355,11 @@ class TestOutput:
         lines = [c["lines"] for c in hc.calls_to("terminal.read")]
         assert lines == [200, HC_READ_MAX_LINES, HC_READ_MAX_LINES, 0]
 
+    def test_history_reads_the_terminal_that_gets_the_input(self, backend, two_windows):
+        """So ``input_pane`` changes nothing here."""
+        two_windows[1]["text"] = "hi"
+        assert backend.get_history("cao-a", "w1", input_pane=True) == "hi"
+
     def test_history_does_not_retry_a_reply_timeout(self, backend, hc, two_windows, monkeypatch):
         call = hc.call
 

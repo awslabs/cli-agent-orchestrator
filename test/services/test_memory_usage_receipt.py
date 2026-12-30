@@ -1594,7 +1594,7 @@ def test_healing_an_orphan_blanks_its_name(heal_home, gone):
     if gone:
         path.unlink()
 
-    assert _heal("orphan_page", "project-fact").status == "applied"
+    assert _heal("orphan_page", "project-fact").status == ("skipped" if gone else "applied")
 
     assert not path.exists()
     assert [n["key"] for n in heal_home.notes()] == ["", "shared-name", "shared-name"]

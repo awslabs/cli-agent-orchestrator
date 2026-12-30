@@ -79,7 +79,7 @@ def test_all_three_conditions_register_exactly_the_four_tools(tmp_path):
     names = {name for name, _ in tools}
     assert BACKLOG_TOOLS <= names
     assert {name for name in names if name.startswith("backlog")} == BACKLOG_TOOLS
-    # Every other description is the base's, byte for byte.
+    # Every other description matches its committed pin.
     others = [pair for pair in tools if pair[0] not in BACKLOG_TOOLS]
     assert_tools_pinned(others, True)
     for forbidden in ("approve", "accept", "bind", "observe", "close", "cancel", "weight", "done"):
@@ -119,7 +119,7 @@ def test_backlog_hold_parameter_descriptions(tmp_path):
         "no-settings",
     ],
 )
-def test_any_condition_missing_keeps_the_base_description_bytes(tmp_path, variant, tasks_on):
+def test_any_condition_missing_keeps_the_pinned_descriptions(tmp_path, variant, tasks_on):
     tools = catalog(tmp_path, variant)
     assert not BACKLOG_TOOLS & {name for name, _ in tools}
     assert_tools_pinned(tools, tasks_on)

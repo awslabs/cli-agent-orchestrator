@@ -1,0 +1,1 @@
+- A deferred terminal's first-task outcome is now settled in one conditional database write, so two writers that settle it at the same time can no longer both report success and overwrite each other.

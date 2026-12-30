@@ -42,6 +42,7 @@ from cli_agent_orchestrator.constants import (
     INBOX_SUBMIT_CONFIRMATION,
     INBOX_SUBMIT_MAX_RESUBMITS,
     INBOX_SWEEP_FANOUT,
+    INBOX_TYPING_QUIET_SECONDS,
 )
 from cli_agent_orchestrator.models.inbox import (
     DeliveryOutcome,
@@ -61,12 +62,19 @@ from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
-from cli_agent_orchestrator.services.terminal_service import TerminalRowMissingError
+from cli_agent_orchestrator.services.terminal_service import (
+    TerminalRowMissingError,
+    end_pane_hold_if_clear,
+    keep_pane_hold,
+    note_pane_hold_message,
+    pane_hold_retry_ended,
+)
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 
 logger = logging.getLogger(__name__)
 
-# Pending messages exist, but the readiness gate is still closed.
+# Pending messages exist, but the readiness gate is still closed, or a person types there.
+# Also, with or without a message: the delivery lock is not free, and the caller does not wait.
 DELIVERY_DEFERRED = -1
 
 # Poll interval for the submit-confirmation wait. Short because the common case
@@ -265,6 +273,8 @@ class InboxService:
         # and is not reaped: terminal ids are bounded by session lifecycle.
         self._delivery_locks_guard = threading.Lock()
         self._delivery_locks: Dict[str, threading.Lock] = {}
+        # The last message held for a typing person, per terminal, to log it only once.
+        self._held_message: Dict[str, int] = {}
         # Created on first use by deliver_pending_in_background.
         self._background_pool_guard = threading.Lock()
         self._background_pool: Optional[ThreadPoolExecutor] = None
@@ -363,6 +373,7 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        wait_for_lock: bool = True,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -370,10 +381,13 @@ class InboxService:
         Return the positive delivered count, or 0 if empty or permanently failed,
         or if the first message was no longer waiting when this call claimed it.
         In that last case other messages can stay queued for the next delivery.
-        Return DELIVERY_DEFERRED when the readiness gate blocks queued messages,
+        Return DELIVERY_DEFERRED when the readiness gate or a typing person blocks queued messages,
         or a refused send, or a failure before typing with attempts left
         (INBOX_MAX_DELIVERY_ATTEMPTS), re-queues a message to PENDING with none
         delivered. A final failure leaves nothing queued, so it returns 0.
+        With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
+        that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
+        so this result does not say that a message waits.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -403,7 +417,7 @@ class InboxService:
         message this call handles: DELIVERED when the paste reached the pane
         (before the submit confirmation), or FAILED, UNCERTAIN or RETRYING when
         it did not. A message left alone (receiver not ready, older messages
-        ahead, an unresolved pane or a transient refusal that leaves it
+        ahead, a person typing, an unresolved pane or a transient refusal that leaves it
         PENDING) gets no call. An exception from the callback is logged and
         never changes the delivery. ``report_to_sender`` names the message
         whose outcome the caller returns to its sender (the inbox POST): that
@@ -423,8 +437,11 @@ class InboxService:
             notified = True
             after_dispatch()
 
+        lock = self._delivery_lock(terminal_id)
         try:
-            with self._delivery_lock(terminal_id):
+            if not lock.acquire(blocking=wait_for_lock):
+                return DELIVERY_DEFERRED
+            try:
                 return self._deliver_pending_locked(
                     terminal_id,
                     registry,
@@ -434,6 +451,12 @@ class InboxService:
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
                 )
+            finally:
+                # Only the attempt that got the lock may end the retry it marked.
+                try:
+                    pane_hold_retry_ended(terminal_id)
+                finally:
+                    lock.release()
         finally:
             notify()
 
@@ -451,7 +474,7 @@ class InboxService:
 
         0 can also mean that messages stay queued: the first one was no longer
         waiting when this call claimed it, so the next delivery starts over.
-        DELIVERY_DEFERRED means messages are queued but the readiness gate is
+        DELIVERY_DEFERRED means messages are queued but a person types or the readiness gate is
         still closed, or a refused send, or a failure before typing with attempts
         left, re-queues a message to PENDING with none delivered. A final
         failure (attempts used up, uncertain, a permanent refusal) leaves
@@ -472,6 +495,7 @@ class InboxService:
         messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
             return 0
+        keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
 
         status = status_monitor.get_status(terminal_id)
         eager = False
@@ -504,6 +528,7 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
+                end_pane_hold_if_clear(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 
@@ -524,6 +549,10 @@ class InboxService:
         if not eager and not will_confirm and self._own_input_not_started(terminal_id):
             # The ready status above can be older than the last message: no
             # confirmation held the lock until the receiver started on it (#1495).
+            return DELIVERY_DEFERRED
+
+        # Before the first step with an effect: a held message is left as it is.
+        if self._person_is_typing(terminal_id, messages[0].id):
             return DELIVERY_DEFERRED
 
         if not eager and list_open_message_edges([messages[0].id]):
@@ -756,6 +785,8 @@ class InboxService:
                 TerminalInputBlockedReason.IDENTITY_PENDING,
             ):
                 requeued_pending = self._put_back(terminal_id, batch, report)
+                if e.dialog_unreported_by_status:
+                    note_pane_hold_message(terminal_id, batch[0].id, batch[0].created_at)
                 # WARNING, except for a pane-check hold already logged
                 # once (#896): this retry repeats while the dialog is open.
                 logger.log(
@@ -848,6 +879,45 @@ class InboxService:
         if len(batch) < 2 or terminal_service.input_box_is_empty(terminal_id) is not True:
             return [first]
         return batch
+
+    def _person_is_typing(self, terminal_id: str, message_id: int) -> bool:
+        """Whether a person used the terminal's window just now, and may have a draft there.
+
+        A paste would join that draft, and its Enter would submit both. A box that is
+        known to be empty holds no draft, if it is in the pane that gets the paste. One that
+        cannot be read may hold one. ``message_id`` is the message that has to wait: the log
+        names it once.
+        """
+        backend = get_backend()
+        # A backend with an event inbox cannot tell: spare it the read of the database.
+        if INBOX_TYPING_QUIET_SECONDS <= 0 or backend.supports_event_inbox() is True:
+            return False
+        try:
+            metadata = get_terminal_metadata(terminal_id)
+            if not metadata:
+                return False
+            window = (metadata["tmux_session"], metadata["tmux_window"])
+            if backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is not True:
+                return False
+        except Exception as exc:  # noqa: BLE001 - if the error lasts, the dispatch reports it
+            logger.warning(
+                "Could not check if a person types in terminal %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
+            return False
+        if terminal_service.input_box_is_empty(terminal_id, input_pane=True):
+            return False
+        if self._held_message.get(terminal_id) != message_id:
+            self._held_message[terminal_id] = message_id
+            logger.info(
+                "Message %s waits: a person used the window of terminal %s in the last %s s, "
+                "and its input box is not known to be empty",
+                message_id,
+                terminal_id,
+                INBOX_TYPING_QUIET_SECONDS,
+            )
+        return True
 
     def _put_back(
         self, terminal_id: str, messages: List[InboxMessage], report: OutcomeCallback
@@ -1257,7 +1327,7 @@ class InboxService:
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
         probe-capable, and nothing at all otherwise. Providers that opt into
-        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        whole-draft matching allow only a bare Enter and only
         while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a

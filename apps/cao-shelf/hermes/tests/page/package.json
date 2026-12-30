@@ -5,11 +5,14 @@
   "type": "module",
   "description": "Renders desktop/plugin.js in jsdom against a scripted plugin API. React matches the Hermes desktop app.",
   "scripts": {
-    "test": "node --test page.test.mjs"
+    "test": "node --test page.test.mjs machines.test.mjs"
   },
   "devDependencies": {
     "jsdom": "25.0.1",
     "react": "19.3.0",
     "react-dom": "19.3.0"
+  },
+  "overrides": {
+    "parse5": "^8.1.1"
   }
 }

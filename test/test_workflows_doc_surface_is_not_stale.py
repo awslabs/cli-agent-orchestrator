@@ -3,12 +3,10 @@
 WHY THIS EXISTS, and it is the second instance of one failure shape rather than a new idea.
 
 ``test_command_catalog_counts_are_not_stale.py`` was written this same Bolt because ``catalog.rs``
-carried four stale command counts in prose while every test was green. Its docstring names the cause:
-"nothing compared the table against the CLI." Bolt 3 then did the same thing one file over —
-``docs/workflows.md`` announced "All thirteen verbs" and "Eleven workflow tools are exposed over MCP"
-after this Bolt added two verbs and four tools, so the shipped documentation of the authoring feature
-was false about the authoring feature. The whole suite was green, including the three tests that read
-``docs/workflows.md`` for other reasons, because none of them counts anything.
+carried four stale command counts in prose while every test was green. The same problem surfaced
+in ``docs/workflows.md``, which announced "All thirteen verbs" and "Eleven workflow tools are exposed
+over MCP" after Bolt 3 added two verbs and four tools. The whole suite was green, including the
+three tests that read ``docs/workflows.md`` for other reasons, because none of them counts anything.
 
 So this test compares the prose and both tables against the live surfaces. Two distinct checks,
 because a count and a table drift independently:
