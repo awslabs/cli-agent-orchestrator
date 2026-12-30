@@ -877,6 +877,39 @@ class TestDevinCliMcpOwnershipReconciliation:
         assert not config_path.exists()
         assert not sidecar_a.exists()
 
+    def test_identical_entries_still_restore_the_operator_entry(self, tmp_path, monkeypatch):
+        """Byte-identical overwrites must not self-match the chain."""
+        provider_a, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        config_path = workdir / ".devin" / "mcp_config.local.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        operator_entry = {"type": "stdio", "command": "operator"}
+        config_path.write_text(json.dumps({"mcpServers": {"tools": operator_entry}}))
+
+        # Both terminals write byte-identical entries over the operator's.
+        identical = {"type": "stdio", "command": "same"}
+        provider_a._deliver_mcp_servers({"tools": identical})
+        provider_b, _ = self._provider_in(tmp_path, monkeypatch, "term-b")
+        provider_b._deliver_mcp_servers({"tools": identical})
+
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: True)
+        provider_a.cleanup()
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider_b.cleanup()
+
+        data = json.loads(config_path.read_text())
+        assert data["mcpServers"]["tools"] == operator_entry
+
+    def test_a_sidecar_with_only_malformed_records_is_left_in_place(self, tmp_path, monkeypatch):
+        provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
+        provider._deliver_mcp_servers({"tools": {"type": "stdio", "command": "demo"}})
+        corrupt = workdir / ".devin" / "mcp_config.local.cao-term-dead.json"
+        corrupt.write_text(json.dumps({"owned": {"tools": "not-a-record"}}))
+
+        monkeypatch.setattr(DevinCliProvider, "_has_live_siblings", lambda self, wd: False)
+        provider.cleanup()
+
+        assert corrupt.exists()
+
     def test_failed_sidecar_write_fails_the_delivery(self, tmp_path, monkeypatch):
         provider, workdir = self._provider_in(tmp_path, monkeypatch, "term-a")
         monkeypatch.setattr(

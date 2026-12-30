@@ -483,20 +483,27 @@ class DevinCliProvider(BaseProvider):
                 # Their entries are served by nobody now; fold their ownership
                 # into this pass so overwritten operator entries are restored
                 # rather than dropped, and consume the sidecars afterwards.
-                def collect(records_by_name: dict, records) -> None:
+                def collect(records_by_name: dict, records, *, in_memory: bool) -> int:
+                    valid = 0
                     for name, record in records.items():
                         # In-memory ownership is a (written, prior) tuple;
                         # sidecar JSON carries {"written": ..., "prior": ...}.
-                        if isinstance(record, (tuple, list)) and len(record) == 2:
-                            records_by_name.setdefault(name, []).append((record[0], record[1]))
+                        # The two formats are validated separately — a JSON
+                        # array is not an ownership record.
+                        if in_memory:
+                            if isinstance(record, tuple) and len(record) == 2:
+                                records_by_name.setdefault(name, []).append((record[0], record[1]))
+                                valid += 1
                             continue
                         if not isinstance(record, dict) or "written" not in record:
                             continue
                         prior = record["prior"] if "prior" in record else _PRIOR_ABSENT
                         records_by_name.setdefault(name, []).append((record["written"], prior))
+                        valid += 1
+                    return valid
 
                 records_by_name: dict = {}
-                collect(records_by_name, owned)
+                collect(records_by_name, owned, in_memory=True)
                 for other in config_path.parent.glob("mcp_config.local.cao-*.json"):
                     if other == self._mcp_sidecar_path():
                         continue
@@ -513,14 +520,16 @@ class DevinCliProvider(BaseProvider):
                         # corrupt state: skip it entirely rather than crash
                         # the pass or consume what cannot be interpreted.
                         continue
-                    collect(records_by_name, owned_doc)
+                    valid = collect(records_by_name, owned_doc, in_memory=False)
                     if doc.get("file_preexisted") is False:
                         cao_born = True
-                    # Every validated orphan is dead state once this pass
-                    # completes: its records either applied, matched another
-                    # terminal's, or no longer describe the file. Corrupt
-                    # sidecars above are the only ones left in place.
-                    orphan_sidecars.append(other)
+                    if not owned_doc or valid:
+                        # Dead state once this pass completes: its records
+                        # either applied, matched another terminal's, or no
+                        # longer describe the file. A sidecar whose records
+                        # are ALL malformed is uninterpretable state instead —
+                        # left in place like a structurally corrupt one.
+                        orphan_sidecars.append(other)
                 # Restoration starts from whichever record describes the
                 # CURRENT file entry — a later terminal's overwrite makes the
                 # earlier records stale, and restoring those would resurrect
@@ -533,19 +542,33 @@ class DevinCliProvider(BaseProvider):
                 # sidecars with cyclic priors cannot loop forever.
                 for name, records in records_by_name.items():
                     current = servers.get(name)
-                    match = next((r for r in records if r[0] == current), None)
-                    if match is None:
+                    match_idx = next((i for i, r in enumerate(records) if r[0] == current), None)
+                    if match_idx is None:
                         # Not ours anymore — either never written by CAO or
                         # rewritten since delivery. Left alone either way.
                         continue
-                    prior = match[1]
+                    prior = records[match_idx][1]
+                    # Visited indices are excluded from the descent: two
+                    # terminals writing byte-identical entries produce records
+                    # whose written values equal their own priors, and the
+                    # chain must descend through DISTINCT records rather than
+                    # match one to itself and lose the operator entry.
+                    visited = {match_idx}
                     for _ in range(len(records)):
                         if prior is _PRIOR_ABSENT:
                             break
-                        deeper = next((r for r in records if r[0] == prior), None)
-                        if deeper is None:
+                        deeper_idx = next(
+                            (
+                                i
+                                for i, r in enumerate(records)
+                                if i not in visited and r[0] == prior
+                            ),
+                            None,
+                        )
+                        if deeper_idx is None:
                             break
-                        prior = deeper[1]
+                        visited.add(deeper_idx)
+                        prior = records[deeper_idx][1]
                     mutated = True
                     if prior is _PRIOR_ABSENT or self._is_cao_owned_entry(prior):
                         servers.pop(name, None)
