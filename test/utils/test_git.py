@@ -369,6 +369,14 @@ def test_output_up_to_the_limit_is_returned_and_more_is_a_failure(tmp_path, monk
     assert isinstance(outcome, GitFailure) and outcome.kind == "too_large"
 
 
+def test_a_slow_git_still_gets_all_of_its_input(tmp_path, monkeypatch):
+    # More input than a pipe holds, and git starts to read after the first look at its output.
+    _on_path(monkeypatch, _fake_git(tmp_path / "bin", "sleep 0.3; cat"))
+    options = {"timeout": 5, "new_session": True, "output": "bytes", "max_output": 200_000}
+    done = _completed(run_git([], stdin=b"x" * 200_000, **options))
+    assert done.stdout == b"x" * 200_000
+
+
 def test_endless_output_is_stopped_long_before_the_timeout(tmp_path, monkeypatch):
     # The child of git writes, so the whole group has to be stopped.
     _on_path(monkeypatch, _fake_git(tmp_path / "bin", "(while :; do echo line; done) & wait"))

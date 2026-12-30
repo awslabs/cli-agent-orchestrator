@@ -30,9 +30,17 @@ run one agent and pass its result to the runner.
 
 - Use Bash on Linux, an Ubuntu Actions runner, and a checkout of this repository.
   The local run needs CAO, tmux, curl and Python 3 on `PATH`.
+- Follow the prerequisites and steps 1–4 of the [installation guide](install.md#1-preflight).
+  The mock run needs no provider account. To test the checked-out build, use this
+  command from the repository root in place of the install command in step 3.
+  Then run the executable and path checks in install steps 3 and 4.
+
+  ```bash
+  uv tool install --reinstall .
+  ```
+
 - Agree on an unused loopback port for the local run. Step 1 opens a private
-  shell from the repository root. Use that shell through Undo. Use the
-  [installation guide](install.md) for CAO and tmux.
+  shell from the repository root. Use that shell through Undo.
 - The script uses `--yolo`. This removes CAO's tool restrictions and skips the
   launch confirmation. Provider-specific limits can still apply. For example,
   Kiro CLI takes its available tools from the installed agent. Get the user's

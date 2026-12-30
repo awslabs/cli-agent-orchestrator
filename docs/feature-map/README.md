@@ -70,11 +70,11 @@ first, then sessions and delegation, then the rest, and finally an end-to-end jo
 | 5 | [delegation-and-inbox](delegation-and-inbox.md) | handoff, assign, `send_message`, inbox delivery | [Drive](delegation-and-inbox.md#how-to-drive-it) |
 | 6 | [profiles-and-install](profiles-and-install.md) | `cao profile`, `cao install` | [Drive](profiles-and-install.md#how-to-drive-it) |
 | 7 | tool-restrictions-and-security | | to come |
-| 8 | workflows | `cao workflow` | to come |
+| 8 | [workflows](workflows.md) | `cao workflow` | [Drive](workflows.md#how-to-drive-it) |
 | 9 | [flows-and-schedule](flows-and-schedule.md) | `cao schedule`, `/flows` | [Drive](flows-and-schedule.md#how-to-drive-it) |
 | 10 | memory-and-graph | `cao memory`, the vault, worker briefing | [memory-and-graph.md](memory-and-graph.md) |
 | 11 | [ephemeral-agents](ephemeral-agents.md) | `create_ephemeral_agent`, `POST /ephemeral-agents`, `ephemeral.*` | [Drive](ephemeral-agents.md#how-to-drive-it) |
-| 12 | agent-plugins-and-skills | `cao skills` | to come |
+| 12 | [agent-plugins-and-skills](agent-plugins-and-skills.md) | `cao skills`, `cao plugin` | [Drive](agent-plugins-and-skills.md#how-to-drive-it) |
 | 13 | fleet-and-remote | `cao fleet`, `cao worker` | to come |
 | 14 | [web-ui-tui-and-ag-ui](web-ui-tui-and-ag-ui.md) | phone agent screen, `/terminals/{id}/answer` | [Drive](web-ui-tui-and-ag-ui.md#how-to-drive-it) |
 | 15 | decisions | `cao decisions` | to come |

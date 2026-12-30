@@ -273,8 +273,10 @@ uv run pytest -n auto
 ### What CI runs on your pull request
 
 CI (`ci.yml`, `cargo-deny.yml`, `secret-scan.yml`, `zizmor.yml`) runs on every pull request,
-whatever its base branch (`main` or a release branch such as `3.0-beta1`). `ci.yml` and
-`zizmor.yml` also run on pushes to `main` and `3.*` branches.
+whatever its base branch (`main` or a release branch such as `3.0-beta1`). Only `ci.yml` and
+`zizmor.yml` also run on pushes to `main` and `3.*` branches. `cargo-deny.yml` and
+`secret-scan.yml` have no push trigger: they run on pull requests, the merge queue and a
+weekly schedule.
 
 Run this before opening a PR — it is the exact command in `.github/workflows/ci.yml`. It
 uses the same `-m "not e2e"` marker filter as the default unit-test command above, but is
@@ -478,8 +480,9 @@ See [the CI risk-label feature map](docs/feature-map/ci-risk-label.md) for a loc
 
 ### Comprehensive Workflow (`ci.yml`)
 
-Runs on every pull request, on pushes to `main` and `3.*` branches, and on merge queue groups:
-- **Unit tests**: Python 3.11, 3.12 matrix; coverage and its 80% floor are measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+Runs on pushes to `main` and `3.*` branches, on every PR whatever its base branch, and on merge queue groups:
+- **Unit tests**: Python 3.11, 3.12 matrix; coverage is measured on 3.12 only (3.11 runs the same selection with `--no-cov`; the Trivy regression runs on 3.12 only, as before); provider-authenticated E2E tests are excluded. A PR that changes only files no unit test runs as Python (Markdown, images, `web/`, `tui/`, `cao_mcp_apps/`, `changelog.d/`) runs them on 3.12 only
+- **Coverage ratchet**: combines the coverage of every 3.12 part, then checks the 80% floor and the ratchet; see [Unit tests in parts](#unit-tests-in-parts)
 - **E2E (mock_cli)**: keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner on real tmux (no MCP tool calls); then the real Claude Code CLI against a scripted fake model, including an MCP `send_message` round trip
 - **Code quality**: black, isort, ruff, mypy — all blocking; mypy via a per-file ratchet (see [SKILL.md](skills/cao-contributing/SKILL.md))
 - **Security scan**: Trivy filesystem scan — fails on a committed secret of any severity, or on a fixable CRITICAL, HIGH or UNKNOWN (not yet scored) vulnerability; fixable MEDIUM and LOW vulnerabilities are uploaded to the Security tab without failing (see [SECURITY.md](SECURITY.md#running-security-scans-locally))
@@ -488,6 +491,32 @@ Runs on every pull request, on pushes to `main` and `3.*` branches, and on merge
 - **CAO Shelf apps**: Backend tests (shelf-core, Kiro Crew, Hermes routes), the Kiro Crew page build (type check, lint, unit tests, Vite build, bundle guard, drift check), the check that the Kiro Crew page ships its externals' dependencies, and a Python 3.11 re-run. The job "Hermes CAO Shelf page" builds and tests the Hermes page, and the Dependency Security workflow runs the full dependency audit
 - **Hermes CAO Shelf page**: The Hermes page build pipeline (type check, lint, vitest, build, bundle guard, drift check) and the jsdom page tests. The job sets up no Python environment (no uv) and uses the runner's system `python3` for the inputs hash
 - **Filtered jobs**: On PRs, `changed-paths` selects four provider test/lint pairs, both robotics examples, and the docs build by path. Pushes to `main` and merge queue entries run all of them; `filtered-gate` checks their results before `ci-gate`. Release preflight therefore checks every filtered job on the release commit.
+
+### Unit tests in parts
+
+CI can split the unit suite of a Python version over several runners. `UNIT_TEST_PARTS` in
+`scripts/ci_changed_paths.py` sets how many; 1 means no split. `CAO_TEST_PART=2/3` keeps part 2
+of 3. Whole test files are spread by the times in `test/unit_test_times.json`, so every run splits
+the same way. A new file counts as average until the times are refreshed, and always runs.
+
+The Coverage ratchet job then checks that every part is there with its own coverage file, from the
+same commit, and that together they ran every collected test exactly once. Only after that does it
+combine their coverage and check the limits. A failed, cancelled or
+missing part fails CI.
+
+To run the parts yourself (keep the other arguments of the CI command):
+
+```bash
+CAO_TEST_PART=1/3 CAO_TEST_PART_REPORT=unit-parts/report-1.json uv run pytest ...
+uv run python scripts/unit_test_parts.py pack unit-parts/report-1.json   # keeps its .coverage
+# the same for 2/3 and 3/3, then:
+uv run python scripts/unit_test_parts.py check unit-parts --parts 3
+```
+
+Old times are harmless: every test still runs, but the parts take unequal time. When the seconds
+per part in the Coverage ratchet log drift apart, download the `unit-part-*` artifacts of a green
+CI run into one folder, run `uv run python scripts/unit_test_parts.py times <folder>` and commit
+the new times file.
 
 ### Provider-Specific CI Jobs (path-selected)
 
@@ -504,7 +533,7 @@ Each includes unit tests (Python 3.11/3.12) and blocking black/isort checks; myp
 
 ### Docs Site Workflow (`gh-pages.yml`)
 
-PRs to `main` build the Docusaurus site (`docusaurus/`) in `ci.yml` when docs paths
+Every PR builds the Docusaurus site (`docusaurus/`) in `ci.yml` when docs paths
 change. `gh-pages.yml` builds on pushes to `main` and **deploys** only on the upstream repo
 (`awslabs/cli-agent-orchestrator`) by default — forks don't have Pages enabled,
 so `actions/deploy-pages` would otherwise fail with a 404. Fork maintainers can

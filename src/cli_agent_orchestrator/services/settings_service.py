@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -1017,6 +1018,7 @@ def get_memory_settings() -> Dict[str, Any]:
         "lint_enabled": True,
         "learning_enabled": False,
         "store_scope_feedback": {"enabled": False},
+        "store_similar": {"enabled": False},
         "usage_receipt": {"enabled": False},
         "instruction_promotion_enabled": False,
         "explain_enabled": True,
@@ -1161,6 +1163,15 @@ def is_memory_store_scope_feedback_enabled() -> bool:
         return False
 
 
+def is_memory_store_similar_enabled() -> bool:
+    """Only a literal opt-in lists similar notes in a store reply."""
+    try:
+        value = get_memory_settings().get("store_similar", {})
+        return isinstance(value, dict) and value.get("enabled") is True
+    except SettingsUnreadableError:
+        return False
+
+
 def _memory_injection_flag(key: str) -> bool:
     """Read one injection flag; invalid/read errors use its safe default."""
     default = MEMORY_INJECTION_DEFAULTS[key]
@@ -1282,12 +1293,52 @@ def get_memory_injection_v2_settings() -> dict:
     if type(lessons) is not bool:
         logger.warning("Invalid memory.injection.lessons; using false")
         lessons = False
+    note_rulings = raw.get("note_rulings", [])
+    if not _valid_note_ruling_keys(note_rulings):
+        if note_rulings is not False:
+            logger.warning(
+                "Invalid memory.injection.note_rulings; expected a list of note keys, using []"
+            )
+        note_rulings = []
     return {
         "mode": mode,
         "budget_chars": budgets,
         "lessons": lessons,
         "pinned_rules": rules,
+        "note_rulings": note_rulings,
     }
+
+
+def _valid_note_ruling_keys(value: Any) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) <= 256
+        and all(
+            isinstance(key, str)
+            and 1 <= len(key) <= 60
+            and re.fullmatch(r"[a-z0-9-]+", key) is not None
+            for key in value
+        )
+        and len(set(value)) == len(value)
+    )
+
+
+def get_approved_note_rulings() -> list[str]:
+    """Read write-protected keys without treating broken settings as an empty approval list."""
+    try:
+        settings = _load_or_raise()
+    except SettingsUnreadableError as exc:
+        raise ValueError("Cannot verify approval settings; refusing memory write") from exc
+    memory = settings.get("memory", {})
+    if not isinstance(memory, dict):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    injection = memory.get("injection", {})
+    if not isinstance(injection, dict):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    keys = injection.get("note_rulings", [])
+    if not _valid_note_ruling_keys(keys):
+        raise ValueError("Invalid memory approval settings; refusing memory write")
+    return [str(key) for key in keys]
 
 
 def get_vault_config(*, canonicalize: bool = True):
@@ -1756,6 +1807,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``briefing.enabled`` (bool) — opt-in worker briefing packs.
         ``role_family.enabled`` (bool) — opt-in local role-family memory identity.
         ``store_scope_feedback.enabled`` (bool) — opt-in store reply guidance.
+        ``store_similar.enabled`` (bool) — list similar notes in the reply to a new note.
         ``usage_receipt.enabled`` (bool) — opt-in receipts of the notes agents open.
         ``injection.clear_on_empty`` (bool) — replace stale provider blocks on empty retrieval.
         ``injection.v1_fixes`` (bool) — enable injection traversal and clipping fixes.
@@ -1763,6 +1815,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         ``injection.mode`` (str) — ``v1`` or opt-in ``v2``.
         ``injection.budget_chars`` (dict) — per-provider character budgets.
         ``injection.pinned_rules`` (list) — up to six single-line operator rules.
+        ``injection.note_rulings`` (list) — up to 256 unique approved ruling keys.
         ``injection.lessons`` (bool) — include feedback in v2.
         ``ranking.default_sort`` (str) — ``recency`` or ``bm25`` query recall default.
         ``non_accessing_inspection`` (bool) — operator reads without access bumps.
@@ -1816,6 +1869,7 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
         "role_family.enabled",
         "receipt.enabled",
         "store_scope_feedback.enabled",
+        "store_similar.enabled",
         "usage_receipt.enabled",
     }:
         if not isinstance(value, bool):
@@ -1828,6 +1882,10 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             raise ValueError(
                 f"ranking.default_sort must be one of {sorted(DEFAULT_SORT_VALUES)}, got {value!r}"
             )
+        coerced = value
+    elif key == "injection.note_rulings":
+        if not _valid_note_ruling_keys(value):
+            raise ValueError("injection.note_rulings must be a list of at most 256 note keys")
         coerced = value
     elif key == "dream.retention_days":
         coerced = validate_dream_retention_days(value)
@@ -1975,6 +2033,11 @@ def set_memory_setting(key: str, value: Any) -> Dict[str, Any]:
             if not isinstance(feedback, dict):
                 feedback = {}
             memory["store_scope_feedback"] = {**feedback, "enabled": coerced}
+        elif key == "store_similar.enabled":
+            similar = memory.get("store_similar", {})
+            if not isinstance(similar, dict):
+                similar = {}
+            memory["store_similar"] = {**similar, "enabled": coerced}
         elif key == "usage_receipt.enabled":
             usage_receipt = memory.get("usage_receipt", {})
             if not isinstance(usage_receipt, dict):

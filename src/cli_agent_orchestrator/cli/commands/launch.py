@@ -491,7 +491,7 @@ def launch(
         remote_terminals = server_terminal_backend() == "remote"
         pass_hook = False
         if workplace is not None:
-            pass_hook, waking = workplaces.waking(provider, remote=remote_terminals)
+            pass_hook, waking = workplaces.waking(provider, workplace, remote=remote_terminals)
             click.echo(
                 f"This {provider} agent becomes the conductor of workplace '{workplace}'.\n"
                 f"  Waking: {waking}\n"

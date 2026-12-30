@@ -1,0 +1,5 @@
+╭── π > ⬢ Local Model > 🗑 cao-omp.sample/fixture ▶──7%─────────────────────╎──┃─────100K───╮
+│  Run the migration once.                                                                 │
+│    Then report the row counts.                                                           │
+│                                                                                          │
+╰─ Do not retry on failure.                                                               ─╯

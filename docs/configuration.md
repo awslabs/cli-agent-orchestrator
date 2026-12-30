@@ -270,6 +270,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): what `memory_recall` returns to agents and which notes they open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
+| `store_similar.enabled` | `false` | List up to three [similar existing notes](memory.md#memory_store) in the reply to a new note. Nested under `memory.store_similar`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
@@ -565,7 +566,7 @@ Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `even
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. An ended launch also keeps its row while a kept row names it as the parent, so the chain above a live agent stays whole. Pruned at startup. |
 
 `spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 
@@ -657,7 +658,8 @@ agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
 installation ([agents and MCP](backlog.md#agents-and-mcp)). The
 `backlog.wake` block (default off) turns on [wakes](backlog.md#wakes), as a dry run or for real;
-it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. With a mode of `dry_run` or `on`, a bad value in it,
+it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. In `on`, `backlog.wake.message` (default
+`false`) also [sends an idle conductor a message](backlog.md#waking-an-idle-conductor). With a mode of `dry_run` or `on`, a bad value in it,
 an unknown mode, or a `wake` value that isn't an object reports
 `"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,

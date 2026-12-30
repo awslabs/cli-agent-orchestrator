@@ -51,7 +51,9 @@ unaffected.
   `next_after` and `truncated`. See [event-store.md](event-store.md).
 - `GET /needs-you` is one read-only list of what is waiting for a person, oldest first
   (read scope, like `GET /journal`). It returns `{"items": [...]}` and has no limit or paging.
-  An item is metadata only: it never carries a prompt, an answer, an input or a plan. Three kinds:
+  An item is metadata only: it never carries a prompt, an answer, an input or a plan.
+  **A client must skip a `kind` it doesn't know**, because new kinds can be added. Three kinds are
+  always on, and the backlog's two are off by default:
   - `worker_question`: a terminal whose current status reading (see below for each backend) is
     `waiting_user_answer`. The list
     never re-detects a status, reads a pane or runs a command. Where the status comes from
@@ -124,6 +126,18 @@ unaffected.
     so it is empty after a restart.
     [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
     leaves the list.
+  - `backlog_item` and `backlog_workplace`: what waits for a person in the
+    [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
+    are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.
+    Their keys are `kind`, `id` and `waiting_since`. The `id` is
+    `backlog:<workplace>:<item id>:<reason>`, without the item id for a `backlog_workplace`. A
+    group that waits for approval is one item. Its `id` has `group-` and a short digest of the
+    group's name in place of the item id, so it stays the same until the whole group is approved,
+    while `waiting_since` is that of the oldest item that is left. An `id` has no title, key or
+    group name. For those and for the command to run, use `cao backlog needs-you`. In a dry run a
+    `late` item is listed too, without the `simulated` mark. The rows are only for a request that
+    the backlog's own read routes accept ([direct connection](backlog.md#authorization-and-roots));
+    any other request gets the list as if the setting were off.
 
   Items with no recorded time come last, and equal times are ordered by `kind`, then `id`. If a
   source cannot be read the route answers `503` rather than a shorter list.
@@ -213,6 +227,7 @@ read routes and the claim are added. Items in the list and `show` also gain `lat
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
 | GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass or claim would pick in `would_send` |
 | POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"`, `"reason": "error"` (the claim failed) or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
+| POST | `WPATH/wakes/withdraw` | Only with `backlog.wake.message` on: takes back the [message](backlog.md#waking-an-idle-conductor) that waits to be typed. `{"withdrawn": true, "wake_id": ...}`, or `false` and null when none waits. 403 for a request with a `caller_id`, or one that is not from the local operator |
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
@@ -594,6 +609,10 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `POST /sessions/{session_name}/label` prefix-normalize their name the same
   way `POST /sessions` does, so `demo` and `cao-demo` address one session on
   every route.
+- Session details include `pending_inbox_count` and `oldest_pending_inbox_at`
+  on each terminal. The timestamp is UTC. It is `null` for an empty queue, a missing
+  creation time, or an unparseable minimum timestamp. Clients can accept omitted keys
+  from older servers. The summary uses the session route's existing read scopes.
 - `POST /sessions/{session_name}/label` with `{"label": "..."}` sets a
   friendly display name for a session (trimmed; longer than 60 characters is
   a `422`, a control character or line break is a `400`; an empty string
@@ -636,6 +655,71 @@ security boundary on top of them.
 
 Terminal identifiers used in these routes are eight-character hexadecimal
 strings. See [Control Planes](control-planes.md) for operator-facing choices.
+
+#### Terminal lineage
+
+`GET /terminals/{terminal_id}/lineage` returns who started an agent and whom
+it started. It reads the `spawn_edges` lineage that every launch records (see
+[Data Foundation P0](design/data-foundation-p0.md)). Read scope, like
+`GET /journal`. Content-free: ids, labels and times only.
+
+| Query | Default | Meaning |
+|---|---|---|
+| `up` | `true` | Include the launch that started this one, its parent, and so on. |
+| `down` | `true` | Include the launches this one started, their children, and so on. |
+| `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
+
+The root is the terminal id's newest open launch, or its newest launch when
+none is open, so an agent that has ended still shows its team. A terminal id
+with no launch record is a `404`.
+
+The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
+`id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
+are never included. Every node has the same keys, and a key that does not
+apply to its kind is `null`:
+
+- `id` and `parent_id`. `parent_id` names a node in the same response, or is
+  `null`.
+- `level`: `0` at the root, `1` for its children and `-1` for its parent.
+- `kind`, one of:
+  - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
+    `primitive`, `parent_source`, `root_reason`, `session_name`,
+    `target_name`, `provider`, `started_at`, `ended_at`, `end_reason`,
+    `alive` and `has_edge`. `primitive` says how the launch was started, one
+    of the values in [section 4.3 of the design](design/data-foundation-p0.md#43-primitive).
+    `root_reason` says why a launch with no parent is a root (`operator`,
+    `scheduled_flow`, `remote_inbound` or `unknown`), and is `null` for a
+    launch that has a parent.
+  - `run`: the workflow run that a step hangs under when no terminal started
+    it, with `run_id`.
+  - `unresolved`: a parent terminal that the child's edge names without a
+    launch, with `terminal_id` and `reason` `unknown`. The parent had no open
+    launch when the child was created. Its terminal id can have other launches,
+    so the route on that id may still return a team. The walk up stops there.
+
+A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
+after `data_foundation.spawn_edges.retention_days`, it was recorded before
+`spawn_edges` existed, or its edge insert failed (the launch is still
+recorded). It is still a `launch` node with the same `id` from every starting
+point, but its own parent is not known, so the walk up stops at it. Retention
+keeps an ended launch's edge while a kept edge names it as the parent, so a
+walk down still reaches a live descendant of an ended launch.
+
+Nodes are keyed on the launch, never on the terminal id, because a later agent
+can reuse a terminal id. A child is matched on its parent's launch. `alive` is
+`true` only for a launch that has not ended, whose terminal row exists, and
+that is the newest open launch of its terminal id. The terminal id of an ended
+node may belong to a newer agent now.
+
+`truncated` is `true` when `depth`, or the cap of 1000 nodes, left out a node
+that exists. A client that acts on a whole branch should refuse a truncated
+result rather than act on part of it. In-process callers use
+`lineage_service.walk_lineage`, which returns the same JSON.
+
+The walk reads one level at a time, so it is not one snapshot. A launch that
+starts or ends during the call may or may not be in the result. A client that
+acts on a whole branch should walk again after it acts, to catch a launch that
+started in the meantime.
 
 #### Terminal descriptions
 
@@ -696,8 +780,9 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
 - A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
-  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
-  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  detail `{message, kind, terminal_id}`: a crashed worker, a provider error or a
+  declared file that fails its check is 502 (`kind` `error`, `provider_error` or
+  `produces_failed`), a step that ran long is 504 (`timeout`), and a step whose
   answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
   terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
   plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
@@ -748,6 +833,20 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   with `reuse_terminal_id` return `422` ("delegation fields cannot be combined
   with reuse_terminal_id").
 
+#### Files a step has to write
+
+`produces: string[] | null` (default `null`) is accepted by `RunStepRequest`
+(`POST /terminals/run-step`) only: 1 to 16 paths, relative to the step's working
+directory. The files are read before the terminal is created and again after the
+answer. Then the step fails with `502` and `kind: "produces_failed"` unless each file is
+a regular file of at most 64 MiB in that directory, is not empty, and is new or has
+changed content. The message quotes the end of the answer, if one was found. A refused
+path, an unknown or refused working directory, or a file that cannot be read before the
+step gives the same error with `terminal_id: null`, and no agent starts. An empty list,
+more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` returns
+`422`. See
+[Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
+
 ### Durable handoff results
 
 - `POST /terminals/run-step` runs one agent step and accepts an optional
@@ -755,7 +854,8 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   caller). Supplying it opts the call into durable persistence; omitting it
   behaves exactly as before, with no persistence overhead.
 - A step-level `detail.kind` distinguishes worker failures (`error` -> 502),
-  in-band provider refusals (`provider_error` -> 502), and timeouts (`timeout` ->
+  in-band provider refusals (`provider_error` -> 502), declared files that
+  fail their check (`produces_failed` -> 502), and timeouts (`timeout` ->
   504); callers branch on `kind`, not the numeric status alone. A reused Kiro
   terminal (`reuse_terminal_id`) whose identity check is still running answers
   `identity_pending` -> 409 with `retryable: true`: nothing was typed, so retry
@@ -978,6 +1078,11 @@ The spec-route scope checks apply when authentication is enabled.
   `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
   when the run's journaled spec sets a loop field, which a run journaled before that refusal
   existed can do.
+  Cancel answers `409` once the run has ended, even while the server is still cleaning up
+  after it (`… is already finishing; cannot cancel`). For a script run, the first of these
+  decides its final state: the cancel, the script's exit, a failed start or its time limit.
+  A cancel that arrives after the script process has exited gets `409`, even while the run
+  still reads as running.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*

@@ -28,6 +28,7 @@ from sqlalchemy.orm import sessionmaker
 from cli_agent_orchestrator.clients import database as database_module
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.clients.schema_manifest import SCHEMA_MANIFEST_V1
+from cli_agent_orchestrator.services import event_store
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 SWALLOWING_MIGRATORS = (
@@ -956,7 +957,11 @@ def test_fresh_home_is_stamped_without_backup(schema_db):
     assert records(schema_db) == [(1, "applied", None)]
 
 
-def test_manifest_matches_fresh_baseline(schema_db):
+@pytest.mark.parametrize("journal", ["1", "0"], ids=["journal-on", "journal-off"])
+def test_manifest_matches_fresh_baseline(schema_db, monkeypatch, journal):
+    # With the event journal on, as by default, the needs_you step also creates the journal's
+    # table (#2076). The manifest leaves it out: it is pre-baseline, and absent with the journal off.
+    monkeypatch.setenv("CAO_EVENTS_ENABLED", journal)
     database_module.init_db()
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
         actual = {
@@ -966,7 +971,7 @@ def test_manifest_matches_fresh_baseline(schema_db):
                 "AND name NOT LIKE 'sqlite_%' AND name != 'cao_schema_migrations'"
             )
         }
-        assert actual == set(SCHEMA_MANIFEST_V1)
+        assert actual == set(SCHEMA_MANIFEST_V1) | ({"cao_events"} if journal == "1" else set())
         for table, (columns, indexes) in SCHEMA_MANIFEST_V1.items():
             assert {
                 row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')
@@ -1596,6 +1601,10 @@ def test_a_database_with_only_pre_baseline_tables_is_completed(schema_db, table)
     """The event journal, tasks and backlog can create their tables before init_db."""
     if table == "tasks":
         database_module._migrate_tasks()  # the real task DDL, as task_service.migrate runs it
+    elif table == "cao_events":
+        # The real journal DDL, as event_store.emit runs it: init_db adds to this table.
+        with closing_transaction(sqlite3.connect(schema_db)) as connection:
+            event_store.migrate(connection)
     else:
         with closing_transaction(sqlite3.connect(schema_db)) as connection:
             connection.execute(f"CREATE TABLE {table} (id INTEGER)")

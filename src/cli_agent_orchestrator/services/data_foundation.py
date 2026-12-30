@@ -53,7 +53,11 @@ def _cutoff(days: int) -> Optional[datetime]:
 
 
 def prune_expired_spawn_edges() -> int:
-    """Delete ended launches' edges past their retention window. Never raises."""
+    """Delete ended launches' edges past their retention window. Never raises.
+
+    An edge that another kept edge names as its parent stays (see
+    ``database.prune_spawn_edges``).
+    """
     cutoff = _cutoff(spawn_edges_retention_days())
     if cutoff is None:
         return 0

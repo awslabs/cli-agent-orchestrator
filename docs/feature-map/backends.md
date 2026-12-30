@@ -5,7 +5,7 @@ delivery work differently on each one, so a check that passes on tmux can fail o
 Know which backend you're on before you trust a status.
 
 Code citations in this entry were checked against commit `5a417bb55c4c32a1c7cc0255d20d274252603283`;
-the `remote` notes against `b1d3f2b0f6b7e5686c179f5b8f156e95d2b743d2`.
+the `remote` notes against `3f7bffd51412099b38081223ef419031b968bc7a`.
 
 ## What exists
 
@@ -252,7 +252,14 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   (`backends/factory.py:111-122`).
 - **On `remote`, a workplace conductor gets no Stop hook.** The hook runs beside the
   agent and claims work over loopback only, which an agent on a runner never is. So
-  `cao launch --workplace` says waking is manual and passes no hook
-  (`cli/commands/workplace.py:391-394`), and `POST /sessions` refuses
-  `stop_hook_workplace` with 400 (`api/main.py:661-669`). Ask the conductor to check
-  `backlog_list`.
+  `cao launch --workplace` passes no hook and says why
+  (`cli/commands/workplace.py:396-397`), and `POST /sessions` refuses
+  `stop_hook_workplace` with 400 (`api/main.py:663-671`). With `backlog.wake.message`
+  on, the conductor is still woken by a typed message
+  ([backlog.md](../backlog.md#waking-an-idle-conductor)). Without it, ask the
+  conductor to check `backlog_list`.
+- **On `remote`, the inbox doesn't wait while a person types.** `RemoteBackend` keeps
+  the base `has_recent_client_input`, which answers no (`backends/base.py:588-597`):
+  the server can't see the tmux clients on a runner. The input box itself is read on
+  the runner, which gets `input_pane` with each `get_history`
+  (`backends/remote_backend.py:575-604`).

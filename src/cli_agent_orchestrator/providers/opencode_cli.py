@@ -780,9 +780,9 @@ class OpenCodeCliProvider(BaseProvider):
             else:
                 dedented.append(line)
 
-        # Clean control chars and trailing whitespace
+        # Clean control chars (keeping tab and newline) and trailing whitespace
         result = "\n".join(dedented).strip()
-        result = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", result)
+        result = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", result)
         result = re.sub(r"[ \t]+$", "", result, flags=re.MULTILINE)
 
         if not result:

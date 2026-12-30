@@ -37,6 +37,7 @@ class FakeLocalBackend:
         self.piped: Dict[tuple, str] = {}
         self.block_send_keys = threading.Event()
         self.restored_env: List[tuple] = []  # (session, key, launch_value)
+        self.history_reads: List[dict] = []  # the options of each get_history
 
     def create_session(self, session, window, terminal_id, working_directory=None, extra_env=None):
         if session in self.windows:
@@ -102,6 +103,7 @@ class FakeLocalBackend:
         self.keys.append((session, window, f"<{key}>"))
 
     def get_history(self, session, window, **kwargs):
+        self.history_reads.append(kwargs)
         return f"history of {session}:{window}"
 
     def get_pane_working_directory(self, session, window):
@@ -307,6 +309,16 @@ class TestRouting:
         assert owner.local.keys == [("s1", "w", "hello")]
         assert backend.get_history("s1", "w") == "history of s1:w"
         assert backend.get_pane_current_command("s1", "w") == "bash"
+
+    def test_the_input_pane_check_reaches_the_runner(self, backend, start_runner):
+        # Every read of an input box passes it, and only the runner sees the
+        # panes. Without it, each of those reads failed on this backend.
+        r = start_runner("a")
+        backend.create_session("s1", "w", "aaaaaaaa")
+        backend.get_history("s1", "w", visible_only=True, input_pane=True)
+        backend.get_history("s1", "w")
+        assert [read["input_pane"] for read in r.local.history_reads] == [True, False]
+        assert r.local.history_reads[0]["visible_only"] is True
 
     def test_unrouted_window_raises_value_error_like_tmux(self, backend, start_runner):
         start_runner("a")

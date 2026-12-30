@@ -1,0 +1,51 @@
+host % kiro-cli chat --trust-all-tools
+
+[95m●[39m [1mUsing developer agent[0m
+  Change with [95mkiro-cli settings chat.defaultAgent <agent-name>[39m (default: kiro_default)
+
+[95m▸[39m [1mWhat's new[0m
+  KMUX, themes, approve for me, cloud sessions, memory updates, workflows, local sandbox and
+  specs.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ›Reply with exactly these three lines and nothing else, no code block. Line 1: The footer reads: Line 2: turn 0.49 credits · session 0.49 credits · 2s Line 3:
+   END42
+
+[38;2;95;215;255m•[39m The footer reads: turn 0.49 credits · session 0.49 credits · 2s END42
+
+  turn 0.32 credits · session 0.32 credits · 2s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ [33mTrust All Tools active, confirmations are off[39m · /quit to exit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+[38;2;95;215;255mdeveloper[39m · auto · [32m◔[39m [32m10%[39m · [32mAuth: ok[39m                                                                [95m/home/user/project
+
+[39m›  ask a question or describe a task ↵
+

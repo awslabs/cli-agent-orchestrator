@@ -540,7 +540,7 @@ async def test_task_not_started_says_when_its_box_still_held_something(
 )
 @pytest.mark.asyncio
 async def test_a_refused_re_send_still_reports_a_provider_that_exited(composer, gone):
-    # The task was typed once, then the provider went away. "Re-assign the task"
+    # The task was typed at least once, then the provider went away. "Re-assign the task"
     # (task_not_started) would be wrong advice: nobody knows what the task did.
     with deferred_first_task(composer) as worker:
         typed = worker.backend.send_keys
@@ -560,7 +560,8 @@ async def test_a_refused_re_send_still_reports_a_provider_that_exited(composer, 
     kwargs = worker.surface.await_args.kwargs
     assert kwargs["kind"] == "provider_exited_after_dispatch"
     assert kwargs["exception_type"] == "ProviderExitedInputBlockedError"
-    assert "effect is unknown" in kwargs["message"]
+    assert "at least once" in kwargs["message"]
+    assert "Its delivery and effect are not confirmed" in kwargs["message"]
     assert "Re-assign the task" not in kwargs["message"]
 
 

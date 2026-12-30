@@ -67,10 +67,25 @@ class ActionIntent:
     body: str | None = None
 
 
+BROAD_PATTERNS = ("bearer_token", "secret_assignment")
+"""They match a word such as ``token`` and what follows it, so ordinary code matches too. A person
+can look at it, so this asks. Every other pattern has the form of a key, and refuses."""
+
+
 @dataclass(frozen=True)
 class RemoteRef:
     state: RefState = "unknown"
     oid: str | None = None
+
+    @property
+    def tip(self) -> str | None:
+        """The commit, but only of a ref that is there. An id with another state proves nothing."""
+        return self.oid if self.state == "present" else None
+
+    @property
+    def is_known(self) -> bool:
+        """There with a commit, or absent without one."""
+        return self.tip is not None or self == RemoteRef("absent")
 
 
 @dataclass(frozen=True)
@@ -139,6 +154,8 @@ class Measurement:
     findings: tuple[Finding, ...] = ()
     protected: tuple[str, ...] = ()
     scan_complete: bool = False
+    intent: ActionIntent | None = None
+    """What these facts were measured for. They say nothing about any other action."""
 
     @property
     def complete(self) -> bool:

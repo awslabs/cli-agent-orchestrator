@@ -974,6 +974,53 @@ class StatusMonitor:
 
                 csi = {**pyte.Stream.csi, "`": "cursor_to_column"}
 
+                def _parser_fsm(self):
+                    """Consume string controls (DCS, SOS, PM, APC) and draw nothing.
+
+                    pyte 0.8.2 has no state for ``ESC P`` (and ``ESC X``, ``ESC ^``,
+                    ``ESC _``): it drops the two bytes and draws the payload as text
+                    at the cursor. Claude Code wraps its desktop notification for
+                    tmux as ``ESC P tmux; ESC ESC ] 9 ; ... BEL ESC \\``, which tmux
+                    draws nothing for, so the text landed on the row under the
+                    cursor, the ``1. Yes`` row of a permission dialog (#2072).
+                    Only an ESC received at the ground state starts a string, so an
+                    ``ESC P`` inside an OSC payload or a CSI stays pyte's. The ESC is
+                    held until the next character, which may arrive in the next
+                    chunk, and passed on with it when it starts no string. Inside a
+                    string ``ESC \\`` ends it, ``ESC ESC`` (tmux's doubled ESC) and
+                    BEL do not, CAN or SUB cancels it, and an ESC before any other
+                    character ends it and starts that escape sequence, so a lost
+                    terminator cannot hide the output that follows. The parser
+                    yields true only at the ground state, as pyte's does, so
+                    ``feed`` never draws string contents as plain text.
+                    """
+                    parser = super()._parser_fsm()
+                    send = parser.send
+                    ground = next(parser)
+                    introducers = frozenset("PX^_")
+                    while True:
+                        char = yield ground
+                        if char != "\x1b" or not ground:
+                            ground = send(char)
+                            continue
+                        char = yield None  # the ESC is held until the next character
+                        while char in introducers:
+                            char = None
+                            while True:
+                                inner = yield None
+                                if inner == "\x1b":
+                                    inner = yield None
+                                    if inner == "\x1b":
+                                        continue
+                                    if inner != "\\":
+                                        char = inner
+                                    break
+                                if inner in "\x18\x1a":
+                                    break
+                        if char is not None:
+                            send("\x1b")
+                            ground = send(char)
+
             screen = _StatusScreen(PYTE_SCREEN_COLS, PYTE_SCREEN_ROWS)
             stream = _StatusStream(screen)
             scr = (screen, stream)

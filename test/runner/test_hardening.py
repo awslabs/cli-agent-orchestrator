@@ -1040,6 +1040,31 @@ class TestRunnerRestartRecovery:
         assert runner.recover_terminals() == 0
 
 
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+def test_a_window_a_person_split_on_the_runner_has_no_input_box_to_read(tmp_path, monkeypatch):
+    # The inbox reads the box with input_pane: a paste goes to the active pane,
+    # so a read of another pane must show nothing.
+    sock_dir = tempfile.mkdtemp(prefix="cao-ip-", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", sock_dir)
+    monkeypatch.delenv("TMUX", raising=False)
+    window = {"session_name": "s1", "window_name": "w", "expected_terminal_id": "aaaaaaaa"}
+
+    def box(**options):
+        return runner.dispatch("get_history", {**window, "visible_only": True, **options})
+
+    try:
+        runner = Runner("ws://unused", TOKEN, "a", tmp_dir=str(tmp_path / "rt"))
+        runner.dispatch("create_session", {**window, "terminal_id": "aaaaaaaa"})
+        runner.dispatch("send_keys", {**window, "keys": "echo from-cao", "enter_count": 0})
+        wait_for(lambda: "from-cao" in box(input_pane=True), timeout=10)
+        subprocess.run(["tmux", "split-window", "-t", "=s1:=w"], check=True, timeout=10)
+        assert box(input_pane=True) == ""
+        assert "from-cao" in box()
+    finally:
+        subprocess.run(["tmux", "kill-server"], capture_output=True, timeout=10)
+        shutil.rmtree(sock_dir, ignore_errors=True)
+
+
 # --- A7: unreachable runners read UNKNOWN ------------------------------------
 
 

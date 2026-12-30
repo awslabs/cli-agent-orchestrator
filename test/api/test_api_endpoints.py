@@ -1226,13 +1226,17 @@ class TestGetSession:
     def test_get_session_success(self, client):
         """GET /sessions/{name} returns session details.
 
-        Serialize and transport pending counts supplied by the mocked service.
+        Transport the queue summary supplied by the mocked service.
         """
         mock_session = {
             "session": {"id": "test-session"},
             "terminals": [
-                {"id": "abcd1234", "pending_inbox_count": 123},
-                {"id": "def56789", "pending_inbox_count": 0},
+                {
+                    "id": "abcd1234",
+                    "pending_inbox_count": 123,
+                    "oldest_pending_inbox_at": "2026-12-28T11:30:00+00:00",
+                },
+                {"id": "def56789", "pending_inbox_count": 0, "oldest_pending_inbox_at": None},
             ],
         }
         with patch("cli_agent_orchestrator.api.main.session_service") as mock_svc:
@@ -1246,6 +1250,10 @@ class TestGetSession:
         assert data["terminals"][0]["id"] == "abcd1234"
         assert [t["pending_inbox_count"] for t in data["terminals"]] == [123, 0]
         assert all(type(t["pending_inbox_count"]) is int for t in data["terminals"])
+        assert [t["oldest_pending_inbox_at"] for t in data["terminals"]] == [
+            "2026-12-28T11:30:00+00:00",
+            None,
+        ]
         mock_svc.get_session.assert_called_once_with("cao-test-session")
 
     def test_get_session_not_found(self, client):

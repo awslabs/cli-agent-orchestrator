@@ -581,6 +581,7 @@ class RemoteBackend(TerminalBackend):
         full_history: bool = False,
         visible_only: bool = False,
         join_wrapped: bool = False,
+        input_pane: bool = False,
     ) -> str:
         runner_id, terminal_id = self._routed(session_name, window_name)
         value = self.hub.call(
@@ -595,6 +596,9 @@ class RemoteBackend(TerminalBackend):
                 full_history=full_history,
                 visible_only=visible_only,
                 join_wrapped=join_wrapped,
+                # The runner checks the split: it sees the panes. A runner
+                # older than this ignores it and reads the pane as before.
+                input_pane=input_pane,
             ),
         )
         return value if isinstance(value, str) else ""

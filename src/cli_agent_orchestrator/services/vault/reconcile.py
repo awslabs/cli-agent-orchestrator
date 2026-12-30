@@ -310,6 +310,7 @@ def _clear_stale_vault_edges(
             None if cast(str, row.scope_id) == "" else cast(str, row.scope_id),
             cast(str, row.cao_key),
             origins=("vault",),
+            source_kind="vault",
             db=db,
             audit_sink=audit_sink,
         )
@@ -564,6 +565,7 @@ def _apply_plan(
             None if stored_scope_id == "" else stored_scope_id,
             stored_key,
             origins=("vault",),
+            source_kind="vault",
             db=db,
             audit_sink=audit_sink,
         )

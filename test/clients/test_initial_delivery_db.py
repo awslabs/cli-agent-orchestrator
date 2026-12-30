@@ -28,6 +28,14 @@ def _create(terminal_id, **kwargs):
     return db_mod.create_terminal(terminal_id, "cao-s", f"w-{terminal_id}", "kiro_cli", **kwargs)
 
 
+def _set_raw(terminal_id, raw):
+    with db_mod.SessionLocal() as db:
+        db.query(db_mod.TerminalModel).filter_by(id=terminal_id).update(
+            {"initial_delivery_json": raw}
+        )
+        db.commit()
+
+
 class TestInitialDeliveryColumn:
     def test_round_trips_through_create_and_metadata(self, real_db):
         created = _create("pend", initial_delivery={"state": "pending"})
@@ -57,6 +65,46 @@ class TestInitialDeliveryColumn:
             db_mod.update_terminal_initial_delivery("plain", failed, only_if_pending=True) is False
         )
         assert db_mod.update_terminal_initial_delivery("ghost", failed) is False
+        assert db_mod.get_terminal_metadata("done")["initial_delivery"] == {"state": "delivered"}
+        assert db_mod.get_terminal_metadata("plain")["initial_delivery"] is None
+
+    @pytest.mark.parametrize("raw", ["{bad json", "", "null", '"text"', "[1]", "0"])
+    def test_a_stored_record_that_is_not_an_object_reads_as_damaged(self, real_db, raw):
+        """None is SQL NULL only: no initial message was accepted."""
+        _create("bad", initial_delivery={"state": "pending"})
+        _set_raw("bad", raw)
+        assert (
+            db_mod.get_terminal_metadata("bad")["initial_delivery"]
+            == db_mod.DAMAGED_INITIAL_DELIVERY
+        )
+
+    def test_a_repair_keeps_an_outcome_stored_after_its_read(self, real_db, monkeypatch):
+        _create("bad", initial_delivery={"state": "pending"})
+        _set_raw("bad", "{bad json")
+        decode = db_mod._decode_initial_delivery
+
+        def another_writer_is_faster(raw):
+            _set_raw("bad", '{"state": "delivered"}')
+            return decode(raw)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(db_mod, "_decode_initial_delivery", another_writer_is_faster)
+            repaired = db_mod.repair_damaged_initial_delivery("bad", {"state": "failed"})
+        assert db_mod.get_terminal_metadata("bad")["initial_delivery"] == {"state": "delivered"}
+        assert repaired is False
+
+    def test_a_repair_replaces_only_a_damaged_record(self, real_db):
+        _create("bad", initial_delivery={"state": "pending"})
+        _set_raw("bad", "null")
+        _create("done", initial_delivery={"state": "delivered"})
+        _create("plain")
+        failed = {"state": "failed", "kind": "interrupted"}
+        results = [
+            db_mod.repair_damaged_initial_delivery(terminal_id, failed)
+            for terminal_id in ("bad", "bad", "done", "plain", "ghost")
+        ]
+        assert results == [True, False, False, False, False]
+        assert db_mod.get_terminal_metadata("bad")["initial_delivery"] == failed
         assert db_mod.get_terminal_metadata("done")["initial_delivery"] == {"state": "delivered"}
         assert db_mod.get_terminal_metadata("plain")["initial_delivery"] is None
 
