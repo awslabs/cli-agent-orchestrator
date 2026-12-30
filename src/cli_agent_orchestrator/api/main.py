@@ -256,9 +256,7 @@ from cli_agent_orchestrator.services.workflow_journal import (
 )
 from cli_agent_orchestrator.services.workflow_journal import EventRow, GapMarker, StepRow
 from cli_agent_orchestrator.services.worktree_service import WorktreeError
-from cli_agent_orchestrator.telemetry import init_telemetry
-from cli_agent_orchestrator.telemetry import launch as telemetry_launch
-from cli_agent_orchestrator.telemetry import shutdown_telemetry
+from cli_agent_orchestrator.telemetry import init_telemetry, shutdown_telemetry
 from cli_agent_orchestrator.utils import delegation, server_lock
 from cli_agent_orchestrator.utils.agent_profiles import load_agent_profile, resolve_provider
 from cli_agent_orchestrator.utils.atomic_file import unlocked_atomic_write
@@ -368,6 +366,7 @@ async def telemetry_daemon() -> None:
     The receiver has its own lifetime: it is never stopped here, and no launch waits for it.
     """
     from cli_agent_orchestrator.clients.database import list_terminal_ids
+    from cli_agent_orchestrator.telemetry import launch as telemetry_launch
 
     while True:
         try:

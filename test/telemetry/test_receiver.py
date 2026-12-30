@@ -317,11 +317,14 @@ def test_after_a_stop_that_is_not_clean_older_coverage_is_unknown(process, home,
     assert clean == (stop == "clean")
     if stop == "full disk":
         coverage_file.rmdir()
-    process()
+    with socket.create_server((intake.HOST, intake.intake_port())):  # A start that fails.
+        assert process(wait=False).wait(15) == 1 and intake.receiver_port() is None
+    process()  # Ready means that this is on disk.
+    assert launch.coverage_of(silent)["state"] == ("silent" if clean else "unknown")
     register(later, until=None, started=time.time())
     assert send(url(), export([1]).SerializeToString()) == 200
     assert launch.coverage_of(AGENT).get("gaps_unknown", False) == (not clean)
-    wait_for(lambda: launch.coverage_of(silent)["state"] == ("silent" if clean else "unknown"))
+    wait_for((home / f"telemetry/launches/{later}.seen.json").exists)
     assert launch.coverage_of(later) == {"state": "waiting"}
 
 
@@ -434,7 +437,7 @@ def test_another_program_on_the_port_never_gets_a_key(process, home, capsys):
     assert not list((home / "telemetry/launches").glob("*.settings.json"))
 
 
-def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home):
+def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home, monkeypatch):
     path, me, dead = home / "telemetry/receiver.lock", os.getpid(), 2**22 + 1
     path.touch(0o600)
     for pid, held, port in ((me, True, 4318), (me, False, None), (dead, True, None)):
@@ -443,6 +446,12 @@ def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home):
             if held:
                 fcntl.flock(file, fcntl.LOCK_EX)
             assert intake.receiver_port() == port
+    # A start after a hard stop, whose number another process has now, and it fails.
+    path.write_text(f"{me} 4318 {intake.PROTOCOL}")
+    ports = []
+    failing = lambda _: ports.append(intake.receiver_port()) or path.open("x")
+    monkeypatch.setattr(receiver, "Receiver", failing)
+    assert receiver.main([]) == 1 and ports == [None] and path.read_text()
 
 
 @pytest.mark.parametrize("protocol", ["", " 1", f" {intake.PROTOCOL + 1}", " 2 2"])

@@ -896,8 +896,8 @@ class HerdrBackend(TerminalBackend):
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
         result = self._run_herdr(["pane", "process-info", "--pane", pane_id])
         data = self._parse_herdr_json(result.stdout)
-        info = data.get("process_info") or data["pane"]
-        return str(info["foreground_processes"][0]["name"])
+        info = data.get("process_info") or data.get("pane", data)
+        return cast(Optional[str], (info.get("foreground_processes") or [{}])[0].get("name"))
 
     # --- Attach ---
 

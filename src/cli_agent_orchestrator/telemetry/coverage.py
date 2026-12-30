@@ -81,9 +81,7 @@ def gaps(seen: dict[str, Any]) -> tuple[list[list[int]], bool]:
 
 
 def judge(launch: dict[str, Any], seen: dict[str, Any], problem: Optional[str]) -> dict[str, Any]:
-    """The coverage of one launch. ``problem``: why no receiver is ready, or None.
-
-    Silence and an outage never look like "nothing happened"."""
+    """The coverage of one launch. ``problem``: why no receiver is ready, or None."""
     if launch.get("state"):
         return {"state": launch["state"], "reason": launch.get("reason")}
     now, end = time.time(), launch.get("until")

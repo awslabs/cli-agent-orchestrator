@@ -49,6 +49,7 @@ A gap shows which numbers are missing, not why. Claude Code numbers its records 
 names only the session. CAO names gaps only if there is one way to sort the records into processes.
 If two are possible, for example after a resumed session or a hard stop of the receiver,
 `gaps_unknown` is true and the line says "unknown whether some are missing". Some may be missing then.
+After a hard stop this holds for each agent from before until it ends, also if a new start fails.
 
 A change of the state or of the gaps is also a line in the file, with the event name
 `cao.telemetry.coverage` and the fields `cao.coverage.state`, `.reason`, `.gaps`, `.gaps_unknown`.
@@ -61,13 +62,15 @@ the state `kept_elsewhere`, if
 - the settings of the user, the project or a managed policy name anything about telemetry or a proxy,
   or can't be read. A policy that only sets other things doesn't count;
 - a proxy is set in the agent's shell, also by a start-up file, and `NO_PROXY` does not name
-  `127.0.0.1` (and `no_proxy` too, if it is set);
-- the agent's shell has another `HOME` than cao-server, or has no `awk` or `mv` for this check;
+  `127.0.0.1` or `*` (and `no_proxy` too, if it is set);
+- the agent's shell has another `HOME` than cao-server, or this check fails there, for example
+  without `awk` or `mv`. A failed check never stops the agent, also with `set -e`;
 - the agent's shell is not bash, zsh or sh. The state is then `unsupported`.
 
 Telemetry variables that are only in your shell don't count: CAO has always removed
 `CLAUDE_CODE_ENABLE_TELEMETRY`, and `CLAUDE_CONFIG_DIR` too, on the line that starts Claude Code, so
-without this feature such an agent sends nothing. If your `claude` is your own wrapper or function, CAO doesn't see what it sets.
+without this feature such an agent sends nothing. **If your `claude` is your own wrapper that turns
+telemetry on, CAO doesn't see that, and the records go to CAO instead.**
 
 A launch never waits for the receiver and never fails because of telemetry. If no receiver is ready,
 CAO only notes that. Otherwise it prepares for at most 2 seconds; after that the agent starts as
@@ -120,6 +123,7 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
 - A record can be in the file twice, if the receiver was killed after the write and before the
   answer. Claude Code numbers its records in each process and gives no process ID, so compare
   `session.id`, `event.sequence` and `timeUnixNano` together.
+- The receiver answers only after a record is on disk, so a slow disk can delay its answers.
 - Records from an outage can be lost. In one test, records that were almost 10 seconds old still
   arrived, and stops of a minute and more left gaps. That is no promise.
 - A half line, left by a kill, is cut when the receiver starts again. The log says so.

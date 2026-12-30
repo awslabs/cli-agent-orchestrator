@@ -932,7 +932,6 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
-        # The launch's private settings file while telemetry is on; see _prepare_telemetry.
         self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
@@ -1946,7 +1945,6 @@ class ClaudeCodeProvider(BaseProvider):
         self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
         self._telemetry_settings = await self._prepare_telemetry(profile)
-
         # Build properly escaped command string
         command = self._build_claude_command(profile)
 

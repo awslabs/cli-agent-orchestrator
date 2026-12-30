@@ -4,7 +4,6 @@ The receiver is a process of its own, so a restart of cao-server loses no record
 through files: CAO writes ``launches/<terminal>.json``, the receiver ``launches/<terminal>.seen.json``.
 Nothing here may stop a launch, or delay it by more than ``PREPARE_SECONDS``: a problem turns into a
 coverage reason. A reason is always one of the fixed texts here, because it is stored and shown.
-With telemetry off, a launch, a status and a teardown read no launch record.
 """
 
 import asyncio
@@ -20,9 +19,11 @@ import shlex
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Container, Iterator, Optional
+from weakref import WeakValueDictionary
 
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.telemetry import coverage, intake
@@ -44,18 +45,21 @@ SHELLS = ("bash", "zsh", "sh", "dash")
 OTHER_SHELL = "the agent's shell is not bash, zsh or sh, or CAO can't tell which one it is"
 OTHER_ROUTE = "the agent's shell uses a proxy or another home, or CAO can't check it"
 TOO_SLOW = "the setup took too long"
-# Prints HOME, unless a proxy is set and a no-proxy list is missing or doesn't name 127.0.0.1 (the
-# rule of ``intake.proxies_in_the_way``), or the step before could not unset Claude Code's names.
+# Status 7 if HOME is the argument, no proxy is in the way (see ``intake.proxies_in_the_way``) and
+# Claude Code's names are unset. Not 0: an ``awk`` that isn't one must not give the key.
 # ENVIRON and not ``env``: a value can hold a line break. No exclamation mark: bash would expand it.
 _CHECK = (
     "BEGIN{for(k in ENVIRON){v=ENVIRON[k];k=tolower(k);"
     "if(k~/^claude_(config_dir|code_enable_telemetry)$/)u=1;"
     "if(k~/^(https?|all)_proxy$/&&length(v))p=1;"
     r'if(k=="no_proxy"){if(v~/(^|[, ])127\.0\.0\.1([, ]|$)|^ *\* *$/)n=1;else m=1}}'
-    'if(u+p*(m+1-n)==0)print ENVIRON["HOME"]}'
+    'exit(u+p*(m+1-n)==0&&ENVIRON["HOME"]""==ARGV[1]""?7:1)}'
 )
 _child: Optional["subprocess.Popen[bytes]"] = None
 _problem: Optional[str] = None  # Why the receiver can't be started, said once.
+# How the latest attempt for each terminal writes. An older one that comes back late must not write.
+_latest: WeakValueDictionary[str, Callable[..., None]] = WeakValueDictionary()
+_writing = threading.Lock()
 
 
 # ------------------------------------------------------------------ the receiver, in the background
@@ -172,8 +176,7 @@ async def _in_time(
                 return result
             undo()
         except Exception as exc:  # Not the message: it may hold a path.
-            name = type(exc).__name__
-            logger.warning("Telemetry is not set up for terminal %s (%s)", terminal_id, name)
+            logger.warning("Telemetry not set up for %s (%s)", terminal_id, type(exc).__name__)
         return None
 
     task = asyncio.ensure_future(asyncio.to_thread(run))
@@ -208,9 +211,8 @@ def _settings_files(cwd: str) -> Iterator[tuple[str, Path]]:
 def existing_route(cwd: Optional[str]) -> Optional[str]:
     """Why CAO must leave Claude Code's telemetry as it is, or None.
 
-    Any telemetry name in a settings file counts, whatever its value: CAO replaces the whole log
-    route or nothing. A proxy counts too, and a file that can't be read. What is only in the
-    environment doesn't count here: the launch line removes the switch, see also ``check_line``.
+    Any telemetry name in a settings file counts, whatever its value. A proxy counts too, and a file
+    that can't be read. For what is only in the environment see ``check_line``.
     """
     if not cwd:
         return "the working directory is unknown"
@@ -257,8 +259,14 @@ async def prepare_claude(
     until ``check_line`` moves the one with the key over it.
     """
 
-    def register(**more: Any) -> None:
-        _register(terminal_id, "claude_code", agent_profile=agent_profile, **more)
+    def write(files: dict[str, Any], **facts: Any) -> None:
+        with _writing:
+            if _latest.get(terminal_id) is write:
+                intake.prepare()
+                _remove_key(terminal_id)
+                for end, content in files.items():
+                    intake.write_json(_file(terminal_id, end), content)
+                _register(terminal_id, "claude_code", agent_profile=agent_profile, **facts)
 
     def work() -> Optional[str]:
         if not intake.enabled():
@@ -282,22 +290,19 @@ async def prepare_claude(
         elif route := existing_route(find_cwd()):
             state, reason = "kept_elsewhere", route
         else:
-            intake.prepare()
             settings = json.loads(base_settings) if base_settings else {}
             key = secrets.token_urlsafe(32)
-            path = _file(terminal_id, "settings")
-            intake.write_json(path, settings)
             with_key = {**settings, "env": intake.route(port, terminal_id, key)}
-            intake.write_json(_file(terminal_id, "key"), with_key)
-            register(key_sha256=hashlib.sha256(key.encode()).hexdigest(), until=None)
-            return str(path)
-        register(state=state, reason=reason)
+            digest = hashlib.sha256(key.encode()).hexdigest()
+            write({"settings": settings, "key": with_key}, key_sha256=digest, until=None)
+            return str(_file(terminal_id, "settings"))
+        write({}, state=state, reason=reason)
         return None
 
     def undo(reason: str = TOO_SLOW) -> None:
-        _remove_key(terminal_id)
-        register(state="intake_unavailable", reason=reason)
+        write({}, state="intake_unavailable", reason=reason)
 
+    _latest[terminal_id] = write
     return await _in_time(terminal_id, work, undo)
 
 
@@ -305,12 +310,14 @@ def check_line(terminal_id: str) -> str:
     """The step of the launch line that lets this agent have its key, in the agent's own shell.
 
     Only there it is known what the shell's start-up files set. If anything is in the way, also a
-    missing command, nothing happens: Claude Code starts with the file without a key.
+    missing command, nothing happens: Claude Code starts with the file without a key. For
+    ``set -x`` and ``set -e`` the step shows no value and never fails.
     """
     key, path = (shlex.quote(str(_file(terminal_id, end))) for end in ("key", "settings"))
     home = shlex.quote(str(Path.home()))
     # No ">" here: at the start of a wrapped line it looks like the prompt of Claude Code.
-    return f"[ \"$(command awk '{_CHECK}')\" = {home} ] && command mv -f {key} {path}; "
+    move = f"case $? in 7) command mv -f {key} {path};; esac"
+    return f"command awk '{_CHECK}' {home} || {move} || :; "
 
 
 async def settle(terminal_id: str, agent_profile: Optional[str]) -> None:

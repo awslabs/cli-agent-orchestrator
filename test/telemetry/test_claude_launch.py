@@ -1,5 +1,6 @@
 """A Claude Code launch with telemetry off, on and broken. The launch line runs in a real shell."""
 
+import asyncio
 import json
 import shlex
 import shutil
@@ -40,7 +41,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(intake, "TELEMETRY_DIR", cao / "telemetry")
     monkeypatch.setattr(settings_service, "SETTINGS_FILE", cao / "settings.json")
     monkeypatch.setattr(telemetry, "MANAGED_SETTINGS", (tmp_path / "managed-settings.json",))
-    monkeypatch.setattr(telemetry.Path, "home", lambda: user)
+    odd = tmp_path / "a \\n'home"  # The same folder, with a name that is easy to get wrong.
+    odd.symlink_to(user)
+    monkeypatch.setattr(telemetry.Path, "home", lambda: odd)
     monkeypatch.setattr(claude_code, "stop_hook_settings", lambda name: HOOK)
     tools = tmp_path / "bin"
     tools.mkdir()
@@ -98,9 +101,9 @@ async def launch(home, hook=None, shell="bash", start_up=None, **variables):
     Returns that line, and what Claude Code got as settings. ``start_up``: the shell's own file.
     """
     pane, seen = MagicMock(), home / "seen"
-    pane.get_pane_working_directory.return_value = str(home / "user/work")
+    pane.get_pane_working_directory.return_value = str(Path.home() / "work")
     pane.get_pane_shell.return_value = shell
-    environment = {"PATH": str(home / "bin"), "HOME": str(home / "user"), "SEEN": str(seen)}
+    environment = {"PATH": str(home / "bin"), "HOME": str(Path.home()), "SEEN": str(seen)}
     environment.update(variables)
     command = [shutil.which(shell.lstrip("-") or "none") or shutil.which("bash")]
     if start_up is not None:
@@ -211,12 +214,15 @@ START_UP = {
     "a list in another value": ("export http_proxy=PLANT X='\nNO_PROXY=127.0.0.1\n'", False),
     "another home": ("export HOME=/PLANT", False),
     "no home": ("unset HOME", False),
+    "a line break more": ('export HOME="$HOME\n"', False),
+    "a test that always holds": ("export http_proxy=PLANT; alias [=true test=true", False),
+    "a trace": ("export HOME=/PLANT; set -x", False),
     "another folder": ("export CLAUDE_CONFIG_DIR=/PLANT", True),  # The line has always unset it.
     "it stays": ("export CLAUDE_CONFIG_DIR=/PLANT; grep() { :; }", False),
     "the switch stays": ("export CLAUDE_CODE_ENABLE_TELEMETRY=1; grep() { :; }", False),
     "other words": ("alias awk=true mv=true env=true; mv() { :; }; awk() { echo PLANT; }", True),
     "command is replaced": ("command() { :; }", False),
-    **{f"{name} {how}": ("", name == "env") for name in ("awk", "mv", "env") for how in HOW},
+    **{f"{name} {how}": ("set -e", name == "env") for name in ("awk", "mv", "env") for how in HOW},
 }
 
 
@@ -367,6 +373,19 @@ async def test_a_slow_setup_is_left_behind_and_leaves_no_key(running, monkeypatc
     go.set()
     wait_for(lambda: said() == ("intake_unavailable", telemetry.TOO_SLOW))
     assert not keys() and "key_sha256" not in dict(intake.launches())[AGENT]
+
+
+@pytest.mark.asyncio
+async def test_a_late_attempt_leaves_a_newer_one_alone(running, monkeypatch):
+    go, answers = threading.Event(), iter([lambda: go.wait(20), lambda: None])
+    monkeypatch.setattr(telemetry, "existing_route", lambda _: next(answers)() and None)
+    monkeypatch.setattr(telemetry, "PREPARE_SECONDS", 0.2)
+    assert (await launch(running))[1] is None
+    assert "env" in (await launch(running))[1]
+    before = [(file, file.read_text()) for file in intake.launches_dir().iterdir()]
+    go.set()
+    await asyncio.get_running_loop().shutdown_default_executor()
+    assert [(file, file.read_text()) for file in intake.launches_dir().iterdir()] == before
 
 
 @pytest.mark.asyncio

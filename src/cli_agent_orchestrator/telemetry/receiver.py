@@ -1,8 +1,8 @@
 """``cao-telemetry-receiver``: take Claude Code's log records on loopback and append them to a file.
 
-One process per CAO home, decided by a lock. cao-server starts it detached and never stops it, so a
-restart of cao-server loses no records. It answers a request only after the filtered records are on
-disk, and it never stores a request's headers, address or raw body. See docs/telemetry.md.
+One process per CAO home, decided by a lock, and apart from cao-server, so that a restart of
+cao-server loses no records. It answers a request only after the filtered records are on disk, and
+it never stores a request's headers, address or raw body. See docs/telemetry.md.
 """
 
 import argparse
@@ -133,7 +133,6 @@ class Receiver(socketserver.ThreadingTCPServer):
         self.failing = False
         self.seen: dict[str, dict[str, Any]] = {}
         self.unsaved: set[str] = set()
-        self.behind = 0.0  # What is on file about launches from before this moment may be old.
         super().__init__((intake.HOST, port), Handler)
         self.output = Output(intake.TELEMETRY_DIR)
 
@@ -217,9 +216,6 @@ class Receiver(socketserver.ThreadingTCPServer):
         seen = self.seen.get(launch_id) or intake.read_json(path) or {}
         if seen.get("started") != launch["started"]:
             seen = coverage.new_seen(launch)
-        if launch_id not in self.seen and launch["started"] < self.behind:
-            seen["unknown"] = True
-            self.unsaved.add(launch_id)
         self.seen[launch_id] = seen
         return seen
 
@@ -428,12 +424,18 @@ def main(arguments: Optional[list[str]] = None) -> int:
         if lock is None:
             print("A receiver already runs for this CAO home.")
             return 0
-        unclean = os.fstat(lock).st_size > 0  # See ``stop``.
-        os.ftruncate(lock, 0)
+        unclean = os.fstat(lock).st_size > 0  # Only a clean ``stop`` empties it, no failed start.
+        if unclean:
+            os.pwrite(lock, b"x", 0)  # But no receiver is ready before the last line here.
         port = intake.intake_port()
         server = Receiver(port)
-        server.behind = time.time() if unclean else 0.0
-        os.write(lock, f"{os.getpid()} {port} {intake.PROTOCOL}".encode())  # See intake._receiver.
+        if unclean:  # What is on file may be old. What can't be stored stays in ``unsaved``.
+            for launch_id, launch in intake.launches():
+                if "started" in launch:
+                    server._seen(launch_id, launch)["unknown"] = True
+                    server._save(launch_id, server.seen[launch_id])
+        ready = f"{os.getpid()} {port} {intake.PROTOCOL}".ljust(64)  # Longer than any before.
+        os.pwrite(lock, ready.encode(), 0)  # See intake._receiver.
     except ImportError:
         say(intake.NO_EXTRA)
         return 2
