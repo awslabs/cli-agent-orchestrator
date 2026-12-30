@@ -78,11 +78,15 @@ class TestNamesBeforeAValue:
             ["aws_secret_access_key"],
         )
 
-    def test_an_aws_context_between_the_first_context_and_its_value(self):
-        """The match that starts at the second "aws" reaches further than the first one."""
-        first = "aZ" + "b" * 14 + "secret" + "c" * 18
-        text = f"aws secret aws={first}\n{AWS_VALUE}\n"
-        assert AWS_VALUE not in redact_secrets(text[text.index("aws=") :])[0]
+    @pytest.mark.parametrize("between", ["=", " id = "])
+    def test_an_aws_context_between_the_first_context_and_its_value(self, between):
+        """The match that starts at the second "aws" reaches further than the first one.
+
+        With the longer text both gaps of the pattern have their full length.
+        """
+        first = "aZ" + "b" * 12 + "secret" + "c" * 20
+        text = f"aws secret aws{between}{first}\n{AWS_VALUE}\n"
+        assert AWS_VALUE not in redact_secrets(text[text.index("aws", 1) :])[0]
         assert AWS_VALUE not in redact_secrets(text)[0]
 
 
@@ -133,6 +137,20 @@ class TestAcrossPatterns:
         assert "hunter2x" not in redact_secrets(line)[0]
         assert "hunter2x" not in redact_secrets(text)[0]
 
+    def test_a_match_that_starts_after_a_marker_keeps_its_own_end(self):
+        """The first token match takes over the kept text that the second one starts in."""
+        pat = "gh" + "p_" + "a1" * 18 + "token"
+        text = f"token: {pat}\nprod/payments/pwd=\nhunter2x=\n"
+        assert "hunter2x" not in redact_secrets(text[text.index("prod") :])[0]
+        assert "hunter2x" not in redact_secrets(text)[0]
+
+    def test_kept_text_does_not_make_a_gap_longer(self):
+        """The marker of a key ID is a context for an AWS secret, up to a number of characters."""
+        key_id = KEY_ID[:-5] + "TOKEN"
+        for gap in (1, 15):
+            text = f"{key_id}{'.' * (gap - 1)}={AWS_VALUE}\n"
+            assert AWS_VALUE not in redact_secrets(text)[0], gap
+
     def test_a_match_that_starts_in_the_kept_text_leaves_the_rest_of_it(self):
         header = "ey" + "J" + "a1B" * 12 + "c"
         line = f"api_key=\n{header}{JWT_REST}={VALUE}\n"
@@ -165,6 +183,100 @@ class TestAcrossPatterns:
         )
         assert result == "[REDACTED:github_pat] first\n" + one * 3
 
+    @pytest.mark.parametrize("word", ["password", "passwd", "secret", "pwd", "PWD"])
+    @pytest.mark.parametrize("separator", ["= ", ":\n"])
+    def test_each_password_word_can_end_a_token(self, word, separator):
+        text = f"token\nprod/payments/auth_{word}{separator}hunter2x\n"
+        assert "hunter2x" not in redact_secrets(text)[0]
+
+    @pytest.mark.parametrize("word", ["bearer", "api_key", "api-key", "apikey", "token", "TOKEN"])
+    @pytest.mark.parametrize("separator", ["", ":", "=:", "==="])
+    def test_each_token_word_can_end_a_value(self, word, separator):
+        """Its separator can begin in the match and go on after it."""
+        text = f"apikey\t{VALUE}{word}{separator}\n{VALUE[::-1]}\n"
+        assert VALUE[::-1] not in redact_secrets(text)[0]
+
+    def test_the_kept_text_of_a_match_that_needs_kept_text(self):
+        """Three patterns in a row: each finds its keyword at the end of the match before."""
+        key = "sk-" + "ant-" + "a1" * 12 + "api-key"
+        text = f"{key}\npayments-service/pwd= hunter2x\n"
+        assert redact_secrets(text)[0] == (
+            "[REDACTED:anthropic_api_key][REDACTED:bearer_token][REDACTED:secret_assignment]\n"
+        )
+
+
+# A path of 40 characters that is a context for a second AWS secret, in the place of a first one.
+CONTEXT_PATH = "prod/payments/deploy/region/aws" + "Access" + "Key"
+TOKEN_WORDS = ("bearer", "api_key", "api-key", "apikey", "token")
+PASSWORD_WORDS = ("password", "passwd", "secret", "pwd")
+
+
+class TestAKeywordBetweenTwoValues:
+    """A second AWS match can start inside the value of the first, with a keyword between."""
+
+    @pytest.mark.parametrize("joined", ["-", ".", "_", "="])
+    @pytest.mark.parametrize("keyword", [f"{w}=" for w in (*TOKEN_WORDS, *PASSWORD_WORDS)])
+    def test_the_text_after_the_second_value_is_part_of_the_value(self, keyword, joined):
+        text = f"aws secret id: {CONTEXT_PATH} {keyword}{AWS_VALUE}{joined}{VALUE}\n"
+        assert len(CONTEXT_PATH) == 40
+        assert VALUE not in redact_secrets(text)[0]
+
+    @pytest.mark.parametrize("separator", [" ", "\n", " : ", "= ", " =\n", "  = "])
+    @pytest.mark.parametrize("word", [*TOKEN_WORDS, *PASSWORD_WORDS, "TOKEN", "PASSWD"])
+    def test_a_blank_in_the_separator_stays_a_separator(self, word, separator):
+        if word.lower() in PASSWORD_WORDS and not separator.strip():
+            separator = f":{separator}"
+        text = f"aws secret id: {CONTEXT_PATH} {word}{separator}{AWS_VALUE}-{VALUE}\n"
+        assert VALUE not in redact_secrets(text)[0]
+
+    def test_a_value_goes_on_over_a_blank_that_a_marker_hides(self):
+        """The third value has its context in the second one, on the line before."""
+        second = "aZ" + "b" * 21 + "awssecret" + "c" * 8
+        text = f"aws secret id: {CONTEXT_PATH}: bearer {second}.\n{AWS_VALUE}-{VALUE}\n"
+        assert VALUE not in redact_secrets(text)[0]
+
+    @pytest.mark.parametrize("keyword", ["token=", "password="])
+    def test_an_accepted_token_stays_blocked_by_the_match_around_it(self, keyword):
+        """The vault must not serve a token raw because the match around it was lost."""
+        pat = "gh" + "p_" + "a1" * 18
+        text = f"aws secret id: {CONTEXT_PATH} {keyword}{AWS_VALUE}-{pat}\n"
+        pairs = fingerprint_secrets(text).fingerprints
+        accepted = [pair for pair in pairs if pair[0] == "github_pat"]
+        assert len(accepted) == 1
+        result, matches = redact_secrets_with_acceptances(text, accepted)
+        assert pat not in result
+        assert not any(match.passed for match in matches)
+        # Only with the pair of every match is the text served.
+        for missing in pairs:
+            allowed = [pair for pair in pairs if pair != missing]
+            result = redact_secrets_with_acceptances(text, allowed)[0]
+            assert pat not in result or missing[0] == "aws_secret_access_key"
+        assert redact_secrets_with_acceptances(text, pairs)[0] == text
+
+
+class TestInvisibleCharactersThatCount:
+    """An invisible character in a value counts for its shortest length, as on main."""
+
+    SHORT = VALUE[:15]
+
+    def test_it_counts_after_another_match_removed_it(self):
+        line = f"{AWS_VALUE[:35]}token=\u00ad{self.SHORT}\n"
+        assert self.SHORT not in redact_secrets(line)[0]
+        assert self.SHORT not in redact_secrets(f"aws_secret=\n{line}")[0]
+
+    def test_it_does_not_hide_the_keyword_at_the_end_of_a_match(self):
+        line = f"\ufeff\ufeff\ufeffprod/db/pwd:\u200b {self.SHORT}\n"
+        assert self.SHORT not in redact_secrets(line)[0]
+        assert self.SHORT not in redact_secrets(f"token\n{line}")[0]
+
+    def test_an_accepted_token_stays_blocked(self):
+        jwt = "ey" + "J" + "a1" * 6 + JWT_REST
+        line = f"prod/payments/api_token = \n{jwt}\ufeff:\n"
+        for text in (line, f"api_token\n{line}"):
+            pairs = [pair for pair in fingerprint_secrets(text).fingerprints if pair[0] == "jwt"]
+            assert len(pairs) == 1
+            assert jwt not in redact_secrets_with_acceptances(text, pairs)[0]
+
 
 def random_text(rng: random.Random) -> tuple[str, list[str]]:
     """Names, values and separators in a random order, and the values."""
@@ -172,11 +284,11 @@ def random_text(rng: random.Random) -> tuple[str, list[str]]:
     def run(length: int) -> str:
         return "".join(rng.choices(ALPHABET, k=length))
 
-    keywords = ("api_token", "api_key", "apikey", "bearer", "password", "pwd", "aws_secret")
+    keywords = (*TOKEN_WORDS, *PASSWORD_WORDS, "aws_secret")
     values: list[str] = []
     parts: list[str] = []
     for _ in range(rng.randrange(3, 10)):
-        kind = rng.randrange(8)
+        kind = rng.randrange(9)
         if kind < 4:
             parts.append(f"prod/{run(rng.choice((3, 12)))}/{rng.choice(keywords)}")
         elif kind == 4:
@@ -185,6 +297,11 @@ def random_text(rng: random.Random) -> tuple[str, list[str]]:
         elif kind == 5:
             values.append(f"aZ{run(33)}{rng.choice(('token', run(5)))}")
             parts.append(values[-1])
+        elif kind == 6:
+            context = f"aZ{run(rng.choice((4, 14)))}aws{rng.choice(('Access', 'secret'))}{run(40)}"
+            values += (context[:40], f"aZ{run(38)}", run(12))
+            gap = f"{rng.choice(' :.')}{rng.choice(keywords)}{rng.choice('= ')}"
+            parts.append(f"aws secret {values[-3]}{gap}{values[-2]}-{values[-1]}")
         else:
             values.append(run(rng.choice((8, 16, 32))))
             parts.append(values[-1])
