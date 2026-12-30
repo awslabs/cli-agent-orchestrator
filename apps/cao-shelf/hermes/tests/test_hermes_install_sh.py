@@ -1104,7 +1104,7 @@ def test_the_settings_write_holds_the_owner_lock(rig: Rig) -> None:
     try:
         deadline = time.monotonic() + 30
         while True:
-            try:  # succeeds once the installer has the FIFO open for its read
+            try:  # succeeds once the installer has the FIFO open for its first read
                 writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
                 break
             except OSError as exc:
@@ -1117,8 +1117,12 @@ def test_the_settings_write_holds_the_owner_lock(rig: Rig) -> None:
                 rig.data / "owner.lock"
             ), "the installer reads the settings without the lock"
             os.write(writer, b"{}\n")
+            # later reads find a plain file with the same settings; this read ends when we close
+            plain = rig.data / "config.json.plain"
+            plain.write_text("{}\n", encoding="utf-8")
+            os.replace(plain, fifo)
         finally:
-            os.close(writer)  # the installer's read ends; it saves the address and exits
+            os.close(writer)
         out, err = proc.communicate(timeout=60)
         assert proc.returncode == 0, err
         saved = json.loads(fifo.read_text(encoding="utf-8"))  # now the saved file
@@ -1410,3 +1414,100 @@ def test_a_failed_purge_without_hermes_does_not_say_the_plugin_is_disabled(rig: 
     text = " ".join(out.stderr.split())
     assert f"could not remove {rig.data}" in text
     assert "The plugin is not disabled" in text and "The plugin is disabled" not in text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json",
+        "[1, 2]",
+        '{"cao_url": "http://example.com:9889"}',
+        '{"warm_hours": 10, "stale_hours": 5}',
+    ],
+    ids=["not-json", "not-an-object", "refused-address", "warm-above-stale"],
+)
+def test_cao_url_is_refused_when_the_saved_settings_do_not_load(rig: Rig, text: str) -> None:
+    rig.data.mkdir(parents=True)
+    config = rig.data / "config.json"
+    config.write_text(text, encoding="utf-8")
+    before = config.read_bytes()
+    out = rig.run("--cao-url", "http://127.0.0.1:9890")
+    assert out.returncode == 2, out.stderr
+    msg = " ".join(out.stderr.split())
+    assert f"--cao-url refused: {config} could not be read:" in msg
+    assert "Nothing was changed: fix or remove that file" in msg
+    assert config.read_bytes() == before, "the settings file is left as it was"
+    assert not rig.plugin_link.exists() and not any("plugins" in c for c in rig.calls())
+
+
+@needs_file_modes
+def test_cao_url_is_refused_when_the_saved_settings_cannot_be_read(rig: Rig) -> None:
+    rig.data.mkdir(parents=True)
+    config = rig.data / "config.json"
+    config.write_text('{"persist_history": false}', encoding="utf-8")
+    config.chmod(0)
+    try:
+        out = rig.run("--cao-url", "http://127.0.0.1:9890")
+    finally:
+        config.chmod(0o600)
+    assert out.returncode == 2, out.stderr
+    assert "could not be read: EACCES" in " ".join(out.stderr.split())
+    assert config.read_text(encoding="utf-8") == '{"persist_history": false}'
+
+
+def test_cao_url_keeps_the_other_saved_settings(rig: Rig) -> None:
+    rig.data.mkdir(parents=True)
+    (rig.data / "config.json").write_text('{"persist_history": false}', encoding="utf-8")
+    assert rig.run("--cao-url", "http://127.0.0.1:9890").returncode == 0
+    saved = json.loads((rig.data / "config.json").read_text(encoding="utf-8"))
+    assert saved["persist_history"] is False and saved["cao_url"] == "http://127.0.0.1:9890"
+
+
+RECREATE_MV = r"""#!/bin/sh
+# mv, then what a running Hermes reconcile does when the page folder is gone: it copies the
+# enabled plugin's page there again, with its package marker
+"$REAL_MV" "$@" || exit $?
+mkdir "$STUB_RECREATE" && printf '// a copy\n' >"$STUB_RECREATE/plugin.js" &&
+  printf '{"package": "cao-shelf"}\n' >"$STUB_RECREATE/.hermes-package.json"
+"""
+
+
+def test_a_page_folder_made_again_during_the_install_is_not_linked_into(rig: Rig) -> None:
+    _hermes_copy(rig.desktop)
+    mv = rig.bin / "mv"
+    mv.write_text(RECREATE_MV, encoding="utf-8")
+    mv.chmod(0o755)
+    real_mv = shutil.which("mv", path="/usr/bin:/bin") or "/bin/mv"
+    out = rig.run(REAL_MV=real_mv, STUB_RECREATE=str(rig.desktop))
+    assert out.returncode == 1, out.stderr
+    msg = " ".join(out.stderr.split())
+    assert f"{rig.desktop} is not the page link: a running Hermes made that folder again" in msg
+    assert "Quit the Hermes desktop app too, then run this again" in msg
+    assert rig.desktop.is_dir() and not rig.desktop.is_symlink()
+    assert not (rig.desktop / "desktop").exists() and not (rig.desktop / "desktop").is_symlink()
+    assert sorted(p.name for p in rig.desktop.iterdir()) == [".hermes-package.json", "plugin.js"]
+    assert "CAO Shelf is installed" not in out.stdout
+    # with Hermes quit (no reconcile), a second run moves the copy aside and links the page
+    mv.unlink()
+    out = rig.run()
+    assert out.returncode == 0, out.stderr
+    assert rig.desktop.is_symlink() and rig.desktop.resolve() == HERMES_DIR / "desktop"
+    assert len(rig.backups()) == 2
+
+
+def test_uninstall_leaves_a_legacy_link_to_a_page_that_is_not_cao_shelf(
+    rig: Rig, tmp_path: Path
+) -> None:
+    page = tmp_path / "someone" / "page.js"
+    page.parent.mkdir(parents=True)
+    page.write_text("//\n", encoding="utf-8")
+    rig.desktop.mkdir(parents=True)
+    (rig.desktop / "plugin.js").symlink_to(page)
+    rig.plugin_link.parent.mkdir(parents=True)
+    rig.plugin_link.symlink_to(HERMES_DIR)
+    out = rig.run("--uninstall")
+    assert out.returncode == 0, out.stderr
+    assert (rig.desktop / "plugin.js").is_symlink(), "install leaves it too: it is the user's page"
+    assert "a page that is not CAO Shelf's" in " ".join(out.stderr.split())
+    assert f"Left {rig.desktop} (its plugin.js links to another page)." in out.stdout
+    assert not rig.plugin_link.is_symlink()

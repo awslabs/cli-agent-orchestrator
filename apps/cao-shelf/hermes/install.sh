@@ -253,7 +253,8 @@ backup_path() {
 # followed). MODE probe: only test it (the file is not created). MODE config URL: hold it while the
 # CAO address is saved. MODE purge: hold it while everything else in the folder is removed. Exit 0
 # done; 3 a live process holds it (its record on stdout); 4 cannot tell (the error on stdout);
-# 5 the step failed (the error on stdout).
+# 5 the step failed (the error on stdout); 6 (config) the config.json there does not load, so the
+# save would replace it with the defaults (the reason on stdout).
 owner_lock() { # owner_lock MODE [URL]
   python3 -I - "$1" "$DATA_DIR" "$SHELF_CORE" "${2:-}" <<'PY'
 import errno, fcntl, json, os, shutil, sys, time
@@ -302,9 +303,34 @@ try:
         from pathlib import Path
 
         sys.path.insert(0, core)
-        from cao_shelf.config import ConfigStore
+        from cao_shelf.cao import validate_cao_url
+        from cao_shelf.config import DEFAULTS, SPEC, ConfigStore
+        from cao_shelf.errors import ShelfError
+        from cao_shelf.validation import validate_object
 
-        ConfigStore(Path(data) / "config.json").update({"cao_url": url})
+        path = Path(data) / "config.json"
+        # ConfigStore loads a file it cannot read or check as the defaults, and the save would then
+        # write them over it: the same checks as its load, and the file is left as it is
+        if os.path.lexists(path):
+            try:
+                stored = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(stored, dict):
+                    raise ValueError("it is not a JSON object")
+                checked = validate_object({k: v for k, v in stored.items() if k in SPEC}, SPEC, "config file")
+                validate_cao_url(checked.get("cao_url", DEFAULTS["cao_url"]))
+                merged = {**DEFAULTS, **checked}
+                if merged["warm_hours"] >= merged["stale_hours"]:
+                    raise ValueError("warm_hours is not below stale_hours")
+            except OSError as exc:
+                print(error(exc))
+                sys.exit(6)
+            except ShelfError as exc:
+                print(exc.message)
+                sys.exit(6)
+            except ValueError as exc:
+                print(exc)
+                sys.exit(6)
+        ConfigStore(path).update({"cao_url": url})
     elif mode == "purge":
         # owner.lock stays: a process that opened it before this lock locks this same file after
         # it, as every later one does. Removed, it would let one lock the old file and one a new.
@@ -323,6 +349,15 @@ PY
 }
 
 QUIT_HERMES="Quit Hermes first: hermes --profile default gateway stop, and stop any standalone hermes dashboard or hermes serve."
+
+# Whether a stale per-file plugin.js link names a CAO Shelf page path (a moved checkout's, or the
+# old examples/ path): only such a link is an older install's. Install and uninstall both use it.
+legacy_page_path() { # legacy_page_path LINK
+  case "$(readlink "$1")" in
+    */cao-shelf/hermes/desktop/plugin.js) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 # The desktop folder is safe to replace when it holds nothing of the user's: an empty folder, an
 # older per-file install (plugin.js links to a CAO Shelf checkout's page) or a copy Hermes made of
@@ -351,12 +386,7 @@ desktop_is_replaceable() {
     # folder) is ours only by its path: a moved checkout or the old examples/ path.
     case "$(link_kind "$DESKTOP_DIR/plugin.js" "$HERE/desktop/plugin.js" 2)" in
       ours | other) ;;
-      *)
-        case "$(readlink "$DESKTOP_DIR/plugin.js")" in
-          */cao-shelf/hermes/desktop/plugin.js) ;;
-          *) return 1 ;;
-        esac
-        ;;
+      *) legacy_page_path "$DESKTOP_DIR/plugin.js" || return 1 ;;
     esac
     # a marker beside it must name this package too
     [ -e "$DESKTOP_DIR/.hermes-package.json" ] || [ -L "$DESKTOP_DIR/.hermes-package.json" ] || return 0
@@ -379,13 +409,18 @@ check_tools() {
 }
 
 # What a path in the Hermes home is: ours, other, gone, foreign (see link_kind), "legacy-KIND" for an
-# older per-file install (a folder whose plugin.js is a link of that KIND), "real" for anything
-# else that is there, or "none".
+# older per-file install (a folder whose plugin.js is a link of that KIND; "legacy-user" when a
+# stale one names a page that is not CAO Shelf's), "real" for anything else that is there, or "none".
 path_kind() { # path_kind PATH OURS UP
+  local kind
   if [ -L "$1" ]; then
     link_kind "$1" "$2" "$3"
   elif [ "$3" = 1 ] && [ -d "$1" ] && [ -L "$1/plugin.js" ]; then
-    echo "legacy-$(link_kind "$1/plugin.js" "$2/plugin.js" 2)"
+    kind="$(link_kind "$1/plugin.js" "$2/plugin.js" 2)"
+    case "$kind" in
+      gone | foreign) legacy_page_path "$1/plugin.js" || kind=user ;;
+    esac
+    echo "legacy-$kind"
   elif [ -e "$1" ]; then
     echo real
   else
@@ -492,6 +527,11 @@ uninstall() {
       run rm "$DESKTOP_DIR/plugin.js" || die 1 "could not remove $DESKTOP_DIR/plugin.js.$( [ "${#removed[@]}" = 0 ] || echo " $PLUGIN_LINK is removed.")"
       [ "$DRY_RUN" = 1 ] || rmdir "$DESKTOP_DIR" 2>/dev/null || true
       removed+=("$DESKTOP_DIR/plugin.js")
+      ;;
+    legacy-user)
+      # install leaves it too ("holds other files"): a page of the user's own
+      echo "install.sh: left $DESKTOP_DIR: its plugin.js links to $(readlink "$DESKTOP_DIR/plugin.js"), a page that is not CAO Shelf's" >&2
+      left+=("$DESKTOP_DIR (its plugin.js links to another page)")
       ;;
     none) ;;
     *)
@@ -602,6 +642,7 @@ install() {
       0) ;;
       3) die 2 "--cao-url refused: a Hermes process holds $DATA_DIR/owner.lock$lock, so it runs this CAO Shelf and would keep its own settings. $QUIT_HERMES Then run this again, or set the address in Settings on the page. Nothing was changed." ;;
       4) die 2 "--cao-url refused: cannot tell whether a Hermes process holds $DATA_DIR/owner.lock ($lock). Set the address in Settings on the page instead. Nothing was changed." ;;
+      6) die 2 "--cao-url refused: $DATA_DIR/config.json could not be read: $lock. Saving the address would replace your settings with the defaults. Nothing was changed: fix or remove that file, then run this again." ;;
       *) die 1 "could not save the CAO address in $DATA_DIR/config.json (${lock:-python3 failed}). Nothing else was changed." ;;
     esac
     echo "+ save cao_url=$CAO_URL in $DATA_DIR/config.json (holding its owner.lock)"
@@ -635,6 +676,14 @@ install() {
   fi
   run ln -sfn "$HERE/desktop" "$DESKTOP_DIR" ||
     die 1 "could not link $DESKTOP_DIR. The plugin is linked and enabled.${backup:+ The old page folder is at $backup (move it back to $DESKTOP_DIR to use it).}"
+  # A running Hermes reconcile can make the folder again between the move and the link (it copies
+  # the page of the enabled plugin); ln then makes a desktop link inside that folder.
+  if [ "$DRY_RUN" = 0 ] && { [ ! -L "$DESKTOP_DIR" ] || [ "$(real_path "$DESKTOP_DIR")" != "$HERE/desktop" ]; }; then
+    if [ ! -L "$DESKTOP_DIR" ] && [ -L "$DESKTOP_DIR/desktop" ] && [ "$(readlink "$DESKTOP_DIR/desktop")" = "$HERE/desktop" ]; then
+      rm "$DESKTOP_DIR/desktop" || true # the link this run made inside it
+    fi
+    die 1 "$DESKTOP_DIR is not the page link: a running Hermes made that folder again after the old one was moved, so the page is not linked. The plugin is linked and enabled.${backup:+ The old page folder is at $backup.} $QUIT_HERMES Quit the Hermes desktop app too, then run this again."
+  fi
 
   echo
   if [ "$DRY_RUN" = 1 ]; then
