@@ -560,7 +560,7 @@ Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `even
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. An ended launch also keeps its row while a kept row names it as the parent, so the chain above a live agent stays whole. Pruned at startup. |
 
 `spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 
@@ -742,6 +742,7 @@ A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TER
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
 | `CAO_HOME_DIR` | `~/.aws/cli-agent-orchestrator` | str (path) | Base directory for all CAO state. See [Data directory](#data-directory-cao_home_dir) above. |
+| `CAO_INBOX_HOLD_WARNING_MINUTES` | `10` | float (minutes) | How long an open dialog may hold a terminal's inbox messages on the herdr backends before the server log gets one WARNING. A value that is not a positive number is ignored. It never causes a delivery. See [Inbox delivery](inbox-delivery.md). |
 | `CAO_INSTANCE_LABEL` | *(none)* | str | A short name for this server, such as `Cluster Mode`. `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so two open UIs (a local server and a cluster supervisor) can be told apart. Display only. `/health` is open in every auth mode, so anyone who can reach the server can read it: do not put anything private in it. |
 
 Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds seven more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above (`CAO_PIPE_LIVENESS_CHECK_INTERVAL_S` reads through `_env_positive_float` and `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` through `_env_positive_int`, and both replace a non-positive value with the default; the rest read via `_env_int`/`_env_float`):

@@ -4,7 +4,7 @@ title: Set up a Herdr terminal backend
 applies_to: cao config path, get and set, cao-server --terminal, GET /health, cao launch, session list, status and send, the inbox messages route
 user_steps: [3, 5, 6, 8]
 consent_before: [1, 3, 4, 5, 6, 7, 8]
-touches: [dedicated CAO home, settings.json, server startup, Herdr binary, Herdr session, Herdr backend state, dedicated agent profiles if prepared, optional desktop machine entry, smoke-test terminals]
+touches: [dedicated CAO home, settings.json, server startup, Herdr binary, Herdr session, Herdr backend state, dedicated agent profiles if prepared, optional desktop machine entry, optional saved TUI machine on the client, smoke-test terminals]
 undo: false
 ---
 
@@ -56,7 +56,7 @@ The operator is the person responsible for the server and its launch environment
    marks a vendor step that needs confirmation against the release for this platform.
 2. Ask for the user's OK before creating the dedicated CAO home (step 1),
    installing binaries, changing server settings or startup, starting the
-   server, adding a desktop machine, launching the smoke session or undoing
+   server, adding a desktop or TUI machine, launching the smoke session or undoing
    setup (steps 3 through 8). Take provider costs into account.
 3. Hand parts of steps 3, 5, 6 and 8 to the user and wait for confirmation.
    Logins or SSH trust prompts are theirs to complete.
@@ -155,6 +155,11 @@ it with `CAO_LOG_LEVEL` set to `DEBUG` for this rehearsal.
 - For a managed service, obtain the operator's exact unit or job name, user or
   system scope, and stop and start commands. List the startup edits for the
   operator to make in step 5.
+- Ask now if a herdr client on another machine will attach to the TUI
+  session. If it will, the client starts the TUI server over SSH in step 5.
+  Record the client, its SSH host for the server, the label and the session
+  name as the start, and `kill -TERM <PID from step 5>` on the server host as
+  the stop.
 - Record the original commands and startup configuration for Undo. A new
   server has no prior process to stop. If switching this dedicated server to
   tmux later, record the tmux start command with the original PATH and
@@ -323,7 +328,7 @@ A fresh backend also prints `No existing socket at <path>`.
 
 ## 5. Start the dedicated server and check health
 
-Have the operator confirm that nothing else on this account starts or restarts CAO or Herdr, or creates, replaces or removes the smoke sessions, until Step 8 finishes.
+Have the operator confirm that nothing else on this account starts or restarts CAO or Herdr (other than the client start below), or creates, replaces or removes the smoke sessions, until Step 8 finishes.
 Stop and ask if the operator cannot confirm, and stop whenever a check sees a different process or session.
 
 A settings backup cannot restore reconciled rows. Require a fresh registry.
@@ -345,6 +350,59 @@ overrides and DEBUG logging. Recheck `check_free_cao_port` just before CAO start
 
 For a fresh backend, start the matching foreground child with the verified
 binary on PATH. Stop and ask if the pinned core lacks foreground `hc serve`.
+
+If a herdr client on another machine will use the TUI session, do not run the
+`herdr --session "$HERDR_SESSION" server &` block below. Observed on herdr
+0.9.5 with a Linux server started that way from a shell: `herdr --remote`
+offered to restart it (declined, so the effect on its panes was not seen), and
+`herdr machine add` failed with `remote server is not ready for saved machines`.
+On the same version, `herdr machine add` also refused a server piped to another
+command, and accepted one run by systemd or under `setsid`. `herdr --remote` was
+not tested with those.
+
+> **User step.** For that case, the user runs these on the client instead, and
+> the client starts the TUI server over SSH. The Step 2 plan must already
+> name this start, and `kill -TERM <that PID>` on the server host as its stop.
+> If it does not, add them and get consent again first. If you already
+> started the server for this setup, stop it first. On the server host,
+> `check_free_herdr_socket "$TUI_SOCKET_PATH"` must pass.
+>
+> ```bash
+> ssh '<ssh-host>' 'command -v herdr && herdr --version'
+> ```
+>
+> Continue only when the path is the Step 3 binary and the version matches the
+> client's.
+>
+> ```bash
+> herdr machine add '<ssh-host>' --label '<label>' --remote-session '<agreed TUI session name>'
+> ```
+>
+> Observed on herdr 0.9.5, this starts the session's server and saves the
+> machine. If it offers to stop or restart a remote server, answer No and stop
+> for the operator; the socket was not free.
+>
+> Run `herdr machine list` on the client. Record the new entry's profile ID
+> (the first field, 32 hexadecimal characters) with its label, SSH host and
+> session. Step 8 removes the machine by that ID.
+>
+> On the server host, find the PID holding `$TUI_SOCKET_PATH` open:
+>
+> ```bash
+> case "$(uname -s)" in
+>   Linux) ss -H -xlnp | awk -v path="${TUI_SOCKET_PATH:?}" 'index($0, " " path " ")' ;;
+>   Darwin) lsof -nP -a -U -t -- "${TUI_SOCKET_PATH:?}" ;;
+> esac
+> ```
+>
+> Expect one line with one PID (one `pid=` entry on Linux). Supply it as
+> `BACKEND_PID`, set `BACKEND_SOCKET=$TUI_SOCKET_PATH`, and capture
+> `BACKEND_START` as below. If nothing prints, stop for the operator: the
+> server may be running under a different config directory, and the machine is
+> already saved (see Step 8).
+
+Skip the next block if the client started the TUI server in the user step
+above; its socket check would fail by design.
 
 ```bash
 check_herdr_name "$HERDR_SESSION" && check_free_herdr_socket "$TUI_SOCKET_PATH" && {
@@ -752,10 +810,23 @@ and ask the operator before stopping any process.
 
 > **User step.** Match any Step 6 entry in the same app list by name, target,
 > account and core session or stop for the operator. Remove it and confirm
-> absence before stopping the core. Remove the Step 3 binary and PATH entry
-> once the restored server no longer needs them.
+> absence before stopping the core.
+>
+> If Step 5 saved the TUI session as a machine, match that entry in
+> `herdr machine list` on the client by the profile ID, label, SSH host and
+> session recorded in Step 5, or stop for the operator. Remove it by its
+> profile ID and confirm absence before stopping the TUI server (untested: a
+> saved machine left in place may reconnect and start the server again).
+>
+> ```bash
+> herdr machine remove '<profile-id>' && herdr machine list
+> ```
+>
+> Remove the Step 3 binary and PATH entry once the restored server no longer
+> needs them.
 
-Use the approved stops, with `kill -TERM "$BACKEND_PID"` for a verified child.
+Use the approved stops, with `kill -TERM "$BACKEND_PID"` for a verified child
+or for the TUI server the client started in Step 5, after `verify_backend` passes.
 Confirm each stopped process releases its listener.
 
 For full Undo, run `check_home` before the [shared settings Undo](snippets.md#back-up-settingsjson) with the Step 1 marker path.
@@ -806,4 +877,4 @@ prompts go to the configured provider.
 
 Give the pinned version and digest check, the backend and exact session name,
 the health result, the smoke session and inbox log result, any remaining app
-check, and the settings absence marker path for undo.
+check, any saved TUI machine and its profile ID, and the settings absence marker path for undo.

@@ -1348,7 +1348,8 @@ it instead.
 that a recompute is due.
 
 `cao memory heal` consumes the findings from `cao memory lint` and applies one fix per
-issue type: it deletes orphan pages, resolves contradictions (keeping the newer article),
+issue type: it deletes orphan pages (lint also reports a page that is missing from only the
+index or only the database; heal keeps that one), resolves contradictions (keeping the newer article),
 strips stale claims, and — only under `--aggressive` — zeroes poisoned access counts. It
 is dry-run by default; pass `--apply` to mutate. Every applied mutation is written to the
 daily audit log.

@@ -65,6 +65,9 @@ class Pane:
     def batches_inbox_messages(self):
         return False
 
+    def has_recent_client_input(self, *_args):
+        return False
+
 
 @pytest.fixture
 def pane(monkeypatch):
