@@ -699,6 +699,11 @@ class TestFindSecretMatches:
         ]
         assert VALUE in found[1][2]
 
+    def test_an_aws_secret_is_not_read_again_from_every_word_of_its_context(self):
+        text = f"secret:\nawsecretAccessKey:{AWS_VALUE}{KEY_ID}"
+        names_found = [name for name, _line, _text in find_secret_matches(text)]
+        assert names_found == ["aws_access_key", "secret_assignment"]
+
     def test_a_long_value_full_of_keywords_is_read_once(self):
         """Trying every keyword in it would read it to its end each time."""
         pattern = dict(_SECRET_PATTERNS)["bearer_token"]
