@@ -108,13 +108,10 @@ def test_feature_map_readme_links_resolve():
 
 # Reference forms used in the map. A route parameter's spelling is immaterial.
 _COMMAND = re.compile(
-    r'(?:^|\$\(|&&|\|\||[;|])\s*(?:fmap_run\s+|"\$\{fmap_env\[@\]\}"\s+)?'
+    r'(?:^|[;&|(])\s*(?:\w+=\S*\s+)*(?:fmap_run\s+|"\$\{fmap_env\[@\]\}"\s+)?'
     r"(cao(?:-server)?|curl)(?=\s|$)"
 )
-_CAO_URL = re.compile(
-    r"(?:\$(?:fmap_url|\{fmap_url\})|https?://(?:localhost|127\.0\.0\.1)"
-    r"(?::(?:\d+|\$CAO_API_PORT|\$\{CAO_API_PORT[^}]*\}))?)(/[^?#]*)"
-)
+_CAO_URL = re.compile(r"\$fmap_url(/[^?#]*)")
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*['\"]?([a-zA-Z_]\w*)")
 _ROUTE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(/[^\s\x60?'\"\[,;)]+)")
 _CODE_SPAN = re.compile(r"(?<!\x60)\x60([^\x60]+)\x60(?!\x60)")
@@ -225,34 +222,17 @@ def _shell_statements(block, first_line):
 
 
 def _route_exists(method, path, routes):
-    segments = path.split("/")
-    for verb, route in routes:
-        if verb != method:
-            continue
-        pattern = route.split("/")
-        if len(pattern) == len(segments) and all(
-            want == actual or (want == "{}" and actual) for want, actual in zip(pattern, segments)
-        ):
-            return True
-    return False
+    return any(
+        verb == method and re.fullmatch(re.escape(route).replace(r"\{\}", "[^/]+"), path)
+        for verb, route in routes
+    )
 
 
 def _curl_errors(tokens, routes):
-    method = "GET"
-    for index, word in enumerate(tokens):
-        if word in {"-X", "--request"} and index + 1 < len(tokens):
-            method = tokens[index + 1]
-        elif word.startswith("--request="):
-            method = word.partition("=")[2]
-        elif word.startswith("-X") and len(word) > 2:
-            method = word[2:]
-        elif word in {"-I", "--head"}:
-            method = "HEAD"
+    method = next((value for flag, value in zip(tokens, tokens[1:]) if flag == "-X"), "GET")
     for word in tokens:
-        if url := _CAO_URL.fullmatch(word.split("?", 1)[0].split("#", 1)[0]):
-            path = url[1]
-            if not _route_exists(method, path, routes):
-                yield f"unknown route {method} {path}"
+        if (url := _CAO_URL.match(word)) and not _route_exists(method, url[1], routes):
+            yield f"unknown route {method} {url[1]}"
 
 
 def _cli_errors(command, tokens, commands):
@@ -342,6 +322,8 @@ def test_feature_map_inventory_includes_gated_surfaces(surfaces):
     [
         ("\x60cao session status\x60", ("cao", "session", "status"), None, "unknown command"),
         ("\x60cao session list --terminal T\x60", None, None, "unknown option"),
+        ("\x60X=1 cao session list --terminal T\x60", None, None, "unknown option"),
+        ("\x60(cao session list --terminal T)\x60", None, None, "unknown option"),
         ("\x60DELETE /health\x60", None, None, "unknown route"),
         ("\x60GET /health\x60", None, ("GET", "/health"), "unknown route"),
     ],
@@ -360,8 +342,8 @@ def test_feature_map_name_errors(surfaces, reference, remove_command, remove_rou
     ("statement", "error"),
     [
         ('fmap_run curl -X POST "$fmap_url/flows/map-flow/start"', "POST /flows/map-flow/start"),
-        ('curl -fsS "http://127.0.0.1:$CAO_API_PORT/agents/provider"', "GET /agents/provider"),
-        ('fmap_run curl --request GET "$fmap_url/flows/map-flow/run"', "GET /flows/map-flow/run"),
+        ('curl -fsS "$fmap_url/agents/provider"', "GET /agents/provider"),
+        ('fmap_run curl -X GET "$fmap_url/flows/map-flow/run"', "GET /flows/map-flow/run"),
     ],
 )
 def test_feature_map_curl_errors(surfaces, statement, error):

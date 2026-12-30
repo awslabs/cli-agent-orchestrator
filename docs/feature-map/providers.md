@@ -74,10 +74,13 @@ fmap_run cao shutdown --session cao-map-provider
 
 Expect `mock_cli completed hello map` after the provider list.
 For a real provider, first install the provider CLI, sign in and follow its linked
-setup guide. Real-provider tests skip unless selected with `-m live_provider` and
-`CAO_RUN_LIVE_PROVIDER_TESTS=1`. `GET /terminals/{terminal_id}/output?mode=last` reads the extracted
-answer. `mode=full` reads the raw buffer. `GET /terminals/{terminal_id}` can
-refresh status, while `GET /sessions/{session_name}/terminals` reads cached status.
+setup guide. Real-provider tests are off by default. `CAO_RUN_LIVE_PROVIDER_TESTS=1`
+turns on those in `test/providers/` (Kiro's are in `test_kiro_cli_integration.py`);
+`pytest -m e2e test/e2e/` selects the end-to-end ones.
+
+`GET /terminals/{terminal_id}/output?mode=last` reads the extracted answer.
+`mode=full` reads the raw buffer. `GET /terminals/{terminal_id}` can refresh
+status, while `GET /sessions/{session_name}/terminals` reads cached status.
 
 ## What usually lies (all providers)
 

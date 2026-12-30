@@ -49,7 +49,7 @@ the scratch server and its tmux socket. You can also run `fmap_stop` when done.
 fmap_ready() {
     [ -n "${fmap_root:-}" ] && [ -d "$fmap_root/tmux" ] &&
         [ -n "${fmap_server_pid:-}" ] && kill -0 "$fmap_server_pid" 2>/dev/null &&
-        grep -Fq "Uvicorn running on $fmap_url" "$fmap_root/server.log"
+        grep -sFq "Uvicorn running on $fmap_url" "$fmap_root/server.log"
 }
 
 fmap_run() {
