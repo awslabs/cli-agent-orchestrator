@@ -394,8 +394,10 @@ answer in time), and you can try again.
 
 Do this only when a terminal status is `waiting_user_answer`.
 
-1. Read the question on the card (the last non-empty line) and how long it has waited
-   (**about *N* min**). Click **Show prompt** to see the lines before it.
+1. Read the question on the card and how long it has waited (**about *N* min**). On a Claude
+   Code menu read from the screen, the question is the text above the options (for example
+   **asks: "Which colour do you prefer?"**), not the menu's footer; otherwise it is the last
+   non-empty line. Click **Show prompt** to see the lines before it.
 2. Answer:
    - Click a suggested answer after **Sends at once:** (**Approve** / **Deny** for
      `mock_cli`; on this plugin, numbered menu options for `claude_code` when CAO supports
@@ -403,9 +405,17 @@ Do this only when a terminal status is `waiting_user_answer`.
      at once.
      There is no second click.
    - Or type an answer (at most 2,000 characters) next to them, then click **Send answer**.
+   - A Claude Code question with several choices (multi-select), or a form of several questions
+     (and its review screen, **1. Submit answers** / **2. Cancel**), has no buttons and no typed
+     answer. The card quotes the question and says to answer it in the terminal. Recorded on
+     Claude Code 2.1.358: an answer sent from the shelf there picks one choice and submits the
+     form, or is recorded as the text of the first answer. **Show prompt** still shows the form,
+     and the plugin refuses an answer to it from any page (`answer_in_terminal`, nothing typed).
 
-The page reads the question again every 10 seconds and each time the terminal changes. If
-the question changes after you typed, the page clears your answer and tells you. If the
+The page reads the question again every 10 seconds and each time the terminal changes. When
+the question changes while the box is open, the box says **New question. Read it before you
+answer.**, so two questions with the same options (**1. Yes** / **2. No**) are told apart. If
+you had typed an answer for the old question, the page clears it and says that instead. If the
 prompt cannot be read, or has no readable text yet, the card says so and offers **Read
 again**.
 

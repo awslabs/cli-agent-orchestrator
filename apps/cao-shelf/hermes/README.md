@@ -19,6 +19,16 @@ no badge for a plugin item), the CAO address and version line, a new read of a w
 every 10 seconds, the **Sends at once:** label on suggested answers and the typed answer
 next to them.
 
+On a Claude Code menu the card quotes the menu's question (the text above the options), not its
+last line, which is the menu's footer. When the question changes while the box is open (the
+10-second read, **Read again**), the box says **New question. Read it before you answer.**; a
+typed answer for the old question is cleared, and the box says that instead. A Claude Code
+question with several choices (multi-select) or a form of several questions (and its review
+screen) gets no buttons and no typed answer: an answer sent from the shelf would pick one choice
+and submit, or be recorded as the wrong answer. The card quotes the question and says to answer
+it in the terminal; **Show prompt** still shows the form, and the backend refuses an answer to it
+(`answer_in_terminal`).
+
 Right before each Start the page asks `/profiles/{name}/start-timeout` with the dialog's
 `idempotency_key`; the backend answers CAO's own allowance for that profile plus 15 s (445 s at
 CAO's default `provider_init_timeout`) and its Start with that key waits exactly that. The page
@@ -35,7 +45,8 @@ The backend turns on the shared backend's host options (`HostOptions` in
 `../shelf-core/cao_shelf/options.py`, set once in `dashboard/plugin_api.py` as `OPTIONS` for
 the REST routes and the RPC door, so the backend of every machine has them): that long Start wait
 with `still_starting`, a reason for each refused Start, prompts read from the rendered screen
-(`mode=screen`) with Claude Code numbered menus as quick answers, a connect timeout counted as
+(`mode=screen`) with Claude Code numbered menus as quick answers, their question, and the
+Claude Code forms only the terminal can answer, a connect timeout counted as
 nothing sent, and shelf revisions numbered from the clock so a restart never reuses one. The
 Kiro Crew CAO Shelf leaves them off and keeps its own behaviour.
 

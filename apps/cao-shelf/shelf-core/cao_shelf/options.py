@@ -47,8 +47,11 @@ class HostOptions:
     #: ``actions._classify_start_error``). Off: one fixed message and ``detail.cao_status`` only.
     start_error_reasons: bool = False
     #: A waiting prompt is read with ``mode=screen`` when CAO has it (``full`` otherwise), and a
-    #: Claude Code numbered menu on that screen gets its options as quick answers. Off: the prompt
-    #: is read with ``mode=full`` and only ``prompts.suggest`` answers are offered.
+    #: Claude Code numbered menu on that screen gets its options as quick answers. The reply adds
+    #: the dialog's ``question``, and ``answer_in_terminal`` for a multi-select or multi-question
+    #: form, which an answer refuses (``answer_in_terminal``; ``prompts.read_screen``). Off: the
+    #: prompt is read with ``mode=full``, only ``prompts.suggest`` answers are offered, the reply
+    #: has neither field and an answer is typed.
     screen_prompts: bool = False
 
 

@@ -31,7 +31,7 @@ test suites in one change.
 | `GET /api/sessions/{name}/history` | Closed helpers of one session, rebuilt from inbox rows. | `history.schema.json` | `GET /terminals/{conductor}/inbox/messages?limit=100&order=desc`: re-read on a request when the cache is older than 15 s (so a drawer shows a helper closed a moment ago); in the background at most once per 5 min per session and only when the conductor's `last_active` changed |
 | `GET /api/sessions/{name}/history/{terminal_id}/rows` | Up to 3 newest rows from one closed helper (bodies, live, never stored). | `history.schema.json#/$defs/HistoryRows` (`text` cut at 2000 chars) | same inbox read with a `sender_id` filter |
 | `GET /api/history` | Aggregate for "All history": every closed helper, newest first, with session name. | `history.schema.json#/$defs/AllHistory` | inbox reads for sessions whose cache is older than 15 s, oldest cache first, never more than 4 per call and none after 8 s of CAO time; a read that fails is skipped (and a transport failure ends the reads); `complete=false` while some session is unread or was not refreshed |
-| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. With the `screen_prompts` [host option](#host-options) (Hermes), suggested answers for `claude_code` terminals include numbered menu options parsed from the rendered screen. | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full`; with `screen_prompts`, `mode=screen` instead (falling back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses). Tail kept in memory 10 s, never logged |
+| `GET /api/terminals/{id}/prompt` | What a waiting terminal is asking: last lines of output plus suggested answers. This is the only place the question text exists; the shelf has no `question` field. With the `screen_prompts` [host option](#host-options) (Hermes), suggested answers for `claude_code` terminals include numbered menu options parsed from the rendered screen, and the reply can add the dialog's `question` and `answer_in_terminal` ([Hermes only](#hermes-only)). | `actions.schema.json#/$defs/PromptResponse` | `GET /terminals/{id}` then `GET /terminals/{id}/output?mode=full`; with `screen_prompts`, `mode=screen` instead (falling back to `mode=full` on HTTP 422 from older CAO servers; the fallback is cached until the CAO version/backend changes or `HEALTH_INTERVAL` elapses). Tail kept in memory 10 s, never logged |
 | `POST /api/sessions/{name}/ask` | Send a message to the conductor. `409 conflict_changed` when the conductor id changed, or when the session has no conductor (`conductor_missing`). The answer's `delivery` is what CAO did with it: `delivered`, `pending` (queued until the conductor is idle), `failed`, or `unknown` when the row could not be read back. | `AskResponse` | `GET /sessions/cao-<name>` (re-check conductor id; the first terminal's `caller_id` is read when not cached), `POST /terminals/{c}/inbox/messages?sender_id=cao-shelf&message=...`, then `GET /terminals/{c}/inbox/messages?limit=20&order=desc` to read the row's status |
 | `POST /api/terminals/{id}/answer` | Answer a waiting helper. | `AnswerResponse` | `GET /terminals/{id}` (must be `waiting_user_answer` now), `GET /terminals/{id}/output?mode=full` (uncached, to check `prompt_token`; with `screen_prompts`, the same screen/full mode rule as the prompt read), `POST /terminals/{id}/input?message=...` |
 | `GET /api/profiles` | Profiles for the Start dialog. With the `start_wait_from_cao` [host option](#host-options) (Hermes), also `start_timeout_seconds`: how long a Start may take (see [Start wait](#start-wait)). | `actions.schema.json#/$defs/Profiles` (`provider` is null when CAO states none) | `GET /agents/profiles` (cached 60 s); `start_timeout_seconds` is not cached |
@@ -292,6 +292,9 @@ sent (`hermes/ui/src/starts.ts`).
   answer; shapes of real providers are added only from recordings. `tail` lines have bidi controls
   (U+202A to U+202E, U+2066 to U+2069), zero-width and other format characters (Unicode category Cf)
   and C1 controls (U+0080 to U+009F) removed, like inbox row text.
+* With `screen_prompts` only (Hermes; see [Hermes only](#hermes-only)), a waiting `claude_code`
+  prompt read from the screen can also carry `question` and `answer_in_terminal`; without the
+  option (Kiro Crew) the reply never has them.
 * `GET /api/terminals/{id}/prompt` also returns `prompt_token` while the terminal is waiting and
   its tail has a readable line (`null` otherwise): `<status_generation>:<hash>`.
   `status_generation` is CAO's (`-` when CAO reports none). `<hash>` is the first 32 hex characters
@@ -353,7 +356,7 @@ answers then add the fields, codes and limits below, its RPC door adds `served_p
 (`hermes/ui/src/shared/`), and the backend tests check Hermes answers against the schemas widened
 by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 `tests/test_cao_shelf_result_unknown.py`, `test_cao_shelf_budgets.py`, `test_cao_shelf_expiry.py`,
-`test_cao_shelf_cao_client.py`, `hermes/tests/test_hermes_api.py`
+`test_cao_shelf_cao_client.py`, `test_cao_shelf_prompt_forms.py`, `hermes/tests/test_hermes_api.py`
 (the options are on there, and off in `http.App`).
 
 * **`result_unknown`** (option `result_unknown`). An ask, an answer or a Start that went out to
@@ -402,6 +405,30 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   request still sends `Host: localhost:<port>`. The settings reads check a `CAO_SHELF_CAO_URL`
   override the same way (`ConfigStore(once=...)`). Without it each check resolves the name, and the
   connect is made to the name.
+* **The question of a Claude Code dialog** (option `screen_prompts`). A prompt reply read with
+  `mode=screen` for provider `claude_code` adds `question` (a string of at most 400 characters)
+  when the screen ends with a recognised Claude Code dialog: the lines above its top option (at
+  most the 4 nearest, after blank lines, up to a blank line, a rule, or the dialog's `Ask · <topic>`
+  or tab header), joined by spaces. On the recorded 2.1.351 menu it is
+  `Which colour do you prefer?`, where the last line is the footer. The key is left out when there
+  is no such text, and never read from the `mode=full` fallback (`prompts.read_screen`).
+* **Forms only the terminal answers** (option `screen_prompts`). A reply read the same way adds
+  `answer_in_terminal` when the last line is a Claude Code dialog footer (it names `to navigate`
+  and ends with `esc to cancel`) and the dialog is an AskUserQuestion form that a number and Enter
+  answer wrongly: `multi_select` for a question with several choices (a `space to toggle` footer
+  part, or `[ ]` / `[✔]` checkbox option rows) and `multi_question` for a form of several
+  questions (a `←/→ to switch`, `Tab to switch questions` or `Tab/Arrow keys to navigate` footer
+  part, or a tab header with a `Submit` tab), its review screen (`1. Submit answers` /
+  `2. Cancel`) too. Recorded live on Claude Code 2.1.358 through the Hermes gateway
+  (`test/providers/fixtures/claude_code_2358_*.txt`): on the multi-select question "1" + Enter
+  ticked option 1 and submitted the form at once (Claude got only "Cheese"); on the first of two
+  questions it recorded `Colour: 1` literally, filled the second answer on its own and moved to
+  the review screen. Such a reply has `suggested` `[]` and keeps its `question` (none on the
+  review screen) and its `prompt_token`. `POST /api/terminals/{id}/answer` to it, once its token
+  matches, is `409 answer_in_terminal` (not retryable, `detail.form` the same value): nothing is
+  typed, and the prompt is not counted as answered. A stale token is `prompt_changed` first. Not
+  read from the `mode=full` fallback, whose letters can be missing: there an answer is typed, as
+  on a CAO without `mode=screen` before.
 
 | Situation (Hermes only) | HTTP | `error.code` |
 |---|---|---|
@@ -412,6 +439,7 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
 | A plugin RPC write whose `expires_at` has passed in the backend's clock, or whose next CAO call could not end by it; nothing (more) is sent to CAO | 409 | `request_expired` (not retryable by itself: the page had stopped waiting; the user can try again) |
 | A plugin RPC write without a number `expires_at` | 400 | `invalid_request` |
 | An ask, an answer or a Start went out to CAO and CAO did not answer (option `result_unknown`) | 502 | `result_unknown` (not retryable; a Start's also has `detail.reason` `still_starting` with option `start_wait_from_cao`: see [Start wait](#start-wait)) |
+| An answer to a Claude Code multi-select question or a form of several questions (its review screen too), read from the screen (option `screen_prompts`); nothing is typed, the prompt is not counted as answered | 409 | `answer_in_terminal` (not retryable; `detail.form` `multi_select` or `multi_question`) |
 | The Start wait of a profile cannot be read from CAO (`GET /api/profiles/{name}/start-timeout`, or the RPC method `profiles.start_timeout`) | CAO's error | that error (`cao_timeout`, `cao_unreachable`, `not_found`, ...): no Start is sent |
 ### Start wait
 
@@ -493,7 +521,7 @@ plugin on that machine, built with those options.
 | `connect_timeout_not_sent` | `HostOptions` (given to `CaoClient` and `CaoWriter`) | A connection not made within 2 s is `cao_timeout` | It is `cao_unreachable` with nothing sent: a Start that never reached CAO is not `still_starting`, and an answer that never reached CAO is not counted as answered |
 | `start_wait_from_cao` | `HostOptions` | A Start waits 30 s and never asks CAO for an allowance; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's own `start_allowance_seconds` for the profile plus 15 s, `still_starting`, `start_timeout_seconds` |
 | `start_error_reasons` | `HostOptions` | A refused Start is `cao_error` with `detail.cao_status` only and one fixed message naming the usual causes | `detail.reason` and a fixed message per cause (see [Status codes](#status-codes)) |
-| `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers |
+| `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers; a Claude Code dialog's `question`, and `answer_in_terminal` for the forms an answer from the shelf answers wrongly ([Hermes only](#hermes-only)) |
 | revision base | `Poller(revision_base=...)` | Revisions count from 1 | `restart_revision_base()`: from the clock in hundredths of a second, so a restart never reuses a revision |
 
 ## Status codes

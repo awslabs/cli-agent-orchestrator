@@ -64,7 +64,7 @@ The package uses only the Python standard library (3.11 or newer). Nothing in it
 | `cao_shelf/auth.py` | Proxy-signature verification: v1 and v2 (with a nonce cache). Both are required. |
 | `cao_shelf/config.py` | Settings in `data/config.json` (mode 0600) and the atomic file writer. |
 | `cao_shelf/ledger.py` | On-disk ledger of closed helpers in `data/ledger.json` (mode 0600). The header holds the CAO address; a ledger of another address is renamed aside. Ids, counts and times only. |
-| `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised prompt shapes (`mock_cli` yes/no, and Claude Code numbered menus from rendered screen text for a host with `screen_prompts`). |
+| `cao_shelf/prompts.py` | Prompt tail cleaning and the recognised prompt shapes (`mock_cli` yes/no, and Claude Code numbered menus from rendered screen text for a host with `screen_prompts`, with their question and the multi-select and multi-question forms only the terminal can answer: `read_screen`). |
 | `cao_shelf/text.py` | Removes bidi, zero-width and C1 control characters. |
 | `cao_shelf/gateway.py` | Calls to the Kiro Crew gateway for relay chats. Loopback only. |
 | `cao_shelf/validation.py` | Closed-schema validator for request bodies. Unknown fields are rejected. |
