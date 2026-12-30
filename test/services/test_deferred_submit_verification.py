@@ -1307,6 +1307,38 @@ class TestOpenCodeInboxRecoveryOnRealCaptures:
         send.assert_called_once()
         assert send.call_args.kwargs["redelivery"] is True
 
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_empty_composer_under_an_earlier_turn_is_not_proof_of_a_lost_paste(self, major):
+        """A fast turn can end before any status shows it, and it leaves this same screen."""
+        (started, boundary), key, send, log = self._recover(major, "transcript_only", self.DRAFT)
+        assert (started, boundary) == (False, None)
+        key.assert_not_called()
+        send.assert_not_called()
+        assert any("may already have run" in c.args[0] for c in log.warning.call_args_list)
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_direct_probe_cannot_confirm_that_fast_turn(self, major):
+        """Why the box has to decide: the finished turn may be the receiver's earlier one."""
+        provider = OpenCodeCliProvider("t1", "s", "w")
+        provider._cli_major = major
+        backend = MagicMock()
+        backend.get_history.return_value = (
+            self.FIXTURES / f"opencode_v{major}_composer_transcript_only.txt"
+        ).read_text()
+        with (
+            patch.object(
+                ts,
+                "get_terminal_metadata",
+                return_value={"tmux_session": "s", "tmux_window": "w"},
+            ),
+            patch.object(ts, "get_backend", return_value=backend),
+        ):
+            assert (
+                ts._worker_is_started_direct("t1", provider, accept_retained_completed=False)
+                is False
+            )
+            assert ts._worker_is_started_direct("t1", provider) is True
+
     @pytest.mark.parametrize(
         "major, capture",
         [(1, "draft"), (2, "draft"), (1, "transcript_and_draft"), (2, "transcript_and_draft")],

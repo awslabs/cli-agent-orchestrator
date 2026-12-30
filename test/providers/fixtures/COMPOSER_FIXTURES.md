@@ -213,11 +213,14 @@ collapses 30,000. One Enter submitted the 30,000-character paste on all three.
 ## OpenCode composer (issue #1747)
 
 The `opencode_v1_composer_*.txt` and `opencode_v2_composer_*.txt` files were
-captured on Linux on 2026-12-17 with `tmux capture-pane -p` at 150x50, using the
-environment `opencode_cli.py` launches with (`OPENCODE_DISABLE_AUTOUPDATE`,
-`OPENCODE_DISABLE_MOUSE`, `OPENCODE_DISABLE_TERMINAL_TITLE`,
-`OPENCODE_CLIENT=cao`; for v2 also the `OPENCODE_CLI_CONFIG_CONTENT` UI config
-and `mini --standalone`). Drafts were inserted with `tmux paste-buffer -p` and
+captured on Linux on 2026-12-17 with `tmux capture-pane -p` at 150x50. Of the
+environment that `opencode_cli.py` launches with, the captures set
+`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MOUSE`,
+`OPENCODE_DISABLE_TERMINAL_TITLE` and `OPENCODE_CLIENT=cao`; for v2 also the
+`OPENCODE_CLI_CONFIG_CONTENT` UI config and `mini --standalone`. This is not
+CAO's full launch, which also sets `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR` and
+`TERM` and usually passes `--agent`: the agent row here shows OpenCode's own
+`Build` agent, not a CAO profile. Drafts were inserted with `tmux paste-buffer -p` and
 Enter was never sent. The shell prompt rows above the TUI were removed and the
 home directory was replaced with `/home/user`.
 
@@ -242,3 +245,6 @@ home directory was replaced with `/home/user`.
   row above the footer that ends in `ctrl+p menu`. Earlier prompts appear in the
   transcript as `› <text>`. A fresh composer shows the placeholder
   `Ask anything, / for commands, @ for context…`, which reads as empty.
+- Both show the placeholder only until the first prompt: `transcript_only` has a
+  blank box. An empty box with the placeholder and no prompt above it reads as
+  `ComposerBeforeFirstPrompt`, the only empty box that the inbox pastes into again.

@@ -680,6 +680,7 @@ class TestALostEnter:
 
     def test_a_batch_typed_again_sends_its_events_once(self, box):
         box.provider.supports_direct_status_probe = True
+        box.provider.direct_status_probe_has_turn_identity = True
         box.queue("one", A)
         box.queue("two", B)
         box.pane.draw = lambda _composer: ""  # the paste itself was lost

@@ -34,6 +34,7 @@ from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
+    ComposerBeforeFirstPrompt,
     ComposerPasteToken,
     OutputExtractionRejected,
     ProviderExitedError,
@@ -828,8 +829,10 @@ class OpenCodeCliProvider(BaseProvider):
     def extract_current_composer(self, rendered_pane: str) -> Optional[str]:
         """Return the text sitting unsubmitted in OpenCode's input box (#1747).
 
-        Returns "" for an empty box (including the placeholder hint) and None
-        when no box is on screen or its content cannot be known. Transcript
+        Returns "" for an empty box and None when no box is on screen or its
+        content cannot be known. OpenCode shows its placeholder hint only until
+        the first prompt, so a box with the hint and no prompt above it returns
+        ``ComposerBeforeFirstPrompt``, which also equals "". Transcript
         echoes of earlier prompts are never read: v1 shows them above the box,
         and Mini prefixes them with ``›`` instead of the composer's ``┃``.
 
@@ -872,7 +875,9 @@ class OpenCodeCliProvider(BaseProvider):
         if token:
             return ComposerPasteToken(text, int(token.group(1)), "lines")
         if self._TUI_COMPOSER_PLACEHOLDER_RE.match(text):
-            return ""
+            # A submitted prompt has the same left rail as the box.
+            prompted = any("┃" in row for row in rows[: index + 1])
+            return "" if prompted else ComposerBeforeFirstPrompt()
         return text
 
     def _extract_mini_composer(self, rows: List[str]) -> Optional[str]:
@@ -889,7 +894,8 @@ class OpenCodeCliProvider(BaseProvider):
             return None
         text = "\n".join(row[2:] for row in rows[start:end]).strip()
         if self._MINI_COMPOSER_PLACEHOLDER_RE.match(text):
-            return ""
+            prompted = any(row.lstrip().startswith("› ") for row in rows[:start])
+            return "" if prompted else ComposerBeforeFirstPrompt()
         return text
 
     def get_idle_pattern_for_log(self) -> str:

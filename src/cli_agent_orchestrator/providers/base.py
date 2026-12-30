@@ -116,6 +116,15 @@ class ComposerPasteToken(str):
         return self.size == needed if exactly else self.size >= needed
 
 
+class ComposerBeforeFirstPrompt(str):
+    """An empty composer in a session that has not taken a prompt yet; equal to ``""``.
+
+    A plain ``""`` does not say whether a turn ran: a submitted message leaves an
+    empty box too. The inbox pastes a message again only on this one (see
+    ``redeliver_dropped_message_with_boundary``).
+    """
+
+
 class BaseProvider(ABC):
     """Abstract base class for CLI tool providers.
 

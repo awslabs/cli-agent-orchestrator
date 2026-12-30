@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
-from cli_agent_orchestrator.providers.base import ComposerPasteToken
+from cli_agent_orchestrator.providers.base import ComposerBeforeFirstPrompt, ComposerPasteToken
 from cli_agent_orchestrator.providers.opencode_cli import OpenCodeCliProvider
 from cli_agent_orchestrator.services.terminal_service import (
     _CURRENT_COMPOSER_PROBE_MAX_CHARS,
@@ -128,7 +128,42 @@ def test_v1_legacy_splash_placeholder_reads_as_empty():
     """opencode 1.14.19 (opencode_cli_idle_splash.txt) writes the placeholder
     with three dots instead of an ellipsis; it is still an empty composer."""
     screen = (FIXTURES / "opencode_cli_idle_splash.txt").read_text()
-    assert _provider(1).extract_current_composer(screen) == ""
+    composer = _provider(1).extract_current_composer(screen)
+    assert composer == ""
+    assert isinstance(composer, ComposerBeforeFirstPrompt)
+
+
+class TestComposerBeforeFirstPrompt:
+    """Only an empty box in an unused session proves that a message never ran."""
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_fresh_session(self, major):
+        assert isinstance(_read(major, "empty"), ComposerBeforeFirstPrompt)
+
+    @pytest.mark.parametrize("major", [1, 2])
+    def test_empty_box_after_a_turn(self, major):
+        assert _read(major, "transcript_only") == ""
+        assert not isinstance(_read(major, "transcript_only"), ComposerBeforeFirstPrompt)
+
+    def test_empty_box_after_a_rejected_turn(self):
+        """Real 1.14.19 capture. Its marker has no duration, so the status reads IDLE:
+        the status alone cannot say that no turn ran."""
+        screen = (FIXTURES / "opencode_cli_idle_post_completion.txt").read_text()
+        provider = OpenCodeCliProvider("t1", "s", "w")
+        provider._cli_major = 1
+        assert provider.get_status(screen) == TerminalStatus.IDLE
+        composer = provider.extract_current_composer(screen)
+        assert composer == ""
+        assert not isinstance(composer, ComposerBeforeFirstPrompt)
+
+    @pytest.mark.parametrize("major, prompt", [(1, "  ┃  PONG\n"), (2, "› PONG\n")])
+    def test_placeholder_under_a_prompt(self, major, prompt):
+        """Hand-written: no captured version shows the hint again after a prompt."""
+        composer = _provider(major).extract_current_composer(
+            prompt + "\n" + _capture(major, "empty")
+        )
+        assert composer == ""
+        assert not isinstance(composer, ComposerBeforeFirstPrompt)
 
 
 def test_v1_permission_dialog_is_not_a_composer():
