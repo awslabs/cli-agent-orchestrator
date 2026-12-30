@@ -178,7 +178,8 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     out = iso.run("hermes", "profile", "use", "work")
     assert out.returncode == 0, out.stdout + out.stderr
     work_config = iso.hermes_home / "profiles" / "work" / "config.yaml"
-    work_before = work_config.read_bytes() if work_config.exists() else b""
+    active = iso.hermes_home / "active_profile"
+    active_before = active.read_bytes()
 
     # an older per-file install, as the README described before the installer
     old = iso.hermes_home / "desktop-plugins" / "cao-shelf"
@@ -188,10 +189,17 @@ def test_install_serve_and_uninstall_against_real_hermes(iso: Isolated) -> None:
     out = iso.run("bash", str(INSTALL), "--cao-url", "http://127.0.0.1:9")
     assert out.returncode == 0, out.stdout + out.stderr
     assert "cao-shelf" in iso.enabled()
+    # Not a byte compare of the named profile's config: Hermes's own detached default-plugins child
+    # (started by `profile create`) keeps adding platform defaults to it after the command returns.
     work_after = work_config.read_bytes() if work_config.exists() else b""
-    assert work_after == work_before, "the installer changed the active named profile"
+    assert b"cao-shelf" not in work_after, "the installer enabled the plugin in the named profile"
+    assert active.read_bytes() == active_before, "the installer changed the active profile"
     assert (iso.hermes_home / "plugins" / "cao-shelf").resolve() == HERMES_DIR
     assert old.is_symlink() and old.resolve() == HERMES_DIR / "desktop"
+    # the old folder is moved beside desktop-plugins, not deleted, and not left where the loader reads
+    [backup] = iso.hermes_home.glob("cao-shelf-desktop-backup-*")
+    assert (backup / "plugin.js").is_symlink()
+    assert sorted(p.name for p in old.parent.iterdir()) == ["cao-shelf"]
 
     # Hermes's own desktop loader reads the page through the linked folder, byte for byte, and its
     # reconcile pass (which copies unified packages' desktop halves) leaves the link alone.
