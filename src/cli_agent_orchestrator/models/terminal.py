@@ -244,8 +244,9 @@ class Terminal(BaseModel):
         exclude_if=lambda value: value is None,
         description=(
             "What arrived of the CLI's own telemetry (docs/telemetry.md): {state, reason, "
-            "records, gaps, gaps_unknown}. state is waiting, received, silent, kept_elsewhere, "
-            "unsupported or intake_unavailable. Absent when telemetry is off, or was at launch."
+            "records, gaps, gaps_unknown}. state is waiting, received, silent, unknown, "
+            "kept_elsewhere, unsupported or intake_unavailable. Absent when telemetry is off, or "
+            "was at launch."
         ),
     )
     launch_notes: Optional[List[str]] = Field(

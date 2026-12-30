@@ -1,20 +1,21 @@
-"""A Claude Code launch with telemetry off, on and broken."""
+"""A Claude Code launch with telemetry off, on and broken. The launch line runs in a real shell."""
 
 import json
-import os
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends.base import TerminalCleanupOutcome, TerminalCleanupResult
 from cli_agent_orchestrator.models.terminal import Terminal
 from cli_agent_orchestrator.providers import claude_code
-from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.config_service import ConfigService
 from cli_agent_orchestrator.telemetry import coverage, intake
@@ -23,6 +24,12 @@ from cli_agent_orchestrator.telemetry import launch as telemetry
 AGENT = "aaaa0001"
 HOOK = '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "stop"}]}]}}'
 FAKE = Path(__file__).with_name("fake_claude.py")
+# What it gets as settings, a file or a text, goes to $SEEN. Only words that every shell has.
+CLAUDE = """#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = --settings ] && last=$2; shift; done
+if [ -f "$last" ]; then read -r last < "$last" || :; fi
+echo "$last" > "$SEEN"
+"""
 
 
 @pytest.fixture
@@ -35,7 +42,12 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(telemetry, "MANAGED_SETTINGS", (tmp_path / "managed-settings.json",))
     monkeypatch.setattr(telemetry.Path, "home", lambda: user)
     monkeypatch.setattr(claude_code, "stop_hook_settings", lambda name: HOOK)
-    monkeypatch.setattr(telemetry, "pane_environment", lambda terminal_id: {})
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("env", "sed", "grep", "awk", "mv"):
+        (tools / name).symlink_to(shutil.which(name))
+    (tools / "claude").write_text(CLAUDE)
+    (tools / "claude").chmod(0o700)
     for name in ("https_proxy", "http_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.upper(), raising=False)
@@ -67,17 +79,43 @@ def running(on, monkeypatch):
     return on
 
 
-def wait_for_receiver():
+def wait_for(check):
     end = time.monotonic() + 15
-    while not intake.receiver_port():
-        assert time.monotonic() < end, "no receiver"
+    while not check():
+        assert time.monotonic() < end, "not in time"
         time.sleep(0.05)
 
 
-async def launch(home, backend="tmux", hook=None):
-    """Run the provider's real ``initialize`` and return the command that it types."""
-    pane = MagicMock(name=backend)
+def said():
+    """The state of the agent, and why."""
+    found = telemetry.coverage_of(AGENT)
+    return found and (found["state"], found.get("reason"))
+
+
+async def launch(home, hook=None, shell="bash", start_up=None, **variables):
+    """Run the provider's real ``initialize``, with the line that it types in a real shell.
+
+    Returns that line, and what Claude Code got as settings. ``start_up``: the shell's own file.
+    """
+    pane, seen = MagicMock(), home / "seen"
     pane.get_pane_working_directory.return_value = str(home / "user/work")
+    pane.get_pane_shell.return_value = shell
+    environment = {"PATH": str(home / "bin"), "HOME": str(home / "user"), "SEEN": str(seen)}
+    environment.update(variables)
+    command = [shutil.which(shell.lstrip("-") or "none") or shutil.which("bash")]
+    if start_up is not None:
+        for name in ("rc", ".zshrc"):
+            (home / name).write_text(start_up)
+        environment.update(ENV=str(home / "rc"), ZDOTDIR=str(home))
+        command += ["--rcfile", str(home / "rc")] if shell == "bash" else []
+        command.append("-i")
+
+    def type_in(session, window, line):
+        run = [*command, "-c", line]
+        done = subprocess.run(run, env=environment, capture_output=True, text=True, timeout=30)
+        assert done.returncode == 0 and "PLANT" not in done.stdout + done.stderr
+
+    pane.send_keys.side_effect = type_in
     provider = claude_code.ClaudeCodeProvider(AGENT, "s", "w", stop_hook_workplace=hook)
     ready = AsyncMock(return_value=True)
     with (
@@ -89,12 +127,19 @@ async def launch(home, backend="tmux", hook=None):
         patch.object(provider, "_ensure_skip_bypass_prompt_setting"),
     ):
         assert await provider.initialize() is True
-    return pane.send_keys.call_args.args[2]
+    return pane.send_keys.call_args.args[2], json.loads(seen.read_text().strip() or "null")
 
 
-def settings_of(command):
-    parts = shlex.split(command.split("; ", 1)[1])
-    return parts[parts.index("--settings") + 1] if "--settings" in parts else None
+def gone(monkeypatch, outcome=TerminalCleanupOutcome.ABSENT):
+    """A backend that says this about every pane."""
+    backend = MagicMock()
+    backend.cleanup_terminal_exact.return_value = TerminalCleanupResult(outcome)
+    monkeypatch.setattr(telemetry, "get_backend", lambda: backend)
+    return backend.cleanup_terminal_exact
+
+
+def keys():
+    return [file for file in intake.launches_dir().glob("*.*.json") if "seen" not in file.name]
 
 
 @pytest.mark.asyncio
@@ -105,20 +150,13 @@ async def test_off_is_the_default_and_reads_no_launch(home, monkeypatch, used_be
         intake.TELEMETRY_DIR.mkdir(0o700)
         telemetry._register(AGENT, "claude_code", until=None)
     refuse = MagicMock(side_effect=AssertionError("not with telemetry off"))
-    for owner, name in (
-        (subprocess, "Popen"),
-        (intake, "read_json"),
-        (intake, "launches"),
-        (intake, "prepare"),
-        (intake, "receiver_port"),
-        (telemetry, "existing_route"),
-        (telemetry, "_end"),
-    ):
-        monkeypatch.setattr(owner, name, refuse)
-    assert await launch(home) == plain
-    assert settings_of(await launch(home, hook="demo")) == HOOK
+    for name in "read_json launches prepare receiver_port not_ready".split():
+        monkeypatch.setattr(intake, name, refuse)
+    for name in "start_receiver _register existing_route".split():
+        monkeypatch.setattr(telemetry, name, refuse)
+    assert await launch(home) == (plain, None)
+    assert (await launch(home, hook="demo"))[1] == json.loads(HOOK)
     telemetry.note_unsupported(AGENT, "codex", "dev")
-    provider_manager.cleanup_provider(AGENT)
     assert telemetry.coverage_of(AGENT) is None
     if not used_before:
         telemetry.look_after(refuse)
@@ -130,144 +168,217 @@ async def test_off_is_the_default_and_reads_no_launch(home, monkeypatch, used_be
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend", ["tmux", "herdr"])
-async def test_on_from_the_launch_to_the_file(on, backend, monkeypatch):
+async def test_on_from_the_launch_to_the_file(on, monkeypatch):
     pytest.importorskip("opentelemetry.proto")
     from test.telemetry.fake_claude import url_of
 
     telemetry.look_after(set)
-    wait_for_receiver()
-    command = await launch(on, backend, hook="demo")
-    path = Path(settings_of(command))
-    data = json.loads(path.read_text())
-    assert data["hooks"] == json.loads(HOOK)["hooks"]
+    wait_for(intake.receiver_port)
+    fake = f'{shlex.quote(sys.executable)} {shlex.quote(str(FAKE))} "$@"; echo > "$SEEN"'
+    (on / "bin/claude").write_text(f"#!/bin/sh\n{fake}\n")
+    command, _ = await launch(on, hook="demo", shell="-bash")
+    assert telemetry.coverage_of(AGENT) == {"state": "received", "records": 3}
+    path = intake.launches_dir() / f"{AGENT}.settings.json"
+    assert str(path) in command and keys() == [path]
+    assert json.loads(path.read_text())["hooks"] == json.loads(HOOK)["hooks"]
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     key = url_of(path).split("/")[5]
-    # A new server finds the running receiver; then the agent sends to the old address.
+    # A new server finds the running receiver.
     lock = on / "cao/telemetry/receiver.lock"
-    pid = lock.read_text()
-    monkeypatch.setattr(telemetry, "NEW_LAUNCH_SECONDS", -1)
+    line, child = lock.read_text(), telemetry._child
     monkeypatch.setattr(telemetry, "_child", None)
     telemetry.look_after(lambda: {AGENT})
-    line = command.replace("; claude ", f"; {sys.executable} {shlex.quote(str(FAKE))} ")
-    done = subprocess.run(["bash", "-c", line], capture_output=True, text=True, timeout=30)
-    assert done.stdout == "fake claude ready\n" and done.returncode == 0
-    assert telemetry.coverage_of(AGENT) == {"state": "received", "records": 3}
-    assert lock.read_text() == pid
-    provider_manager.cleanup_provider(AGENT)
-    assert not path.exists()
+    assert lock.read_text() == line and path.exists()
+    gone(monkeypatch)
+    child.kill()
+    child.wait()
+    telemetry.look_after(set)  # A dead receiver is started again.
+    wait_for(intake.receiver_port)
+    assert lock.read_text() != line and not path.exists()
     for file in (on / "cao").rglob("*"):  # The key was only in that one file.
         assert file.is_dir() or key not in file.read_text(), file
     assert key not in command
 
 
-def put_settings(home, where, text):
-    places = {
-        "user": home / "user/.claude/settings.json",
-        "project": home / "user/work/.claude/settings.json",
-        "local": home / "user/work/.claude/settings.local.json",
-        "managed": home / "managed-settings.json",
-    }
-    places[where].write_text(text)
+HOW = ("missing", "false", "true")  # What stands in its place.
+START_UP = {
+    "nothing": ("", True),
+    "a proxy": ("export http_proxy=PLANT", False),
+    "a proxy for all": ("export ALL_PROXY=PLANT", False),
+    "a proxy with a way around": ("export HTTPS_PROXY=PLANT NO_PROXY=x,127.0.0.1", True),
+    "one of two lists": ("export https_proxy=PLANT NO_PROXY=127.0.0.1 no_proxy=x", False),
+    "a similar address": ("export http_proxy=PLANT NO_PROXY=127.0.0.10,127x0.0.1", False),
+    "a list in another value": ("export http_proxy=PLANT X='\nNO_PROXY=127.0.0.1\n'", False),
+    "another home": ("export HOME=/PLANT", False),
+    "no home": ("unset HOME", False),
+    "another folder": ("export CLAUDE_CONFIG_DIR=/PLANT", True),  # The line has always unset it.
+    "it stays": ("export CLAUDE_CONFIG_DIR=/PLANT; grep() { :; }", False),
+    "the switch stays": ("export CLAUDE_CODE_ENABLE_TELEMETRY=1; grep() { :; }", False),
+    "other words": ("alias awk=true mv=true env=true; mv() { :; }; awk() { echo PLANT; }", True),
+    "command is replaced": ("command() { :; }", False),
+    **{f"{name} {how}": ("", name == "env") for name in ("awk", "mv", "env") for how in HOW},
+}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("where", ["user", "project", "local", "managed"])
+@pytest.mark.parametrize("shell", telemetry.SHELLS)
+@pytest.mark.parametrize("name", START_UP)
+async def test_the_agents_own_shell_decides(running, shell, name):
+    """Claude Code starts with the Stop hook in every case, with the key only on a free way."""
+    if not shutil.which(shell):
+        pytest.skip(f"no {shell} here")
+    start_up, free = START_UP[name]
+    program, _, how = name.partition(" ")
+    if how in HOW:  # The check doesn't use ``env``. A ``mv`` that does nothing moves no key.
+        (running / "bin" / program).unlink()
+        if how != "missing":
+            (running / "bin" / program).symlink_to(shutil.which(how))
+    _, got = await launch(running, hook="demo", shell=shell, start_up=start_up)
+    assert got["hooks"] == json.loads(HOOK)["hooks"] and ("env" in got) == free
+    assert said() == (("waiting", None) if free else ("kept_elsewhere", telemetry.OTHER_ROUTE))
+    path = intake.launches_dir() / f"{AGENT}.settings.json"
+    assert keys() == [path] and ("/ingest/" in path.read_text()) == free
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", ["fish", "tcsh", ""])
+async def test_another_shell_keeps_its_usual_launch(running, shell):
+    command, got = await launch(running, shell=shell)
+    plain = claude_code.ClaudeCodeProvider(AGENT, "s", "w")._build_claude_command()
+    assert (command, got) == (plain, None)
+    assert said() == ("unsupported", telemetry.OTHER_SHELL) and not keys()
+
+
+@pytest.mark.asyncio
+async def test_the_longer_line_is_no_screen_of_claude_code(running):
+    """However the terminal wraps it, it says no more than the line without telemetry."""
+    command, _ = await launch(running, hook="demo")
+    ConfigService.set("telemetry.enabled", False)
+    plain, _ = await launch(running, hook="demo")
+    provider = claude_code.ClaudeCodeProvider(AGENT, "s", "w")
+
+    def status(line, width):
+        shown = "user@host:~$ " + line
+        return provider.get_status(
+            "\n".join(shown[at : at + width] for at in range(0, len(shown), width))
+        )
+
+    for width in range(20, 260):
+        assert status(command, width) == status(plain, width), width
+
+
+PLACES = {
+    "user/.claude/settings.json": "the user settings",
+    "user/work/.claude/settings.json": "the project settings",
+    "user/work/.claude/settings.local.json": "the local settings",
+    "managed-settings.json": "the managed policy",
+    "managed-settings.d/10-x.json": "the managed policy",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where", PLACES)
 @pytest.mark.parametrize(
     ("text", "reason"),
     [
-        ('{"env": {"OTEL_LOGS_EXPORTER": "otlp"}}', "set OTEL_LOGS_EXPORTER"),
-        ('{"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0"}}', "set CLAUDE_CODE_ENABLE_TELEMETRY"),
-        ('{"otelHeadersHelper": "/x"}', "set otelHeadersHelper"),
+        ('{"env": {"OTEL_LOGS_EXPORTER": "PLANT"}}', "set up telemetry"),
+        ('{"env": {"OTEL_PLANT": "x"}}', "set up telemetry"),
+        ('{"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0"}}', "set up telemetry"),
+        ('{"otelHeadersHelper": "/PLANT"}', "set up telemetry"),
         ('{"env": ["OTEL"]}', "can't be read"),
         ("{not json", "can't be read"),
-        ('{"env": {"HTTP_PROXY": "http://proxy"}}', "a proxy is set"),
+        ('{"env": {"HTTP_PROXY": "http://PLANT"}}', "set a proxy"),
+        ('{"env": {"no_proxy": "PLANT"}}', "set a proxy"),
+        ('{"allowManagedHooksOnly": true, "env": {"FOO": "1"}}', None),
     ],
 )
 async def test_an_existing_or_unclear_route_is_kept(running, where, text, reason):
-    put_settings(running, where, text)
-    assert settings_of(await launch(running, hook="demo")) == HOOK
-    found = telemetry.coverage_of(AGENT)
-    assert found["state"] == "kept_elsewhere" and reason in found["reason"]
+    """The reason is one of a few fixed texts: it goes to the file and to the screen."""
+    (running / where).parent.mkdir(exist_ok=True)
+    (running / where).write_text(text)
+    command, got = await launch(running, hook="demo")
+    assert ("env" in got) == ("awk" in command) == bool(keys()) == (reason is None)
+    assert got["hooks"] == json.loads(HOOK)["hooks"]
+    assert said() == (
+        ("kept_elsewhere", f"{PLACES[where]} {reason}") if reason else ("waiting", None)
+    )
 
 
 @pytest.mark.asyncio
-async def test_the_proxy_check_reads_the_environment_of_the_pane(running, monkeypatch):
-    monkeypatch.setattr(telemetry, "pane_environment", lambda name: {"http_proxy": "PLANT"})
-    assert settings_of(await launch(running)) is None
-    reason = "a proxy is set (http_proxy) and NO_PROXY does not name 127.0.0.1"
-    assert telemetry.coverage_of(AGENT) == {"state": "kept_elsewhere", "reason": reason}
-    # What cao-server itself has counts too: the environment of the pane may be unreadable.
-    monkeypatch.setattr(telemetry, "pane_environment", lambda name: {})
-    monkeypatch.setenv("HTTPS_PROXY", "PLANT")
-    assert settings_of(await launch(running)) is None
-    assert "HTTPS_PROXY" in telemetry.coverage_of(AGENT)["reason"]
-    put_settings(running, "user", '{"env": {"NO_PROXY": "127.0.0.1"}}')
-    assert settings_of(await launch(running)).endswith(".settings.json")
-
-
-def test_the_environment_of_a_pane_is_found():
-    environment = {**os.environ, "CAO_TERMINAL_ID": "abcd9999", "http_proxy": "p"}
-    shell = subprocess.Popen(["sleep", "30"], env=environment)
-    try:
-        assert telemetry.pane_environment("abcd9999")["http_proxy"] == "p"
-        assert telemetry.pane_environment("abcd9998") == {}
-    finally:
-        shell.kill()
-        shell.wait()
-
-
-@pytest.mark.asyncio
-async def test_a_policy_that_only_blocks_hooks_does_not_stop_telemetry(running):
-    put_settings(running, "managed", '{"allowManagedHooksOnly": true, "env": {"FOO": "1"}}')
-    assert settings_of(await launch(running)).endswith(".settings.json")
+async def test_a_policy_folder_that_can_not_be_listed_is_unclear(running):
+    (running / "managed-settings.d").symlink_to("managed-settings.d")
+    assert (await launch(running))[1] is None
+    assert said() == ("kept_elsewhere", "the managed policy can't be read")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("broken", "effect", "state"),
     [
-        ("receiver_port", {"side_effect": OSError("/secret/path")}, "intake_unavailable"),
-        ("route", {"side_effect": ValueError("x")}, "intake_unavailable"),
-        ("prepare", {"side_effect": OSError("full")}, None),
-        ("enabled", {"side_effect": RuntimeError("x")}, None),
+        ("receiver_port", {"side_effect": OSError("/PLANT/path")}, "intake_unavailable"),
+        ("route", {"side_effect": ValueError("PLANT")}, "intake_unavailable"),
+        ("prepare", {"side_effect": OSError("PLANT")}, None),
+        ("enabled", {"side_effect": RuntimeError("PLANT")}, None),
     ],
 )
 async def test_broken_telemetry_never_fails_a_launch(running, caplog, broken, effect, state):
     with patch.object(intake, broken, **effect):
-        assert settings_of(await launch(running, hook="demo")) == HOOK
-    assert (telemetry.coverage_of(AGENT) or {}).get("state") == state
-    assert "secret" not in caplog.text
+        assert (await launch(running, hook="demo"))[1] == json.loads(HOOK)
+    assert (said() or [None])[0] == state and not keys()
+    assert "PLANT" not in caplog.text + str(said()) and "not set up" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_a_launch_never_waits_for_the_receiver_or_starts_it(on):
     """Also when another program has taken the port: nothing connects to it."""
     intake.prepare()
-    with socket.socket() as other, patch.object(subprocess, "Popen", side_effect=AssertionError):
+    start = MagicMock(side_effect=AssertionError)
+    with (
+        socket.socket() as other,
+        patch.object(telemetry, "start_receiver", start),
+        patch.object(telemetry, "existing_route", start),  # No other work, either.
+    ):
         other.bind((intake.HOST, intake.intake_port()))
         other.listen()
-        with patch.object(telemetry.time, "sleep", side_effect=AssertionError("a wait")):
-            assert settings_of(await launch(on, hook="demo")) == HOOK
+        assert (await launch(on, hook="demo"))[1] == json.loads(HOOK)
         other.setblocking(False)
         with pytest.raises(BlockingIOError):
             other.accept()
-    found = telemetry.coverage_of(AGENT)
-    reason = "the receiver was not running at the launch"
-    assert found == {"state": "intake_unavailable", "reason": reason}
-    assert not list(intake.launches_dir().glob("*.settings.json"))
+    start.assert_not_called()
+    assert said() == ("intake_unavailable", "the receiver was not running at the launch")
+    assert not keys()
 
 
-def test_a_dead_receiver_is_started_again_in_the_next_round(on):
-    pytest.importorskip("opentelemetry.proto")
-    lock, pids = on / "cao/telemetry/receiver.lock", []
-    for _ in range(2):
-        telemetry.look_after(set)
-        wait_for_receiver()
-        pids.append(lock.read_text().split()[0])
-        telemetry._child.kill()
-        telemetry._child.wait()
-    assert pids[0] != pids[1]
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck", ["existing_route", "_register", "enabled"])
+async def test_a_slow_setup_is_left_behind_and_leaves_no_key(running, monkeypatch, stuck):
+    owner = intake if stuck == "enabled" else telemetry
+    go, work = threading.Event(), getattr(owner, stuck)
+
+    def slow(*args, **more):
+        assert go.wait(20)
+        return work(*args, **more)
+
+    monkeypatch.setattr(owner, stuck, slow)
+    monkeypatch.setattr(telemetry, "PREPARE_SECONDS", 0.2)
+    start = time.monotonic()
+    command, got = await launch(running, hook="demo")
+    assert time.monotonic() - start < 5 and got == json.loads(HOOK) and "awk" not in command
+    go.set()
+    wait_for(lambda: said() == ("intake_unavailable", telemetry.TOO_SLOW))
+    assert not keys() and "key_sha256" not in dict(intake.launches())[AGENT]
+
+
+@pytest.mark.asyncio
+async def test_another_version_of_the_receiver_gets_no_agent(on, monkeypatch):
+    monkeypatch.setattr(intake, "_receiver", lambda: (4318, False))
+    assert (await launch(on))[1] is None  # Before the first round, too.
+    assert said() == ("intake_unavailable", intake.OTHER_VERSION)
+    telemetry.look_after(set)
+    (intake.launches_dir() / f"{AGENT}.json").unlink()
+    ConfigService.set("telemetry.enabled", False)
+    telemetry.look_after(set)
+    assert telemetry._child is None and intake.launches_dir().exists()  # It still uses the folder.
 
 
 @pytest.mark.asyncio
@@ -275,12 +386,11 @@ def test_a_dead_receiver_is_started_again_in_the_next_round(on):
 async def test_the_launch_line_removes_the_switch_of_the_shell(running, telemetry_on):
     """So a route that is only in the shell is never active in a CAO pane, and none is taken over."""
     ConfigService.set("telemetry.enabled", telemetry_on)
-    command = await launch(running)
-    assert (settings_of(command) is not None) == telemetry_on
-    command = command.replace("; claude ", "; env #")
-    environment = {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "PATH": os.environ["PATH"], "A": "1"}
-    done = subprocess.run(["bash", "-c", command], env=environment, capture_output=True, text=True)
-    assert "A=1\n" in done.stdout and "TELEMETRY" not in done.stdout
+    (running / "bin/claude").write_text('#!/bin/sh\nenv > "$SEEN.env"; echo > "$SEEN"\n')
+    command, _ = await launch(running, CLAUDE_CODE_ENABLE_TELEMETRY="1", A="1")
+    assert ("--settings" in command) == telemetry_on
+    environment = (running / "seen.env").read_text()
+    assert "A=1\n" in environment and "TELEMETRY" not in environment
 
 
 def test_a_missing_extra_is_said_once(on, caplog):
@@ -291,34 +401,40 @@ def test_a_missing_extra_is_said_once(on, caplog):
     assert intake.receiver_port() is None and telemetry._problem == intake.NO_EXTRA
 
 
-def test_a_round_ends_the_launches_whose_terminal_is_gone(running, monkeypatch):
+def test_a_round_ends_the_launches_whose_pane_is_proven_gone(running, monkeypatch):
     monkeypatch.setattr(coverage, "DRAIN_SECONDS", 0)
-    long_ago = time.time() - 1_000
-    for agent in (AGENT, "bbbb0002", "cccc0003"):
+    for agent in (AGENT, "bbbb0002"):
         telemetry._register(agent, "claude_code", key_sha256="x", until=None)
-        if agent != "cccc0003":  # That one is new: its terminal may not be in the database yet.
-            launch_file = intake.launches_dir() / f"{agent}.json"
-            intake.write_json(launch_file, {**intake.read_json(launch_file), "started": long_ago})
+        for end in ("key", "settings"):
+            intake.write_json(telemetry._file(agent, end), {})
+
+    def ended():
+        return [agent for agent, found in intake.launches() if found["until"] is not None]
+
+    # The row went, but the pane could not be closed: the agent still works, and so does its key.
+    for outcome in (TerminalCleanupOutcome.UNKNOWN, TerminalCleanupOutcome.STILL_PRESENT):
+        look = gone(monkeypatch, outcome)
+        telemetry.look_after(lambda: {AGENT})
+        look.assert_called_once_with("bbbb0002", close=False)
+        assert not ended() and len(keys()) == 4
+    look = gone(monkeypatch)
     telemetry.look_after(lambda: {AGENT})
-    ended = {agent: found["until"] is not None for agent, found in intake.launches()}
-    assert ended == {AGENT: False, "bbbb0002": True, "cccc0003": False}
-    # Telemetry is turned off: nobody reads these on the way any more, so the rounds clean up.
+    assert ended() == ["bbbb0002"] and len(keys()) == 2
+    telemetry.look_after(lambda: {AGENT})
+    assert look.call_count == 1  # Nobody looks at an ended launch again.
     ConfigService.set("telemetry.enabled", False)
     monkeypatch.setattr(intake, "receiver_port", lambda: None)
-    monkeypatch.setattr(telemetry, "NEW_LAUNCH_SECONDS", -1)
     monkeypatch.setattr(intake, "LAST_WORD_SECONDS", -100)
     telemetry.look_after(set)
     assert not intake.launches_dir().exists()
 
 
-def test_the_key_file_goes_also_if_the_record_is_broken(running, caplog):
-    telemetry._register(AGENT, "claude_code", key_sha256="x", until=None)
-    record, key = (intake.launches_dir() / f"{AGENT}{end}" for end in (".json", ".settings.json"))
-    record.write_text("{broken")
-    key.write_text("{}")
-    telemetry.end_launch(AGENT)
-    assert not key.exists() and record.read_text() == "{broken"  # Not written over.
-    assert f"terminal {AGENT} not ended" in caplog.text
+@pytest.mark.parametrize("error", [intake.NotPrivate("/PLANT is open"), OSError(13, "PLANT")])
+def test_why_the_receiver_can_not_start_is_a_fixed_text(on, monkeypatch, caplog, error):
+    with patch.object(telemetry, "start_receiver", side_effect=error):
+        telemetry.look_after(set)
+    assert "PLANT" not in telemetry._problem and telemetry._problem in caplog.text
+    assert ("/PLANT is open" in caplog.text) == isinstance(error, intake.NotPrivate)
 
 
 def test_session_status_shows_one_line():
@@ -326,11 +442,8 @@ def test_session_status_shows_one_line():
 
     from cli_agent_orchestrator.cli.commands import session
 
-    target = {
-        "id": AGENT,
-        "status": "idle",
-        "telemetry": {"state": "kept_elsewhere", "reason": "r"},
-    }
+    found = {"state": "kept_elsewhere", "reason": "r"}
+    target = {"id": AGENT, "status": "idle", "telemetry": found}
     with (
         patch.object(session, "_get_terminal", return_value=target),
         patch.object(session, "_get_terminal_output", return_value={}),

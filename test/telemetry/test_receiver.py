@@ -272,7 +272,7 @@ def test_an_agent_of_cao_is_named_and_its_coverage_shown_and_written(server, hom
     last = (home / "telemetry/records.jsonl").read_text().splitlines()[-1]
     assert '{"key":"cao.coverage.gaps_unknown","value":{"boolValue":true}}' in last
     monkeypatch.setattr(intake, "receiver_port", lambda: None)
-    assert launch.coverage_of(AGENT)["reason"] == "the receiver is not running now"
+    assert launch.coverage_of(AGENT)["reason"] == intake.NOT_RUNNING
     register("abab0007", "f" * 43, until=None, started=time.time())
     assert launch.coverage_of("abab0007")["state"] == "intake_unavailable"
 
@@ -285,6 +285,44 @@ def test_the_record_of_an_ended_agent_waits_for_the_last_word(server, home):
     register(until=time.time() - intake.LAST_WORD_SECONDS - 1, started=1)
     server.tick()
     assert not list((home / "telemetry/launches").iterdir())
+
+
+def test_coverage_that_was_not_stored_is_stored_in_a_later_round(server, monkeypatch):
+    register(until=None, started=time.time())
+    with monkeypatch.context() as patch:
+        patch.setattr(intake, "write_json", lambda *_: (_ for _ in ()).throw(OSError(28, "full")))
+        assert send(url(), export([0, 1]).SerializeToString()) == 200  # The records are on disk.
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    assert launch.coverage_of(AGENT) == {"state": "waiting"}
+    server.tick()
+    assert launch.coverage_of(AGENT) == {"state": "received", "records": 2}
+    monkeypatch.setattr(intake, "write_json", None)
+    server.tick()  # Nothing is left to store.
+
+
+@pytest.mark.parametrize("stop", ["clean", "hard", "full disk"])
+def test_after_a_stop_that_is_not_clean_older_coverage_is_unknown(process, home, stop):
+    first, silent, later, old = process(), "eeee0005", "ffff0006", time.time() - 1_000
+    coverage_file = home / f"telemetry/launches/{AGENT}.seen.json"
+    for agent in (AGENT, silent):
+        register(agent, until=None, started=old)
+    wait_for(lambda: coverage_file.exists() and launch.coverage_of(silent)["state"] == "silent")
+    if stop == "full disk":  # What stands in the way of the file, stands for it.
+        coverage_file.unlink()
+        coverage_file.mkdir()
+    assert send(url(), export([0]).SerializeToString()) == 200
+    first.send_signal(signal.SIGKILL if stop == "hard" else signal.SIGTERM)
+    first.wait()
+    clean = not (home / "telemetry/receiver.lock").read_text()
+    assert clean == (stop == "clean")
+    if stop == "full disk":
+        coverage_file.rmdir()
+    process()
+    register(later, until=None, started=time.time())
+    assert send(url(), export([1]).SerializeToString()) == 200
+    assert launch.coverage_of(AGENT).get("gaps_unknown", False) == (not clean)
+    wait_for(lambda: launch.coverage_of(silent)["state"] == ("silent" if clean else "unknown"))
+    assert launch.coverage_of(later) == {"state": "waiting"}
 
 
 def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsys):
@@ -392,7 +430,7 @@ def test_another_program_on_the_port_never_gets_a_key(process, home, capsys):
         assert f"port {intake.intake_port()} (EADDRINUSE)".encode() in one.stderr.read()
         assert intake.receiver_port() is None
         assert receiver.main(["--connect-claude"]) == 1
-    assert "no receiver runs" in capsys.readouterr().err
+    assert f"{intake.NOT_RUNNING}. Start one first" in capsys.readouterr().err
     assert not list((home / "telemetry/launches").glob("*.settings.json"))
 
 
@@ -400,11 +438,27 @@ def test_only_a_live_process_that_holds_the_lock_is_the_receiver(home):
     path, me, dead = home / "telemetry/receiver.lock", os.getpid(), 2**22 + 1
     path.touch(0o600)
     for pid, held, port in ((me, True, 4318), (me, False, None), (dead, True, None)):
-        path.write_text(f"{pid} 4318")
+        path.write_text(f"{pid} 4318 {intake.PROTOCOL}")
         with path.open() as file:
             if held:
                 fcntl.flock(file, fcntl.LOCK_EX)
             assert intake.receiver_port() == port
+
+
+@pytest.mark.parametrize("protocol", ["", " 1", f" {intake.PROTOCOL + 1}", " 2 2"])
+def test_a_receiver_of_another_version_is_not_ready_and_said(home, monkeypatch, capsys, protocol):
+    path, why = home / "telemetry/receiver.lock", intake.OTHER_VERSION
+    path.touch(0o600)
+    path.write_text(f"{os.getpid()} 4318{protocol}")
+    monkeypatch.setattr(subprocess, "Popen", None)  # None is started beside it, and none killed.
+    with path.open() as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        assert intake.receiver_port() is None
+        assert intake.not_ready() == launch.start_receiver() == why
+        # The old one deletes a record that it can't read.
+        assert launch.coverage_of("00000000") == {"state": "intake_unavailable", "reason": why}
+        assert receiver.main(["--connect-claude"]) == 1
+    assert why in capsys.readouterr().err
 
 
 def test_a_claude_started_by_hand(process, home, capsys, monkeypatch):

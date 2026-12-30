@@ -365,8 +365,7 @@ async def ephemeral_sweep_daemon() -> None:
 async def telemetry_daemon() -> None:
     """Background task that keeps a telemetry receiver running while telemetry is on (#2197).
 
-    The receiver has its own lifetime: it is started here if none runs, and never stopped here. No
-    launch waits for it.
+    The receiver has its own lifetime: it is never stopped here, and no launch waits for it.
     """
     from cli_agent_orchestrator.clients.database import list_terminal_ids
 

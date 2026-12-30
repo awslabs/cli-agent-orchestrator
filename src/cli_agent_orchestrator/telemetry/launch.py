@@ -2,10 +2,12 @@
 
 The receiver is a process of its own, so a restart of cao-server loses no records. The two talk
 through files: CAO writes ``launches/<terminal>.json``, the receiver ``launches/<terminal>.seen.json``.
-Nothing here may stop or delay a launch: a problem turns into a coverage reason. With telemetry off,
-a launch, a status and a teardown read no launch record.
+Nothing here may stop a launch, or delay it by more than ``PREPARE_SECONDS``: a problem turns into a
+coverage reason. A reason is always one of the fixed texts here, because it is stored and shown.
+With telemetry off, a launch, a status and a teardown read no launch record.
 """
 
+import asyncio
 import hashlib
 import importlib.util
 import json
@@ -14,23 +16,22 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Callable, Container, Iterator, Mapping, Optional
+from typing import Any, Callable, Container, Iterator, Optional
 
-import psutil
-
+from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.telemetry import coverage, intake
 from cli_agent_orchestrator.utils.stop_hook import MANAGED_SETTINGS
 
 logger = logging.getLogger(__name__)
 
 LOOK_AFTER_SECONDS = 60.0
-# A launch is on file a moment before its terminal is in the database.
-NEW_LAUNCH_SECONDS = 120
+PREPARE_SECONDS = 2.0
 MAX_SETTINGS_BYTES = 4 << 20
 MAX_LOG_BYTES = 256 << 10
 # A name that decides whether, where or how Claude Code exports telemetry.
@@ -38,6 +39,21 @@ _ROUTE_NAME = re.compile(
     r"(OTEL_|CLAUDE_CODE_OTEL_|(CLAUDE_CODE_)?(ENABLE|ENHANCED)_\w*TELEMETRY|\w*BETA_TRACING)\w*"
 )
 _ROUTE_KEYS = ("otelHeadersHelper", "policyHelper")
+_PROXY_NAME = re.compile(r"(https?|all|no)_proxy", re.IGNORECASE)
+SHELLS = ("bash", "zsh", "sh", "dash")
+OTHER_SHELL = "the agent's shell is not bash, zsh or sh, or CAO can't tell which one it is"
+OTHER_ROUTE = "the agent's shell uses a proxy or another home, or CAO can't check it"
+TOO_SLOW = "the setup took too long"
+# Prints HOME, unless a proxy is set and a no-proxy list is missing or doesn't name 127.0.0.1 (the
+# rule of ``intake.proxies_in_the_way``), or the step before could not unset Claude Code's names.
+# ENVIRON and not ``env``: a value can hold a line break. No exclamation mark: bash would expand it.
+_CHECK = (
+    "BEGIN{for(k in ENVIRON){v=ENVIRON[k];k=tolower(k);"
+    "if(k~/^claude_(config_dir|code_enable_telemetry)$/)u=1;"
+    "if(k~/^(https?|all)_proxy$/&&length(v))p=1;"
+    r'if(k=="no_proxy"){if(v~/(^|[, ])127\.0\.0\.1([, ]|$)|^ *\* *$/)n=1;else m=1}}'
+    'if(u+p*(m+1-n)==0)print ENVIRON["HOME"]}'
+)
 _child: Optional["subprocess.Popen[bytes]"] = None
 _problem: Optional[str] = None  # Why the receiver can't be started, said once.
 
@@ -51,7 +67,10 @@ def start_receiver() -> Optional[str]:
     Two starts at once are fine: the lock lets one process live and the other one exits.
     """
     global _child
-    if intake.receiver_port() or (_child is not None and _child.poll() is None):
+    problem = intake.not_ready()
+    if problem != intake.NOT_RUNNING:
+        return problem
+    if _child is not None and _child.poll() is None:
         return None
     try:
         found = importlib.util.find_spec("opentelemetry.proto.collector.logs.v1")
@@ -92,20 +111,24 @@ def look_after(live_terminals: Callable[[], Container[str]]) -> None:
     on = intake.enabled()
     if not on and not intake.launches_dir().is_dir():
         return
+    detail = ""
     try:
         problem = start_receiver() if on else None
     except (OSError, ValueError) as exc:
-        problem = str(exc) if isinstance(exc, intake.NotPrivate) else type(exc).__name__
+        problem = "the receiver can't be started, see the log of cao-server"
+        detail = f" ({exc if isinstance(exc, intake.NotPrivate) else type(exc).__name__})"
     if problem and problem != _problem:
-        logger.warning("Telemetry is on, but nothing is recorded: %s", problem)
+        logger.warning("Telemetry is on, but nothing is recorded: %s%s", problem, detail)
     _problem = problem
-    old = time.time() - NEW_LAUNCH_SECONDS
-    known = [name for name, launch in intake.launches() if launch.get("started", old) < old]
+    known = [name for name, launch in intake.launches() if launch.get("until") is None]
     live = live_terminals() if known else ()
     for terminal_id in known:
-        if terminal_id not in live:
+        # A row can go although the pane could not be closed, so only the backend's proof counts.
+        if terminal_id not in live and (
+            get_backend().cleanup_terminal_exact(terminal_id, close=False).reclaimed
+        ):
             _end(terminal_id)
-    if not on and intake.receiver_port() is None:
+    if not on and intake.not_ready() == intake.NOT_RUNNING:
         intake.clean_up()
         try:
             intake.launches_dir().rmdir()
@@ -123,7 +146,7 @@ def _register(terminal_id: str, provider: str, **facts: Any) -> None:
 
 
 def note_unsupported(terminal_id: str, provider: str, agent_profile: Optional[str]) -> None:
-    """Record that CAO can't take this CLI's own telemetry yet."""
+    """Record that CAO can't take this CLI's own telemetry yet. Runs in a thread; nobody waits."""
     try:
         if intake.enabled():
             reason = f"CAO does not take telemetry from {provider} yet"
@@ -133,11 +156,44 @@ def note_unsupported(terminal_id: str, provider: str, agent_profile: Optional[st
         logger.warning("Telemetry: no record for terminal %s (%s)", terminal_id, type(exc).__name__)
 
 
+async def _in_time(
+    terminal_id: str, work: Callable[[], Optional[str]], undo: Callable[[], None]
+) -> Optional[str]:
+    """``work()`` in a thread, or None after ``PREPARE_SECONDS`` or an error. Never raises.
+
+    A thread can't be stopped. When the late one is done, ``undo`` runs, so exactly one side wins.
+    """
+    won: dict[str, bool] = {}
+
+    def run() -> Optional[str]:
+        try:
+            result = work()
+            if won.setdefault("in time", True):
+                return result
+            undo()
+        except Exception as exc:  # Not the message: it may hold a path.
+            name = type(exc).__name__
+            logger.warning("Telemetry is not set up for terminal %s (%s)", terminal_id, name)
+        return None
+
+    task = asyncio.ensure_future(asyncio.to_thread(run))
+    await asyncio.wait({task}, timeout=PREPARE_SECONDS)
+    if not task.done() and not won.setdefault("in time", False):
+        return None
+    return await task
+
+
 def _settings_files(cwd: str) -> Iterator[tuple[str, Path]]:
     for path in MANAGED_SETTINGS:
         yield "the managed policy", path
-        for part in sorted(path.with_suffix(".d").glob("[!.]*.json")):
-            yield "the managed policy", part
+        folder = path.with_suffix(".d")
+        try:
+            names = sorted(os.listdir(folder))
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        for name in names:
+            if name.endswith(".json") and not name.startswith("."):
+                yield "the managed policy", folder / name
     for folder in (Path("/Library/Managed Preferences"), Path("/Library/Preferences")):
         yield "the managed policy", folder / "com.anthropic.claudecode.plist"
     user = Path.home() / ".claude"
@@ -149,116 +205,139 @@ def _settings_files(cwd: str) -> Iterator[tuple[str, Path]]:
         yield "the local settings", folder / ".claude" / "settings.local.json"
 
 
-def pane_environment(terminal_id: str) -> dict[str, str]:
-    """The environment with which the terminal's shell was started, in every backend."""
-    for pid in reversed(psutil.pids()):  # The shell is one of the newest.
-        try:
-            environment = psutil.Process(pid).environ()
-        except (psutil.Error, OSError):
-            continue
-        if environment.get("CAO_TERMINAL_ID") == terminal_id:
-            return environment
-    return {}
-
-
-def existing_route(cwd: Optional[str], *environments: Mapping[str, str]) -> Optional[str]:
+def existing_route(cwd: Optional[str]) -> Optional[str]:
     """Why CAO must leave Claude Code's telemetry as it is, or None.
 
     Any telemetry name in a settings file counts, whatever its value: CAO replaces the whole log
-    route or nothing. A file that can't be read counts too, because its content is unknown. A name
-    that is only in the environment doesn't count: the launch line removes the switch, and without
-    the switch Claude Code exports nothing.
+    route or nothing. A proxy counts too, and a file that can't be read. What is only in the
+    environment doesn't count here: the launch line removes the switch, see also ``check_line``.
     """
     if not cwd:
         return "the working directory is unknown"
-    added: dict[str, str] = {}
-    for label, path in _settings_files(cwd):
+    try:
+        files = list(_settings_files(cwd))
+    except OSError:
+        return "the managed policy can't be read"
+    for label, path in files:
         try:
             info = path.stat()
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SETTINGS_BYTES:
                 raise ValueError("not a settings file")
             raw = path.read_bytes()
             data = plistlib.loads(raw) if path.suffix == ".plist" else json.loads(raw)
-            variables = data.get("env", {})
-            names = [name for name in variables.keys() if _ROUTE_NAME.fullmatch(name)]
+            names = data.get("env", {}).keys()
+            route = any(_ROUTE_NAME.fullmatch(name) for name in names)
+            proxy = any(_PROXY_NAME.fullmatch(name) for name in names)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except Exception:
             return f"{label} can't be read"
-        names += [name for name in _ROUTE_KEYS if name in data]
-        if names:
-            return f"{label} set {sorted(names)[0][:64]}"
-        added.update({k: v for k, v in variables.items() if isinstance(v, str)})
-    for environment in environments:
-        if found := intake.proxies_in_the_way({**environment, **added}):
-            return f"a proxy is set ({', '.join(found)}) and NO_PROXY does not name {intake.HOST}"
+        if route or any(name in data for name in _ROUTE_KEYS):
+            return f"{label} set up telemetry"
+        if proxy:
+            return f"{label} set a proxy"
     return None
 
 
-def prepare_claude(
+def _file(terminal_id: str, end: str) -> Path:
+    return intake.launches_dir() / f"{terminal_id}.{end}.json"
+
+
+async def prepare_claude(
     terminal_id: str,
     agent_profile: Optional[str],
-    cwd: Optional[str],
+    find_shell: Callable[[], Optional[str]],
+    find_cwd: Callable[[], Optional[str]],
     contained: bool = False,
     base_settings: Optional[str] = None,
 ) -> Optional[str]:
     """The private ``--settings`` file for this launch, or None: launch as without telemetry.
 
-    Only called while telemetry is on. ``base_settings`` is the JSON that CAO passes anyway (the
-    Stop hook); the file keeps it.
+    ``base_settings`` is the JSON that CAO passes anyway (the Stop hook). The file has only that
+    until ``check_line`` moves the one with the key over it.
     """
 
     def register(**more: Any) -> None:
         _register(terminal_id, "claude_code", agent_profile=agent_profile, **more)
 
-    try:
-        if contained:
-            register(state="unsupported", reason="the agent runs in a container")
+    def work() -> Optional[str]:
+        if not intake.enabled():
             return None
-        reason = existing_route(cwd, os.environ, pane_environment(terminal_id))
-        if reason:
-            register(state="kept_elsewhere", reason=reason)
-            return None
-        port = intake.receiver_port()
-        if port is None:
-            reason = _problem or "the receiver was not running at the launch"
-            register(state="intake_unavailable", reason=reason)
-            return None
-        settings = json.loads(base_settings) if base_settings else {}
-        key = secrets.token_urlsafe(32)
-        register(key_sha256=hashlib.sha256(key.encode()).hexdigest(), until=None)
-        path = intake.launches_dir() / f"{terminal_id}.settings.json"
-        intake.write_json(path, {**settings, "env": intake.route(port, terminal_id, key)})
-        return str(path)
-    except Exception as exc:
-        name = type(exc).__name__  # Not the message: it may hold a path.
-        logger.warning("Telemetry is not set up for terminal %s (%s)", terminal_id, name)
         try:
-            register(state="intake_unavailable", reason=f"the setup failed ({name})")
+            return prepare()
         except Exception:
-            logger.debug("Telemetry: no launch record for terminal %s", terminal_id)
+            undo("the setup failed, see the log of cao-server")
+            raise
+
+    def prepare() -> Optional[str]:
+        port = intake.receiver_port()
+        if contained:
+            state, reason = "unsupported", "the agent runs in a container"
+        elif port is None:
+            state, reason = "intake_unavailable", intake.OTHER_VERSION
+            if intake.not_ready() != intake.OTHER_VERSION:
+                reason = _problem or "the receiver was not running at the launch"
+        elif (find_shell() or "").lstrip("-") not in SHELLS:
+            state, reason = "unsupported", OTHER_SHELL
+        elif route := existing_route(find_cwd()):
+            state, reason = "kept_elsewhere", route
+        else:
+            intake.prepare()
+            settings = json.loads(base_settings) if base_settings else {}
+            key = secrets.token_urlsafe(32)
+            path = _file(terminal_id, "settings")
+            intake.write_json(path, settings)
+            with_key = {**settings, "env": intake.route(port, terminal_id, key)}
+            intake.write_json(_file(terminal_id, "key"), with_key)
+            register(key_sha256=hashlib.sha256(key.encode()).hexdigest(), until=None)
+            return str(path)
+        register(state=state, reason=reason)
         return None
 
+    def undo(reason: str = TOO_SLOW) -> None:
+        _remove_key(terminal_id)
+        register(state="intake_unavailable", reason=reason)
 
-def end_launch(terminal_id: str) -> None:
-    """End the launch key's life when the terminal ends. ``look_after`` does it if telemetry is off."""
-    try:
-        if intake.enabled():
-            _end(terminal_id)
-    except Exception as exc:
-        logger.warning("Telemetry: terminal %s not ended (%s)", terminal_id, type(exc).__name__)
+    return await _in_time(terminal_id, work, undo)
+
+
+def check_line(terminal_id: str) -> str:
+    """The step of the launch line that lets this agent have its key, in the agent's own shell.
+
+    Only there it is known what the shell's start-up files set. If anything is in the way, also a
+    missing command, nothing happens: Claude Code starts with the file without a key.
+    """
+    key, path = (shlex.quote(str(_file(terminal_id, end))) for end in ("key", "settings"))
+    home = shlex.quote(str(Path.home()))
+    # No ">" here: at the start of a wrapped line it looks like the prompt of Claude Code.
+    return f"[ \"$(command awk '{_CHECK}')\" = {home} ] && command mv -f {key} {path}; "
+
+
+async def settle(terminal_id: str, agent_profile: Optional[str]) -> None:
+    """Once Claude Code is up: if its shell did not take the key, remove it and say so."""
+
+    def work() -> None:
+        try:
+            _file(terminal_id, "key").unlink()
+        except FileNotFoundError:
+            return
+        facts = {"state": "kept_elsewhere", "reason": OTHER_ROUTE}
+        _register(terminal_id, "claude_code", agent_profile=agent_profile, **facts)
+
+    await _in_time(terminal_id, work, lambda: None)
+
+
+def _remove_key(terminal_id: str) -> None:
+    for end in ("key", "settings"):
+        _file(terminal_id, end).unlink(missing_ok=True)
 
 
 def _end(terminal_id: str) -> None:
     """Remove the file that holds the key at once, and let the key work for the last batch."""
-    (intake.launches_dir() / f"{terminal_id}.settings.json").unlink(missing_ok=True)
+    _remove_key(terminal_id)
     path = intake.launches_dir() / f"{terminal_id}.json"
-    try:
-        launch = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return
-    if launch.get("until") is None:
-        intake.write_json(path, {**launch, "until": time.time() + coverage.DRAIN_SECONDS})
+    launch = json.loads(path.read_text(encoding="utf-8"))
+    intake.write_json(path, {**launch, "until": time.time() + coverage.DRAIN_SECONDS})
 
 
 def coverage_of(terminal_id: str) -> Optional[dict[str, Any]]:
@@ -267,10 +346,12 @@ def coverage_of(terminal_id: str) -> Optional[dict[str, Any]]:
         if not intake.enabled():
             return None
         launch = intake.read_json(intake.launches_dir() / f"{terminal_id}.json")
-        if launch is None:
-            return None
+        problem = intake.not_ready()
+        if launch is None:  # Another version deletes what it can't read.
+            lost = {"state": "intake_unavailable", "reason": problem}
+            return lost if problem == intake.OTHER_VERSION else None
         seen = intake.read_json(intake.launches_dir() / f"{terminal_id}.seen.json") or {}
-        return coverage.judge(launch, seen, intake.receiver_port() is not None)
+        return coverage.judge(launch, seen, problem)
     except Exception as exc:
         logger.debug("Telemetry coverage of %s unreadable (%s)", terminal_id, type(exc).__name__)
         return None

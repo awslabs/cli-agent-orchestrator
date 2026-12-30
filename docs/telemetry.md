@@ -14,8 +14,8 @@ pip install 'cli-agent-orchestrator[otel]'   # in the environment of cao-server;
 cao config set telemetry.enabled true
 ```
 
-Within about a minute cao-server starts the receiver. Claude Code agents that you launch after that
-send their records to it, and the records are in
+Within about a minute cao-server starts the receiver. Claude Code agents that you launch after that send
+their records to it, if [nothing is in the way](#when-cao-leaves-an-agent-alone). The records are in
 `~/.aws/cli-agent-orchestrator/telemetry/records.jsonl`. Agents that already run are not changed.
 
 **On a machine that you share with other people, don't turn it on.** If the receiver is stopped and
@@ -27,8 +27,9 @@ already send go on until they end, and then the receiver ends too.
 
 ## See what arrived
 
-`cao session status <session>` shows one line for the agent, and the terminal in the API and in
-`--json` has a `telemetry` field:
+`cao session status <session>` shows one line for the session's first agent; with
+`--terminal <id>` it shows a worker's. The API and `--json` have a `telemetry` field there. The list
+of `--workers` leaves it out, also with `--json`.
 
 ```text
 Telemetry: received, 214 records, gap in the record numbers: 80-93
@@ -38,41 +39,39 @@ Telemetry: received, 214 records, gap in the record numbers: 80-93
 |---|---|
 | `waiting` | The agent is new and nothing has arrived yet. |
 | `received` | Records arrived. `gaps` lists missing record numbers. |
-| `silent` | Records were expected, but none came within 2 minutes. |
-| `kept_elsewhere` | Claude Code has its own telemetry settings, or a proxy is in the way. CAO changed nothing. |
-| `unsupported` | CAO can't take telemetry from this CLI yet, or the agent runs in a container. |
-| `intake_unavailable` | The receiver did not run when the agent was launched, or does not run now. |
+| `silent` | Records were expected, but none came within 2 minutes, or before the agent ended. |
+| `unknown` | The receiver was stopped hard, so CAO can't tell whether something came before. |
+| `kept_elsewhere` | Claude Code has its own telemetry settings, or something is in the way. CAO changed nothing. |
+| `unsupported` | CAO can't take telemetry from this CLI or this shell yet, or the agent runs in a container. |
+| `intake_unavailable` | No receiver was ready at the launch, or none is ready now, or the setup took too long. |
 
 A gap shows which numbers are missing, not why. Claude Code numbers its records in each process, but
-names only the session. CAO keeps sessions and process starts apart as far as the numbers and times
-show them. If that leaves a doubt, for example after `/clear` or a resumed session, `gaps_unknown` is
-true and the line says "unknown whether some are missing" or "more may be missing". It never means
-that nothing is missing.
+names only the session. CAO names gaps only if there is one way to sort the records into processes.
+If two are possible, for example after a resumed session or a hard stop of the receiver,
+`gaps_unknown` is true and the line says "unknown whether some are missing". Some may be missing then.
 
 A change of the state or of the gaps is also a line in the file, with the event name
-`cao.telemetry.coverage` and the fields `cao.coverage.state`, `.reason`, `.gaps` and
-`.gaps_unknown`.
+`cao.telemetry.coverage` and the fields `cao.coverage.state`, `.reason`, `.gaps`, `.gaps_unknown`.
 
 ## When CAO leaves an agent alone
 
 CAO replaces the whole log route of an agent or nothing. The agent starts as without telemetry, with
 the state `kept_elsewhere`, if
 
-- the settings of the user, the project or a managed policy name anything about telemetry, or can't
-  be read. A policy that only sets other things doesn't count;
-- a proxy is set there or in the environment of the agent, and `NO_PROXY` does not name `127.0.0.1`
-  (and `no_proxy` too, if it is set).
+- the settings of the user, the project or a managed policy name anything about telemetry or a proxy,
+  or can't be read. A policy that only sets other things doesn't count;
+- a proxy is set in the agent's shell, also by a start-up file, and `NO_PROXY` does not name
+  `127.0.0.1` (and `no_proxy` too, if it is set);
+- the agent's shell has another `HOME` than cao-server, or has no `awk` or `mv` for this check;
+- the agent's shell is not bash, zsh or sh. The state is then `unsupported`.
 
 Telemetry variables that are only in your shell don't count: CAO has always removed
-`CLAUDE_CODE_ENABLE_TELEMETRY` from the line that starts Claude Code, so without this feature such an
-agent sends nothing. This was checked with bash. Two cases are different, and CAO then takes the
-records over without a word: a shell without `unset`, such as fish, and a `claude` that is your own
-wrapper and turns telemetry on itself.
+`CLAUDE_CODE_ENABLE_TELEMETRY`, and `CLAUDE_CONFIG_DIR` too, on the line that starts Claude Code, so
+without this feature such an agent sends nothing. If your `claude` is your own wrapper or function, CAO doesn't see what it sets.
 
-CAO can't see a variable that a shell startup file sets. A proxy there can keep the records away; the
-state is then `silent`.
-
-A launch never waits for the receiver and never fails because of telemetry.
+A launch never waits for the receiver and never fails because of telemetry. If no receiver is ready,
+CAO only notes that. Otherwise it prepares for at most 2 seconds; after that the agent starts as
+without telemetry.
 
 ## A Claude Code that you start by hand
 
@@ -96,8 +95,9 @@ Run the printed `claude --settings <file>` for one Claude Code.
 
 Each line is one standard OTLP JSON log export (`resourceLogs`). Claude Code's own names stay as
 they are; see [its list of events](https://code.claude.com/docs/en/monitoring-usage). CAO adds
-names under `cao.`: `cao.provider`, `cao.received_unix_nano`, and `cao.terminal.id` with
-`cao.agent.profile` for an agent of CAO, or `cao.manual.id` for a Claude Code started by hand.
+names under `cao.`: `cao.provider`, `cao.received_unix_nano`, and `cao.terminal.id` for an agent of CAO
+or `cao.manual.id` for a Claude Code started by hand. `cao.agent.profile` is there only if the name of
+the profile has at most 64 letters, digits, dots, dashes and underscores, and no long number.
 
 Prompts, answers, tool input and output, paths, email addresses, account ids and error texts are not
 stored. CAO keeps only fields on a fixed list, and checks each value:
@@ -113,9 +113,10 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
 
 ## Limits
 
-- Only Claude Code for now.
 - Other users can't read the keys or the records. Every program that runs as you can. The key of an
-  agent is in one private file, never on a command line, and ends 15 seconds after the agent.
+  agent is in one private file, never on a command line. It ends about 75 seconds after CAO has
+  removed the agent and its pane is proven gone. If a pane dies but CAO still lists the agent, or if
+  the pane can't be checked, the key stays valid until that changes. It only allows sending records.
 - A record can be in the file twice, if the receiver was killed after the write and before the
   answer. Claude Code numbers its records in each process and gives no process ID, so compare
   `session.id`, `event.sequence` and `timeUnixNano` together.
@@ -134,8 +135,10 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
 
 One receiver runs per CAO home, as a process of its own. cao-server starts it, looks about every
 minute whether it still runs, and never stops it, so a restart of cao-server loses no records. Its
-messages are in `telemetry/receiver.log`. After an update of CAO, stop it (its process number is the
-first one in `telemetry/receiver.lock`); cao-server starts the new version within about a minute.
+messages are in `telemetry/receiver.log`. After an update of CAO, stop it with `kill <number>`; the
+number is the first one in `telemetry/receiver.lock`. cao-server starts the new version within about a
+minute. If the two versions don't fit, new agents start without telemetry until then, and their state
+says "another version of the receiver is running, restart it".
 
 It listens only on `127.0.0.1`, on a port that is chosen once and
 kept in `telemetry/port`, so a restart does not disturb a running Claude Code. If another program

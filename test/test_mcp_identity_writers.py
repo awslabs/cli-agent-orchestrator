@@ -258,7 +258,6 @@ ALLOWED: Dict[str, str] = {
         "use of that name, in any module, an identity occurrence"
     ),
     "utils/private_home.py::inspect_home_process": READS_ANOTHER_PROCESS,
-    "telemetry/launch.py::pane_environment": READS_ANOTHER_PROCESS,
     "utils/orchestration.py::_local_claim_refusal": READS_OWN_IDENTITY,
     "utils/orchestration.py::_remote_ephemeral_refusal": READS_OWN_IDENTITY,
     "utils/orchestration.py::_send_direct_input": READS_OWN_IDENTITY,
@@ -310,7 +309,6 @@ ALLOWED_OCCURRENCES: Dict[str, int] = {
     "utils/orchestration.py::_send_direct_input": 1,
     "utils/private_home.py::<module>": 2,
     "utils/private_home.py::inspect_home_process": 1,
-    "telemetry/launch.py::pane_environment": 1,
 }
 
 #: Sites that MUST be found, so a broken walker cannot pass vacuously: one of

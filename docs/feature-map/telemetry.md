@@ -42,8 +42,6 @@ fake claude ready
 
 - **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
   in `intake.py` trusts only the lock file of the process that holds the lock.
-- **No record arrives and Claude Code says nothing.** The state is `silent` after 2 minutes. A proxy
-  from a shell startup file can keep records away; Claude Code shows no error for that (unverified
+- **No record arrives and Claude Code says nothing.** The state is `silent` after 2 minutes. A managed
+  policy that CAO can't see can keep records away; Claude Code shows no error for that (unverified
   with the real CLI).
-- **"No gap" is only shown when CAO knows it.** `gaps_unknown` means that the records of two
-  processes could not be told apart, for example after `/clear`.

@@ -26,6 +26,7 @@ from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
+from cli_agent_orchestrator.telemetry import launch as telemetry_launch
 from cli_agent_orchestrator.utils import agent_profiles
 from cli_agent_orchestrator.utils.mcp_resolution import (
     forward_local_token_ref,
@@ -1090,8 +1091,8 @@ class ClaudeCodeProvider(BaseProvider):
             # exclusive on self.
             command_parts.extend(["--session-id", self._session_id])
 
-        # For every profile branch, and for this process only. With telemetry on (#2197) it is a
-        # private file that also holds the Stop hook; otherwise no settings file is written.
+        # For every profile branch, and for this process only: no settings file is written.
+        # Except with telemetry on (#2197): then CAO's private file, which also has the Stop hook.
         if self._telemetry_settings:
             command_parts.extend(["--settings", self._telemetry_settings])
         elif self._stop_hook_workplace:
@@ -1273,6 +1274,8 @@ class ClaudeCodeProvider(BaseProvider):
             "|CLAUDE_CODE_EFFORT_LEVEL'"
             ") 2>/dev/null"
         )
+        if self._telemetry_settings:
+            claude_cmd = telemetry_launch.check_line(self.terminal_id) + claude_cmd
         return f"{unset_cmd}; {claude_cmd}"
 
     @staticmethod
@@ -1908,24 +1911,17 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
-    def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
+    async def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
         """This launch's private settings file, or None. Telemetry never fails a launch."""
-        from cli_agent_orchestrator.telemetry import intake, launch
-
-        try:
-            if not intake.enabled():
-                return None
-            hook = self._stop_hook_workplace
-            return launch.prepare_claude(
-                self.terminal_id,
-                self._agent_profile,
-                get_backend().get_pane_working_directory(self.session_name, self.window_name),
-                contained=profile is not None and profile.container is not None,
-                base_settings=stop_hook_settings(hook) if hook else None,
-            )
-        except Exception as exc:
-            logger.warning("Telemetry is off for this launch (%s)", type(exc).__name__)
-            return None
+        hook, pane = self._stop_hook_workplace, (self.session_name, self.window_name)
+        return await telemetry_launch.prepare_claude(
+            self.terminal_id,
+            self._agent_profile,
+            lambda: get_backend().get_pane_shell(*pane),
+            lambda: get_backend().get_pane_working_directory(*pane),
+            contained=profile is not None and profile.container is not None,
+            base_settings=stop_hook_settings(hook) if hook else None,
+        )
 
     async def initialize(self) -> bool:
         """Initialize Claude Code provider by starting claude command."""
@@ -1949,7 +1945,7 @@ class ClaudeCodeProvider(BaseProvider):
         # a busy start is never accepted, the pre-#1277 behaviour.
         self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
-        self._telemetry_settings = await asyncio.to_thread(self._prepare_telemetry, profile)
+        self._telemetry_settings = await self._prepare_telemetry(profile)
 
         # Build properly escaped command string
         command = self._build_claude_command(profile)
@@ -2037,6 +2033,9 @@ class ClaudeCodeProvider(BaseProvider):
         # first paste does not race the widget (best effort: a False return
         # proceeds anyway rather than failing init).
         await self.wait_until_input_ready()
+
+        if self._telemetry_settings:
+            await telemetry_launch.settle(self.terminal_id, self._agent_profile)
 
         self._initialized = True
         return True

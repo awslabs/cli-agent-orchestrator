@@ -382,9 +382,6 @@ class ProviderManager:
         metadata) so a later lifecycle retry does not lose the only route to
         that deterministic home.
         """
-        from cli_agent_orchestrator.telemetry import launch
-
-        launch.end_launch(terminal_id)
         try:
             provider = self._providers.get(terminal_id)
             if provider:

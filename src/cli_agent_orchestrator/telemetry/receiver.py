@@ -132,6 +132,8 @@ class Receiver(socketserver.ThreadingTCPServer):
         self.work = threading.Lock()
         self.failing = False
         self.seen: dict[str, dict[str, Any]] = {}
+        self.unsaved: set[str] = set()
+        self.behind = 0.0  # What is on file about launches from before this moment may be old.
         super().__init__((intake.HOST, port), Handler)
         self.output = Output(intake.TELEMETRY_DIR)
 
@@ -215,13 +217,19 @@ class Receiver(socketserver.ThreadingTCPServer):
         seen = self.seen.get(launch_id) or intake.read_json(path) or {}
         if seen.get("started") != launch["started"]:
             seen = coverage.new_seen(launch)
+        if launch_id not in self.seen and launch["started"] < self.behind:
+            seen["unknown"] = True
+            self.unsaved.add(launch_id)
         self.seen[launch_id] = seen
         return seen
 
     def _save(self, launch_id: str, seen: dict[str, Any]) -> None:
+        stored = {name: value for name, value in seen.items() if name != "recent"}
         try:
-            intake.write_json(intake.launches_dir() / f"{launch_id}.seen.json", seen)
+            intake.write_json(intake.launches_dir() / f"{launch_id}.seen.json", stored)
+            self.unsaved.discard(launch_id)
         except OSError as exc:
+            self.unsaved.add(launch_id)  # ``tick`` tries again.
             say(f"coverage can't be stored: {errno.errorcode.get(exc.errno or 0, 'error')}")
 
     def _append(self, logs: list[dict[str, Any]]) -> int:
@@ -257,14 +265,17 @@ class Receiver(socketserver.ThreadingTCPServer):
         for launch_id, launch in known.items():
             with self.work:
                 seen = self._seen(launch_id, launch)
-                found = coverage.judge(launch, seen, True)
+                found = coverage.judge(launch, seen, None)
                 report = {name: value for name, value in found.items() if name != "records"}
                 if seen.get("reported") != report and self._report(launch_id, launch, found):
                     seen["reported"] = report
+                    self.unsaved.add(launch_id)
+                if launch_id in self.unsaved:
                     self._save(launch_id, seen)
         with self.work:
             for launch_id in self.seen.keys() - known.keys():
                 del self.seen[launch_id]
+            self.unsaved &= known.keys()
         return len(intake.clean_up())
 
     def _report(self, launch_id: str, launch: dict[str, Any], found: dict[str, Any]) -> bool:
@@ -352,7 +363,6 @@ def _lock() -> Optional[int]:
     for _ in range(10):  # A status check holds a shared lock for a moment.
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            os.ftruncate(fd, 0)
             return fd
         except BlockingIOError:
             time.sleep(0.05)
@@ -382,7 +392,7 @@ def _connect() -> int:
     """Connect one Claude Code that a person starts, and print the command for it."""
     port = intake.receiver_port()
     if port is None:
-        say("no receiver runs for this CAO home. Start one first: cao-telemetry-receiver")
+        say(f"{intake.not_ready()}. Start one first: cao-telemetry-receiver")
         return 1
     if proxies := intake.proxies_in_the_way(os.environ):
         say(
@@ -418,9 +428,12 @@ def main(arguments: Optional[list[str]] = None) -> int:
         if lock is None:
             print("A receiver already runs for this CAO home.")
             return 0
+        unclean = os.fstat(lock).st_size > 0  # See ``stop``.
+        os.ftruncate(lock, 0)
         port = intake.intake_port()
         server = Receiver(port)
-        os.write(lock, f"{os.getpid()} {port}".encode())  # See intake.receiver_port.
+        server.behind = time.time() if unclean else 0.0
+        os.write(lock, f"{os.getpid()} {port} {intake.PROTOCOL}".encode())  # See intake._receiver.
     except ImportError:
         say(intake.NO_EXTRA)
         return 2
@@ -433,7 +446,11 @@ def main(arguments: Optional[list[str]] = None) -> int:
         return 1
 
     def stop(*_: Any) -> None:
-        server.work.acquire(timeout=BUSY_SECONDS)  # Not in the middle of a write.
+        if server.work.acquire(timeout=BUSY_SECONDS):  # Not in the middle of a write.
+            for launch_id in list(server.unsaved):
+                server._save(launch_id, server.seen[launch_id])
+            if not server.unsaved:
+                os.ftruncate(lock, 0)  # A clean end: the next one can trust what is on file.
         os._exit(0)
 
     signal.signal(signal.SIGTERM, stop)

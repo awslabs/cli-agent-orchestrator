@@ -3,6 +3,7 @@
 ``launches/<id>.json`` says who may send, with only the digest of the launch key. One that
 cao-server wrote has ``started``; its key works until the terminal ends. See ``launch.py``.
 ``launches/<id>.settings.json`` is Claude Code's ``--settings`` file and the only place of the key.
+For an agent of CAO the key waits in ``launches/<id>.key.json`` until the launch line moves it there.
 Off by default; then nothing here is created.
 """
 
@@ -32,6 +33,10 @@ MAX_MANUAL = 64
 # How long the record of an ended terminal stays for the receiver's last word about it.
 LAST_WORD_SECONDS = 30
 LAUNCH_FILE = re.compile(r"([0-9a-f]{8})\.json")
+# What cao-server and the receiver agree on. Raise it when the files in ``launches`` change meaning.
+PROTOCOL = 2
+NOT_RUNNING = "the receiver is not running"
+OTHER_VERSION = "another version of the receiver is running, restart it"
 NO_EXTRA = "the otel extra is not installed: pip install 'cli-agent-orchestrator[otel]'"
 
 
@@ -134,7 +139,20 @@ def _free_port() -> int:
 
 
 def receiver_port() -> Optional[int]:
-    """The port on which this home's own receiver listens now, or None. Never waits.
+    """The port on which a receiver that is ready for this version listens now, or None."""
+    found = _receiver()
+    return found[0] if found and found[1] else None
+
+
+def not_ready() -> Optional[str]:
+    """Why no receiver is ready, or None."""
+    if receiver_port():
+        return None
+    return OTHER_VERSION if _receiver() else NOT_RUNNING
+
+
+def _receiver() -> Optional[tuple[int, bool]]:
+    """The port of this home's own receiver, and whether it has our version. Never waits.
 
     A port that answers proves nothing: another program may have taken it. Only the process that
     holds the lock writes the lock file, and it writes the port after it has bound it.
@@ -148,9 +166,9 @@ def receiver_port() -> Optional[int]:
         return None  # Nobody holds it.
     except BlockingIOError:
         try:
-            pid, port = map(int, os.pread(fd, 64, 0).split())
+            pid, port, *protocol = map(int, os.pread(fd, 64, 0).split())
             os.kill(pid, 0)  # Not what a killed receiver left behind.
-            return port
+            return port, protocol == [PROTOCOL]
         except (OSError, ValueError):
             return None  # Still starting.
     finally:
@@ -186,17 +204,13 @@ def clean_up() -> list[dict[str, Any]]:
     for launch_id, launch in launches():
         if works(launch):
             working.append(launch)
-        if works(launch) or ("started" in launch and not _forgotten(launch)):
+        # A terminal's record stays while the terminal lives, also without a key, and a bit longer.
+        until = launch.get("until") or time.time()
+        if works(launch) or ("started" in launch and time.time() <= until + LAST_WORD_SECONDS):
             continue
         for path in sorted(launches_dir().glob(f"{launch_id}.*"), reverse=True):  # The key first.
             path.unlink(missing_ok=True)
     return working
-
-
-def _forgotten(launch: dict[str, Any]) -> bool:
-    """A terminal's record stays while the terminal lives, also without a key, and a bit longer."""
-    until = launch.get("until")
-    return until is not None and time.time() > until + LAST_WORD_SECONDS
 
 
 def proxies_in_the_way(environment: Mapping[str, str]) -> list[str]:

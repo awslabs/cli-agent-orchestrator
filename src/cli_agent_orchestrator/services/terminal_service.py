@@ -3964,9 +3964,6 @@ async def _create_terminal_unguarded(
             provider_launch_options["ephemeral"] = True
         if stop_hook_workplace is not None:
             provider_launch_options["stop_hook_workplace"] = stop_hook_workplace
-        # Claude Code registers its own launch, once its working directory is known.
-        if provider != ProviderType.CLAUDE_CODE.value:
-            telemetry_launch.note_unsupported(terminal_id, provider, agent_profile)
 
         # Step 3c: Create the tmux session/window and its registry row as ONE
         # atomic step, under the per-session-name lifecycle lock (#498). This
@@ -4302,6 +4299,13 @@ async def _create_terminal_unguarded(
             _clear_deferred_init_external_owner_active(terminal_id)
             _clear_identity_check_in_flight(terminal_id)
             raise
+
+        # Not before the row exists: a record without one is taken as ended. Nobody waits for it.
+        # Claude Code registers its own launch in ``initialize``.
+        if provider != ProviderType.CLAUDE_CODE.value:
+            asyncio.get_running_loop().run_in_executor(
+                None, telemetry_launch.note_unsupported, terminal_id, provider, agent_profile
+            )
 
         # Steps 4/5/6 (the FIFO reader, pipe-pane and the provider registration)
         # already ran under the lifecycle lock, inside the critical section above

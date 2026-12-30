@@ -857,6 +857,16 @@ class TestHerdrBackendCommands:
         result = backend.get_pane_working_directory("cao-test", "window-0")
         assert result == "/home/user/project"
 
+    @pytest.mark.parametrize("field", ["process_info", "pane"])
+    def test_the_shell_of_a_new_pane_is_read_in_both_shapes(self, backend, field):
+        """herdr 0.9.3 answers with the first one."""
+        answer = {"result": {field: {"foreground_processes": [{"name": "bash", "pid": 1}]}}}
+        with (
+            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p1"),
+            patch.object(backend, "_run_herdr", return_value=_completed(stdout=json.dumps(answer))),
+        ):
+            assert backend.get_pane_shell("s", "w") == "bash"
+
     @patch("subprocess.run")
     def test_get_pane_current_command_parses_a_realistic_process_info_payload(
         self, mock_run, backend
