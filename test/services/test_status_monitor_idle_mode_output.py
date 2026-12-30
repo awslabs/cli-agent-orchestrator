@@ -515,6 +515,30 @@ def test_a_failed_comparison_is_followed_by_a_full_comparison():
         assert monitor._capture_generation["t1"] == generation + 1
 
 
+def test_a_partial_write_before_a_feed_error_invalidates_the_cached_display():
+    with _patched_monitor_deps(_tmux_backend()):
+        monitor = StatusMonitor()
+        with monitor._lock:
+            monitor._feed_screen_locked("t1", "x")
+        lines, _ = monitor._screen_lines("t1")
+        assert lines[0].rstrip() == "x"
+
+        screen, stream = monitor._screens["t1"]
+        feed = stream.feed
+
+        def write_then_fail(chunk):
+            feed(chunk[:1])
+            raise ValueError("interrupted feed")
+
+        with patch.object(stream, "feed", write_then_fail), monitor._lock:
+            with pytest.raises(ValueError, match="interrupted feed"):
+                monitor._feed_screen_locked("t1", "yz")
+
+        lines, _ = monitor._screen_lines("t1")
+        assert lines == screen.display
+        assert lines[0].rstrip() == "xy"
+
+
 def test_a_screen_feed_that_raises_leaves_the_bookkeeping_as_before():
     """A pyte error mid-chunk still counts as activity and drops a pending capture candidate."""
 
