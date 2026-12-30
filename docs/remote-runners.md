@@ -280,8 +280,15 @@ report the server's state as the runner's.
 - **Backlog wakes:** CAO's Stop hook, which hands ready work to a conductor,
   claims it over loopback only, so it cannot work beside an agent on a runner.
   `cao launch --workplace` passes no hook on this backend, and `POST /sessions`
-  refuses `stop_hook_workplace` with `400`. Ask the conductor to check
-  `backlog_list` (see [backlog.md](backlog.md#handing-work-to-the-conductor)).
+  refuses `stop_hook_workplace` with `400`. Set `backlog.wake.message` instead:
+  the server then puts a wake message in the conductor's inbox, which types it
+  as it types every message (see
+  [backlog.md](backlog.md#waking-an-idle-conductor)). Without it, ask the
+  conductor to check `backlog_list`.
+- **Typing hold:** on tmux, the inbox holds a message
+  [while a person types](inbox-delivery.md#while-a-person-types) in the
+  receiver's window. The server can't see the tmux clients on a runner, so it
+  holds nothing: a message can land in the draft of a person attached there.
 - **Delivery confirmation:** the inbox takes a message as picked up once output
   newer than the delivery's boundary earns a started status. The boundary is
   sampled just before the write. On this backend that is on the server, before

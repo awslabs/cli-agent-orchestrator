@@ -116,6 +116,7 @@ To change the 60 seconds, set `CAO_INBOX_TYPING_QUIET_SECONDS` to a whole number
 - **Only inbox messages wait.** `POST /terminals/{id}/input`, the first task of a new worker (`assign`, `handoff`), flows and workflow steps are typed as before.
 - **A kept worker whose status CAO can't read** can close while a message waits. With [`terminal.keep_finished`](terminal-lifecycle.md#the-reaper-how-kept-agents-go-away) on, a waiting message normally postpones the closing of a finished worker. But if a status read fails one minute or more after the worker's window ended, CAO closes the worker. The message then becomes FAILED, and its sender is not told. A worker whose status CAO reads as `unknown` stays while a message waits.
 - **The typing check does not run on the herdr backends.** On the Herdr app backend, herdr-core itself waits for a person's last key and unfinished draft (see "Sends wait" in [Herdr app](herdr-app.md)).
+- **Nor does it run on the remote backend.** The server can't see the tmux clients on a cao-runner, so a person who attached to a runner's tmux gets no hold (see [Remote runners](remote-runners.md#known-limits)).
 
 ## Messages Typed Together
 

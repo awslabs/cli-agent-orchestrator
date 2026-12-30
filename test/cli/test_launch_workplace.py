@@ -504,17 +504,37 @@ def test_another_provider_cannot_be_woken_yet(api, person):
     assert "backlog_list" in done.output
 
 
-def test_a_server_that_runs_agents_on_cao_runners_passes_no_hook(api, person, monkeypatch):
-    # The hook claims work only over loopback, which an agent on a runner never is (#745).
+@pytest.fixture
+def on_runners(api, monkeypatch):
+    """A server that runs its agents on cao-runners (#745), which allows only --headless."""
     monkeypatch.setattr(launch_module, "server_terminal_backend", lambda: "remote")
     monkeypatch.setattr(launch_module, "wait_for_initial_delivery", lambda *a, **k: None)
     monkeypatch.setattr(launch_module, "poll_until_done", lambda *a, **k: None)
     api.replies[("GET", f"/terminals/{NEW}/output")] = Reply(200, {"output": "done"})
+
+
+def test_a_server_that_runs_agents_on_cao_runners_passes_no_hook(api, person, on_runners):
+    # The hook claims work only over loopback, which an agent on a runner never is.
     done = launch("--headless", "do it")
     assert done.exit_code == 0, done.output
     assert not hook_sent(api)
     assert "cao-runners" in done.output.partition("Proceed?")[0]
     assert "backlog_list" in done.output
+
+
+@pytest.mark.parametrize("path", ["ok", "stalled", "failing"])
+def test_on_cao_runners_with_messages_on_the_agent_is_told_that_cao_wakes_it(
+    api, person, on_runners, path
+):
+    # A wake message goes through the inbox, which types it on a runner as anywhere.
+    wake = {"mode": "on", "message_path": path}
+    api.replies[("GET", "/backlog/status")] = Reply(200, {"mode": "effective", "wake": wake})
+    done = launch("--headless", "do it")
+    asked = done.output.partition("Proceed?")[0]
+    assert done.exit_code == 0, done.output
+    assert not hook_sent(api)
+    assert "cao-runners" in asked and "types a message" in asked
+    assert "backlog_list" not in asked
 
 
 @pytest.mark.parametrize("provider", ["codex", "claude_code"])

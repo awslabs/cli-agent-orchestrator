@@ -980,6 +980,7 @@ class Runner:
                 full_history=bool(args.get("full_history")),
                 visible_only=bool(args.get("visible_only")),
                 join_wrapped=bool(args.get("join_wrapped")),
+                input_pane=bool(args.get("input_pane")),
             )
         if op == "get_pane_working_directory":
             return backend.get_pane_working_directory(session, window)

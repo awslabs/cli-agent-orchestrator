@@ -3,7 +3,8 @@
 Supervisors delegate work with `handoff` and `assign`, and agents
 exchange messages through `send_message` and `read_inbox`. All queued messages
 converge on `InboxService.deliver_pending()`, which pastes into the target terminal
-only when its status allows. On tmux, a message also waits while a person types there.
+only when its status allows. On the tmux backend (not on `remote`), a message also waits
+while a person types there.
 
 Code citations in this entry were checked against commit
 `8ab4cae9d0e71882e62451cdb754aafd9c94675b`.
