@@ -560,7 +560,10 @@ def _stop_recycled_pipelines(terminals: List[Dict[str, Any]]) -> List[str]:
 
 
 async def execute_flow(
-    name: str, *, is_busy_elsewhere: Optional[Callable[[Optional[str]], bool]] = None
+    name: str,
+    *,
+    is_busy_elsewhere: Optional[Callable[[Optional[str]], bool]] = None,
+    on_busy: Optional[Callable[[], None]] = None,
 ) -> bool:
     """Execute flow: run script, render prompt, launch session.
 
@@ -569,6 +572,7 @@ async def execute_flow(
         is_busy_elsewhere: Checks another process and confirms the same terminal still holds
             the session before recycling it. Gets ``None`` for a live session without a
             terminal row. Used off the event loop by callers outside cao-server.
+        on_busy: Called when the run is skipped because the session is busy.
 
     Returns:
         False when the run was skipped, True when the prompt was sent to a new session.
@@ -672,6 +676,8 @@ async def execute_flow(
                 )
             ):
                 logger.info(f"Flow {name}: session {session_name} is busy, skipping")
+                if on_busy is not None:
+                    on_busy()
                 return False
             stopped_ids = await asyncio.to_thread(_stop_recycled_pipelines, terminals)
             backend.kill_session(session_name)

@@ -168,7 +168,7 @@ def _server_status(flow_name: str, terminal_id: str) -> Optional[TerminalStatus]
 
 
 async def _run_flow_with_pipeline(
-    name: str, is_busy_elsewhere: Callable[[Optional[str]], bool]
+    name: str, is_busy_elsewhere: Callable[[Optional[str]], bool], on_busy: Callable[[], None]
 ) -> bool:
     """Run a flow with the in-process event pipeline bootstrapped.
 
@@ -187,7 +187,9 @@ async def _run_flow_with_pipeline(
     status_task = asyncio.create_task(status_monitor.run())
     log_task = asyncio.create_task(log_writer.run())
     try:
-        return await flow_service.execute_flow(name, is_busy_elsewhere=is_busy_elsewhere)
+        return await flow_service.execute_flow(
+            name, is_busy_elsewhere=is_busy_elsewhere, on_busy=on_busy
+        )
     finally:
         status_task.cancel()
         log_task.cancel()
@@ -205,8 +207,11 @@ def run(name: str) -> None:
     busy = False
     session_name = f"cao-flow-{name}"
 
-    def session_is_busy(terminal_id: Optional[str]) -> bool:
+    def mark_busy() -> None:
         nonlocal busy
+        busy = True
+
+    def session_is_busy(terminal_id: Optional[str]) -> bool:
         if terminal_id is None:
             # A session is created before its terminal row, so another run can be starting it.
             raise click.ClickException(
@@ -235,7 +240,7 @@ def run(name: str) -> None:
         # execute_flow is async in the event-driven architecture (it awaits the
         # async create_terminal); drive it to completion from this sync command
         # with the event pipeline bootstrapped (see _run_flow_with_pipeline).
-        executed = asyncio.run(_run_flow_with_pipeline(name, session_is_busy))
+        executed = asyncio.run(_run_flow_with_pipeline(name, session_is_busy, mark_busy))
         if executed:
             click.echo(f"Flow '{name}' executed successfully")
         elif busy:

@@ -19,9 +19,9 @@ surprises come from.
   `clients/database.py:6506-6511`).
 - **The gate script**: optional. It prints `{"execute": true|false, "output": {…}}`. `false`
   skips the run, and `output` fills the `[[name]]` placeholders in the prompt
-  (`services/flow_service.py:597-642`).
+  (`services/flow_service.py:601-646`).
 - **The flow session**: always `cao-flow-<name>`. A run that isn't skipped deletes the
-  previous one and starts a new agent in its place (`services/flow_service.py:643-728`).
+  previous one and starts a new agent in its place (`services/flow_service.py:647-734`).
 
 `cao workflow` is a different feature: a multi-step plan, not a timer
 ([workflows.md](../workflows.md)).
@@ -31,7 +31,7 @@ surprises come from.
 - `cao schedule add <file>`, `list`, `run`, `enable`, `disable`, `remove`. `cao flow` is a
   deprecated alias. These commands work on the CAO database directly. `run` can
   ask cao-server for the previous agent's status (`cli/commands/schedule.py:115-167`,
-  `208-232`, `services/flow_service.py:668-675`).
+  `214-237`, `services/flow_service.py:672-681`).
 - `/flows` routes: list, read, validate, create, edit, delete, `enable`, `disable` and `run`
   ([api.md](../api.md#flows)). A flow created with `POST /flows` gets its file in `flows/`
   in the CAO home (`api/main.py:12509-12510`).
@@ -150,35 +150,35 @@ The original symptoms were seen on 2026-12-25 on CAO 2.7.0 with tmux.
   flow runs Tuesday to Saturday, and nothing warns you (`services/flow_service.py:118-119`).
   Write `mon-fri`. `POST /flows/validate` returns the next three fire times, so check those.
 - **"executed successfully" means the prompt was sent, not that the agent did the work**
-  (`services/flow_service.py:737-740`). `Last Run` says even less: it's set before the gate
-  script runs, so skipped and failed runs move it too (`services/flow_service.py:580-585`).
+  (`services/flow_service.py:743-746`). `Last Run` says even less: it's set before the gate
+  script runs, so skipped and failed runs move it too (`services/flow_service.py:584-589`).
   Read the session's output. For a run the server made, also look for the flow's name in the
   server log.
 - **"skipped (execute=false)" doesn't always mean the gate said no.** The server logs the
   same words, and the `run` route returns the same `{"executed":false}`, when the previous
-  agent is still working (`services/flow_service.py:668-675`) or, from the code, when cleaning
-  up its session was put off (`services/flow_service.py:688-693`, `717-720`). In the server
+  agent is still working (`services/flow_service.py:672-681`) or, from the code, when cleaning
+  up its session was put off (`services/flow_service.py:694-699`, `723-726`). In the server
   log, the line just before gives the real reason, such as `session cao-flow-<name> is busy,
   skipping`. `cao schedule run` prints `skipped (session cao-flow-<name> is busy)`
-  when the server reports `processing` or the check before cleanup cannot confirm the same
-  terminal ID (`cli/commands/schedule.py:208-244`). From the code: the web UI says
+  when its own check or the server finds `processing`, or the check before cleanup cannot
+  confirm the same terminal ID (`cli/commands/schedule.py:210-249`). From the code: the web UI says
   "executed" even if the server replies `{"executed":false}` (`web/src/components/FlowsPanel.tsx:131-132`).
 - **`cao schedule run` isn't a rehearsal of the scheduled run.** It runs the flow inside the
-  CLI process (`cli/commands/schedule.py:170-194`). The gate script and the agent start in
-  the CLI's current directory (`services/flow_service.py:611-613`,
+  CLI process (`cli/commands/schedule.py:170-196`). The gate script and the agent start in
+  the CLI's current directory (`services/flow_service.py:615-617`,
   `services/terminal_service.py:1231-1234`). On tmux, the server can report an agent started
   by the CLI as `unknown` after the agent has answered. To test what the schedule will do,
   use `POST /flows/<name>/run`.
 - **The next run can kill work that's still going on.** The busy check uses the status of
-  the session's first agent (`services/flow_service.py:519-523`, `650-677`).
+  the session's first agent (`services/flow_service.py:519-523`, `654-683`).
   If the local check finds no busy agent, the CLI asks cao-server for that agent's
   status. A `processing` reply keeps the session. A refused connection or the server's own
   `Terminal '<id>' not found` allows the run to continue to the terminal ID check.
   Any other `404`, a redirect, an interrupted request, an unreadable reply or one that isn't
   complete after 30 s stops the run before cleanup, and so does a session without a terminal
-  row, which another run may be starting (`cli/commands/schedule.py:115-167`, `208-221`).
+  row, which another run may be starting (`cli/commands/schedule.py:115-167`, `214-226`).
   An `unknown` reply stops it too while the row's `last_active` is younger than the longest
-  start of an agent, 430 s by default (`cli/commands/schedule.py:222-231`,
+  start of an agent, 430 s by default (`cli/commands/schedule.py:227-236`,
   `utils/init_allowance.py:171-189`): the row is written before the agent starts.
   These cases can still lose work:
   - a first agent that is waiting for an answer, or that has gone idle while a worker in its
@@ -198,7 +198,7 @@ The original symptoms were seen on 2026-12-25 on CAO 2.7.0 with tmux.
   reads its native status as done (`providers/base.py:679-722`), so a hand run in that time
   is skipped.
 - **Editing the flow file doesn't change its schedule.** A run reads only the prompt and
-  `engine` from the file (`services/flow_service.py:587-595`); the schedule, profile, provider
+  `engine` from the file (`services/flow_service.py:591-599`); the schedule, profile, provider
   and script are the copies `add` made. Adding the file again fails with `UNIQUE constraint
   failed: flows.name`. Run `cao schedule remove <name>`, then `add`; that also turns a
   disabled flow back on. `PUT /flows/<name>` changes all but the script in one step, but only
@@ -217,7 +217,7 @@ The original symptoms were seen on 2026-12-25 on CAO 2.7.0 with tmux.
 - **`Enabled: Yes` doesn't mean the flow will run.** `add` and `list` work with the server
   down, and only a running server fires flows. The sign is an enabled flow whose `Next Run` is
   minutes in the past. When the server starts, it runs an overdue flow once, however many
-  times it missed (`api/main.py:286-304`, `services/flow_service.py:580-585`). A disabled flow
+  times it missed (`api/main.py:286-304`, `services/flow_service.py:584-589`). A disabled flow
   keeps its old `Next Run`, which means nothing.
 - **`cao schedule remove` doesn't stop the agent, and `cao shutdown` doesn't stop the flow.**
   `remove` deletes only the registration (`services/flow_service.py:389-394`); the session and

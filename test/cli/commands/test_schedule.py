@@ -409,6 +409,27 @@ class TestFlowRunAsksServer:
         result = CliRunner().invoke(schedule, ["run", "nightly"])
 
         assert result.exit_code == 0, result.output
+        assert "skipped (session cao-flow-nightly is busy)" in result.output
+        get.assert_not_called()
+        previous_run.kill_session.assert_not_called()
+
+    def test_run_says_execute_false_when_the_gate_script_skips(
+        self, previous_run, monkeypatch, tmp_path
+    ):
+        """The session is busy too, but the run ends before that is checked."""
+        script = tmp_path / "gate.sh"
+        script.write_text('#!/bin/sh\necho \'{"execute": false, "output": {}}\'\n')
+        script.chmod(0o755)
+        flow_service.get_flow.return_value.script = str(script)
+        monkeypatch.setattr(
+            flow_service.status_monitor, "get_status", lambda _: TerminalStatus.PROCESSING
+        )
+        get = self._answer(monkeypatch, body=b'{"status": "processing"}')
+
+        result = CliRunner().invoke(schedule, ["run", "nightly"])
+
+        assert result.exit_code == 0, result.output
+        assert "Flow 'nightly' skipped (execute=false)" in result.output
         get.assert_not_called()
         previous_run.kill_session.assert_not_called()
 
