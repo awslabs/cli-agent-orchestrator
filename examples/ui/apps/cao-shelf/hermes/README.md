@@ -467,7 +467,7 @@ CAO answers a Start only once the CLI is ready, which can take minutes. **Start*
 the Hermes default of 30 s: right before each Start the page asks
 `GET /api/plugins/cao-shelf/profiles/{name}/start-timeout?idempotency_key=...`, which answers CAO's
 own allowance for that profile plus 15 s (445 s at CAO's default `provider_init_timeout` of 60 s;
-CAO releases after 2.7.0 report it, an older CAO gets a fixed 445 s), and the backend's Start with
+CAO releases after 2.8.0 report it, an older CAO gets a fixed 445 s), and the backend's Start with
 that key waits exactly that, while the page waits 15 s more. If the lookup fails, the Start is not
 sent and the dialog shows the error. Only the Start waits longer; every other request keeps the
 Hermes default.
@@ -482,6 +482,11 @@ answers are options of the shared backend that this plugin turns on (`HostOption
 `cao_shelf/options.py`, set in `dashboard/plugin_api.py` for the backend of every machine). The Kiro Crew CAO Shelf leaves them
 off and keeps its own behaviour: a 30 s Start wait, one message for a refused Start, and quick
 answers for `mock_cli` only.
+
+The reason a Start was refused is CAO's: CAO releases after 2.8.0 say it next to their error, and
+the plugin shows its own message for it (CAO's text is never shown). An older CAO says none, so the
+Start error is the general one (the name may be in use, the folder missing or the profile not
+installed).
 
 - **CAO is still starting the session. It appears on the shelf if it starts; check the shelf
   before you start it again.** The backend's wait ran out while CAO was still at work. Watch

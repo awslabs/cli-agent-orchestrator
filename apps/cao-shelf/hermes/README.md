@@ -39,12 +39,17 @@ request keeps the Hermes default of 30 s.
 With several machines, the lookup goes to the machine the Start goes to, on the same route and
 door: over the plugin RPC door it is the read method `profiles.start_timeout` and the Start's
 deadline is 2 s of connect plus that wait plus 15 s (never less than the 47 s of any Start);
-over REST it is the route above. Each machine's backend reads its own CAO's allowance.
+over REST it is the route above. Each machine's backend reads its own CAO's allowance. A REST
+Start that got no answer (directly, or as the RPC door's fallback) holds its machine's Start until
+its POST's send time plus the wait it was sent with, since its backend may still be starting it.
+While a Start whose outcome is not known waits for a read of CAO, the page reads that machine in
+full rather than by revision, so a quiet shelf still ends the hold.
 
 The backend turns on the shared backend's host options (`HostOptions` in
 `../shelf-core/cao_shelf/options.py`, set once in `dashboard/plugin_api.py` as `OPTIONS` for
 the REST routes and the RPC door, so the backend of every machine has them): that long Start wait
-with `still_starting`, a reason for each refused Start, prompts read from the rendered screen
+with `still_starting`, a reason for each refused Start (the one CAO declares on its error),
+prompts read from the rendered screen
 (`mode=screen`) with Claude Code numbered menus as quick answers, their question, and the
 Claude Code forms only the terminal can answer, a connect timeout counted as
 nothing sent, and shelf revisions numbered from the clock so a restart never reuses one. The

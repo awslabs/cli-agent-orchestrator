@@ -153,16 +153,16 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   which is the Kiro Crew host (`cao_shelf/http.py` `App`); the Hermes plugin turns them all
   on. See [api-contract.md](api-contract.md#host-options).
 * A failed Start returns `cao_error` with `detail.cao_status` and a fixed message. With the
-  `start_error_reasons` option (Hermes) it also has `detail.reason` (the cause, read from
-  CAO's error text, at most 8 KiB of it, with patterns anchored to CAO's fixed wording; the
-  list is in [api-contract.md](api-contract.md#status-codes)) and a fixed message for that
-  reason. CAO's text is never copied. Start accepts an optional `model` (1 to 128 characters of
+  `start_error_reasons` option (Hermes) it also has `detail.reason`, the reason CAO declared
+  on its error (`reason` next to `detail`, CAO releases after 2.8.0; a body over 8 KiB is not
+  read; the list is in [api-contract.md](api-contract.md#status-codes)), and this app's fixed
+  message for that reason. A CAO that says no reason is `unknown`. CAO's text is never read. Start accepts an optional `model` (1 to 128 characters of
   `[A-Za-z0-9._:/-]`). When set, the backend sends it as the `model` query parameter to
   CAO's `POST /sessions`. Send `null` or leave the field out for no model override; an empty
   string is refused.
 * A Start waits 30 s for CAO. With the `start_wait_from_cao` option (Hermes) it waits CAO's
   own allowance for the started profile (`start_allowance_seconds` from CAO's
-  `GET /agents/profiles/{name}/start-allowance`, in CAO releases after 2.7.0) plus 15 s:
+  `GET /agents/profiles/{name}/start-allowance`, in CAO releases after 2.8.0) plus 15 s:
   445 s at CAO's default `provider_init_timeout` of 60 s. A CAO that does not report it gets
   the fixed `FALLBACK_START_ALLOWANCE` (430 s) plus 15 s; an allowance that cannot be read
   is an error and the Start is not sent. `GET /api/profiles` then returns the server-wide
