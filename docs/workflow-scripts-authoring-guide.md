@@ -391,6 +391,47 @@ except ShimError as exc:
     return f"ERROR: {exc}"         # timeout/transport — degrade to a survivor
 ```
 
+## Stopping for a person with `gate()`
+
+`gate(name, *, summary=None, artifacts=None)` stops a run until a person approves:
+
+```python
+from cao_workflow import gate, step
+
+plan = step("kiro_cli", "developer", "write plan.md", step_id="plan", recovery="idempotent")
+gate("plan-approved", summary="plan is ready", artifacts=["plan.md"])
+step("kiro_cli", "developer", "apply plan.md", step_id="apply", recovery="manual")
+```
+
+At a gate that nobody has approved, the script exits and the run's state becomes
+`awaiting_approval`. That is neither `completed` nor `failed`, and `cao workflow run`
+exits 0. No process waits, so the run survives a restart of `cao-server`, and the retention
+sweep leaves it alone.
+
+There is no command or route for the approval yet. It is a Python call on the machine
+of the server, with the same `CAO_HOME_DIR` and with the Python that CAO is installed in:
+
+```python
+from cli_agent_orchestrator.services import gate_store
+
+print(gate_store.get_gates("my-run"))  # name, summary and artifacts of each gate
+gate_store.approve("my-run", "plan-approved")  # False if the run does not wait there
+```
+
+Then run `cao workflow resume my-run`. The script starts from the top, finished steps are
+replayed, and the approved `gate()` returns. A resume without the approval stops at the same
+gate again. `cao workflow cancel my-run` ends the wait instead.
+
+- **Other code before the gate runs again.** Only `step()` and `run_step()` calls are replayed.
+- **Give each gate its own name**, with the characters that a `step_id` allows. The approval is
+  for the name, so passing the same name twice in one script raises `ShimError`.
+- **Call it from the script's main thread and process, and do not catch `SystemExit`.** `gate()`
+  prints a line to stdout and exits with code 75. The server does not refuse later steps, so a bare
+  `except` around it runs past the gate. If the line and the exit code do not agree at the end, the
+  run is `failed`. If a script runs past a gate and its line is also lost, the server
+  cannot notice it.
+- `approved_by` is the local account that made the call. It is a note, not a checked identity.
+
 ## The `reuse_terminal_id` 422 trap
 
 If you pass `reuse_terminal_id` through `run_step(..., reuse_terminal_id=...)`,

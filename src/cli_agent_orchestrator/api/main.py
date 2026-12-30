@@ -11030,7 +11030,10 @@ async def cancel_workflow_run_endpoint(
     from cli_agent_orchestrator.services import script_runner, workflow_journal, workflow_service
 
     record = workflow_service.run_registry.get(run_id)
-    if record is None:
+    # A run at a gate has no process to stop (issue #641), so its live record takes the
+    # journal arm too. Nothing here awaits, so a resume that is being admitted sees the
+    # cancelled row in its own check and is refused.
+    if record is None or getattr(record, "state", None) == RunState.AWAITING_APPROVAL:
         row = workflow_journal.get_run(run_id)
         if row is None:
             raise HTTPException(
@@ -11047,6 +11050,8 @@ async def cancel_workflow_run_endpoint(
             )
         finished_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         workflow_journal.update_run_state(run_id, RunState.CANCELLED.value, finished_at)
+        if record is not None:
+            record.state, record.finished_at = RunState.CANCELLED, finished_at
         return {"success": True, "run_id": run_id}
 
     if getattr(record, "tier", "yaml") == "script":

@@ -1635,7 +1635,9 @@ def read_events(run_id: str, after_seq: Optional[int] = None) -> List[EventRow]:
     return [_event_row(r) for r in rows]
 
 
-_TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
+# ``awaiting_approval`` (issue #641) can be resumed, but its script has exited: no event
+# arrives until then, so a follower must not wait for it.
+_TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled", "awaiting_approval"})
 
 
 def _is_terminal_run(run_id: str) -> bool:
@@ -1842,7 +1844,10 @@ def max_event_seq(run_id: str) -> int:
 # INV-1: no existing helper above is modified.
 # ---------------------------------------------------------------------------
 def list_run_ids_by_age() -> List[Tuple[str, str]]:
-    """Return ``(run_id, started_at)`` for every run, most-recent first (U7, NFR-SEC-3).
+    """Return ``(run_id, started_at)``, most-recent first (U7, NFR-SEC-3).
+
+    Leaves out a run that waits at a gate (issue #641): the sweep must not delete it before
+    a person answers.
 
     A minimal read used only by ``workflow_retention.sweep_runs`` for its age +
     run-count bounds — NOT the ``list_runs`` full-run-listing surface owned by
@@ -1855,7 +1860,8 @@ def list_run_ids_by_age() -> List[Tuple[str, str]]:
     """
     with closing_transaction(_connect()) as conn:
         rows = conn.execute(
-            "SELECT run_id, started_at FROM workflow_run ORDER BY started_at DESC, run_id DESC"
+            "SELECT run_id, started_at FROM workflow_run WHERE state != 'awaiting_approval' "
+            "ORDER BY started_at DESC, run_id DESC"
         ).fetchall()
     return [(r[0], r[1]) for r in rows]
 
@@ -1887,7 +1893,8 @@ def delete_run(run_id: str) -> None:
     """Remove a run and all rows this substrate owns, in one connection (FR-11).
 
     Deletes the ``workflow_run`` row, its ``workflow_run_step`` rows, its
-    ``workflow_run_event`` rows, and its ``workflow_run_seq`` row — an
+    ``workflow_run_event`` and ``workflow_run_gate`` rows, and its
+    ``workflow_run_seq`` row — an
     application-layer cascade (the substrate enforces no DB foreign keys).
     Deleting an unknown run id is a well-defined no-op that raises nothing
     (BR-12). Retained-output removal via ``output_ref`` is U7's concern; U1
@@ -1901,16 +1908,19 @@ def delete_run(run_id: str) -> None:
     """
     from cli_agent_orchestrator.clients.database import (
         _migrate_workflow_run,
+        _migrate_workflow_run_gate,
         _migrate_workflow_run_step,
     )
 
     _migrate_workflow_run()
     _migrate_workflow_run_step()
+    _migrate_workflow_run_gate()
     with closing_transaction(_connect_event()) as conn:
         # The event delete goes through the shared helper (DRY, one definition of
-        # "clear a run's events"); the connection is threaded in so all four
+        # "clear a run's events"); the connection is threaded in so all
         # statements stay in ONE transaction.
         delete_run_events(run_id, conn)
         conn.execute("DELETE FROM workflow_run_seq WHERE run_id = ?", (run_id,))
+        conn.execute("DELETE FROM workflow_run_gate WHERE run_id = ?", (run_id,))
         conn.execute("DELETE FROM workflow_run_step WHERE run_id = ?", (run_id,))
         conn.execute("DELETE FROM workflow_run WHERE run_id = ?", (run_id,))

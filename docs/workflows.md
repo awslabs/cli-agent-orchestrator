@@ -544,7 +544,9 @@ format 2 file on an older CAO.
 
 `cao workflow run` **submits the run asynchronously and then follows it** — it prints the
 run id as soon as the run is durably recorded, then polls until the run reaches a terminal
-state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. Because the id is printed
+state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. A script run that stops at a
+[gate](workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate) ends as
+`awaiting_approval`, which exits 0 too, so read the state before you act on the result. Because the id is printed
 before the run finishes, the run is addressable (`status`, `wait`, `result`, `cancel`) for
 its whole life.
 
@@ -841,15 +843,15 @@ All seventeen verbs live under `cao workflow`.
 | `get <name>` | `--json` | Show the parsed/validated spec for a name or file path. |
 | `delete <name>` | `--yes` / `-y`, `--json` | Delete a workflow's spec file and index row (prompts unless `--yes`). |
 | `upgrade <name>` | `--all`, `--yes` / `-y`, `--json` | Upgrade a YAML workflow stored in the workflows directory to the current spec format. Shows the diff, then writes after a prompt unless `--yes`. `--json` does not prompt, so it needs `--yes`, and lists each target's `removed_keys` and `has_comments`. `--all` upgrades every stored workflow that needs it: a failure does not stop the others, every result is printed, and the command exits 1 if any failed. See [Spec format versions](#spec-format-versions) below. |
-| `run <name_or_path>` | `--input k=v` (repeatable), `--run-id <id>`, `--working-directory <path>`, `--detach`, `--wait`, `--json` | Submit a run and follow it to a terminal state. `--detach` submits and exits; `--wait` blocks inline. Exit 0 completed, 1 failed/cancelled. `--json` emits `{run_id, state}` — see the breaking-change note above. |
+| `run <name_or_path>` | `--input k=v` (repeatable), `--run-id <id>`, `--working-directory <path>`, `--detach`, `--wait`, `--json` | Submit a run and follow it to a terminal state. `--detach` submits and exits; `--wait` blocks inline. Exit 0 completed or awaiting approval, 1 failed/cancelled. `--json` emits `{run_id, state}` — see the breaking-change note above. |
 | `status <run_id>` | `--json` | Point-in-time status snapshot for a run (full detail, including steps). |
 | `runs` | `--state <state>`, `--limit <n>`, `--json` | List recorded runs from the durable journal, newest first. |
 | `wait <run_id>` | `--json` | Follow an already-submitted run by polling until terminal. Same exit codes as `run`. |
 | `result <run_id>` | `--json` | The complete `WorkflowRunResult` for a run — the full-detail surface `run --json` no longer prints. Answers for an **in-flight** run too (the steps settled so far), not only a finished one, and works for a detached or post-restart run because it is assembled from the journal. |
 | `events <run_id>` | `--follow/--no-follow`, `--after-seq <n>`, `--json` | Stream live per-run ordered progress (SSE). `--no-follow` does a one-shot batch read. Requires the events route from issue #504 — on a build without it, both modes report that the stream is unavailable and point at `wait`/`status`, rather than claiming the run is unknown. |
-| `resume <run_id>` | `--decide STEP_ID=rerun\|skip` (repeatable), `--json` | Resume a crashed/failed run from its journal (blocks). Each step is replayed, executed, or halted. `--decide` resolves a halted step and authorises **exactly one attempt** — see Halts and `--decide` above. |
+| `resume <run_id>` | `--decide STEP_ID=rerun\|skip` (repeatable), `--json` | Resume a crashed/failed run, or one that waits at a gate, from its journal (blocks). Each step is replayed, executed, or halted. `--decide` resolves a halted step and authorises **exactly one attempt** — see Halts and `--decide` above. |
 | `step <run_id> <step_id>` | `--prompt-file <path>`, `--prompt-override <text>`, `--json` | Re-execute ONE recorded step live (blocks), resolving its prompt from the recorded run. Leaves the run untouched. The two prompt flags are mutually exclusive. YAML tier only. Exit 0 ran, 1 failed. |
-| `cancel <run_id>` | — | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
+| `cancel <run_id>` | — | Cooperatively cancel a running workflow, or a run that waits at a gate. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `approve <plan_id>` | `--json` | Approve a plan identifier so runs of that plan may start. Idempotent — a repeat reports the original approver and timestamp rather than overwriting them. **There is no revoke.** Requires the `cao:admin` scope when auth is enabled. Exit 0 approved (whether newly or already), 1 rejected/unreachable. See [Plan approval](#plan-approval-script-tier) below. |
 
 ## MCP tool reference (from inside an agent session)

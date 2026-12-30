@@ -239,8 +239,9 @@ The run page fills the window below the tab row. The Workflows button at its top
 left goes back to the home view. Next to it are the workflow's name and the run's
 state. While the run runs, the state's icon spins and shows how long the run has
 been running, and a hint says Live or Reconnecting. A finished run says
-"Completed in 1 min 12 s", Failed or Cancelled. On the right are Cancel while the
-run is live, Resume for a failed or cancelled run, and More, with Export
+"Completed in 1 min 12 s", Failed or Cancelled, and a run that waits at a gate says
+Awaiting approval. On the right are Cancel while the run is live or waits at a gate,
+Resume for a failed, cancelled or waiting run, and More, with Export
 diagnostics, Compare runs and Delete run. When Resume needs a new approval,
 because the workflow changed since its plan was approved, a prompt under the bar
 offers Approve & resume. A failed run shows its failure detail there too: the last

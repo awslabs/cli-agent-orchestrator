@@ -4491,3 +4491,234 @@ async def test_active_drive_without_registry_rejects_new_admission(monkeypatch):
     assert workflow_journal.get_run(run_id) is None
     assert run_id in script_runner._active_drives
     assert spawned == {}
+
+
+# ---------------------------------------------------------------------------
+# Issue #641 — gate(): a script run that stops for a person. Most tests fake the script by
+# its stdout and exit code; the last ones run a real one.
+# ---------------------------------------------------------------------------
+_GATE_LINE = b'CAO_WORKFLOW_GATE:{"gate": "plan", "summary": "3 files", "artifacts": ["plan.md"]}\n'
+
+
+async def _drive_stdout(
+    monkeypatch: pytest.MonkeyPatch, run_id: str, stdout: bytes = _GATE_LINE
+) -> WorkflowRunResult:
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    _install_fake_spawn(
+        monkeypatch, _FakeProcess(exit_rc=script_runner._GATE_EXIT_CODE, stdout=stdout)
+    )
+    return await run_script_workflow(_FakeScriptSpec(), {}, run_id)
+
+
+@pytest.mark.asyncio
+async def test_gate_settles_awaiting_approval_and_stores_the_gate(monkeypatch: pytest.MonkeyPatch):
+    """Neither completed nor failed, even if the script printed an output too."""
+    from cli_agent_orchestrator.services import gate_store
+    from cli_agent_orchestrator.services.workflow_service import _is_resumable_for_tier
+
+    stdout = _GATE_LINE + b'CAO_WORKFLOW_OUTPUT:{"done": true}\n'
+    result = await _drive_stdout(monkeypatch, "run-gate", stdout)
+
+    assert (result.state, result.kind, result.output, result.warnings) == (
+        RunState.AWAITING_APPROVAL,
+        None,
+        None,
+        [],
+    )
+    row = workflow_journal.get_run("run-gate")
+    assert row is not None
+    assert (row.state, row.kind, row.error) == ("awaiting_approval", None, None)
+    (gate,) = gate_store.get_gates("run-gate")
+    assert (gate.gate, gate.summary, gate.artifacts) == ("plan", "3 files", ["plan.md"])
+    assert gate.approved_at is None
+    assert _is_resumable_for_tier(row) is True
+    assert _is_resumable_for_tier(dataclasses.replace(row, tier="yaml")) is False
+
+
+@pytest.mark.asyncio
+async def test_gate_line_survives_a_cut_that_hides_the_shown_tail(monkeypatch: pytest.MonkeyPatch):
+    """``text()`` shows nothing when a cut could expose a credential. The run must still stop."""
+    monkeypatch.setattr(script_runner._RingBuffer, "_safe_tail", lambda self: "")
+    stdout = b"x" * (script_runner.WORKFLOW_SCRIPT_LOG_CAP + 1) + b"\n" + _GATE_LINE
+
+    result = await _drive_stdout(monkeypatch, "run-gate-cut", stdout)
+
+    assert result.state == RunState.AWAITING_APPROVAL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{not json}",
+        '["plan"]',
+        '{"summary": null, "artifacts": []}',
+        '{"gate": "../up", "summary": null, "artifacts": []}',
+        '{"gate": "g", "summary": 7, "artifacts": []}',
+        '{"gate": "g", "summary": null, "artifacts": "plan.md"}',
+    ],
+)
+async def test_a_bad_gate_line_fails_the_run_instead_of_completing_it(
+    monkeypatch: pytest.MonkeyPatch, payload: str
+):
+    result = await _drive_stdout(
+        monkeypatch, "run-gate-bad", f"CAO_WORKFLOW_GATE:{payload}\n".encode()
+    )
+
+    assert (result.state, result.kind) == (RunState.FAILED, "error")
+    assert any("gate error" in w for w in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_cannot_be_stored_fails_the_run(monkeypatch: pytest.MonkeyPatch):
+    """Without a stored gate there would be nothing to approve, ever."""
+    from cli_agent_orchestrator.services import gate_store
+
+    def _broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(gate_store, "record_reached", _broken)
+
+    assert (await _drive_stdout(monkeypatch, "run-gate-unstored")).state == RunState.FAILED
+
+
+@pytest.mark.asyncio
+async def test_gate_text_is_redacted_before_it_is_stored(monkeypatch: pytest.MonkeyPatch):
+    from cli_agent_orchestrator.services import gate_store
+
+    secret = "AKIA" + "ABCDEFGHIJKLMNOP"
+    line = json.dumps({"gate": "g", "summary": f"key {secret}", "artifacts": [f"{secret}.md"]})
+
+    await _drive_stdout(monkeypatch, "run-gate-secret", f"CAO_WORKFLOW_GATE:{line}\n".encode())
+
+    (gate,) = gate_store.get_gates("run-gate-secret")
+    assert gate.summary is not None and secret not in gate.summary + gate.artifacts[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_waiting_run_can_be_cancelled(monkeypatch: pytest.MonkeyPatch, restarted: bool):
+    """The same answer with the live record and after a server restart, from every surface."""
+    from cli_agent_orchestrator.api.main import (
+        cancel_workflow_run_endpoint,
+        get_workflow_run_endpoint,
+    )
+    from cli_agent_orchestrator.services import gate_store
+
+    await _drive_stdout(monkeypatch, "run-gate-cancel")
+    if restarted:
+        script_runner.run_registry.clear()
+    assert (await get_workflow_run_endpoint("run-gate-cancel", [])).state == "awaiting_approval"
+
+    assert (await cancel_workflow_run_endpoint("run-gate-cancel", []))["success"] is True
+
+    assert (await get_workflow_run_endpoint("run-gate-cancel", [])).state == "cancelled"
+    row = workflow_journal.get_run("run-gate-cancel")
+    assert row is not None and row.state == "cancelled"
+    # An approval that comes after the cancel is refused, so it cannot be left behind.
+    assert gate_store.approve("run-gate-cancel", "plan") is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restarted", [False, True])
+async def test_a_cancel_during_resume_admission_stops_the_resume(
+    monkeypatch: pytest.MonkeyPatch, restarted: bool
+):
+    """Approved and resumed, then cancelled before the script starts: the cancel wins."""
+    from cli_agent_orchestrator.api.main import cancel_workflow_run_endpoint
+    from cli_agent_orchestrator.services import gate_store, workflow_service
+
+    run_id = "run-gate-race"
+    await _drive_stdout(monkeypatch, run_id)
+    assert gate_store.approve(run_id, "plan") is True
+    if restarted:
+        script_runner.run_registry.clear()
+    captured = _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=b""))
+    loop = asyncio.get_running_loop()
+    real_bump = workflow_service.update_run_generation
+
+    def _bump_then_cancel(*args):
+        real_bump(*args)
+        asyncio.run_coroutine_threadsafe(cancel_workflow_run_endpoint(run_id, []), loop).result(5)
+
+    monkeypatch.setattr(workflow_service, "update_run_generation", _bump_then_cancel)
+    with pytest.raises(ResumeNotAllowedError, match="cancelled or superseded"):
+        await resume_script_run(run_id)
+
+    assert captured == {}
+    row = workflow_journal.get_run(run_id)
+    assert row is not None and row.state == "cancelled"
+
+
+async def _run_real_script(monkeypatch: pytest.MonkeyPatch, tmp_path, run_id: str, source: str):
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_SCRATCH_DIR", tmp_path / "scratch")
+    return await run_script_workflow(_FakeScriptSpec(source=source), {}, run_id)
+
+
+@pytest.mark.asyncio
+async def test_real_script_waits_at_its_gate_until_it_is_approved(monkeypatch, tmp_path):
+    from cli_agent_orchestrator.services import gate_store
+
+    run_id = "run-gate-real"
+    source = 'from cao_workflow import emit_output, gate\ngate("plan")\nemit_output("done")\n'
+    first = await _run_real_script(monkeypatch, tmp_path, run_id, source)
+    assert first.state == RunState.AWAITING_APPROVAL
+
+    script_runner.run_registry.clear()  # a restart leaves only the database
+    assert (await resume_script_run(run_id)).state == RunState.AWAITING_APPROVAL
+
+    assert gate_store.approve(run_id, "plan") is True
+    result = await resume_script_run(run_id)
+    assert (result.state, result.output) == (RunState.COMPLETED, "done")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body, reason",
+    [
+        pytest.param("raise SystemExit(75)\n", "no gate line was found", id="own-exit-75"),
+        pytest.param(
+            "import contextlib, io\n"
+            "with contextlib.redirect_stdout(io.StringIO()):\n"
+            "    gate('plan')\n",
+            "no gate line was found",
+            id="redirected-stdout",
+        ),
+        pytest.param(
+            "try:\n    gate('plan')\nfinally:\n    print('x\\n' * 150_000)\n",
+            "no gate line was found",
+            id="300-kb-in-a-finally",
+        ),
+        pytest.param(
+            "try:\n    gate('plan')\nexcept:\n    pass\nprint('later work')\n",
+            "went on",
+            id="bare-except",
+        ),
+        pytest.param(
+            "try:\n    gate('plan')\nexcept:\n    pass\ngate('next')\n",
+            "went on",
+            id="bare-except-then-another-gate",
+        ),
+        pytest.param(
+            "import multiprocessing\n"
+            "child = multiprocessing.get_context('fork').Process(target=gate, args=('plan',))\n"
+            "child.start()\nchild.join()\nprint('later work')\n",
+            "went on",
+            id="child-process",
+        ),
+    ],
+)
+async def test_real_script_that_does_not_stop_cleanly_at_its_gate_fails(
+    monkeypatch, tmp_path, body, reason
+):
+    """Never completed without the approval, and nobody is asked to approve what already ran."""
+    from cli_agent_orchestrator.services import gate_store
+
+    source = "from cao_workflow import gate\n" + body
+    result = await _run_real_script(monkeypatch, tmp_path, "run-gate-unclean", source)
+
+    assert (result.state, result.kind) == (RunState.FAILED, "error")
+    row = workflow_journal.get_run("run-gate-unclean")
+    assert row is not None and row.error is not None
+    assert "gate error" in row.error and reason in row.error
+    assert gate_store.get_gates("run-gate-unclean") == []

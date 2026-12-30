@@ -1899,6 +1899,8 @@ def init_db() -> None:
     # Appended LAST (issue #1669, ``needs-you``). The refused-plan record is the open half of the
     # pair above, so it sits beside it. Its own new table, no shared columns, no backfill.
     _migrate_workflow_plan_request()
+    # Issue #641, workflow gates: also its own new table.
+    _migrate_workflow_run_gate()
     # Add the nullable columns before the exclusion backfill so a pre-existing
     # excluded note can carry its provenance into the durable tombstone.
     _migrate_vault_key_provenance()
@@ -2708,6 +2710,37 @@ def _migrate_workflow_plan_request() -> None:
         # A warning, not a debug line: without this table every ``GET /needs-you`` is a 503 and the
         # refusal write fails, and the cause must be findable. Type only, so no path or content.
         logger.warning("workflow_plan_request migration failed: %s", type(e).__name__)
+
+
+def _migrate_workflow_run_gate() -> None:
+    """Create the durable ``workflow_run_gate`` table if missing (issue #641, workflow gates).
+
+    One row per gate a script run stopped at, with its approval once a person gave one. Keyed by
+    ``(run_id, gate)``, so an approval never carries over to another run.
+
+    Idempotent, zero-arg, self-connecting, and a failure is logged and not propagated, as for
+    ``_migrate_workflow_plan_request`` above. ``gate_store._connect`` runs it on every connect.
+    """
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+
+    try:
+        with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS workflow_run_gate ("
+                "run_id TEXT NOT NULL, "
+                "gate TEXT NOT NULL, "
+                "summary TEXT, "
+                "artifacts_json TEXT NOT NULL, "
+                "reached_at TEXT NOT NULL, "
+                "approved_at TEXT, "
+                "approved_by TEXT, "
+                "PRIMARY KEY (run_id, gate)"
+                ")"
+            )
+    except Exception as e:  # noqa: BLE001 — never raised; only the exception type is logged
+        logger.warning("workflow_run_gate migration failed: %s", type(e).__name__)
 
 
 def _ensure_needs_you_record_schema(conn: Any) -> None:

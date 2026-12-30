@@ -3939,7 +3939,8 @@ async def workflow_wait(
     """Follow a submitted run to a terminal state, then return its result (issue #505, U6).
 
     Polls ``GET /workflows/runs/{run_id}`` (ADR-4 Option A — the snapshot route, not
-    the events stream) until the run is ``completed`` / ``failed`` / ``cancelled``,
+    the events stream) until the run is ``completed`` / ``failed`` / ``cancelled``
+    or ``awaiting_approval`` (stopped at a gate until a person approves; do not poll on),
     then fetches the retained result and returns ``{ok, run_id, state, kind, steps}``
     (MR-2). No run-level ``output`` key (PR #525 review): the journal has no column
     for one, so the key this tool used to return was always null — per-step outputs
@@ -3968,7 +3969,7 @@ async def workflow_wait(
 
         snapshot = response.json()
         state = snapshot.get("state")
-        if state in ("completed", "failed", "cancelled"):
+        if state in ("completed", "failed", "cancelled", "awaiting_approval"):
             break
         if time.monotonic() >= deadline:
             return {

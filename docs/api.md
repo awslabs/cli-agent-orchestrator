@@ -1081,7 +1081,7 @@ The spec-route scope checks apply when authentication is enabled.
   after it (`… is already finishing; cannot cancel`). For a script run, the first of these
   decides its final state: the cancel, the script's exit, a failed start or its time limit.
   A cancel that arrives after the script process has exited gets `409`, even while the run
-  still reads as running.
+  still reads as running. A run that waits at a gate (`awaiting_approval`) can be cancelled.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*

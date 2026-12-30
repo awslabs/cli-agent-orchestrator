@@ -63,7 +63,8 @@ def _attach_terminal_caller(payload: dict) -> None:
 
 # Whole-run states that end the follow/poll loop (mirror ``RunState``'s terminal
 # members without importing the engine model — C-2 keeps this a thin HTTP client).
-_TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
+# ``awaiting_approval``: the script exited at a gate (issue #641).
+_TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled", "awaiting_approval"})
 
 
 def _authentication_failure_detail(
@@ -1071,10 +1072,13 @@ def _render_failure_envelope(envelope):
 def _exit_for_state(state):
     """Exit-code contract (U5-EC-1): ``completed`` -> 0, any other terminal -> 1.
 
+    ``awaiting_approval`` -> 0 too: a stop at a gate is deliberate, not a failure
+    (issue #641). A caller that must know if the work is done reads the state.
+
     Applies identically on a TTY, a non-TTY, and under ``--json`` (EC-2/EC-3) — the
     output FORMAT changes but the exit code always mirrors the terminal state.
     """
-    if state != "completed":
+    if state not in ("completed", "awaiting_approval"):
         raise click.exceptions.Exit(1)
 
 
@@ -1200,7 +1204,7 @@ def run_cmd(name_or_path, inputs, run_id, working_directory, detach, wait, as_js
 
     \b
     Exit codes (identical on a TTY, a non-TTY, and under `--json`):
-      0  run reached COMPLETED (or `--detach` submitted, or Ctrl-C detached)
+      0  run reached COMPLETED or AWAITING_APPROVAL (or `--detach` submitted, or Ctrl-C detached)
       1  run reached FAILED / CANCELLED, or the request errored
     """
     parsed = _parse_inputs(inputs)
@@ -1453,7 +1457,7 @@ def wait_cmd(run_id, as_json):
 
     \b
     Exit codes (identical on a TTY, a non-TTY, and under `--json`):
-      0  run reached COMPLETED (or contact with the server was lost mid-follow)
+      0  run reached COMPLETED or AWAITING_APPROVAL (or contact with the server was lost mid-follow)
       1  run reached FAILED / CANCELLED, or the request errored
     """
     terminal_state = _poll_to_terminal(run_id, as_json)
@@ -1515,7 +1519,7 @@ def result_cmd(run_id, as_json):
 )
 @click.option("--json", "as_json", is_flag=True, default=False, help="Emit the result as JSON.")
 def resume_cmd(run_id, decide, as_json):
-    """Resume a crashed or failed run.
+    """Resume a crashed or failed run, or one that waits at a gate.
 
     Re-drives the run from its durable journal and blocks until it is done.
 
@@ -1533,7 +1537,7 @@ def resume_cmd(run_id, decide, as_json):
 
     \b
     Exit codes:
-      0  run reached COMPLETED
+      0  run reached COMPLETED or AWAITING_APPROVAL
       1  run reached FAILED / CANCELLED, or the request errored
     """
     decisions = _parse_decisions(decide)
@@ -1575,8 +1579,7 @@ def resume_cmd(run_id, decide, as_json):
         for step in result.get("steps", []):
             click.echo(f"  - {step['id']}: {step['state']} (attempts={step.get('attempts')})")
 
-    if result.get("state") != "completed":
-        raise click.exceptions.Exit(1)
+    _exit_for_state(result.get("state"))
 
 
 def _render_step_replay(result):
@@ -1981,7 +1984,7 @@ def events_cmd(run_id, follow, after_seq, as_json):
 
     \b
     Exit codes (identical on a TTY, a non-TTY, and under `--json`):
-      0  run reached COMPLETED — or Ctrl-C detached, or the stream ended without a
+      0  run reached COMPLETED or AWAITING_APPROVAL — or Ctrl-C detached, or the stream ended without a
          terminal (a final status check confirms the run is not yet terminal)
       1  run reached FAILED / CANCELLED
     """

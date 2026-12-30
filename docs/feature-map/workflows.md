@@ -11,6 +11,9 @@ A `step()` or `run_step()` call can name the files that it has to write, with `p
 The server then completes the step only if each one is not empty and
 [new or changed](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
+A script can stop for a person with [`gate()`](../workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate).
+The run is then `awaiting_approval` until someone approves the gate and resumes or cancels the run.
+
 ## How a user reaches it
 
 Ask an authoring agent to “build a workflow to implement a parser, then review the diff”.

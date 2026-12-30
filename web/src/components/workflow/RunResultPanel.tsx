@@ -59,6 +59,7 @@ export function RunResultPanel({ runId, terminal, state, lastStep }: RunResultPa
 
   if (!terminal) return null
 
+  const waiting = result?.state === 'awaiting_approval' // stopped at a gate, not finished
   const reports = result ? findReportPaths(result) : []
   const outputs = result ? (result.steps ?? []).filter(s => s.output != null) : []
 
@@ -72,9 +73,9 @@ export function RunResultPanel({ runId, terminal, state, lastStep }: RunResultPa
       ) : (
         <div className="space-y-2 text-xs">
           <p className="text-gray-300">
-            Final state: <span className="font-mono text-white">{result.state}</span>
+            {waiting ? 'State' : 'Final state'}: <span className="font-mono text-white">{result.state}</span>
             {result.kind ? <span className="text-gray-500"> ({result.kind})</span> : null}
-            {result.finished_at ? <span className="text-gray-500"> · finished {result.finished_at}</span> : null}
+            {result.finished_at && !waiting ? <span className="text-gray-500"> · finished {result.finished_at}</span> : null}
           </p>
           {reports.map(path => (
             <p key={path} className="flex items-center gap-1.5 text-emerald-300">

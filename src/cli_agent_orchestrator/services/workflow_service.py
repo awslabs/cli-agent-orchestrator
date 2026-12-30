@@ -2253,7 +2253,8 @@ def _is_resumable_for_tier(row: workflow_journal.RunRow) -> bool:
     registry entry) -> resumable. Q3=A / DR-8 extends this for the SCRIPT tier
     only: a ``CANCELLED`` script run IS resumable (a cancel-then-resume workflow,
     US-C2) — but a ``CANCELLED`` YAML run stays non-resumable, matching the base
-    exactly. This function carves CANCELLED out of the shared "terminal, not
+    exactly. ``AWAITING_APPROVAL`` follows the same rule: only a script has gates.
+    This function carves CANCELLED out of the shared "terminal, not
     resumable" bucket per-tier; it does NOT relax ``COMPLETED`` for either tier
     (DR-7 — a successfully finished run is never resumable), and it does NOT
     perform the liveness-registry check (DR-9, layer 1) — that is the caller's
@@ -2262,7 +2263,8 @@ def _is_resumable_for_tier(row: workflow_journal.RunRow) -> bool:
     state = RunState(row.state)
     if state == RunState.COMPLETED:
         return False
-    if state == RunState.CANCELLED:
+    # subset-ok: only these two depend on the tier; FAILED and RUNNING resume on both
+    if state in (RunState.CANCELLED, RunState.AWAITING_APPROVAL):
         return row.tier == "script"
     return True
 

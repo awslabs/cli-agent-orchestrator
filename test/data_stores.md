@@ -78,6 +78,7 @@ what is open. If you remove or rename a table, do the same with its line.
 | `workflow_plan_request` | yes | own | yes | Plans that wait for approval; same key as `workflow_plan_approval`, and both must change together |
 | `workflow_run` | yes | own | yes | A caller can choose the run id that is the key |
 | `workflow_run_event` | yes | from `workflow_run` | yes | Events of a run. The key holds the run id, which a caller can choose |
+| `workflow_run_gate` | yes | from `workflow_run` | yes | Gates where a run waits for a person, and who approved them. The key holds the run id |
 | `workflow_run_seq` | yes | from `workflow_run` | yes | Highest event number given out in a run, even if that event was never written. The key is the run id |
 | `workflow_run_step` | yes | from `workflow_run` | yes | Steps of a run. The key holds the run id |
 

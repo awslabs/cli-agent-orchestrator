@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, Iterator, Optional
 # authority for it: a sibling ``TERMINAL_EVENT_TYPES`` frozenset was exported here
 # with no referent anywhere in src/ or test/ (PR #525 review) and is removed, since
 # two overlapping definitions of "which events are terminal" can silently disagree.
-TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
+TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled", "awaiting_approval"})
 
 # The declared-gap frame's ``event:`` value. A gap frame carries no ``id:`` line
 # (per the contract), so it never advances the reconnect cursor.
