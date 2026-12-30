@@ -242,17 +242,21 @@ line moves the folder of an older install to a backup beside `desktop-plugins`, 
 `plugin.js` in it is kept. If you skip the `mv` line, `ln` makes a link inside the old folder,
 and the page does not load. If you put the backup inside `desktop-plugins`, Hermes loads it as a
 second page. If you move the old folder before `enable` works and the enable fails, the old
-page is gone and the new one cannot read CAO.
+page is gone and the new one cannot read CAO. So the steps after `readlink` run in a subshell
+with `set -e`: they stop at the first one that fails.
 
 ```bash
 readlink ~/.hermes/plugins/cao-shelf ~/.hermes/desktop-plugins/cao-shelf
-mkdir -p ~/.hermes/plugins ~/.hermes/desktop-plugins
-ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
-hermes --profile default plugins enable cao-shelf
-if [ -d ~/.hermes/desktop-plugins/cao-shelf ] && [ ! -L ~/.hermes/desktop-plugins/cao-shelf ]; then
-  mv ~/.hermes/desktop-plugins/cao-shelf ~/.hermes/cao-shelf-desktop-backup-"$(date -u +%Y%m%dT%H%M%SZ)"
-fi
-ln -sfn "$PWD/apps/cao-shelf/hermes/desktop" ~/.hermes/desktop-plugins/cao-shelf
+(
+  set -e  # stop at the first step that fails
+  mkdir -p ~/.hermes/plugins ~/.hermes/desktop-plugins
+  ln -sfn "$PWD/apps/cao-shelf/hermes" ~/.hermes/plugins/cao-shelf
+  hermes --profile default plugins enable cao-shelf
+  if [ -d ~/.hermes/desktop-plugins/cao-shelf ] && [ ! -L ~/.hermes/desktop-plugins/cao-shelf ]; then
+    mv ~/.hermes/desktop-plugins/cao-shelf ~/.hermes/cao-shelf-desktop-backup-"$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
+  ln -sfn "$PWD/apps/cao-shelf/hermes/desktop" ~/.hermes/desktop-plugins/cao-shelf
+)
 ```
 
 Hermes loads the Python routes (`dashboard/plugin_api.py`) at the first request. The page with
@@ -898,10 +902,14 @@ It runs `hermes --profile default plugins disable cao-shelf` and removes the two
 not disable that install: it then prints what it removed and what it left. A stale link (its
 target is gone, or is not a CAO Shelf plugin) is removed too, with a note; if Hermes cannot
 disable the plugin behind it, the installer says so and goes on. It works when `hermes` is gone
-too: it then skips the disable. Settings and history stay in
+too: it then skips the disable, and its messages say the plugin is not disabled. Without a Hermes
+home it says there is nothing to remove and changes nothing. Settings and history stay in
 `~/.hermes/plugin-data/cao-shelf`.
 
-To remove them too, add `--purge-data`. First make every Hermes process that loaded the plugin
+To remove them too, add `--purge-data`. It empties only the root profile's folder,
+`~/.hermes/plugin-data/cao-shelf`. A named profile that ran the plugin keeps its own settings and
+history in `~/.hermes/profiles/<name>/plugin-data/cao-shelf`: remove that folder by hand, after
+you stop that profile's Hermes processes. First make every Hermes process that loaded the plugin
 on this machine exit: `hermes --profile default gateway stop` (or restart it), and stop any standalone
 `hermes dashboard` or `hermes serve`. Disabling the plugin does not unload it from a process that
 runs it: that process keeps its CAO Shelf runtime and the open lock on `owner.lock`, and can

@@ -70,7 +70,7 @@ Schemas: [`shelf-core/schemas/`](../../../../../apps/cao-shelf/shelf-core/schema
 | 16 | Proxy signature auth | `auth.py:77-127`, `http.py:279-302` | Hermes `auth_middleware` (the `plugin_api.py` module docstring). | No gap: host-provided auth. |
 | 17 | Body checks | `http.py:283-319` | `plugin_api.py` `_read_capped()`, `_body()`, `_object()` | Parity. Same 64 KiB limit. |
 | 18 | Manifest | `app.json` (25 lines) | `plugin.yaml` (5 lines), `manifest.json` (10 lines) | Different host mechanisms; no gap. |
-| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (636 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
+| 19 | Installer | `install.sh` (531 lines) | `hermes/install.sh` (666 lines, phase 3): links, `--cao-url`, enable. | No relay profile yet (phase 4). See §5. |
 | 20 | Uninstall | `install.sh --uninstall` | `hermes/install.sh --uninstall [--purge-data]` (phase 3). | Parity, except the relay profile delete (phase 4). See §5.2. |
 | 21 | Unit tests | `kiro-crew/tests/` (8 files, 60+ tests) | `hermes/tests/` (7 Python files, the RPC methods in `test_hermes_rpc.py`, the owner lock in `test_hermes_owner_lock.py`, the installer in `test_hermes_install_sh.py` and `test_hermes_install_rig.py`; page tests in `hermes/tests/page/`) | Missing relay tests. |
 | 22 | E2E tests | `kiro-crew/e2e/` (14 Playwright journeys) | Missing. | See §6. |
@@ -622,7 +622,7 @@ Confirmed by running `hermes profile create --help` and `hermes --version`:
    ln -sfn <abs-path-to-desktop-dir> ~/.hermes/desktop-plugins/cao-shelf
    ```
    If a previous per-file install exists (`desktop-plugins/cao-shelf/plugin.js` is a symlink), or a Hermes copy of this package, the installer moves that folder to `~/.hermes/cao-shelf-desktop-backup-<time>` (a new name each time) and replaces it with the directory link. It never deletes it: the copy may hold an edited `plugin.js`. The backup is not in `desktop-plugins/`, because the loader reads a page from every folder there. The installer does this step after step 9 has worked, so a failed enable leaves the old folder in place (phase 3).
-   One rule for every link the installer meets (the plugin link, the desktop link and an older per-file `plugin.js` link): a link into another checkout's CAO Shelf plugin folder (one that holds `dashboard/plugin_api.py`) belongs to that install, so the installer names both paths and exits 2, unless `--replace`. Any other link that is not ours is stale: its target is gone (a moved checkout) or is not a CAO Shelf plugin (the old `examples/ui/apps/cao-shelf/hermes` path, which now holds only docs). It is replaced, with a note (phase 3).
+   One rule for every link the installer meets (the plugin link, the desktop link and an older per-file `plugin.js` link): a link into another checkout's CAO Shelf plugin folder (one that holds `dashboard/plugin_api.py`) belongs to that install, so the installer names both paths and exits 2, unless `--replace`. Each link is judged by where it resolves, so a link to this checkout through another path is ours. Any other link that is not ours is stale: its target is gone (a moved checkout) or is not a CAO Shelf plugin (the old `examples/ui/apps/cao-shelf/hermes` path, which now holds only docs). It is replaced, with a note (phase 3).
 9. **Enable.** `hermes --profile default plugins enable cao-shelf`. The flag is needed: Hermes
    follows a saved `active_profile` even when `HERMES_HOME` is the root (phase 3).
 10. **Print next steps.** Reload desktop plugins in the Hermes app (Ctrl+K → "Reload desktop
@@ -643,7 +643,8 @@ install.sh --uninstall [--purge-data]
 2. Remove symlinks: this checkout's and stale ones (the §5.1 step 8 rule); another checkout's
    stay. Behind a stale plugin link Hermes cannot disable the plugin; that is not fatal.
 3. `hermes profile delete cao-relay`
-4. If `--purge-data`: empty `~/.hermes/plugin-data/cao-shelf/`. Refused (exit 2, before any
+4. If `--purge-data`: empty `~/.hermes/plugin-data/cao-shelf/` (the root profile's only; a
+   named profile's `profiles/<name>/plugin-data/cao-shelf/` is removed by hand). Refused (exit 2, before any
    change) while a link (or an older `plugin.js` link) points to another checkout, while a live
    process holds the folder's `owner.lock` or the lock cannot be tested, when the folder is
    itself a link, and while `CAO_SHELF_DATA_DIR` is set (the plugin then reads that folder,
@@ -657,8 +658,11 @@ install.sh --uninstall [--purge-data]
 
 Install and uninstall run one at a time per Hermes home: each takes a non-blocking `flock` on the
 home folder, held on a descriptor of the installer's shell, and a second one exits 2. The OS drops
-it when the shell ends, also on `kill -9`, and no lock file is left; `hermes` runs without that
-descriptor, so a process it leaves running cannot keep the lock (phase 3).
+it when the shell ends, also on `kill -9`, and no lock file is left. A `hermes plugins enable` or
+`disable` inherits the descriptor, so one that outlives a killed installer keeps the lock until it
+ends. Hermes starts its detached children with `close_fds` (`default_plugins.py`
+`_popen_detached`), so none of them keeps it (phase 3). Uninstall without a Hermes home exits 0
+at once, and changes nothing.
 
 ### 5.3 Flags
 
