@@ -226,6 +226,8 @@ class Receiver(socketserver.ThreadingTCPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # Without it an older Python answers a line that it can't read with no status, as in HTTP/0.9.
+    default_request_version = "HTTP/1.1"
     timeout = 5
     server: Receiver
 

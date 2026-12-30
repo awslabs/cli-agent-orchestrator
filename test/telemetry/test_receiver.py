@@ -177,10 +177,14 @@ def test_an_unclear_length_is_refused(server, home, capsys):
     assert numbers(home) == [0] and "Update it" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("start", ["PLANT / HTTP/1.1", "GET /PLANT HTTP/1.1", "PLANT", "P P P/9"])
+@pytest.mark.parametrize(
+    "start",
+    ["PLANT / HTTP/1.1", "GET /PLANT HTTP/1.1", "PLANT", "GET /PLANT", "POST /PLANT", "P P P/9"],
+)
 def test_no_answer_repeats_the_request(server, start):
     answer = raw(f"{start}\r\n\r\n".encode())
-    assert b"PLANT" not in answer and answer.endswith(b"Connection: close\r\n\r\n")
+    assert answer.startswith(b"HTTP/1.1 ") and b"PLANT" not in answer
+    assert answer.endswith(b"Connection: close\r\n\r\n")
 
 
 def test_a_full_disk_is_a_retry_and_leaves_whole_lines(server, home, monkeypatch, capsys):
