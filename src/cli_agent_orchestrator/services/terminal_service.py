@@ -4726,7 +4726,7 @@ def _notify_caller_of_deferred_failure(
             ]
             if caller_edges:
                 primary, *rest = caller_edges
-                closed = close_delegation_edge_with_message(
+                notice_closed = close_delegation_edge_with_message(
                     primary.id,
                     EdgeState.WORKER_ENDED,
                     terminal_id,
@@ -4735,7 +4735,7 @@ def _notify_caller_of_deferred_failure(
                     is_system_notice=True,
                     also_close=[e.id for e in rest],
                 )
-                if closed:
+                if notice_closed:
                     _refresh_waiting_labels_of(caller_edges)
                 else:
                     # Already closed in between: store the notice as today.
