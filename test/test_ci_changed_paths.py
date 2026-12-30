@@ -154,6 +154,11 @@ def test_filter_matches_nested_docs_and_does_not_match_unrelated():
         "src/cli_agent_orchestrator/providers/kiro_identity.py",
         "src/cli_agent_orchestrator/services/terminal_service.py",
         "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect.txt",
+        "test/providers/fixtures/claude_code_2358_ask_multiselect_after_1.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions.txt",
+        "test/providers/fixtures/claude_code_2358_ask_two_questions_after_1.txt",
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
         # the shipped-set recorder the page's vite.config.ts imports (and its tsc interface)
         "scripts/shipped-packages.mjs",
         "scripts/shipped-packages.d.mts",
@@ -226,6 +231,7 @@ def test_the_cao_shelf_filter_covers_every_cao_file_its_tests_use():
     used = _cao_files_the_shelf_tests_use()
     assert "src/cli_agent_orchestrator/providers/kiro_identity.py" in used
     assert "test/providers/fixtures/claude_code_2351_ask_user_question.txt" in used
+    assert "test/providers/fixtures/claude_code_2358_ask_multiselect.txt" in used
     assert all((ROOT / path).is_file() for path in used), used
     missed = sorted(path for path in used if not matching_filters([path])["cao_shelf"])
     assert missed == []

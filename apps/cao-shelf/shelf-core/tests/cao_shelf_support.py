@@ -535,8 +535,19 @@ def validate(schema_file: str, instance: Any, defn: Optional[str] = None) -> Non
 # What the Hermes host's answers add to the shared schemas, which are Kiro Crew's (its page types
 # are generated from them): api-contract.md, "Hermes only". ``validate_hermes`` checks a Hermes
 # answer against the shared schemas widened by exactly these.
-HERMES_ERROR_CODES = ("runtime_elsewhere", "result_unknown", "wrong_profile", "request_expired")
+HERMES_ERROR_CODES = (
+    "runtime_elsewhere",
+    "result_unknown",
+    "wrong_profile",
+    "request_expired",
+    "answer_in_terminal",
+)
 HERMES_STOP_OUTCOMES = ("unknown",)
+# the prompt reply's fields with option ``screen_prompts`` (``prompts.read_screen``)
+HERMES_PROMPT_FIELDS: Dict[str, Any] = {
+    "question": {"type": "string", "minLength": 1, "maxLength": 400},
+    "answer_in_terminal": {"enum": ["multi_select", "multi_question"]},
+}
 # the backend's clock as it answered (ms): on every RPC answer, and on the REST shelf route's
 # answers (the page's Start anyway mark; ``served.stamped``)
 HERMES_SERVED_AT = {"type": "integer", "minimum": 0}
@@ -551,6 +562,8 @@ def hermes_schemas() -> Dict[str, Any]:
     shelf = docs["shelf.schema.json"]
     for answer in (shelf, shelf["$defs"]["unchanged"]):
         answer["properties"]["served_at"] = dict(HERMES_SERVED_AT)
+    prompt = docs["actions.schema.json"]["$defs"]["PromptResponse"]
+    prompt["properties"].update({k: dict(v) for k, v in HERMES_PROMPT_FIELDS.items()})
     stop = docs["actions.schema.json"]["$defs"]["StopExecuteResponse"]
     stop["properties"]["results"]["items"]["properties"]["outcome"]["enum"] += list(
         HERMES_STOP_OUTCOMES

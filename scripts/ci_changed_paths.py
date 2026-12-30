@@ -78,6 +78,9 @@ FILTERS = {
         "src/cli_agent_orchestrator/providers/kiro_identity.py",
         "src/cli_agent_orchestrator/services/terminal_service.py",
         "test/providers/fixtures/claude_code_2351_ask_user_question.txt",
+        # the AskUserQuestion forms recorded on 2.1.358 (shelf-core and the Hermes page tests)
+        "test/providers/fixtures/claude_code_2358_ask_*.txt",
+        "test/providers/fixtures/claude_code_896_herdr_two_question_page1.txt",
         "pyproject.toml",
         "uv.lock",
         "mypy.ini",

@@ -2,15 +2,16 @@
 
 Only prompt shapes that were recorded are recognised, and only for the provider they were recorded
 on. Unknown text or another provider gives no suggestions, never a guess. v1 knows the ``mock_cli``
-approval line; Claude Code numbered menus are recognised from rendered screen text only (the raw
-stream can have missing letters). Terminal text is shown with bidi, zero-width and C1 control
-characters removed (``text.strip_invisible``).
+approval line; Claude Code numbered menus, their question, and the AskUserQuestion forms a typed
+answer cannot answer (multi-select, several questions) are recognised from rendered screen text
+only (the raw stream can have missing letters). Terminal text is shown with bidi, zero-width and
+C1 control characters removed (``text.strip_invisible``).
 """
 
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .text import strip_invisible
 
@@ -78,17 +79,142 @@ def suggest(tail: List[str], provider: str) -> List[Dict[str, str]]:
 
 def suggest_from_screen(tail: List[str], provider: str) -> List[Dict[str, str]]:
     """Answers from a rendered screen: Claude Code menus for ``claude_code``, else ``suggest``."""
-    if provider == "claude_code":
-        return _claude_code_menu(tail)
-    return suggest(tail, provider)
+    suggested: List[Dict[str, str]] = read_screen(tail, provider)["suggested"]
+    return suggested
+
+
+def read_screen(tail: List[str], provider: str) -> Dict[str, Any]:
+    """What a rendered screen asks: ``suggested`` (as ``suggest_from_screen``), and for Claude
+    Code its ``question`` and ``answer_in_terminal`` (each ``None`` when there is none).
+
+    ``question`` is the text above the options of a recognised Claude Code dialog (its
+    ``Ask · <topic>`` or tab header left out), so a host quotes it instead of the last line, which
+    is the dialog's footer. ``answer_in_terminal`` is ``"multi_select"`` or ``"multi_question"``
+    for an AskUserQuestion form that a typed answer answers wrongly (``_claude_code_form``); such a
+    form never gets buttons either."""
+    if provider != "claude_code":
+        return {"suggested": suggest(tail, provider), "question": None, "answer_in_terminal": None}
+    rows = list(tail)
+    while rows and not rows[-1].strip():
+        rows.pop()
+    form = _claude_code_form(rows)
+    if form is not None:
+        top = _form_top(rows)
+        question = None if top is None or _is_review(rows, top) else _question_above(rows, top)
+        return {"suggested": [], "question": question, "answer_in_terminal": form}
+    suggested, top = _claude_code_menu_at(rows)
+    question = None if top is None else _question_above(rows, top)
+    return {"suggested": suggested, "question": question, "answer_in_terminal": None}
 
 
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
-    """The numbered options directly above Claude Code's ``enter to select`` footer.
+# The footers of Claude Code's own dialogs end with "esc to cancel" and name "to navigate"; the
+# parts between them say what the dialog is. Recorded (test/providers/fixtures/):
+# 2.1.358 claude_code_2358_ask_multiselect.txt "↑/↓ to navigate · space to toggle · esc to
+# cancel"; claude_code_2358_ask_two_questions.txt and its review screen
+# claude_code_2358_ask_two_questions_after_1.txt "↑/↓ to navigate · ←/→ to switch · enter to
+# select · esc to cancel"; 2.1.330 claude_code_896_herdr_two_question_page1.txt "Enter to select
+# · Tab/Arrow keys to navigate · Esc to cancel" and the named-session two-question pages "... · Tab
+# to switch questions · Esc to cancel".
+_MULTI_SELECT_PARTS = frozenset({"space to toggle"})
+_MULTI_QUESTION_PARTS = frozenset(
+    {"\u2190/\u2192 to switch", "tab to switch questions", "tab/arrow keys to navigate"}
+)
+# A checkbox option row of a multi-select question: "❯ 1. [ ] Cheese", "2. [✔] Ham".
+_CHECKBOX_RE = re.compile(r"^\s*(?:\u276f\s+)?\d+\.\s+\[[ \u2714\u2713xX]\]\s")
+# The tab header of a multi-question form: "Ask  Colour   Size   Submit" (2.1.358, ticks after
+# answered tabs) and "←  ☐ Color  ☐ Size  ✔ Submit  →" (2.1.330). A single question's header is
+# "Ask · Colour", with no Submit tab.
+_TAB_HEADER_RE = re.compile(r"^\s*(?:Ask\s{2,}|\u2190\s+)\S.*\sSubmit(?:\s+\u2192)?\s*$")
+_ASK_HEADER_RE = re.compile(r"^\s*Ask(?:\s+\u00b7\s+.*)?\s*$")
+_RULE_RE = re.compile(r"^\s*\u2500{3,}\s*$")
+_REVIEW_FIRST = "Submit answers"
+_QUESTION_LINES = 4
+
+
+def _footer_parts(line: str) -> Optional[List[str]]:
+    """The lower-cased parts of a Claude Code dialog footer, or ``None`` for any other line."""
+    parts = [p.strip().lower() for p in line.split("\u00b7")]
+    if len(parts) < 2 or parts[-1] != "esc to cancel":
+        return None
+    if not any(p.endswith("to navigate") for p in parts):
+        return None
+    return parts
+
+
+def _claude_code_form(rows: List[str]) -> Optional[str]:
+    """``"multi_question"`` or ``"multi_select"`` when the last line is a Claude Code dialog
+    footer and the dialog is an AskUserQuestion form that a number and Enter answer wrongly.
+
+    Recorded live on 2.1.358 through the Hermes gateway: on a multi-select question, "1" + Enter
+    ticked option 1 and submitted the form at once (Claude got only "Cheese"); on the first of two
+    questions, it recorded "Colour: 1" literally, filled the second on its own and moved to the
+    review screen. A multi-question form is told by a ``_MULTI_QUESTION_PARTS`` footer part or a
+    tab header with a Submit tab (its review screen too); a multi-select question by ``space to
+    toggle`` in the footer or a checkbox option row. ``None`` for any other screen."""
+    if not rows:
+        return None
+    parts = _footer_parts(rows[-1])
+    if parts is None:
+        return None
+    if _MULTI_QUESTION_PARTS.intersection(parts) or any(_TAB_HEADER_RE.match(r) for r in rows):
+        return "multi_question"
+    if _MULTI_SELECT_PARTS.intersection(parts) or any(_CHECKBOX_RE.match(r) for r in rows):
+        return "multi_select"
+    return None
+
+
+def _form_top(rows: List[str]) -> Optional[int]:
+    """The row of the top option of the block that holds the last ``❯`` cursor row."""
+    at = next((i for i in range(len(rows) - 1, -1, -1) if _CURSOR_RE.match(rows[i])), None)
+    if at is None:
+        return None
+    m = _CURSOR_RE.match(rows[at])
+    assert m is not None
+    col = m.start(1)
+    top = at
+    idx = at - 1
+    while idx >= 0 and rows[idx].strip():
+        opt = _OPTION_RE.match(rows[idx])
+        if opt is not None and opt.start(1) == col:
+            top = idx
+        elif _indent(rows[idx]) <= col:
+            break
+        idx -= 1
+    return top
+
+
+def _is_review(rows: List[str], top: int) -> bool:
+    """A multi-question form's review screen: its first option is "Submit answers"."""
+    m = _OPTION_RE.match(rows[top])
+    return m is not None and m.group(2).strip() == _REVIEW_FIRST
+
+
+def _question_above(rows: List[str], top: int) -> Optional[str]:
+    """The question of a Claude Code dialog: the lines above its top option (``rows[top]``), after
+    any blank lines, up to a blank line, a rule or the dialog's header, joined by spaces. At most
+    ``_QUESTION_LINES`` lines (the nearest) and ``LINE_CHARS`` characters; ``None`` when empty."""
+    idx = top - 1
+    while idx >= 0 and not rows[idx].strip():
+        idx -= 1
+    lines: List[str] = []
+    while idx >= 0 and rows[idx].strip() and len(lines) < _QUESTION_LINES:
+        line = rows[idx]
+        if _RULE_RE.match(line) or _ASK_HEADER_RE.match(line) or _TAB_HEADER_RE.match(line):
+            break
+        lines.append(line.strip())
+        idx -= 1
+    text = " ".join(" ".join(reversed(lines)).split())
+    return text[:LINE_CHARS] or None
+
+
+def _claude_code_menu_at(tail: List[str]) -> Tuple[List[Dict[str, str]], Optional[int]]:
+    """The numbered options directly above Claude Code's ``enter to select`` footer, and the row
+    of the top option once the options were read (``_question_above`` starts there; ``None``
+    when none were read).
 
     The footer must be the last non-blank line of the screen: a footer higher up is text above
     the real dialog (an agent can print a fake menu and footer above a permission dialog, whose
@@ -103,7 +229,7 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     too), what a number selects is not known, so none is offered. ``_walk`` reads one column.
 
     The trailing free-text rows (``_CHAT_ROW``, then one of ``_TYPE_ROWS``) are removed once
-    each, by their full label: they get no button. Returns ``[]`` when the option numbers are
+    each, by their full label: they get no button. Gives no options when the option numbers are
     not 1, 2, 3, ... from the top, when more than ``MAX_SUGGESTED`` options remain once those
     rows are removed (a cut list would hide options), and when the cursor is on a free-text row
     (``_FREE_TEXT_ROWS``), whose text box may have the focus.
@@ -112,7 +238,7 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     while rows and not rows[-1].strip():
         rows.pop()
     if not rows or not _CC_FOOTER_RE.fullmatch(rows[-1]):
-        return []
+        return [], None
 
     idx = len(rows) - 2
     while idx >= 0 and not rows[idx].strip():
@@ -126,28 +252,29 @@ def _claude_code_menu(tail: List[str]) -> List[Dict[str, str]]:
     raw: Optional[List[Tuple[str, str, int]]]
     if cursors:
         if len(cursors) != 1:
-            return []
+            return [], None
         cursor_at, num_col = cursors[0]
         raw = _walk(rows, idx, num_col)
         picked = [text for _, text, i in raw or [] if i == cursor_at]
-        if not picked or picked[0] in _FREE_TEXT_ROWS:
-            return []
+        if not raw or not picked:
+            return [], None
+        if picked[0] in _FREE_TEXT_ROWS:
+            return [], raw[0][2]
     else:
         columns = sorted({m.start(1) for i in block if (m := _OPTION_RE.match(rows[i]))})
         found = [r for r in (_walk(rows, idx, col) for col in columns) if r is not None]
         if len(found) != 1:
-            return []
+            return [], None
         raw = found[0]
 
-    if raw is None:
-        return []
-    if raw and raw[-1][1] == _CHAT_ROW:
+    first = raw[0][2]
+    if raw[-1][1] == _CHAT_ROW:
         raw.pop()
     if raw and raw[-1][1] in _TYPE_ROWS:
         raw.pop()
     if len(raw) > MAX_SUGGESTED:
-        return []
-    return [{"label": f"{num}. {text}", "send": num} for num, text, _ in raw]
+        return [], first
+    return [{"label": f"{num}. {text}", "send": num} for num, text, _ in raw], first
 
 
 def _walk(rows: List[str], idx: int, num_col: int) -> Optional[List[Tuple[str, str, int]]]:

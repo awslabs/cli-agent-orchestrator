@@ -32,6 +32,8 @@ HTTP_STATUS: Dict[str, int] = {
     "wrong_profile": 409,
     # a host door's write that reached the backend after the page's time for it (see served.py)
     "request_expired": 409,
+    # an answer to a prompt that only the terminal can answer (see ANSWER_IN_TERMINAL_MESSAGE)
+    "answer_in_terminal": 409,
     # remote control
     "no_conductor": 409,
     "relay_exists": 409,
@@ -91,6 +93,17 @@ ANSWER_UNKNOWN_MESSAGE = (
 START_UNKNOWN_MESSAGE = (
     "CAO did not answer, so it is not known whether the session started. Check the shelf before "
     "you start it again."
+)
+
+# ``answer_in_terminal`` (option ``screen_prompts``, so Hermes only): the terminal shows a Claude
+# Code AskUserQuestion form that a typed answer answers wrongly: a multi-select question (a number
+# and Enter ticks one option and submits the form) or a form of several questions (the number is
+# taken as the text of the first answer). ``detail.form`` is ``multi_select`` or
+# ``multi_question`` (``prompts.read_screen``). Nothing was typed, and the prompt is not counted as
+# answered.
+ANSWER_IN_TERMINAL_MESSAGE = (
+    "This question has several choices or several questions, and an answer typed from here would "
+    "be read wrongly, so nothing was typed. Answer it in the terminal."
 )
 
 # ``wrong_profile``: the host would run the call as another profile than the one the page asked for

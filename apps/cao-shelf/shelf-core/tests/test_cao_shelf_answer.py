@@ -1424,7 +1424,8 @@ def _screen_rig(tmp_path: Path, *, screen_mode: bool = True) -> ActionsRig:
 def test_screen_mode_used_when_available(tmp_path: Path) -> None:
     rig = _screen_rig(tmp_path)
     got = rig.actions.prompt(WAITING)
-    validate("actions.schema.json", got, "PromptResponse")
+    sup.validate_hermes("actions.schema.json", got, "PromptResponse")
+    assert got["question"] == "Pick a colour"
     assert any("screen" in c[2].get("mode", "") for c in rig.cao.calls)
     assert got["tail"][0].strip() == "Pick a colour"
     assert got["provider"] == "claude_code"

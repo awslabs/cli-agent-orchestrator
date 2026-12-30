@@ -47,6 +47,7 @@ from .cao import (
     extract_cao_detail,
 )
 from .errors import (
+    ANSWER_IN_TERMINAL_MESSAGE,
     ANSWER_UNKNOWN_MESSAGE,
     ASK_UNKNOWN_MESSAGE,
     START_UNKNOWN_MESSAGE,
@@ -871,23 +872,28 @@ class Actions:
         if status in ("waiting_user_answer", "error"):
             tail, digest, is_screen = self._tail(writer, tid, gens)
         waiting = status == "waiting_user_answer"
+        # ``screen_prompts`` only (``is_screen`` is never true without it): the question of a
+        # recognised Claude Code dialog, and the forms a typed answer answers wrongly
+        seen: Dict[str, Any] = {"suggested": [], "question": None, "answer_in_terminal": None}
         if waiting:
-            suggested = (
-                prompts.suggest_from_screen(tail, provider)
+            seen = (
+                prompts.read_screen(tail, provider)
                 if is_screen
-                else prompts.suggest(tail, provider)
+                else {**seen, "suggested": prompts.suggest(tail, provider)}
             )
-        else:
-            suggested = []
         answerable = waiting and _readable(tail)
-        return {
+        reply: Dict[str, Any] = {
             "terminal_id": tid,
             "status": status,
             "provider": provider,
             "tail": tail,
-            "suggested": suggested,
+            "suggested": seen["suggested"],
             "prompt_token": _prompt_token(gens[0], digest) if answerable else None,
         }
+        for key in ("question", "answer_in_terminal"):
+            if seen[key] is not None:
+                reply[key] = seen[key]
+        return reply
 
     def _tail(
         self, writer: CaoWriter, tid: str, gens: Tuple[Optional[int], Optional[int]]
@@ -1027,7 +1033,7 @@ class Actions:
                 raise ShelfError(
                     "not_waiting", "that terminal is no longer waiting", detail={"status": status}
                 )
-            tail, digest, _is_screen = self._fresh_tail(writer, tid, left)
+            tail, digest, is_screen = self._fresh_tail(writer, tid, left)
             token = _prompt_token(_generations(term)[0], digest)
             now = self._clock()
             if req["prompt_token"] != token or not _readable(tail):
@@ -1036,6 +1042,18 @@ class Actions:
                 raise ShelfError(
                     "prompt_changed",
                     "the prompt changed since it was read; read it again before answering",
+                )
+            provider = term.get("provider")
+            form = (
+                prompts.read_screen(tail, provider)["answer_in_terminal"]
+                if is_screen and isinstance(provider, str)
+                else None
+            )
+            if form is not None:
+                # typing into these forms gives a wrong answer (recorded on 2.1.358): nothing is
+                # typed and the prompt is not counted as answered
+                raise ShelfError(
+                    "answer_in_terminal", ANSWER_IN_TERMINAL_MESSAGE, detail={"form": form}
                 )
             if self._recently_answered(tid, token, now):
                 raise ShelfError(
