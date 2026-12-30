@@ -240,6 +240,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
 - **A Codex release with a new folder-trust dialog stalls startup.** CAO knows three
   versions of the dialog, the newest from Codex 0.156 (`providers/codex.py:251-263`).
   If a new release shows different text, the start waits out `provider_init_timeout`.
+- **A Codex terminal that waits at startup can be asking about hooks.** When a hook is
+  new or changed, Codex 0.180 shows "Hooks need review" before its composer. CAO never
+  answers it: the terminal reads `waiting_user_answer` and inbox messages stay queued
+  until a person decides in the terminal. An assigned first task is not queued; send
+  it again after the answer. Review the hooks once with `/hooks` in Codex to avoid the
+  stop (`_hooks_review_on_screen` in `providers/codex.py`).
 - **A `codexConfig` override on a CAO server entry drops its bearer.**
   Codex passes an MCP server only the variables named in its `env_vars`. CAO names
   `CAO_AUTH_LOCAL_TOKEN` for CAO's MCP servers (`cao-mcp-server` and
