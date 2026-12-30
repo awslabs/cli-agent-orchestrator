@@ -1,5 +1,7 @@
 """Read the facts of an outward action from a local repository: no network, nothing written to it.
 
+The one method that writes, ``copy_outgoing``, is for CAO's own private folder.
+
 Names are looked up in the repository. Everything else runs in an empty git folder that only
 borrows its objects, so no local setting, attribute, hook, graft or replace ref can change what is
 read. Every transport is refused, because a partial clone fetches missing objects on its own. A
@@ -76,12 +78,13 @@ def is_oid(value: object) -> bool:
     return isinstance(value, str) and _OID.fullmatch(value) is not None
 
 
-def is_branch_name(name: str) -> bool:
-    """Whether git accepts ``name`` as a short branch name."""
+def is_branch_name(name: str, git: str = "git") -> bool:
+    """Whether git accepts ``name`` as a short branch name. ``git`` is the program to run."""
     if not name or name.startswith(("-", "refs/")):
         return False
     outcome = run_git(
         ["check-ref-format", f"refs/heads/{name}"],
+        prefix=(git,),
         env=scrubbed_git_environment(),
         timeout=GIT_TIMEOUT_SECONDS,
         output="bytes",
@@ -126,10 +129,14 @@ def _matches(text: str) -> list[tuple[str, int, bytes]]:
 
 
 class LocalRepository:
-    """The repository that holds ``directory``. Use it in a ``with`` block."""
+    """The repository that holds ``directory``. Use it in a ``with`` block.
 
-    def __init__(self, directory: str) -> None:
+    ``git`` is the program to run.
+    """
+
+    def __init__(self, directory: str, git: str = "git") -> None:
         self._directory = directory
+        self._program = git
         self._scratch = tempfile.TemporaryDirectory(prefix="cao-act-")
         self._bytes_left = 0
 
@@ -143,25 +150,31 @@ class LocalRepository:
     def _borrowed(self) -> dict[str, str]:
         """The environment that reads this repository's objects from the empty git folder."""
 
-        def location(name: str) -> str:
-            args = ("rev-parse", "--path-format=absolute", "--git-path", name)
-            return os.fsdecode(self._git(*args, here=True)[1][:-1])
-
         folder = Path(self._scratch.name)
         try:
-            (folder / "refs").mkdir()
-            (folder / "HEAD").write_text("ref: refs/heads/none\n")
-            if self.shallow:
-                shutil.copyfile(location("shallow"), folder / "shallow")
+            objects = self.lend_to(folder)
         except OSError:
             raise Unmeasured("git_failed", "a temporary git folder can't be made") from None
         return {
             "GIT_DIR": str(folder),
-            "GIT_OBJECT_DIRECTORY": location("objects"),
+            "GIT_OBJECT_DIRECTORY": objects,
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ATTR_NOSYSTEM": "1",
         }
+
+    def lend_to(self, folder: Path) -> str:
+        """Make ``folder`` a git folder without settings, and return where the objects are here."""
+
+        def location(name: str) -> str:
+            args = ("rev-parse", "--path-format=absolute", "--git-path", name)
+            return os.fsdecode(self._git(*args, here=True)[1][:-1])
+
+        (folder / "refs").mkdir()
+        (folder / "HEAD").write_text("ref: refs/heads/none\n")
+        if self.shallow:
+            shutil.copyfile(location("shallow"), folder / "shallow")
+        return location("objects")
 
     def _git(
         self,
@@ -172,10 +185,11 @@ class LocalRepository:
     ) -> tuple[int, bytes, bytes]:
         """Run git on the borrowed objects, or ``here`` in the repository itself."""
         borrowed = {} if here else self._borrowed
+        directory = self._directory if here else self._scratch.name
         name = next(arg for arg in args if not arg.startswith("-"))
         outcome = run_git(
             args,
-            prefix=("git", "-C", self._directory if here else self._scratch.name, *_OPTIONS),
+            prefix=(self._program, "-C", directory, *_OPTIONS),
             env=scrubbed_git_environment({**_ENVIRONMENT, **borrowed}),
             timeout=GIT_TIMEOUT_SECONDS,
             new_session=True,
@@ -218,6 +232,23 @@ class LocalRepository:
 
     def has_commit(self, oid: str) -> bool:
         return self._git("cat-file", "-e", f"{oid}^{{commit}}", ok=(0, 1, 128))[0] == 0
+
+    def outgoing_commits(self, head: str, base: str) -> list[tuple[str, str]]:
+        """The id and the first line of each commit that ``head`` has and ``base`` doesn't."""
+        listed = self._git(
+            *("rev-list", "--topo-order", "--no-commit-header", "--format=%H %s"), head, f"^{base}"
+        )[1]
+        lines = _path(listed).split("\n")[:-1]
+        return [(line[:40], line[41:]) for line in lines]
+
+    def copy_outgoing(self, head: str, base: str) -> None:
+        """Copy these commits into this repository's own folder. Only for a private one: it writes.
+
+        ``index-pack`` computes the id of every object again.
+        """
+        span = f"{head}\n^{base}\n".encode("ascii")
+        pack = self._git("pack-objects", "--revs", "--stdout", "-q", stdin=span)[1]
+        self._git("index-pack", "--stdin", stdin=pack)
 
     def is_ancestor(self, older: str, newer: str) -> bool | None:
         """None if a cut-off history can't show that ``older`` is not in ``newer``."""

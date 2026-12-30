@@ -11,8 +11,8 @@ is absent is encoded differently from an empty one:
 * the canonical workplace, as CAO resolves it (``ActionIntent.workplace`` is only a selector);
 * the operation (``kind``);
 * the stable GitHub ids of the base repository, the push repository and the subject (the pull
-  request or issue), not only their names, which can be changed. The read of GitHub doesn't
-  fetch these ids yet; it must before the first approval is issued;
+  request or issue), not only their names, which can be changed. The read of GitHub fetches the
+  id of the repository;
 * the base ref and the destination ref;
 * the expected old state of the destination: absent, or present at one object id;
 * the base object id, where the operation has a base;
@@ -96,6 +96,8 @@ class RemoteFacts:
     destination: RemoteRef = RemoteRef()
     pull_request: Literal["open", "none", "unknown"] = "unknown"
     reasons: tuple[Reason, ...] = ()
+    repository_id: str | None = None
+    """GitHub's own id of the repository. A name can be given to another one."""
 
 
 @dataclass(frozen=True)

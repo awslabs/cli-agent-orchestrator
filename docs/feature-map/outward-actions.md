@@ -4,8 +4,11 @@
 
 `cao act check` measures a push or a pull request before it is sent: files and lines, outgoing
 commits, secret patterns, `.github` changes and the state of the target. It ends in a decision by
-your own rules: allow, ask or refuse. `cao act rules` shows and confirms these rules. Nothing is
-sent. The code is in `src/cli_agent_orchestrator/services/actions/`. See [outward actions](../act.md).
+your own rules: allow, ask or refuse. `cao act rules` shows and confirms these rules.
+
+`cao act propose` saves a pull request that an agent wants to open, with a copy of its commits, its
+title and its text. A person reads it with `cao act status` and can end it with `cao act reject`.
+Nothing is sent. The code is in `src/cli_agent_orchestrator/services/actions/`. See [outward actions](../act.md).
 
 ## How a user reaches it
 
@@ -14,6 +17,9 @@ sent. The code is in `src/cli_agent_orchestrator/services/actions/`. See [outwar
 
 `cao act rules --workplace NAME` shows where the rules file is and what it says. Write the file by
 hand, then run `cao act rules confirm --workplace NAME` in a terminal and type `yes`.
+
+`cao act propose open_pr` takes the options of `check` and always makes that one read with `gh`.
+`cao act status` lists what waits, and `cao act status ID` shows one in full.
 
 ## How to drive it
 
@@ -43,10 +49,15 @@ incomplete: base_assumed · what the local base holds was not scanned; GitHub ma
 Measurement incomplete · nothing was sent · exit 3
 ```
 
+`cao act status` then prints `Nothing waits for a person`. To see a proposal, run
+`cao act propose open_pr` in a clone of a GitHub repository that your `gh` login can read, and then
+`cao act status ID`. It only reads there. [Outward actions](../act.md#propose-a-pull-request) shows
+both outputs.
+
 ## What usually lies
 
 - Symptom: exit code 0, but the push must not go out. Cause: 0 says that everything was measured,
-  and a complete check can hold a blocker (`cli/commands/act.py:248`). Fix: read the decision.
+  and a complete check can hold a blocker (`cli/commands/act.py:321`). Fix: read the decision.
 - Symptom: a rule covers the action, but the decision is not `allow`. Cause: a refusal and a change in
   `.github` come before every rule, and a file that changed after the confirmation has no active
   rules (`services/actions/decision.py:94-108`). Fix: read the codes after the decision.
@@ -59,7 +70,7 @@ Measurement incomplete · nothing was sent · exit 3
 - Symptom: a push is always refused. Cause: CAO doesn't record yet who opened a branch
   (`branch_owner_unknown`, `services/actions/decision.py:88-90`). Fix: none yet.
 - Symptom: a secret is reported in a line you didn't touch. Cause: the file is new at that path, for
-  example renamed, or a line of the same match changed (`services/actions/git_facts.py:320-347`).
+  example renamed, or a line of the same match changed (`services/actions/git_facts.py:351-378`).
   Fix: look at the line.
 - Symptom: nothing was found, but it doesn't say `no pattern match`. Cause: not everything was
   scanned, for example offline or in a shallow clone (`services/actions/measure.py:120`). Fix: fetch,
@@ -68,5 +79,14 @@ Measurement incomplete · nothing was sent · exit 3
   local base that is behind GitHub leaves out too little (`services/actions/measure.py:91-98`). Fix:
   fetch, or use `--online`.
 - Symptom: a change with an image is never complete. Cause: a text scan can't read it, so it
-  reports `content_opaque` and `lines_unknown` (`services/actions/git_facts.py:108-117`,
+  reports `content_opaque` and `lines_unknown` (`services/actions/git_facts.py:113-121`,
   `services/actions/measure.py:112-113`). Fix: none; look at the file yourself.
+- Symptom: a rule allows it, but the proposal still waits. Cause: `propose` saves everything that
+  isn't refused as waiting (`services/actions/proposals.py:81`). Fix: none; that is meant.
+- Symptom: the branch has a new commit, but `status` shows the old one. Cause: a proposal is a copy
+  (`services/actions/proposals.py:77`). Fix: reject it and propose again.
+- Symptom: `status ID` shows the text, but no size and no secret scan. Cause: the clone was deleted
+  or moved, and the copy borrows its older history (`services/actions/git_facts.py:166`). Fix:
+  reject it and propose again.
+- Symptom: the same proposal gives back an old id. Cause: an identical one waits already
+  (`services/actions/store.py:151`). Fix: none; use that id.

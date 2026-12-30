@@ -19,6 +19,7 @@ what is open. If you remove or rename a table, do the same with its line.
 
 | Table | Organisation | Owner | Key changes | Reason |
 |---|---|---|---|---|
+| `act_actions` | yes | own | no | Pull requests that wait for a person, with their title and text, and the ended ones without. CAO makes the id. The row names the workplace, which a person chooses |
 | `backlog_acceptances` | yes | from `backlog_workplaces` | yes | Who accepted an item. The key holds the workplace name, which a person chooses |
 | `backlog_attempts` | yes | from `backlog_workplaces` | yes | Work on an item. The key holds the workplace name |
 | `backlog_component_schema` | no | none | no | Version numbers of the backlog tables |
@@ -96,7 +97,7 @@ Folders of other programs outside CAO's home, such as `~/.kiro/agents`, are not 
 | Store | Organisation | Owner | Key changes | Named by | Reason |
 |---|---|---|---|---|---|
 | `.env` | no | none | no | `constants.CAO_ENV_FILE` | The operator's variables for the installation |
-| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
+| `act` | yes | own | yes | - | A person's rules for outward actions, and the confirmation of them, in one folder per workplace. Below it, one folder per waiting proposal in `act_actions` with a copy of its commits. The person chooses the name that is the folder; `backlog_workplaces` need not have it |
 | `agent-context` | yes | not decided | yes | `constants.AGENT_CONTEXT_DIR` | Copies of installed profiles, named after the profile. Open: is it the person who installed it, or the profile's owner? The profile can be custom or built in |
 | `agent-plugin-data` | not decided | not decided | not decided | `constants.AGENT_PLUGIN_DATA_DIR` | What plugins store. Open: one folder per plugin, or per plugin and owner? |
 | `agent-plugins` | no | none | no | `constants.AGENT_PLUGINS_DIR` | Plugins that the operator installed for everybody |

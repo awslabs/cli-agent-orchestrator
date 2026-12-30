@@ -95,7 +95,8 @@ def is_repository(name: str) -> bool:
     return re.fullmatch(REPOSITORY, name) is not None
 
 
-def _folder(workplace: str) -> Path:
+def workplace_folder(workplace: str) -> Path:
+    """Where everything of one workplace lies in CAO's home."""
     if not is_workplace(workplace):
         raise ValueError("not a workplace name")
     return CAO_HOME_DIR / "act" / workplace
@@ -209,7 +210,7 @@ def load_rules(workplace: str) -> Rules:
 
     A later send has to read them again and to decide again: this is one moment.
     """
-    folder = _folder(workplace)
+    folder = workplace_folder(workplace)
     path = folder / "rules.json"
 
     def rules(status: Status, detail: str, *found: Any) -> Rules:

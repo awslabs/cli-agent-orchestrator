@@ -223,7 +223,10 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::Tui,
     CommandId::Update,
     CommandId::ActCheck,
+    CommandId::ActPropose,
+    CommandId::ActReject,
     CommandId::ActRules,
+    CommandId::ActStatus,
     CommandId::AgentAssign,
     CommandId::AgentCancel,
     CommandId::AgentHandoff,
@@ -440,8 +443,14 @@ command_ids! {
     // cao act *
     /// `cao act check` (#2056)
     ActCheck,
+    /// `cao act propose` (#2056)
+    ActPropose,
+    /// `cao act reject` (#2056)
+    ActReject,
     /// `cao act rules` (#2056)
     ActRules,
+    /// `cao act status` (#2056)
+    ActStatus,
 
     // `cao agent *`
     /// `cao agent assign`
@@ -849,6 +858,37 @@ fn entry(id: CommandId) -> Command {
             ],
             handoff_reason: None,
         },
+        CommandId::ActPropose => Command {
+            id: CommandId::ActPropose,
+            parent: Some("act"),
+            leaf_name: "propose",
+            summary: "Save a pull request that you want to open, for a person to read.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "kind", required: true, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
+                Param { name: "--repo", required: true, kind: ParamKind::Text },
+                Param { name: "--base", required: false, kind: ParamKind::Text },
+                Param { name: "--head", required: false, kind: ParamKind::Text },
+                Param { name: "--branch", required: false, kind: ParamKind::Text },
+                Param { name: "--title-file", required: false, kind: ParamKind::Text },
+                Param { name: "--body-file", required: false, kind: ParamKind::Text },
+                Param { name: "--json", required: false, kind: ParamKind::Flag },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::ActReject => Command {
+            id: CommandId::ActReject,
+            parent: Some("act"),
+            leaf_name: "reject",
+            summary: "End a proposal that waits.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "action_id", required: true, kind: ParamKind::Text },
+                Param { name: "--reason", required: false, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
         CommandId::ActRules => Command {
             id: CommandId::ActRules,
             parent: Some("act"),
@@ -858,6 +898,18 @@ fn entry(id: CommandId) -> Command {
             params: &[
                 Param { name: "action", required: false, kind: ParamKind::Text },
                 Param { name: "--workplace", required: true, kind: ParamKind::Text },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::ActStatus => Command {
+            id: CommandId::ActStatus,
+            parent: Some("act"),
+            leaf_name: "status",
+            summary: "List the proposals that wait for a person, or show one in full.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "action_id", required: false, kind: ParamKind::Text },
+                Param { name: "--all", required: false, kind: ParamKind::Flag },
             ],
             handoff_reason: None,
         },
@@ -2690,7 +2742,10 @@ mod tests {
                     CommandId::Tui => CommandId::Tui,
                     CommandId::Update => CommandId::Update,
                     CommandId::ActCheck => CommandId::ActCheck,
+                    CommandId::ActPropose => CommandId::ActPropose,
+                    CommandId::ActReject => CommandId::ActReject,
                     CommandId::ActRules => CommandId::ActRules,
+                    CommandId::ActStatus => CommandId::ActStatus,
                     CommandId::AgentAssign => CommandId::AgentAssign,
                     CommandId::AgentCancel => CommandId::AgentCancel,
                     CommandId::AgentHandoff => CommandId::AgentHandoff,
@@ -2857,7 +2912,10 @@ mod tests {
                 CommandId::Tui,
                 CommandId::Update,
                 CommandId::ActCheck,
+                CommandId::ActPropose,
+                CommandId::ActReject,
                 CommandId::ActRules,
+                CommandId::ActStatus,
                 CommandId::AgentAssign,
                 CommandId::AgentCancel,
                 CommandId::AgentHandoff,

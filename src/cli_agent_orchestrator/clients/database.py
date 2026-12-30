@@ -1940,6 +1940,19 @@ def init_db() -> None:
     # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
     # backfill (rerun on every start, idempotent) and approval reconcile can read them.
     _migrate_needs_you_record()
+    # Appended LAST (#2056). One new table, no shared columns, no backfill.
+    _migrate_act_actions()
+
+
+def _migrate_act_actions() -> None:
+    """Add the proposals of ``cao act``. A failure is raised: without the table none can be saved."""
+    import sqlite3
+
+    from cli_agent_orchestrator.constants import DATABASE_FILE
+    from cli_agent_orchestrator.services.actions.store import migrate
+
+    with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as connection:
+        migrate(connection)
 
 
 def _migrate_memory_receipts() -> None:

@@ -291,6 +291,10 @@ fn route(id: CommandId) -> Option<Route> {
         CommandId::ActCheck => None,
         // `cao act rules` — HIDE, no route: only a person in a terminal confirms the rules.
         CommandId::ActRules => None,
+        // `cao act propose`, `status`, `reject` — HIDE, no route: they work without a server.
+        CommandId::ActPropose => None,
+        CommandId::ActStatus => None,
+        CommandId::ActReject => None,
 
         // ── `cao agent *` — all six HIDE, no route (issue #616) ──────────────────────────
         // New CLI orchestration commands (assign/handoff/send-message/status/result/cancel), a

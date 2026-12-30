@@ -1,0 +1,188 @@
+"""The proposals of ``cao act``: one row each, in the table ``act_actions``.
+
+A proposal waits (``asked``) until it has ``ended``, with an outcome. Its title and text are kept
+exactly while it waits, and emptied in the same write that ends it. Each change and its ``act`` event
+are one transaction. The event has ids and states only.
+"""
+
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, fields
+from typing import Literal, Optional
+
+from pydantic import Field
+
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.models.event_store import (
+    EXTENSION_KINDS,
+    EventPayload,
+    register_namespace,
+)
+from cli_agent_orchestrator.services import event_store
+from cli_agent_orchestrator.services.settings_service import get_event_settings
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+WAIT_SECONDS = 3 * 24 * 60 * 60
+_BUSY_SECONDS = 5.0
+
+
+class ActEvent(EventPayload):
+    action_id: str = Field(max_length=32)
+    kind: str = Field(max_length=48)
+    state: Literal["asked", "ended"]
+    outcome: Optional[Literal["rejected", "expired"]] = None
+    launch_id: Optional[int] = None
+
+
+if "act" not in EXTENSION_KINDS:
+    register_namespace("act", ActEvent)
+
+
+@dataclass(frozen=True)
+class Action:
+    """One row. The fields are the columns. Times are whole seconds since 1970, in UTC."""
+
+    id: str
+    workplace: str
+    kind: str
+    repo: str
+    repo_id: str
+    base_ref: str
+    base_oid: str
+    destination_ref: str
+    head_oid: str
+    title: str | None
+    body: str | None
+    launch_id: int | None
+    created_at: int
+    state: str = "asked"
+    outcome: str | None = None
+    reason: str | None = None
+    ended_at: int | None = None
+
+    @property
+    def expires_at(self) -> int:
+        return self.created_at + WAIT_SECONDS
+
+
+_COLUMNS = ", ".join(field.name for field in fields(Action))
+# What makes two proposals the same. The base commit moves by itself, so it isn't part of it.
+_SAME = ("workplace", "kind", "repo_id", "base_ref", "destination_ref", "head_oid", "title", "body")
+
+
+class StoreError(Exception):
+    """The proposals can't be read or saved. The text says why."""
+
+
+def migrate(connection: sqlite3.Connection) -> None:
+    """Add the table. There is no CHECK on the state, because SQLite can't change one later."""
+    connection.execute("""CREATE TABLE IF NOT EXISTS act_actions (
+            id TEXT PRIMARY KEY, workplace TEXT NOT NULL, kind TEXT NOT NULL,
+            repo TEXT NOT NULL, repo_id TEXT NOT NULL,
+            base_ref TEXT NOT NULL, base_oid TEXT NOT NULL,
+            destination_ref TEXT NOT NULL, head_oid TEXT NOT NULL,
+            title TEXT, body TEXT, launch_id INTEGER, created_at INTEGER NOT NULL,
+            state TEXT NOT NULL, outcome TEXT, reason TEXT, ended_at INTEGER
+        )""")
+
+
+def prepare() -> None:
+    """Bring the database up to date. It holds the texts, so other users must not read it."""
+    from cli_agent_orchestrator.clients.database import init_db
+
+    init_db()
+    if constants.DATABASE_FILE.stat().st_mode & 0o077:
+        raise StoreError("other users can read CAO's database file; make it private: chmod 600")
+
+
+@contextmanager
+def _open(write: bool = False) -> Iterator[sqlite3.Connection]:
+    connection = sqlite3.connect(str(constants.DATABASE_FILE), timeout=_BUSY_SECONDS)
+    with closing_transaction(connection):
+        connection.row_factory = sqlite3.Row
+        if write:
+            connection.execute("PRAGMA secure_delete = ON")  # An emptied text leaves no trace.
+            connection.execute("BEGIN IMMEDIATE")
+        yield connection
+
+
+def _record(connection: sqlite3.Connection, action: Action) -> None:
+    if not get_event_settings()["enabled"]:
+        return
+    payload = {"action_id": action.id, "kind": action.kind, "state": action.state}
+    optional = {"outcome": action.outcome, "launch_id": action.launch_id}
+    event_store.append_transactional(
+        f"act.{action.state}",
+        conn=connection,
+        payload={**payload, **{key: value for key, value in optional.items() if value is not None}},
+        subject_type="act",
+        subject_id=action.id,
+    )
+
+
+def _find(connection: sqlite3.Connection, where: str, *values: object) -> list[Action]:
+    query = f"SELECT {_COLUMNS} FROM act_actions WHERE {where} ORDER BY created_at, id"
+    return [Action(**dict(row)) for row in connection.execute(query, values)]
+
+
+def _end(
+    connection: sqlite3.Connection, action_id: str, outcome: str, now: int, reason: str | None
+) -> Action | None:
+    """End a proposal that waits. None if it doesn't."""
+    changed = connection.execute(
+        "UPDATE act_actions SET state = 'ended', outcome = ?, reason = ?, ended_at = ?, "
+        "title = NULL, body = NULL WHERE id = ? AND state = 'asked'",
+        (outcome, reason, now, action_id),
+    )
+    if changed.rowcount != 1:
+        return None
+    [ended] = _find(connection, "id = ?", action_id)
+    _record(connection, ended)
+    return ended
+
+
+def _expire(connection: sqlite3.Connection, now: int) -> None:
+    for old in _find(connection, "state = 'asked' AND created_at <= ?", now - WAIT_SECONDS):
+        _end(connection, old.id, "expired", now, None)
+
+
+def save(action: Action) -> Action:
+    """Save a proposal. If the same one waits already, nothing is saved and that one is returned."""
+    same = " AND ".join(f"{name} IS ?" for name in _SAME)
+    values = asdict(action)
+    with _open(write=True) as connection:
+        _expire(connection, action.created_at)
+        wanted = [values[name] for name in _SAME]
+        if found := _find(connection, f"state = 'asked' AND {same}", *wanted):
+            return found[0]
+        marks = ", ".join(f":{name}" for name in values)
+        connection.execute(f"INSERT INTO act_actions ({_COLUMNS}) VALUES ({marks})", values)
+        _record(connection, action)
+    return action
+
+
+def reject(action_id: str, reason: str | None) -> Action | None:
+    """End a proposal. None if it doesn't wait (any more)."""
+    now = int(time.time())
+    with _open(write=True) as connection:
+        _expire(connection, now)
+        return _end(connection, action_id, "rejected", now, reason)
+
+
+def actions() -> list[Action]:
+    """Every proposal, oldest first. Those that waited too long are ended first."""
+    now = int(time.time())
+    with _open() as connection:
+        found = _find(connection, "1")
+    if any(action.state == "asked" and action.expires_at <= now for action in found):
+        with _open(write=True) as connection:
+            _expire(connection, now)
+            found = _find(connection, "1")
+    return found
+
+
+def is_waiting(action_id: str) -> bool:
+    with _open() as connection:
+        return bool(_find(connection, "id = ? AND state = 'asked'", action_id))

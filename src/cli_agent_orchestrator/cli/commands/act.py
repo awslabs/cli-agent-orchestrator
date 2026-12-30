@@ -1,17 +1,31 @@
-"""``cao act``: check what an outward action would make public, by your rules. Nothing is sent."""
+"""``cao act``: check what an outward action would make public, and save it for a person to read.
+
+Nothing is sent.
+"""
 
 import json
 import os
 import re
+import shlex
+import sqlite3
 import sys
 import termios
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import click
 
-from cli_agent_orchestrator.services.actions import git_facts, github_facts
+from cli_agent_orchestrator.services.actions import (
+    git_facts,
+    github_facts,
+    proposals,
+)
 from cli_agent_orchestrator.services.actions import rules as action_rules
+from cli_agent_orchestrator.services.actions import snapshot, store
 from cli_agent_orchestrator.services.actions.decision import (
     Context,
     Decision,
@@ -29,25 +43,33 @@ from cli_agent_orchestrator.services.actions.models import (
     Reason,
     Unmeasured,
 )
+from cli_agent_orchestrator.services.actions.programs import find_program
 from cli_agent_orchestrator.services.actions.rules import Rules
-from cli_agent_orchestrator.services.actions.text import printable
+from cli_agent_orchestrator.services.actions.text import printable, quoted
 from cli_agent_orchestrator.services.config_service import ConfigService
 
 _REPOSITORY = re.compile(rf"(?:([A-Za-z0-9.-]+)/)?({action_rules.REPOSITORY})")
 _MAX_TEXT_BYTES = 1024 * 1024
 _SHOWN_FINDINGS = 20
+_SHOWN_COMMITS = 50
+# What GitHub takes for a pull request.
+_MAX_TITLE, _MAX_BODY = 256, 65536
 _TARGET = ("workplace", "host", "base_repo", "base_ref", "push_repo", "destination_ref")
 
 
 @click.group()
 def act() -> None:
-    """Check what an outward action would make public."""
+    """Check what an outward action would make public, and keep proposals for a person."""
+
+
+def _require_enabled() -> None:
+    if ConfigService.get("act.enabled") is not True:
+        raise click.UsageError("cao act is off. Switch it on: cao config set act.enabled true")
 
 
 def _start(workplace: str) -> None:
-    """What every command here needs first."""
-    if ConfigService.get("act.enabled") is not True:
-        raise click.UsageError("cao act is off. Switch it on: cao config set act.enabled true")
+    """What every command for one workplace needs first."""
+    _require_enabled()
     if not action_rules.is_workplace(workplace):
         raise click.UsageError("--workplace takes lower-case letters, digits, - and _")
 
@@ -76,7 +98,11 @@ def _text(path: Path | None, option: str) -> str | None:
 
 
 def _document(
-    intent: ActionIntent, result: Measurement, decision: Decision, rules: Rules
+    intent: ActionIntent,
+    result: Measurement,
+    decision: Decision,
+    rules: Rules,
+    mode: str = "preview",
 ) -> dict[str, Any]:
     """The versioned JSON answer. A null fact is unknown, and a reason says why."""
     diff, history = result.diff, result.history
@@ -110,7 +136,7 @@ def _document(
         measurement["open_pull_request"] = result.remote.pull_request
     return {
         "schema_version": 1,
-        "mode": "preview",
+        "mode": mode,
         "kind": intent.kind,
         "target": {name: printable(getattr(intent, name)) for name in _TARGET},
         "measurement": measurement,
@@ -140,19 +166,10 @@ def _decision_line(result: Measurement, decision: Decision, rules: Rules) -> str
     return " · ".join([f"Decision: {decision.answer}", *why])
 
 
-def _lines(
-    intent: ActionIntent, decision: str, answer: dict[str, Any], exit_code: int
-) -> list[str]:
-    """The same answer for a person."""
+def _measured(answer: dict[str, Any]) -> list[str]:
+    """The size, the commits and the secret scan, for a person."""
     target, facts = answer["target"], answer["measurement"]
-    reasons = [f"{r['effect']}: {r['code']} · {r['detail']}" for r in answer["reasons"]]
-    blockers = [line for line in reasons if line.startswith("blocker")]
-    look = [line for line in reasons if line.startswith("notice: possible_secret")]
-    branches = f"{target['destination_ref']} → {target['base_ref']}"
-    # A complete check is not a clear one, so what blocks comes first.
-    lines = [f"Preview · {target['base_repo']} · {branches}", decision, *blockers, *look]
-    if intent.title is not None:
-        lines.append(f"Title: {printable(intent.title)}")
+    lines = []
     if facts["files"] is None:
         lines.append("Size unknown")
     else:
@@ -169,13 +186,17 @@ def _lines(
         scan += ", but not everything was scanned"
     if facts["matches_before"]:
         scan += f"; matches that were there before: {facts['matches_before']}"
-    lines += [f"Secret scan: {scan}", f"Destination {facts['destination']}"]
-    if intent.kind == "push_branch":
-        answers = {True: "yes", False: "no", None: "unknown"}
-        lines.append(f"Fast-forward: {answers[facts['fast_forward']]}")
+    return [*lines, f"Secret scan: {scan}"]
+
+
+def _found(answer: dict[str, Any]) -> list[str]:
+    """Where a secret pattern matched."""
     # Keys come first, so a long list can't hide one. A person who is asked has to see every place.
-    findings = sorted(facts["findings"], key=lambda finding: finding["pattern"] in BROAD_PATTERNS)
+    findings = sorted(
+        answer["measurement"]["findings"], key=lambda finding: finding["pattern"] in BROAD_PATTERNS
+    )
     shown = len(findings) if answer["decision"]["answer"] == "ask" else _SHOWN_FINDINGS
+    lines = []
     for finding in findings[:shown]:
         where = finding["source"].replace("_", " ")
         where += f" {finding['path']}" if finding["path"] else ""
@@ -184,36 +205,102 @@ def _lines(
         lines.append(f"Secret pattern {finding['pattern']} in {where}")
     if (more := len(findings) - shown) > 0:
         lines.append(f"{more} more matches; --json lists all")
+    return lines
+
+
+def _lines(
+    intent: ActionIntent, decision: str, answer: dict[str, Any], exit_code: int
+) -> list[str]:
+    """The same answer for a person."""
+    target, facts = answer["target"], answer["measurement"]
+    reasons = [f"{r['effect']}: {r['code']} · {r['detail']}" for r in answer["reasons"]]
+    blockers = [line for line in reasons if line.startswith("blocker")]
+    look = [line for line in reasons if line.startswith("notice: possible_secret")]
+    branches = f"{target['destination_ref']} → {target['base_ref']}"
+    # A complete check is not a clear one, so what blocks comes first.
+    lines = [
+        f"{answer['mode'].capitalize()} · {target['base_repo']} · {branches}",
+        decision,
+        *blockers,
+        *look,
+    ]
+    if intent.title is not None:
+        lines.append(f"Title: {printable(intent.title)}")
+    lines += [*_measured(answer), f"Destination {facts['destination']}"]
+    if intent.kind == "push_branch":
+        answers = {True: "yes", False: "no", None: "unknown"}
+        lines.append(f"Fast-forward: {answers[facts['fast_forward']]}")
+    lines += _found(answer)
     lines += [line for line in reasons if line not in blockers + look]
     ending = f" · blockers: {len(blockers)}" if blockers else ""
     ending += f" · exit {exit_code}" if exit_code else ""
     return [*lines, f"Measurement {facts['status']} · nothing was sent{ending}"]
 
 
-@act.command()
-@click.argument("kind")
-@click.option("--workplace", required=True, help="Short name of your workplace.")
-@click.option("--repo", required=True, help="GitHub repository, OWNER/NAME.")
-@click.option("--base", default="", help="Branch the change is compared with.")
-@click.option("--local-base", help="Local revision to compare with if GitHub's can't be used.")
-@click.option("--head", default="HEAD", show_default=True, help="Local revision to send.")
-@click.option("--branch", default="", help="Branch name on GitHub.")
-@click.option("--title-file", type=click.Path(path_type=Path), help="File with the exact title.")
-@click.option("--body-file", type=click.Path(path_type=Path), help="File with the exact text.")
-@click.option("--online", is_flag=True, help="Ask GitHub once, through your own gh.")
-@click.option("--json", "as_json", is_flag=True, help="Print one JSON object.")
-def check(
+def _target_options(command: Callable[..., None]) -> Callable[..., None]:
+    """The options that say what goes where. ``check`` and ``propose`` have the same."""
+    file = click.Path(path_type=Path)
+    for option in reversed(
+        [
+            click.argument("kind"),
+            click.option("--workplace", required=True, help="Short name of your workplace."),
+            click.option("--repo", required=True, help="GitHub repository, OWNER/NAME."),
+            click.option("--base", default="", help="Branch the change is compared with."),
+            click.option(
+                "--head", default="HEAD", show_default=True, help="Local revision to send."
+            ),
+            click.option("--branch", default="", help="Branch name on GitHub."),
+            click.option("--title-file", type=file, help="File with the exact title."),
+            click.option("--body-file", type=file, help="File with the exact text."),
+            click.option("--json", "as_json", is_flag=True, help="Print one JSON object."),
+        ]
+    ):
+        command = option(command)
+    return command
+
+
+def _intent(
     kind: str,
     workplace: str,
     repo: str,
     base: str,
-    local_base: str | None,
     head: str,
     branch: str,
     title_file: Path | None,
     body_file: Path | None,
+    is_branch_name: Callable[[str], bool] | None = None,
+) -> tuple[ActionIntent, Reason | None]:
+    """What is wanted, and why git could not check the branch names, if it couldn't."""
+    is_branch_name = is_branch_name or git_facts.is_branch_name
+    host, repo = _repository(repo)
+    unchecked: Reason | None = None
+    if kind in MEASURED_KINDS:
+        for option, name in (("--base", base), ("--branch", branch)):
+            try:
+                if not is_branch_name(name):
+                    raise click.UsageError(f"{option} needs a branch name")
+            except Unmeasured as error:
+                unchecked = error.reason
+        if kind == "open_pr" and title_file is None:
+            raise click.UsageError("open_pr needs --title-file")
+        if kind == "push_branch" and (title_file or body_file):
+            raise click.UsageError("push_branch sends no title or text")
+    title, body = _text(title_file, "--title-file"), _text(body_file, "--body-file")
+    intent = ActionIntent(workplace, kind, host, repo, base, repo, branch, head, title, body)
+    return intent, unchecked
+
+
+@act.command()
+@_target_options
+@click.option("--local-base", help="Local revision to compare with if GitHub's can't be used.")
+@click.option("--online", is_flag=True, help="Ask GitHub once, through your own gh.")
+def check(
+    kind: str,
+    workplace: str,
+    local_base: str | None,
     online: bool,
     as_json: bool,
+    **target: Any,
 ) -> None:
     """Measure an action and send nothing. KIND is open_pr or push_branch.
 
@@ -224,21 +311,7 @@ def check(
     _start(workplace)
     if kind not in MEASURED_KINDS + RESERVED_KINDS:
         raise click.UsageError(f"not supported yet; KIND can be {' or '.join(MEASURED_KINDS)}")
-    host, repo = _repository(repo)
-    unchecked: Reason | None = None
-    if kind in MEASURED_KINDS:
-        for option, name in (("--base", base), ("--branch", branch)):
-            try:
-                if not git_facts.is_branch_name(name):
-                    raise click.UsageError(f"{option} needs a branch name")
-            except Unmeasured as error:
-                unchecked = error.reason
-        if kind == "open_pr" and title_file is None:
-            raise click.UsageError("open_pr needs --title-file")
-        if kind == "push_branch" and (title_file or body_file):
-            raise click.UsageError("push_branch sends no title or text")
-    title, body = _text(title_file, "--title-file"), _text(body_file, "--body-file")
-    intent = ActionIntent(workplace, kind, host, repo, base, repo, branch, head, title, body)
+    intent, unchecked = _intent(kind, workplace, **target)
     if unchecked:
         result = Measurement((unchecked,), intent=intent)
     else:
@@ -255,6 +328,193 @@ def check(
     )
     if exit_code:
         raise click.exceptions.Exit(exit_code)
+
+
+@contextmanager
+def _proposals(failed: str) -> Iterator[None]:
+    """The saved proposals, up to date. ``failed`` is what to say if they can't be used."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        store.prepare()
+        yield
+    except (sqlite3.Error, SQLAlchemyError, OSError, store.StoreError) as error:
+        cause = getattr(error, "orig", None) or getattr(error, "strerror", None) or error
+        raise click.ClickException(f"{failed}: {printable(str(cause))}") from None
+
+
+def _when(seconds: int) -> str:
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _check_texts(intent: ActionIntent) -> None:
+    title, body = intent.title or "", intent.body or ""
+    if not title or title != title.strip() or len(title.splitlines()) != 1:
+        hint = "write the file without a newline at the end"
+        raise click.UsageError(f"the title must be one line without spaces around it; {hint}")
+    for name, text, limit in (("title", title, _MAX_TITLE), ("text", body, _MAX_BODY)):
+        if len(text) > limit:
+            raise click.UsageError(f"the {name} has {len(text)} characters; GitHub takes {limit}")
+        if "\0" in text:
+            raise click.UsageError(f"the {name} has a NUL character")
+
+
+@act.command()
+@_target_options
+def propose(kind: str, workplace: str, as_json: bool, **target: Any) -> None:
+    """Save a pull request that you want to open, for a person to read. Nothing is sent.
+
+    KIND is open_pr. GitHub is asked once. The commits, the title and the text are copied, so later
+    changes in the clone don't change the proposal. Exit code 0: saved. 1: refused. 2: wrong use,
+    or switched off. 3: something is unknown. Only with 0 something is saved.
+    """
+    _start(workplace)
+    if kind != "open_pr":
+        raise click.UsageError("not supported yet; KIND can be open_pr")
+    try:
+        is_branch_name = partial(git_facts.is_branch_name, git=find_program("git"))
+        intent, unchecked = _intent(kind, workplace, **target, is_branch_name=is_branch_name)
+    except Unmeasured as error:
+        raise click.ClickException(f"nothing was saved: {error.reason.detail}") from None
+    if unchecked:
+        raise click.ClickException(f"nothing was saved: {unchecked.detail}")
+    _check_texts(intent)
+    with _proposals("nothing was saved"):
+        proposal = proposals.propose(intent, os.getcwd())
+    result, action = proposal.result, proposal.action
+    exit_code = 0 if action else 1 if result.complete else 3
+    answer = _document(intent, result, proposal.decision, proposal.rules, "proposal")
+    if action:
+        answer["action"] = {"id": action.id, "state": "asked", "expires_at": action.expires_at}
+    else:
+        answer["action"] = None
+    if as_json:
+        click.echo(json.dumps(answer))
+    else:
+        decision = _decision_line(result, proposal.decision, proposal.rules)
+        lines = _lines(intent, decision, answer, exit_code)
+        if action:
+            saved = "Saved as" if proposal.is_new else "The same proposal is waiting already:"
+            lines.append(
+                f"{saved} {action.id} · waits for a person until {_when(action.expires_at)}"
+            )
+            lines.append(f"A person can read it with: cao act status {action.id}")
+        else:
+            lines.append("Nothing was saved")
+        click.echo("\n".join(lines))
+    if exit_code:
+        raise click.exceptions.Exit(exit_code)
+
+
+def _state(action: store.Action) -> str:
+    return "waiting" if action.state == "asked" else str(action.outcome)
+
+
+def _asked_by(action: store.Action) -> str:
+    from cli_agent_orchestrator.clients.database import get_launch_records_by_ids
+
+    if action.launch_id is None:
+        return "not known (no launch of CAO)"
+    record = get_launch_records_by_ids([action.launch_id]).get(action.launch_id) or {}
+    name = record.get("target_name")
+    return f"launch {action.launch_id}" + (f" ({printable(str(name))})" if name else "")
+
+
+def _text_lines(text: str | None) -> list[str]:
+    """Each line behind a mark, so that no line of the text can look like one of CAO."""
+    if not text:
+        return ["Text: none"]
+    lines = text.split("\n")
+    ending = [] if lines[-1] == "" else ["(no newline at the end)"]
+    return [
+        "Text:",
+        *(f"  | {quoted(line)}" for line in (lines if ending else lines[:-1])),
+        *ending,
+    ]
+
+
+def _details(action: store.Action) -> list[str]:
+    """One proposal for a person: all that would become public."""
+    branches = f"{quoted(action.destination_ref)} → {quoted(action.base_ref)}"
+    lines = [
+        f"Open a pull request in {quoted(action.repo)} · {branches}",
+        f"Proposal {action.id} · {_state(action)} · workplace {action.workplace}",
+        f"Asked by: {_asked_by(action)}, {_when(action.created_at)}",
+    ]
+    if action.state != "asked":
+        lines.append(f"Ended: {_when(action.ended_at or 0)}; title, text and copy were removed")
+        return lines + ([f"Reason: {printable(action.reason)}"] if action.reason else [])
+    lines.append(f"Waits until: {_when(action.expires_at)}")
+    try:
+        proposal, commits = proposals.look_at(action)
+    except Unmeasured as error:
+        lines.append("The commits can't be read, so their size and the secret scan are missing:")
+        lines.append(f"  {error.reason.detail}")
+    else:
+        result, intent = proposal.result, proposal.result.intent
+        assert intent is not None  # Measured above.
+        answer = _document(intent, result, proposal.decision, proposal.rules)
+        lines.append(f"GitHub's {quoted(action.base_ref)} was at {action.base_oid} then")
+        if proposal.decision.answer == "refuse":
+            lines.append(_decision_line(result, proposal.decision, proposal.rules))
+        listed = [f"  | {oid[:12]} {quoted(line)}" for oid, line in commits[:_SHOWN_COMMITS]]
+        if (more := len(commits) - _SHOWN_COMMITS) > 0:
+            listed.append(f"  {more} more; the history command below shows all")
+        *size, scan = _measured(answer)
+        lines += [*size, *listed, scan, *_found(answer)]
+        lines += [f"{reason.effect}: {reason.code} · {reason.detail}" for reason in result.reasons]
+        folder = shlex.quote(str(snapshot.snapshot_path(action.workplace, action.id)))
+        lines.append(f"Changes: git -C {folder} diff {action.base_oid}...{action.head_oid}")
+        lines.append(f"History: git -C {folder} log -p {action.base_oid}..{action.head_oid}")
+    lines.append(f"Title: {quoted(action.title or '')}")
+    lines += _text_lines(action.body)
+    lines.append("A backslash is shown as two, a control or invisible character as an escape.")
+    return [*lines, "Nothing was sent"]
+
+
+@act.command()
+@click.argument("action_id", metavar="[ID]", required=False)
+@click.option("--all", "show_all", is_flag=True, help="List the ended ones, too.")
+def status(action_id: str | None, show_all: bool) -> None:
+    """List the proposals that wait for a person, or show one in full. GitHub isn't asked."""
+    _require_enabled()
+    with _proposals("the proposals can't be read"):
+        found = store.actions()
+        snapshot.sweep(store.is_waiting)
+        if action_id is not None:
+            action = next((action for action in found if action.id == action_id), None)
+            if action is None:
+                raise click.ClickException(f"there is no proposal {quoted(action_id)}")
+            details = "\n".join(_details(action))
+    if action_id is not None:
+        click.echo(details)
+        return
+    waiting = [action for action in found if action.state == "asked"]
+    for action in found if show_all else waiting:
+        until = f" · until {_when(action.expires_at)}" if action.state == "asked" else ""
+        where = f"{quoted(action.repo)} · {quoted(action.destination_ref)}"
+        click.echo(f"{action.id}  {_state(action):8}  {action.kind}  {where}{until}")
+    if not waiting:
+        click.echo("Nothing waits for a person")
+    if not show_all and (ended := len(found) - len(waiting)):
+        click.echo(f"{ended} ended; --all lists them")
+
+
+@act.command()
+@click.argument("action_id", metavar="ID")
+@click.option("--reason", help="Why, for whoever proposed it. At most 500 characters.")
+def reject(action_id: str, reason: str | None) -> None:
+    """End a proposal that waits. Its title, its text and the copy of its commits are removed."""
+    _require_enabled()
+    if reason is not None and len(reason) > 500:
+        raise click.UsageError("--reason takes at most 500 characters")
+    with _proposals("nothing was changed"):
+        action = store.reject(action_id, reason)
+        if action is None:
+            raise click.ClickException(f"no proposal {quoted(action_id)} is waiting")
+    click.echo(f"Rejected {action.id} · nothing was sent")
+    if not snapshot.remove(action.workplace, action.id):
+        click.echo("The copy of its commits could not be removed; the next command tries again")
 
 
 def _is_terminal() -> bool:

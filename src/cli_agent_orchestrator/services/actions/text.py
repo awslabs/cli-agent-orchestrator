@@ -13,6 +13,18 @@ def find_patterns(text: str) -> list[tuple[str, int]]:
     return [(name, line) for line, name in sorted(lines.items())]
 
 
+def quoted(text: str) -> str:
+    """``text`` on one line, so that two different texts never look the same. Nothing is hidden."""
+    return "".join(
+        (
+            char
+            if char.isprintable() and char != "\\"
+            else char.encode("unicode_escape", "surrogatepass").decode()
+        )
+        for char in text
+    )
+
+
 def printable(text: str) -> str:
     """``text`` on one line, control and invisible characters escaped, a secret replaced."""
     if scan_for_secrets(text) is not None:

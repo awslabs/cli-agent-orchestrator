@@ -15,13 +15,13 @@ Each returned event contains `seq`, `id` (UUID), `ts` (UTC timestamp), `kind`,
 `kind_version`, `subject_type`, `subject_id`, `actor_type`, `actor_id`,
 `correlation_id`, `traceparent`, `payload` (JSON object), `tenant_id`, and
 `owner_id`. Nullable fields may be null. Core `subject_type` values are
-`session`, `terminal`, `message`, `assignment`, and `needs_you` (store markers have no
+`session`, `terminal`, `message`, `assignment`, `needs_you`, and `act` (store markers have no
 subject).
 
 Core version-one kinds: `session.created`, `session.ended`, `terminal.created`,
 `terminal.ended`, `message.queued`, `message.delivered`, `message.failed`,
 `message.read`, `assignment.opened`, `assignment.closed`, `needs_you.opened`,
-`needs_you.closed`, `store.gap`, `store.pruned`.
+`needs_you.closed`, `act.asked`, `act.ended`, `store.gap`, `store.pruned`.
 The `terminal.created` payload always includes `caller_id`, including null for a
 root. It can also include `parent`, the launch's resolved lineage parent (the same
 values as its `spawn_edges` row): `version` (this object's schema version, now `1`),
@@ -81,6 +81,17 @@ or other free text:
 
 Rows that existed before recording was on get no `needs_you.opened`; their later close is still
 recorded. The events do not name who answered.
+
+### Outward action events
+
+`act.asked` is written when [`cao act propose`](act.md#propose-a-pull-request) saves a proposal, and
+`act.ended` when a proposal ends, in the same transaction as the row in `act_actions`. If that
+write fails, the proposal is not saved. With `events.enabled` off, only the row is written.
+`subject_type` is `act` and `subject_id` is the id of the proposal. The payload has `action_id`,
+`kind` (today always `open_pr`), `state` (`asked` or `ended`), `outcome` (`rejected` or `expired`,
+only on `act.ended`) and `launch_id`, the launch that asked, if CAO knows it. It never has the
+title, the text, the repository or the reason. A proposal that ran out of time gets its `act.ended`
+when the next `cao act` command looks, so the event's `ts` can be later.
 
 ## HTTP API
 

@@ -7,7 +7,7 @@ but a full answer about the repository that was asked for leaves the facts unkno
 import json
 import os
 from dataclasses import replace
-from typing import Any
+from typing import Any, Literal
 
 from cli_agent_orchestrator.services.actions.git_facts import is_oid
 from cli_agent_orchestrator.services.actions.models import (
@@ -22,6 +22,7 @@ GH_TIMEOUT_SECONDS = 30.0
 _QUERY = """
 query($owner: String!, $name: String!, $base: String!, $destination: String!, $branch: String!) {
   repository(owner: $owner, name: $name) {
+    id
     nameWithOwner
     base: ref(qualifiedName: $base) { target { oid } }
     destination: ref(qualifiedName: $destination) { target { oid } }
@@ -47,8 +48,11 @@ def _ref(node: Any) -> RemoteRef:
     return RemoteRef("present", oid)
 
 
-def read_target(intent: ActionIntent) -> RemoteFacts:
-    """The base ref, the destination ref and an open pull request from it, in one read."""
+def read_target(intent: ActionIntent, gh: str = "gh") -> RemoteFacts:
+    """The base ref, the destination ref and an open pull request from it, in one read.
+
+    ``gh`` is the program to run.
+    """
     owner, name = intent.base_repo.split("/")
     fields = {
         "query": _QUERY,
@@ -65,7 +69,7 @@ def read_target(intent: ActionIntent) -> RemoteFacts:
     # update checks and telemetry are off because each would be another request.
     outcome = run_git(
         args,
-        prefix=("gh", "api"),
+        prefix=(gh, "api"),
         env={
             **os.environ,
             "GH_PROMPT_DISABLED": "1",
@@ -93,6 +97,9 @@ def read_target(intent: ActionIntent) -> RemoteFacts:
         repository = reply["data"]["repository"]
         if repository["nameWithOwner"].lower() != intent.base_repo.lower():
             return _unknown("repository_mismatch", "GitHub answered for another repository")
+        repository_id = repository["id"]
+        if not isinstance(repository_id, str) or not repository_id:
+            raise ValueError("not an id")
         base, destination = _ref(repository["base"]), _ref(repository["destination"])
         nodes = repository["pullRequests"]["nodes"]
         more = repository["pullRequests"]["pageInfo"]["hasNextPage"]
@@ -103,6 +110,7 @@ def read_target(intent: ActionIntent) -> RemoteFacts:
         if more and not own:
             cut_off = _unknown("github_truncated", "GitHub listed only some pull requests")
             return replace(cut_off, base=base, destination=destination)
-        return RemoteFacts(base, destination, "open" if own else "none")
+        pull_request: Literal["open", "none"] = "open" if own else "none"
+        return RemoteFacts(base, destination, pull_request, repository_id=repository_id)
     except (ValueError, KeyError, TypeError, AttributeError):
         return _unknown("github_reply_invalid", "GitHub's answer was not in the expected form")
