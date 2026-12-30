@@ -164,7 +164,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         )
 
         report = ExportReport()
-        topics = self._collect_topics(scope, scope_id, include_history, redact, report)
+        topics = self._collect_topics(scope, scope_id, dest_real, include_history, redact, report)
         dest_real.mkdir(parents=True, exist_ok=True)
 
         # Bundle-relative path per surviving (scope_id, key) — the See-Also
@@ -659,6 +659,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         self,
         scope: str,
         scope_id: Optional[str],
+        dest: Path,
         include_history: bool,
         redact: bool,
         report: ExportReport,
@@ -727,7 +728,10 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 history_text = file_content[history_start:history_end].rstrip("\n") + "\n"
 
             history_gap = 0
-            if include_history and is_unreadable_archive(file_content):
+            # An earlier export's history file stays in dest, so it needs the warning too.
+            folder = entry_scope_id if scope in _NESTED_SCOPES and entry_scope_id else ""
+            older = dest / _HISTORY_DIR / folder / f"{entry['key']}.md"
+            if (include_history or older.exists()) and is_unreadable_archive(file_content):
                 logger.warning("okf_export_unreadable_state_history key=%s", entry["key"])
                 history_gap = archive_line_number(file_content)
             if include_history and (state := read_state_topic(file_content)):

@@ -123,7 +123,11 @@ Relationship editing and vault operations are not covered by these drive steps.
 
 The native OKF archive backend exports and imports bundles
 (`OkfArchiveBackend.export_bundle` and `OkfArchiveBackend.import_bundle` in
-`src/cli_agent_orchestrator/services/memory_archive/okf.py`);
+`src/cli_agent_orchestrator/services/memory_archive/okf.py`).
+When a note's history may be incomplete, the bundle's `index.md` names the note under
+`History may be incomplete`, and `GET /memory/export` gives the number of such notes in the
+`X-CAO-Incomplete-History` header (`export_memories_endpoint` in
+`src/cli_agent_orchestrator/api/main.py`).
 `ClaudeCodeAutoMemoryBackend.import_bundle` in
 `src/cli_agent_orchestrator/services/memory_archive/claude_code_auto_memory.py`
 imports direct Claude Code auto-memory notes without writing back to the provider.

@@ -502,6 +502,59 @@ def test_a_second_export_leaves_the_index_with_an_incomplete_history_alone(
     assert (out / "index.md").read_bytes() == index
 
 
+@pytest.mark.parametrize("prune", [(), ("--prune",)], ids=["keep", "prune"])
+@pytest.mark.parametrize("scope", ["global", "session", "agent"])
+def test_a_later_export_without_history_still_names_the_incomplete_file(
+    service, monkeypatch, tmp_path, caplog, scope, prune
+):
+    def save(text, name):
+        context = {"session_name": name, "agent_profile": name}
+        saved = service.store(
+            text, scope=scope, key=f"status-{name}", kind="state", terminal_context=context
+        )
+        return Path(asyncio.run(saved).file_path)
+
+    for text in ("Archived.", "Older visible.", "Current."):
+        settings_service.set_memory_setting("state.replace", text != "Current.")
+        bad, _ = save(text, "bad"), save(text, "good")
+    intact = bad.read_text()
+    damage_marker(bad, "count")
+    flags = ("--scope", scope, "--include-private")
+    folder = "" if scope == "global" else "bad/"
+    out = tmp_path / "out"
+    history_file = out / "history" / folder / "status-bad.md"
+
+    export(service, monkeypatch, out, *flags, "--include-history")
+    index, partial = (out / "index.md").read_bytes(), history_file.read_bytes()
+    assert b"Older visible." in partial and b"Archived." not in partial
+
+    caplog.clear()
+    output = export(service, monkeypatch, out, *flags, *prune)
+    assert "  history may be incomplete: 1\n" in output
+    assert f"  '{folder}status-bad.md': line " in output and KEPT in output
+    assert "okf_export_unreadable_state_history key=status-bad" in caplog.text
+    assert history_file.read_bytes() == partial
+    assert (out / "index.md").read_bytes() == index
+    section = index.decode().split("\n## History may be incomplete\n")[1]
+    assert f"* `{folder}status-bad.md`: line " in section and "status-good" not in section
+
+    # A target without a history file has nothing that can be incomplete.
+    caplog.clear()
+    for name in ("fresh", "fresh.tar.gz", "fresh.tar.gz"):
+        output = export(service, monkeypatch, tmp_path / name, *flags)
+        assert "may be incomplete" not in output
+    _, files = read_bundle(tmp_path / "fresh.tar.gz", tmp_path / "unpacked")
+    for text in (files["index.md"], (tmp_path / "fresh" / "index.md").read_bytes()):
+        assert b"may be incomplete" not in text
+    assert "okf_export_unreadable_state_history" not in caplog.text
+
+    bad.write_text(intact)
+    output = export(service, monkeypatch, out, *flags, *prune, "--include-history")
+    assert "may be incomplete" not in output
+    assert b"may be incomplete" not in (out / "index.md").read_bytes()
+    assert b"Archived." in history_file.read_bytes()
+
+
 def test_a_note_skipped_for_a_secret_is_not_also_named_for_its_history(
     service, monkeypatch, tmp_path
 ):
