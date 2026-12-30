@@ -85,6 +85,10 @@ def test_create_seed_and_repeat(database_before):
     assert len(ids) == 4
     assert all(UUID(value).version == 4 for value in ids)
 
+    with connection:
+        connection.execute("UPDATE tenant SET display_name = 'Renamed tenant'")
+        connection.execute("UPDATE principal SET display_name = 'Renamed owner'")
+    edited = snapshot(connection, TABLES)
     before_repeat = catalog(connection)
     changes = connection.total_changes
     with (
@@ -98,8 +102,8 @@ def test_create_seed_and_repeat(database_before):
         schema_migrations.seed_local_identity(connection)
         assert connection.in_transaction
     assert catalog(connection) == before_repeat
+    assert snapshot(connection, TABLES) == edited
     assert connection.total_changes == changes
-    assert snapshot(connection, TABLES) == installed
     assert snapshot(connection, old_rows) == old_rows
 
 
@@ -145,25 +149,54 @@ def seeded_connection():
 
 
 @pytest.mark.parametrize(
-    ("table", "columns"),
+    ("table", "required", "nullable", "references"),
     [
         (
             "installation",
-            "id mode local_tenant_id local_principal_id shared_enabled_at shared_enabled_by",
+            "id mode local_tenant_id local_principal_id",
+            "shared_enabled_at shared_enabled_by",
+            {("local_tenant_id", "tenant", "id"), ("local_principal_id", "principal", "id")},
         ),
-        ("tenant", "id slug display_name kind status settings_json created_at created_by"),
-        ("principal", "id kind display_name status created_at"),
+        (
+            "tenant",
+            "id slug display_name kind status settings_json created_at",
+            "created_by",
+            set(),
+        ),
+        ("principal", "id kind display_name status created_at", "", set()),
         (
             "membership",
-            "id tenant_id principal_id role status authz_version created_at created_by "
-            "removed_at removed_by",
+            "id tenant_id principal_id role status authz_version created_at",
+            "created_by removed_at removed_by",
+            {("tenant_id", "tenant", "id"), ("principal_id", "principal", "id")},
         ),
     ],
+    ids=["installation", "tenant", "principal", "membership"],
 )
-def test_paper_columns_and_primary_keys(seeded_connection, table, columns):
+def test_paper_columns_and_primary_keys(seeded_connection, table, required, nullable, references):
     info = seeded_connection.execute(f"PRAGMA table_info({table})").fetchall()
-    assert {row[1] for row in info} == set(columns.split())
+    assert {row[1] for row in info if row[3]} == set(required.split())
+    assert {row[1] for row in info if not row[3]} == set(nullable.split())
     assert [(row[1], row[2], row[3]) for row in info if row[5]] == [("id", "TEXT", 1)]
+    keys = seeded_connection.execute(f"PRAGMA foreign_key_list({table})")
+    assert {(row[3], row[2], row[4]) for row in keys} == references
+
+
+def test_seed_refuses_existing_local_tenant_without_installation(seeded_connection):
+    connection = seeded_connection
+    with connection:
+        connection.execute("DELETE FROM installation")
+    before = snapshot(connection, TABLES - {"installation"})
+    with pytest.raises(
+        sqlite3.IntegrityError, match=r"UNIQUE constraint failed: tenant\."
+    ) as error:
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            schema_migrations.create_tenant_tables(connection)
+            schema_migrations.seed_local_identity(connection)
+    assert error.value.sqlite_errorname == "SQLITE_CONSTRAINT_UNIQUE"
+    assert connection.execute("SELECT 1 FROM installation").fetchone() is None
+    assert snapshot(connection, TABLES - {"installation"}) == before
 
 
 @pytest.mark.parametrize(
@@ -186,6 +219,18 @@ def test_paper_columns_and_primary_keys(seeded_connection, table, columns):
             "SELECT 'second', slug, display_name, 'standard', status, created_at FROM tenant",
             "UNIQUE",
             id="duplicate-slug",
+        ),
+        pytest.param(
+            "INSERT INTO tenant (id, slug, display_name, kind, status, created_at) "
+            "SELECT '', 'empty-id', display_name, 'standard', status, created_at FROM tenant",
+            "CHECK",
+            id="empty-tenant-id",
+        ),
+        pytest.param(
+            "INSERT INTO principal (id, kind, display_name, status, created_at) "
+            "SELECT '', kind, display_name, status, created_at FROM principal",
+            "CHECK",
+            id="empty-principal-id",
         ),
         pytest.param("UPDATE installation SET mode = 'invalid'", "CHECK", id="installation-mode"),
         pytest.param("UPDATE tenant SET kind = 'invalid'", "CHECK", id="tenant-kind"),

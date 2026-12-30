@@ -141,11 +141,13 @@ def _now() -> str:
 def create_tenant_tables(connection: sqlite3.Connection) -> None:
     """Create the identity tables in the caller's transaction.
 
-    Enable SQLite foreign-key enforcement before beginning the transaction.
+    Keep foreign-key enforcement off on the migration connection and run
+    ``PRAGMA foreign_key_check`` before committing. Enable enforcement on normal write connections.
+    The ``*_by`` columns hold ``principal:<id>`` or ``operator:<name>``, with NULL for CAO itself.
     """
     for statement in (
         """CREATE TABLE IF NOT EXISTS tenant (
-            id TEXT NOT NULL PRIMARY KEY,
+            id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
             slug TEXT NOT NULL UNIQUE,
             display_name TEXT NOT NULL,
             kind TEXT NOT NULL CHECK (kind IN ('local', 'standard')),
@@ -156,7 +158,7 @@ def create_tenant_tables(connection: sqlite3.Connection) -> None:
         )""",
         "CREATE UNIQUE INDEX IF NOT EXISTS ux_tenant_local ON tenant (kind) WHERE kind = 'local'",
         """CREATE TABLE IF NOT EXISTS principal (
-            id TEXT NOT NULL PRIMARY KEY,
+            id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
             kind TEXT NOT NULL CHECK (kind = 'user'),
             display_name TEXT NOT NULL,
             status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
@@ -191,7 +193,8 @@ def create_tenant_tables(connection: sqlite3.Connection) -> None:
 def seed_local_identity(connection: sqlite3.Connection) -> None:
     """Seed the local identity and check its tables' references in the caller's transaction.
 
-    Enable SQLite foreign-key enforcement before beginning the transaction.
+    Keep foreign-key enforcement off on the migration connection and run
+    ``PRAGMA foreign_key_check`` before committing. Enable enforcement on normal write connections.
     """
     if connection.execute("SELECT 1 FROM installation").fetchone() is None:
         installation_id, tenant_id, principal_id, membership_id = (str(uuid4()) for _ in range(4))
