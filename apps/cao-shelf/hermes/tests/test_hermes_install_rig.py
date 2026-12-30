@@ -23,6 +23,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Iterator
 
@@ -73,7 +74,7 @@ class Isolated:
             "HERMES_GATEWAY_LOCK_DIR": str(dirs["locks"]),
             "LANG": "C.UTF-8",
             "PATH": f"{agent / '.venv' / 'bin'}:/usr/bin:/bin",
-            "DESKTOP_RIG_RUN": f"cao-shelf-{os.getpid()}",
+            "DESKTOP_RIG_RUN": f"cao-shelf-{os.getpid()}-{uuid.uuid4().hex[:12]}",
         }
 
     def run(self, *argv: str, timeout: float = 300) -> subprocess.CompletedProcess[str]:
@@ -142,11 +143,77 @@ def test_the_live_snapshot_sees_a_repointed_link_and_an_edited_config(tmp_path: 
     assert _live_snapshot(real) != before
 
 
+def _alive(pid: int) -> bool:
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+def _tagged_pids(tag: str) -> list[int]:
+    """Live pids whose environment carries ``DESKTOP_RIG_RUN=<tag>`` (Linux ``/proc``), as the desktop
+    rig's ``procs.tagged_pids`` finds them: never by argv, so no process of the developer's is matched.
+    """
+    needle = f"DESKTOP_RIG_RUN={tag}".encode() + b"\0"
+    found = []
+    for entry in Path("/proc").iterdir() if Path("/proc").is_dir() else []:
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if needle in environ and _alive(int(entry.name)):
+            found.append(int(entry.name))
+    return found
+
+
+def _stop_tagged(tag: str, grace: float = 10.0) -> None:
+    """Stop every process of this run: the dashboard, and the detached default-plugins child that
+    `hermes profile create` leaves running (it would keep writing into the temporary home)."""
+    pids = _tagged_pids(tag)
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + wait
+        while pids and time.monotonic() < deadline:
+            time.sleep(0.1)
+            pids = [pid for pid in pids if _alive(pid)]
+        if not pids:
+            return
+
+
+def test_teardown_stops_the_tagged_processes_and_no_other() -> None:
+    tag = f"cao-shelf-teardown-{uuid.uuid4().hex[:12]}"
+    env = {"PATH": "/usr/bin:/bin"}
+    tagged = subprocess.Popen(
+        ["sleep", "300"], env={**env, "DESKTOP_RIG_RUN": tag}, start_new_session=True
+    )
+    other = subprocess.Popen(["sleep", "300"], env=env, start_new_session=True)
+    try:
+        _stop_tagged(tag)
+        assert tagged.wait(timeout=10) is not None
+        assert other.poll() is None, "a process without the tag was stopped"
+    finally:
+        for proc in (tagged, other):
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+
+
 @pytest.fixture
 def iso(tmp_path: Path) -> Iterator[Isolated]:
     agent = _agent_dir()
     before = _live_snapshot()
-    yield Isolated(tmp_path, agent)
+    rig = Isolated(tmp_path, agent)
+    try:
+        yield rig
+    finally:
+        _stop_tagged(rig.env["DESKTOP_RIG_RUN"])
     assert _live_snapshot() == before, "the real ~/.hermes changed during the rig run"
 
 
