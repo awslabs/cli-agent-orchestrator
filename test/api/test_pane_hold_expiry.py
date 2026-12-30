@@ -494,11 +494,12 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
         herdr.reports(TerminalStatus.PROCESSING)
         started, release = threading.Event(), threading.Event()
         read_threads = []
+        ended_reads = []
 
         def read(*_args, **_kwargs):
             read_threads.append(threading.get_ident())
             started.set()
-            assert release.wait(30)
+            ended_reads.append(release.wait(10))
             return DIALOG
 
         herdr.backend.get_history.side_effect = read
@@ -510,6 +511,7 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
             try:
                 result = service._deliver(WORKER, "herdr-event")
                 assert result == inbox_module.DELIVERY_DEFERRED
+                assert ended_reads == [], "the delivery waited for the pane read"
                 assert await asyncio.to_thread(started.wait, 10)
                 assert read_threads != [calling_thread]
             finally:
@@ -518,7 +520,8 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
 
         asyncio.run(go())
 
-    def test_scheduled_clear_read_ends_the_hold(self, herdr, caplog):
+    @pytest.mark.parametrize("caller", ["event loop", "worker thread"])
+    def test_scheduled_clear_read_ends_the_hold(self, herdr, caplog, caller):
         self._start_hold()
         herdr.reports(TerminalStatus.PROCESSING)
         herdr.shows(READY)
@@ -526,12 +529,34 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
         async def go() -> None:
             service = self._service()
             service._loop = asyncio.get_running_loop()
-            assert service._deliver(WORKER, "herdr-event") == inbox_module.DELIVERY_DEFERRED
+            if caller == "event loop":
+                result = service._deliver(WORKER, "herdr-event")
+            else:  # as the settle retries do
+                result = await asyncio.to_thread(service._deliver, WORKER, "herdr-settle")
+            assert result == inbox_module.DELIVERY_DEFERRED
             await service._hold_checks.drain()
 
         asyncio.run(go())
         assert WORKER not in ts._pane_check_holding
         assert _levels(caplog, RELEASED) == ["INFO"]
+
+    def test_a_loop_that_closes_after_the_check_leaves_the_delivery_deferred(
+        self, herdr, monkeypatch, caplog
+    ):
+        self._start_hold()
+        herdr.reports(TerminalStatus.PROCESSING)
+        herdr.backend.get_history.reset_mock()
+        service = self._service()
+        loop = asyncio.new_event_loop()
+        loop.close()
+        # The service sees the loop as open, and it is closed by the time of the call.
+        monkeypatch.setattr(loop, "is_closed", lambda: False)
+        service._loop = loop
+
+        assert service._deliver(WORKER, "herdr-settle") == inbox_module.DELIVERY_DEFERRED
+        assert _levels(caplog, "Delivery failed for terminal") == []
+        herdr.backend.get_history.assert_not_called()
+        assert WORKER in ts._pane_check_holding
 
 
 def _swept(status: TerminalStatus):

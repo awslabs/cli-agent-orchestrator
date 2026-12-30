@@ -2292,8 +2292,9 @@ async def lifespan(app: FastAPI):
         svc: HerdrInboxService
 
         def deliver_inbox(terminal_id: str, source: str = "herdr") -> int:
-            # Runs on the event loop too. Do not wait for the delivery lock or
-            # read a held pane there: either can block events for every terminal.
+            # Runs on the event loop too, where a wait blocks events for every terminal.
+            # So do not wait for the delivery lock, and when the readiness gate is
+            # closed, schedule the read of a held pane instead of doing it here.
             return inbox_service.deliver_pending(
                 terminal_id,
                 registry=registry,

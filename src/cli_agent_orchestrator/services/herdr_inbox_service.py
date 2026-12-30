@@ -345,7 +345,10 @@ class HerdrInboxService:
         if running_loop is loop:
             self._hold_checks.schedule(terminal_id)
         else:
-            loop.call_soon_threadsafe(self._hold_checks.schedule, terminal_id)
+            try:
+                loop.call_soon_threadsafe(self._hold_checks.schedule, terminal_id)
+            except RuntimeError:  # loop closed since the check above: nothing to schedule on
+                pass
 
     def unregister_terminal(self, terminal_id: str) -> None:
         """Remove a terminal from managed set.

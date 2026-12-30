@@ -186,7 +186,7 @@ class TestLifespanInboxWiring:
                     registry=ANY,
                     source="herdr-event",
                     wait_for_lock=False,
-                    deferred_pane_hold_check=ANY,
+                    deferred_pane_hold_check=mocks.herdr_cls.return_value.schedule_pane_hold_check,
                 )
 
     @pytest.mark.asyncio

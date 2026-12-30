@@ -396,6 +396,9 @@ class InboxService:
         readiness gate is closed. The herdr TUI event reader uses it to schedule that
         read off its asyncio loop; the tmux and herdr-app paths keep the synchronous
         check because their deliveries already run on worker threads.
+        The scheduled read normally runs after this attempt has ended its retry mark, so
+        while the terminal stays busy a herdr TUI event does not write the 10-minute
+        warning of a hold. A delivery that reads inline does: in practice the next sweep.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input

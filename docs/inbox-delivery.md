@@ -100,7 +100,7 @@ CAO can miss that the dialog was gone. A second dialog then joins the first hold
 - herdr's `working` event is lost, and the agent's whole turn fits between two sweeps.
 - The `working` event arrives before the pane is repainted, so the read still shows the old dialog, or the read runs only after the second dialog has opened. The rest of the turn fits between two sweeps.
 - Every pane read fails during the turn.
-- While CAO reads the clear screen, another check sees a dialog (see the next paragraph). CAO cannot tell which of the two is newer, so it keeps the hold until the next check. If the read of the clear screen was made to send something, that send is refused as if the dialog were on screen: an inbox message goes back to PENDING, a `POST /terminals/{id}/input` returns HTTP 409, and the Enter that CAO presses again for a message still in the input box is not pressed.
+- While CAO reads the clear screen, another check sees a dialog (see "Any check that sees a dialog" below). CAO cannot tell which of the two is newer, so it keeps the hold until the next check. If the read of the clear screen was made to send something, that send is refused as if the dialog were on screen: an inbox message goes back to PENDING, a `POST /terminals/{id}/input` returns HTTP 409, and the Enter that CAO presses again for a message still in the input box is not pressed.
 
 In all four cases, the hold stays on, so the message waits for the second dialog as it did for the first, and nothing is typed into that dialog. Apart from the refused send in the last one, only the log is affected.
 
