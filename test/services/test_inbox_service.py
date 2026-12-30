@@ -410,7 +410,7 @@ class TestInboxSubmitConfirmation:
             assert ts.inbox_draft_pending("term-1") is None
         assert (
             backend.get_history.call_args_list
-            == [call("s", "w", strip_escapes=True, visible_only=True)] * 2
+            == [call("s", "w", strip_escapes=True, visible_only=True, input_pane=False)] * 2
         )
 
     def test_unreadable_box_is_checked_again_without_a_new_stamp(self):

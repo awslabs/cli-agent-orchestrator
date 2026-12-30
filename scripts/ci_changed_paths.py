@@ -135,7 +135,7 @@ EXCLUDE_EXCEPTIONS = {
 }
 
 # How many runners share the unit suite of each Python version (#1726). 1 = no split.
-UNIT_TEST_PARTS = {"3.11": 1, "3.12": 1}
+UNIT_TEST_PARTS = {"3.11": 1, "3.12": 3}
 
 
 def unit_matrix(python_changed: bool) -> dict[str, list[dict[str, str]]]:

@@ -62,7 +62,13 @@ from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
-from cli_agent_orchestrator.services.terminal_service import TerminalRowMissingError
+from cli_agent_orchestrator.services.terminal_service import (
+    TerminalRowMissingError,
+    end_pane_hold_if_clear,
+    keep_pane_hold,
+    note_pane_hold_message,
+    pane_hold_retry_ended,
+)
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 
 logger = logging.getLogger(__name__)
@@ -446,7 +452,11 @@ class InboxService:
                     hand_off=hand_off,
                 )
             finally:
-                lock.release()
+                # Only the attempt that got the lock may end the retry it marked.
+                try:
+                    pane_hold_retry_ended(terminal_id)
+                finally:
+                    lock.release()
         finally:
             notify()
 
@@ -485,6 +495,7 @@ class InboxService:
         messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
             return 0
+        keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
 
         status = status_monitor.get_status(terminal_id)
         eager = False
@@ -517,6 +528,7 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
+                end_pane_hold_if_clear(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 
@@ -773,6 +785,8 @@ class InboxService:
                 TerminalInputBlockedReason.IDENTITY_PENDING,
             ):
                 requeued_pending = self._put_back(terminal_id, batch, report)
+                if e.dialog_unreported_by_status:
+                    note_pane_hold_message(terminal_id, batch[0].id, batch[0].created_at)
                 # WARNING, except for a pane-check hold already logged
                 # once (#896): this retry repeats while the dialog is open.
                 logger.log(

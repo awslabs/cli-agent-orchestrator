@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from test._support.workflow_secrets import secret_names
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import pytest
@@ -411,7 +412,7 @@ class TestNoJobCanDispatchAWorkflow:
         assert set(RELEASE["jobs"]) == {"preflight", "release"}
 
     def test_no_new_secret_is_introduced(self):
-        assert set(re.findall(r"secrets\.(\w+)", RELEASE_TEXT)) == {"RELEASE_DEPLOY_KEY"}
+        assert secret_names(RELEASE_TEXT) == {"release_deploy_key"}
 
 
 # --------------------------------------------------------------------------------------
@@ -642,7 +643,7 @@ class TestTheRepinRunsFromMain:
 
     def test_the_only_secret_is_the_deploy_key(self):
         text = (WORKFLOWS / "repin-agent-plugin.yml").read_text(encoding="utf-8")
-        assert set(re.findall(r"secrets\.(\w+)", text)) == {"RELEASE_DEPLOY_KEY"}
+        assert secret_names(text) == {"release_deploy_key"}
 
     def test_two_repins_never_run_at_once(self):
         assert REPIN["jobs"]["regenerate-agent-plugin"]["concurrency"] == {
