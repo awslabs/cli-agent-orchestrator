@@ -628,11 +628,11 @@ def no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail(tree: Tree) -> None:
         job = tree.job(file, name)
         where = f"{file}: job {name!r}"
         for key in ("continue-on-error", "strategy"):
-            assert key not in job, f"{where} holds the key, so it may not set {key!r}"
+            assert key not in job, f"{where} names the key, so it may not set {key!r}"
         for index, step in enumerate(job.get("steps", [])):
             for key in ("if", "continue-on-error"):
                 assert key not in step, (
-                    f"{where} holds the key, so no step may set {key!r}: "
+                    f"{where} names the key, so no step may set {key!r}: "
                     f"step {index} ({step.get('name') or step.get('uses')!r}) does"
                 )
 
@@ -648,11 +648,11 @@ def every_step_of_a_key_job_keeps_the_default_shell(tree: Tree) -> None:
         where = f"{file}: job {name!r}"
         assert (
             "defaults" not in tree.workflows[file]
-        ), f"{where} holds the key, so its workflow may not set 'defaults'"
-        assert "defaults" not in job, f"{where} holds the key, so it may not set 'defaults'"
+        ), f"{where} names the key, so its workflow may not set 'defaults'"
+        assert "defaults" not in job, f"{where} names the key, so it may not set 'defaults'"
         for index, step in enumerate(job.get("steps", [])):
             assert "shell" not in step, (
-                f"{where} holds the key, so no step may set 'shell': "
+                f"{where} names the key, so no step may set 'shell': "
                 f"step {index} ({step.get('name') or step.get('uses')!r}) does"
             )
 
