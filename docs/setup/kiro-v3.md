@@ -361,7 +361,7 @@ Kiro sign-out. Undo cannot recall the prompt sent to Kiro.
 ## Symptom → fix
 
 The [provider refusal table](../kiro-cli.md#when-a-v3-launch-is-refused)
-has 16 rows covering 15 distinct rules. The last two cases share
+has 17 rows covering 16 distinct rules. The last two cases share
 `kiro_v3_mcp_not_ready`. The text below shows the server detail (or a
 representative detail where the rule has variants). The CLI adds
 `Error: cao-server refused the launch (400):` for an HTTP 400.

@@ -477,6 +477,11 @@ helper's own refusals. The [v3 table above](#when-a-v3-launch-is-refused) applie
 except that a helper is never told to use engine `v2`: the version and wrapper rows below
 replace those.
 
+An ephemeral helper refused with `kiro_startup_fullscreen_dialog` cannot retain the
+`kiro-cli settings chat.startFullscreen false` workaround: each helper gets a new temporary
+Kiro home that is removed afterwards. Use a Claude Code or Codex helper, or an installed Kiro
+agent configured with that setting.
+
 | Refusal rule | What it means | Fix |
 |---|---|---|
 | `kiro_ephemeral_engine:v2` | the request asked for engine `v2`; helpers run on v3 only | omit the engine, or pass `v3` |
@@ -677,6 +682,12 @@ uv run pytest -m e2e test/e2e/test_supervisor_orchestration.py -v -k KiroCli -o 
 ## Troubleshooting
 
 ### Common Issues
+
+If Kiro CLI v2 or v3 refuses startup with `kiro_startup_fullscreen_dialog`, it showed the
+"Fullscreen is here" picker. CAO does not answer that picker. On an installed Kiro agent, run
+`kiro-cli settings chat.startFullscreen false` in the Kiro home the terminal uses, then relaunch.
+Ephemeral helpers start with a separate, temporary Kiro home, so this workaround does not persist
+for them; see [When a helper is refused](#when-a-helper-is-refused).
 
 1. **"Agent profile required" Error**:
    - Kiro CLI cannot be launched without an agent profile

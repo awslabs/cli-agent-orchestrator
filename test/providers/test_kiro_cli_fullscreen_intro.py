@@ -90,3 +90,19 @@ async def test_v2_unread_startup_screen_keeps_waiting_for_the_prompt(tmp_path):
         monitor.get_status.return_value = TerminalStatus.IDLE
         assert await provider._wait_ready_accepting_trust_dialog() is True
     assert pane.keys == []
+
+
+@pytest.mark.parametrize("selected", [0, 1, 2])
+def test_fullscreen_picker_refuses_each_selected_option_with_terminal_escapes(selected):
+    options = ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"]
+    lines = []
+    for line in PICKER.splitlines():
+        plain = line.strip().removeprefix("❯").strip()
+        if plain in options:
+            index = options.index(plain)
+            line = "    " + ("❯ " if index == selected else "  ") + plain
+        lines.append("\x1b[32m" + line + "\x1b[0m")
+    screen = "\n".join(lines)
+    with pytest.raises(KiroV3Refusal) as excinfo:
+        _refuse_fullscreen_intro(screen)
+    assert excinfo.value.code == "kiro_startup_fullscreen_dialog"
