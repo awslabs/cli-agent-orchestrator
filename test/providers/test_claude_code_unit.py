@@ -13,7 +13,7 @@ from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from test.providers.claude_ready_screen import READY_SCREEN
 from unittest.mock import MagicMock, call, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pyte
 import pytest
@@ -1448,6 +1448,33 @@ def test_socket_path_byte_limit(socket_home, monkeypatch):
     assert len(os.fsencode(path)) <= 96 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
 
 
+@pytest.mark.parametrize("reason", ["missing", "shared", "symlink", "unusable"])
+def test_socket_untrusted_runtime_falls_back_to_tmp(socket_home, monkeypatch, reason):
+    """Skip stale or untrusted runtime directories without creating or changing them.
+
+    :param socket_home: Private scratch directory.
+    :param monkeypatch: Isolate runtime path selection.
+    :param reason: Reason the runtime path is unsuitable.
+    """
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("x" * 96))
+    runtime = socket_home / "runtime"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
+    child = f"cao-sock-{os.getuid()}"
+    if reason == "shared":
+        runtime.mkdir()
+        runtime.chmod(0o755)
+    elif reason == "symlink":
+        runtime.symlink_to(socket_home)
+    elif reason == "unusable":
+        runtime.mkdir(mode=0o700)
+        (runtime / child).touch()
+    terminal_id = uuid4().hex
+    assert claude_code._prepare_socket(terminal_id) == Path("/tmp") / child / f"{terminal_id}.sock"
+    assert not (runtime / child).is_dir()
+    if reason == "missing":
+        assert not runtime.exists()
+
+
 @pytest.mark.parametrize("reason", ["symlink", "container", "old"])
 def test_socket_disabled(socket_home, reason):
     """Unsafe or unsupported launches stay on the PTY, including repeated builds."""
@@ -1505,6 +1532,32 @@ def test_socket_write_boundary(socket_home, failure):
             "message": {"role": "user", "content": "λ\nnext"},
             "priority": "next",
         }
+
+
+@pytest.mark.parametrize("failure", ["encoding", "hook", "connect"])
+def test_socket_programming_errors_do_not_trigger_paste(failure):
+    """Only a connection I/O failure can authorize a fallback.
+
+    :param failure: An encoding error, a hook failure, or an invalid connection argument.
+    """
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    with (
+        patch.object(provider, "can_send_orchestrated_via_socket", return_value=True),
+        patch("socket.socket") as factory,
+    ):
+        sock = factory.return_value.__enter__.return_value
+        hook = MagicMock()
+        if failure == "hook":
+            hook.side_effect = OSError("sampling failed")
+        elif failure == "connect":
+            sock.connect.side_effect = ValueError("invalid address")
+        expected = {"encoding": UnicodeEncodeError, "hook": OSError, "connect": ValueError}
+        with pytest.raises(expected[failure]) as caught:
+            provider.send_orchestrated_via_socket(
+                "\ud800" if failure == "encoding" else "task", hook
+            )
+        assert type(caught.value) is expected[failure]
+        sock.sendall.assert_not_called()
 
 
 class TestClaudeCodeProviderMisc:

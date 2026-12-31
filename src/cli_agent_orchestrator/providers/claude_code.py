@@ -100,9 +100,18 @@ def _prepare_socket(terminal_id: str) -> Path | None:
     uid = os.getuid() if hasattr(os, "getuid") else None
     directories = [CAO_HOME_DIR / "tmp"]
     if uid is not None:
-        for root in (os.environ.get("XDG_RUNTIME_DIR"), "/tmp"):
-            if root and os.path.isabs(root):
-                directories.append(Path(root) / f"cao-sock-{uid}")
+        name = f"cao-sock-{uid}"
+        runtime = Path(os.environ.get("XDG_RUNTIME_DIR", ""))
+        if runtime.is_absolute():
+            try:
+                root = os.lstat(runtime)
+            except OSError as exc:
+                logger.debug("Runtime directory unavailable: %s", exc)
+            else:
+                mode = root.st_mode
+                if stat.S_ISDIR(mode) and root.st_uid == uid and not stat.S_IMODE(mode) & 0o077:
+                    directories.append(runtime / name)
+        directories.append(Path("/tmp") / name)
     for directory in directories:
         path = directory / f"{terminal_id}.sock"
         if path.parent != directory or len(os.fsencode(path)) > 96:
@@ -111,14 +120,16 @@ def _prepare_socket(terminal_id: str) -> Path | None:
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
             info = os.lstat(directory)
             if not stat.S_ISDIR(info.st_mode) or (uid is not None and info.st_uid != uid):
-                raise PermissionError(f"Unsafe Claude Code socket directory: {directory}")
+                logger.warning("Unsafe Claude Code socket directory: %s", directory)
+                if directory == CAO_HOME_DIR / "tmp":
+                    return None
+                continue
             if stat.S_IMODE(info.st_mode) & 0o077:
                 os.chmod(directory, 0o700)
             path.unlink(missing_ok=True)
             return path
         except OSError as exc:
             logger.warning("Claude Code socket unavailable: %s", exc)
-            return None
     return None
 
 
@@ -958,11 +969,17 @@ class ClaudeCodeProvider(BaseProvider):
 
     @property
     def has_messaging_socket(self) -> bool:
-        """:returns: Whether this launch requested a local inbox."""
+        """Check whether the launch requested a local inbox.
+
+        :returns: True if a socket path was allocated.
+        """
         return self._messaging_socket_path is not None
 
     def can_send_orchestrated_via_socket(self) -> bool:
-        """:returns: Whether the initialized CLI has a socket at the configured path."""
+        """Check inbox readiness without following symbolic links.
+
+        :returns: True when the initialized CLI has bound a Unix socket.
+        """
         path = self._messaging_socket_path
         if not self._initialized or path is None:
             return False
@@ -971,20 +988,40 @@ class ClaudeCodeProvider(BaseProvider):
         except OSError:
             return False
 
+    def connect_messaging_socket(self, resources: contextlib.ExitStack) -> socket.socket:
+        """Connect before a dispatch changes the receiver's turn state.
+
+        :param resources: Close the socket on every exit, including failed preparation.
+        :returns: The connected inbox socket.
+        :raises SocketPreWriteError: No inbox is ready or the connection failed.
+        """
+        if not self.can_send_orchestrated_via_socket():
+            raise SocketPreWriteError("Claude Code inbox socket is not ready")
+        try:
+            sock = resources.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            sock.settimeout(_SOCKET_TIMEOUT)
+            sock.connect(str(self._messaging_socket_path))
+        except OSError as exc:
+            raise SocketPreWriteError(str(exc)) from exc
+        return sock
+
     def send_orchestrated_via_socket(
-        self, payload: str, pre_write_hook: Callable[[], None] | None = None
+        self,
+        payload: str,
+        pre_write_hook: Callable[[], None] | None = None,
+        *,
+        connection: socket.socket | None = None,
     ) -> None:
         """Deliver one peer message without touching the composer.
 
         :param payload: The complete task including any initial memory.
         :param pre_write_hook: Sample output immediately before the first possible byte.
+        :param connection: A socket already connected by the dispatching caller.
         :raises SocketPreWriteError: No write was attempted.
         :raises OSError: Delivery is uncertain once sendall starts.
         """
-        writing = False
-        try:
-            if not self.can_send_orchestrated_via_socket():
-                raise OSError("Claude Code inbox socket is not ready")
+        with contextlib.ExitStack() as resources:
+            sock = connection or self.connect_messaging_socket(resources)
             frame = {
                 "msgV": 1,
                 "msg_id": str(uuid4()),
@@ -993,20 +1030,12 @@ class ClaudeCodeProvider(BaseProvider):
                 "priority": "next",
             }
             data = (json.dumps(frame, ensure_ascii=False) + "\n").encode()
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(_SOCKET_TIMEOUT)
-                sock.connect(str(self._messaging_socket_path))
-                if pre_write_hook is not None:
-                    pre_write_hook()
-                writing = True
-                sock.sendall(data)
-                sock.shutdown(socket.SHUT_WR)
-                # Claude closes the connection without sending a receipt.
-                sock.recv(1024)
-        except Exception as exc:
-            if writing:
-                raise
-            raise SocketPreWriteError(str(exc)) from exc
+            if pre_write_hook is not None:
+                pre_write_hook()
+            sock.sendall(data)
+            sock.shutdown(socket.SHUT_WR)
+            # Claude closes the connection without sending a receipt.
+            sock.recv(1024)
 
     @classmethod
     def honors_model(
@@ -1216,16 +1245,12 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts.extend(["--session-id", self._session_id])
 
         # For every profile branch, and for this process only: no settings file is written.
-        launch_settings = (
-            json.loads(stop_hook_settings(self._stop_hook_workplace))
-            if self._stop_hook_workplace
-            else {}
-        )
-        self._messaging_socket_path = (
-            _prepare_socket(self.terminal_id)
-            if getattr(profile, "container", None) is None
-            else None
-        )
+        launch_settings = {}
+        if self._stop_hook_workplace:
+            launch_settings = json.loads(stop_hook_settings(self._stop_hook_workplace))
+        self._messaging_socket_path = None
+        if getattr(profile, "container", None) is None:
+            self._messaging_socket_path = _prepare_socket(self.terminal_id)
         if self._messaging_socket_path:
             command_parts.extend(["--messaging-socket-path", str(self._messaging_socket_path)])
             launch_settings["crossSessionInbound"] = "accept"
@@ -3416,7 +3441,7 @@ class ClaudeCodeProvider(BaseProvider):
         return "/exit"
 
     def cleanup(self) -> None:
-        """Remove the launch's local inbox socket and temporary prompt and MCP files."""
+        """Clean up Claude Code provider."""
         self._initialized = False
         if self._messaging_socket_path:
             try:

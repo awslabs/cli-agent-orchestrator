@@ -147,7 +147,7 @@ class StepExecutionError(Exception):
     Carries two structured fields so callers never have to scrape the message:
 
     - ``kind`` distinguishes a worker that *ran long* (``"timeout"``) from one
-      that *crashed* (``"error"``, i.e. the terminal reached ERROR) — the two
+      that reached ERROR or whose prompt delivery is uncertain (``"error"``) — the two
       were previously indistinguishable, both surfacing as a 504 "timed out" —
       and, additively, from one whose provider refused the call *in band*
       (``"provider_error"``), which the step produced no answer for. A consumer
@@ -194,10 +194,13 @@ async def _wait_for_completion(
     cancel_event: Optional["asyncio.Event"] = None,
     *,
     prompt: Optional[str] = None,
+    orchestration_type: OrchestrationType | None = None,
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
 ) -> float:
     """Wait for a post-input step to settle, polling ``status_monitor`` (issue #409).
+
+    :param orchestration_type: Preserve the initial dialog guard during recovery.
 
     Called strictly AFTER the prompt has been sent, so IDLE here can never be the
     pre-input readiness IDLE the caller already waited past.
@@ -364,6 +367,9 @@ async def _wait_for_completion(
             # step's own deadline classify the outcome, so this wait keeps
             # its documented Raises contract (StepExecutionError /
             # StepCancelledError, never a raw terminal exception).
+            recovery: dict[str, Any] = {}
+            if orchestration_type is not None:
+                recovery["orchestration_type"] = orchestration_type
             try:
                 already_started = await asyncio.to_thread(
                     terminal_service.redeliver_dropped_message,
@@ -371,6 +377,7 @@ async def _wait_for_completion(
                     prompt,
                     redeliveries,
                     full_resend_requires_probe=True,
+                    **recovery,
                 )
             except Exception:
                 logger.warning(
@@ -955,7 +962,10 @@ async def run_agent_step(
             )
             watermark_unavailable = True
 
-    # Both socket and terminal sends can block the server's event loop.
+    # Send the prompt. Both socket and terminal sends perform synchronous I/O.
+    # Run them off the event loop so a slow call cannot freeze
+    # the whole server for other requests (same hazard as issue #382, which was
+    # only fixed for DELETE /sessions). Any failure raises and propagates.
     # issue #583 Bolt 2, ``memory-resolve-once``: hand this run's FROZEN memory block to the terminal
     # so a replayed run sees the memory the ORIGINAL run recorded rather than the store's state today
     # (FR-9). The run id is read from ``env_vars`` rather than taken as a new parameter, because the
@@ -979,7 +989,16 @@ async def run_agent_step(
         send_options["frozen_memory"] = frozen_memory
     if orchestration_type is not None:
         send_options["orchestration_type"] = orchestration_type
-    await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, **send_options)
+    try:
+        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, **send_options)
+    except Exception as exc:
+        if not terminal_service._dispatch_may_have_written(exc):
+            raise
+        raise StepExecutionError(
+            f"uncertain prompt delivery to terminal {terminal_id}: {exc}",
+            kind="error",
+            terminal_id=terminal_id,
+        ) from exc
 
     # Wait for completion — IN-PROCESS poll of status_monitor (NOT the
     # HTTP-polling wait_until_terminal_status, which would reintroduce the
@@ -1003,6 +1022,7 @@ async def run_agent_step(
             timeout,
             cancel_event,
             prompt=prompt,
+            orchestration_type=orchestration_type,
             timeout_excludes_waiting=timeout_excludes_waiting,
             max_waiting=max_waiting,
         )

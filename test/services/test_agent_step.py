@@ -17,8 +17,14 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator.backends.base import InputNotSentError
+from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine
-from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    AgentStepResult,
+    TerminalInputBlockedError,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.services.agent_step import (
     StepExecutionError,
     _best_effort_teardown,
@@ -1219,6 +1225,51 @@ class TestPromptDeliveryVerification:
     """#562: a prompt dropped at send (worker idle, never picked up) is
     re-delivered via the shared confirm/redeliver helper instead of letting
     the worker sit unprompted for the whole step budget."""
+
+    @pytest.mark.parametrize("failure", [TimeoutError("no response"), OSError("broken pipe")])
+    def test_uncertain_send_identifies_the_live_worker(self, failure):
+        """Preserve refusals and identify the worker when delivery becomes uncertain.
+
+        :param failure: Transport failure after the first possible write.
+        """
+        create, send, delete, _, _, _, wait, _ = _patch_terminal_layer(created_id="worker")
+        options = dict(orchestration_type=OrchestrationType.HANDOFF)
+        with create, send as dispatch, delete as teardown, wait:
+            for refusal in (TerminalInputBlockedError("dialog"), InputNotSentError("not ready")):
+                dispatch.side_effect = refusal
+                with pytest.raises(type(refusal)) as caught:
+                    asyncio.run(run_agent_step("claude_code", "dev", "task", **options))
+                assert caught.value is refusal
+            dispatch.side_effect = failure
+            with pytest.raises(StepExecutionError, match="uncertain prompt delivery") as error:
+                asyncio.run(run_agent_step("claude_code", "dev", "task", **options))
+        assert error.value.kind == "error" and error.value.terminal_id == "worker"
+        assert error.value.__cause__ is failure
+        teardown.assert_not_called()
+
+    def test_handoff_redelivery_keeps_the_dialog_guard(self):
+        """Forward the handoff type through the initial send and dropped-paste recovery."""
+        create, send, delete, output, exit_cli, _, wait, status = _patch_terminal_layer(
+            status_sequence=[TerminalStatus.IDLE, TerminalStatus.COMPLETED]
+        )
+        with (
+            create,
+            send as dispatch,
+            delete,
+            output,
+            exit_cli,
+            wait,
+            status,
+            patch(f"{_MODULE}._PROMPT_PICKUP_GRACE", 0),
+            patch(f"{_MODULE}._COMPLETION_POLL_INTERVAL", 0),
+            patch(f"{_MODULE}.terminal_service.redeliver_dropped_message") as retry,
+        ):
+            kind = OrchestrationType.HANDOFF
+            asyncio.run(run_agent_step("claude_code", "dev", "task", orchestration_type=kind))
+        assert dispatch.call_args.kwargs["orchestration_type"] is kind
+        retry.assert_called_once_with(
+            "abc12345", "task", 1, full_resend_requires_probe=True, orchestration_type=kind
+        )
 
     def test_dropped_prompt_is_redelivered_and_step_completes(self):
         """The terminal reads IDLE with no pickup evidence until the

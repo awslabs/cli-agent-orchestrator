@@ -27,6 +27,7 @@ import secrets
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -7038,10 +7039,9 @@ async def _confirm_worker_started_or_resubmit(
             else:
                 if error:
                     raise _ProviderTaskRefused(error)
-        if (
-            not refused_earlier_evidence
-            or getattr(provider, "last_dispatch_used_socket", False) is True
-        ):
+        if not refused_earlier_evidence:
+            return False
+        if getattr(provider, "last_dispatch_used_socket", False) is True:
             return False
         seen: list[Optional[str]] = []
         in_composer = await asyncio.to_thread(_message_in_composer, terminal_id, message, seen)
@@ -8433,7 +8433,9 @@ def dispatch_input(
     forwarded as ``mark_redelivery_received()`` so a provider can refresh its
     per-delivery-attempt state without advancing its logical turn count.
 
-    ``frozen_memory`` is forwarded unchanged to :func:`inject_memory_context`.
+    ``frozen_memory`` is forwarded UNCHANGED to :func:`inject_memory_context` and
+    is otherwise none of this function's business — not inspected, not validated,
+    not logged.
 
     ``typed_text``, when given, is typed instead of ``message``, below any memory
     block. ``message`` stays what the memory lookup and the plugins see. The
@@ -8473,6 +8475,7 @@ def dispatch_input(
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
     exiting = False
+    resources = ExitStack()
     try:
         if redelivery and allow_failed_turn:
             raise ValueError("A redelivery cannot be allowed after a failed turn")
@@ -8646,6 +8649,29 @@ def dispatch_input(
             terminal_id, provider, metadata, allow_failed_turn, passed_error
         )
 
+        backend = get_backend()
+        connection = None
+        has_socket = getattr(provider, "has_messaging_socket", False) is True
+        if orchestration_type is not None and has_socket:
+            try:
+                connection = getattr(provider, "connect_messaging_socket")(resources)
+            except SocketPreWriteError as exc:
+                window = metadata["tmux_session"], metadata["tmux_window"]
+                if (
+                    orchestration_value == OrchestrationType.SEND_MESSAGE.value
+                    and INBOX_TYPING_QUIET_SECONDS > 0
+                    and not backend.supports_event_inbox()
+                    and backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is True
+                    and not input_box_is_empty(terminal_id, input_pane=True)
+                ):
+                    if memory_added:
+                        with _memory_injected_lock:
+                            _memory_injected_terminals.discard(terminal_id)
+                    raise DraftBlocksPasteError(
+                        "Messaging socket unavailable while a person is typing in the terminal"
+                    ) from exc
+                logger.warning("Socket unavailable for %s, using paste: %s", terminal_id, exc)
+
         # Check how many Enter keys the provider needs after paste
         enter_count = provider.paste_enter_count if provider else 1
 
@@ -8724,6 +8750,7 @@ def dispatch_input(
             provider.record_dispatched_message(message)
 
         def _resample_dispatch_boundary() -> None:
+            """Mark a possible socket write and capture the last pre-write generation."""
             # The provider bookkeeping above and the backend's own preparation
             # (on tmux a cancel, a foreground-command probe and load-buffer,
             # each a subprocess) all run after the sample above and before any
@@ -8738,7 +8765,9 @@ def dispatch_input(
             # Never raises: the backend calls it between its preparation and
             # the write, and a failed sample must cost only the later boundary,
             # not the send. The earlier sample then stands.
-            nonlocal dispatch_boundary
+            nonlocal dispatch_boundary, sending
+            if connection is not None and provider is not None:
+                sending = provider.last_dispatch_used_socket = True
             try:
                 dispatch_boundary = status_monitor.output_generation(terminal_id)
                 if boundary_samples is not None:
@@ -8751,44 +8780,13 @@ def dispatch_input(
                     exc,
                 )
 
-        backend = get_backend()
-        submit_delay = provider.paste_submit_delay if provider else 0.3
-        if provider is not None:
-            provider.last_dispatch_used_socket = False
-        if (
-            orchestration_type is not None
-            and provider is not None
-            and getattr(provider, "has_messaging_socket", False) is True
-        ):
-            # Only a proven zero-byte failure can undo this decision.
-            sending = provider.last_dispatch_used_socket = True
-            try:
-                send = getattr(provider, "send_orchestrated_via_socket")
-                send(message, pre_write_hook=_resample_dispatch_boundary)
-            except SocketPreWriteError as exc:
-                sending = provider.last_dispatch_used_socket = False
-                if (
-                    orchestration_value == OrchestrationType.SEND_MESSAGE.value
-                    and INBOX_TYPING_QUIET_SECONDS > 0
-                    and not backend.supports_event_inbox()
-                    and backend.has_recent_client_input(
-                        metadata["tmux_session"],
-                        metadata["tmux_window"],
-                        INBOX_TYPING_QUIET_SECONDS,
-                    )
-                    is True
-                    and not input_box_is_empty(terminal_id, input_pane=True)
-                ):
-                    if memory_added:
-                        with _memory_injected_lock:
-                            _memory_injected_terminals.discard(terminal_id)
-                    raise DraftBlocksPasteError(
-                        "Messaging socket unavailable while a person is typing in the terminal"
-                    ) from exc
-                logger.warning(
-                    "Socket unavailable for %s, using terminal paste: %s", terminal_id, exc
-                )
-        if not sending:
+        if connection is not None:
+            send = getattr(provider, "send_orchestrated_via_socket")
+            send(message, pre_write_hook=_resample_dispatch_boundary, connection=connection)
+        else:
+            if provider is not None:
+                provider.last_dispatch_used_socket = False
+            submit_delay = provider.paste_submit_delay if provider else 0.3
             sending = True
             backend.send_keys(
                 metadata["tmux_session"],
@@ -8857,6 +8855,8 @@ def dispatch_input(
                 raise TerminalRowMissingError(str(e)) from e
             raise InputNotSentError(f"{type(e).__name__}: {e}") from e
         raise
+    finally:
+        resources.close()
 
 
 def send_special_key(terminal_id: str, key: str) -> bool:
