@@ -92,6 +92,11 @@ class TerminalBackend(ABC):
     multiplexer APIs.
     """
 
+    #: Whether the program in front of a pane tells how a launch is going. If
+    #: False, the shell in front never ends a start, and another program in
+    #: front never proves one. An exit is then seen only after the start.
+    foreground_shows_start = True
+
     # --- Session lifecycle ---
 
     @abstractmethod

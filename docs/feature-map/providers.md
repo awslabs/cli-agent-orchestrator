@@ -403,6 +403,11 @@ No in-depth entries yet. Facts checked so far:
   or "command not found: opencode"); another program's "command not found" does
   not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
+  On the herdr backend none of these shell checks run, during init or later. Error text in
+  the pane still fails the launch at once; otherwise it ends with the init timeout.
+- `codex`: a shell in front ends the start, but not on the herdr backend, where a slow
+  shell hook looks the same. If Codex exits during its start there, the start ends with
+  the init timeout, or the first message is refused if the screen looked ready.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `copilot_cli`, `antigravity_cli`, `grok_cli`
