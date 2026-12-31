@@ -201,7 +201,15 @@ class BaseProvider(ABC):
 
         Used by providers to detect when the CLI tool has exited and the
         shell is showing again (current pane command matches this baseline).
+
+        None until the start has succeeded on a backend where the program in front
+        says nothing about a start: there a slow shell hook looks like an exit.
         """
+        if self._shell_baseline and not getattr(self, "_initialized", True):
+            from cli_agent_orchestrator.backends.registry import get_backend
+
+            if not get_backend().foreground_shows_start:
+                return None
         return self._shell_baseline
 
     @shell_baseline.setter

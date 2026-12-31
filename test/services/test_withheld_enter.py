@@ -128,6 +128,53 @@ def test_the_sweep_ends_the_item_without_a_next_message(desk):
     assert needs_you.collect() == []
 
 
+def _to_the_shell(desk):
+    """The agent exits, or on tmux is only suspended (Ctrl+Z). Returns what ``fg`` does."""
+    draw = desk.pane.draw
+    desk.pane.draw = lambda _composer: "user@host:~/repo$ "
+    desk.provider.shell_baseline = "bash"
+    desk.pane.get_pane_current_command = lambda *_args: "bash"
+
+    def back():
+        desk.pane.draw = draw
+        desk.pane.get_pane_current_command = lambda *_args: "claude"
+
+    return back
+
+
+def test_the_next_message_fails_once_the_agent_has_exited_to_its_shell(desk):
+    """No input box comes back there, so a message that waits for it would wait for good."""
+    _leave_first_message_unsubmitted(desk)
+    start_again = _to_the_shell(desk)
+    desk.queue("two")
+    desk.send()
+    assert desk.pane.pastes == ["one"]
+    assert _statuses() == [MessageStatus.DELIVERED, MessageStatus.FAILED]
+    assert [item["id"] for item in needs_you.collect()] == [T]
+
+    start_again()
+    desk.pane.composer = ""
+    desk.queue("three")
+    assert desk.send() == 1
+    assert desk.pane.submitted == ["three"]
+    assert needs_you.collect() == []
+
+
+@pytest.mark.parametrize("meanwhile", ["sweep", "message"])
+def test_a_suspended_agent_still_holds_the_text(desk, meanwhile):
+    _leave_first_message_unsubmitted(desk)
+    fg = _to_the_shell(desk)
+    if meanwhile == "message":
+        desk.queue("two")
+        desk.send()
+        assert _statuses() == [MessageStatus.DELIVERED, MessageStatus.FAILED]
+    desk.sweep()
+    fg()
+    desk.queue("three")
+    assert desk.send() == DELIVERY_DEFERRED
+    assert desk.pane.pastes == ["one"]
+
+
 def test_a_prompt_that_the_cli_suggests_does_not_hold_the_inbox(desk):
     _leave_first_message_unsubmitted(desk)
     desk.pane.press_enter()
@@ -529,6 +576,12 @@ def test_a_question_in_a_box_that_is_never_readable_ends_with_the_pickup_notice(
     with patch.object(ts, "input_box_may_hold", return_value=None):
         asked.turn()
         _only_the_pickup_notice_comes(asked)
+
+
+def test_a_question_left_behind_at_the_shell_ends_with_the_pickup_notice(asked):
+    asked.turn(sweep=True)
+    _to_the_shell(asked)
+    _only_the_pickup_notice_comes(asked)
 
 
 def _the_turn_answers_only_the_task(desk):

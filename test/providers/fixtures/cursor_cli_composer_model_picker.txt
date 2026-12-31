@@ -1,0 +1,39 @@
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  Reply with only the word PONG. Do not use any tools.
+
+
+  PONG
+
+
+  Reply with only the word PONG. Do not use any tools.
+
+
+  PONG
+
+
+
+
+  → Add a follow-up
+
+
+ Available models                                                                               Max mode: OFF
+
+ Filter:
+
+ →  Auto
+    Grok 4.7                 256K High Fast
+    Grok 4.6                 High Fast
+    Composer 2.5             Fast
+    Claude Opus 5.6          300K High
+    Gemini Neon              300K High
+    GPT-6.2 Sol              272K High
+    Claude Fable 5.2         300K High
+    GPT-6.3 Astra            272K High
+    Claude Sonnet 5.6        300K High
+
+ 1-10 of 11
+
+ Type to search all models • Enter to select • Tab to edit

@@ -1,0 +1,258 @@
+{
+ "at-the-prompt": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 246083,
+    "foreground_processes": [
+     {
+      "argv": [
+       "/bin/bash"
+      ],
+      "cmdline": "/bin/bash",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 246083
+     }
+    ],
+    "pane_id": "w1:p2",
+    "shell_pid": 246083
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "agent": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 246726,
+    "foreground_processes": [
+     {
+      "argv": [
+       "python3",
+       "/w/bin/agent.py"
+      ],
+      "cmdline": "python3 /w/bin/agent.py",
+      "cwd": "/w",
+      "name": "python3",
+      "pid": 246726
+     }
+    ],
+    "pane_id": "w1:p2",
+    "shell_pid": 246083
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "agent-with-helper-first": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 250479,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash",
+       "/w/bin/helper"
+      ],
+      "cmdline": "bash /w/bin/helper",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 250478
+     },
+     {
+      "argv": [
+       "python3",
+       "/w/bin/late.py"
+      ],
+      "cmdline": "python3 /w/bin/late.py",
+      "cwd": "/w",
+      "name": "python3",
+      "pid": 250479
+     },
+     {
+      "argv": [
+       "sleep",
+       "1"
+      ],
+      "cmdline": "sleep 1",
+      "cwd": "/w",
+      "name": "sleep",
+      "pid": 251269
+     }
+    ],
+    "pane_id": "w1:p4",
+    "shell_pid": 250125
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "agent-gone-helper-left": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 251945,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash",
+       "/w/bin/helper"
+      ],
+      "cmdline": "bash /w/bin/helper",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 251944
+     },
+     {
+      "argv": [
+       "sleep",
+       "1"
+      ],
+      "cmdline": "sleep 1",
+      "cwd": "/w",
+      "name": "sleep",
+      "pid": 252444
+     }
+    ],
+    "pane_id": "w1:p5",
+    "shell_pid": 251581
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "start-script": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 248443,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash",
+       "/w/bin/wrap-env"
+      ],
+      "cmdline": "bash /w/bin/wrap-env",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 248443
+     },
+     {
+      "argv": [
+       "python3",
+       "/w/bin/agent.py"
+      ],
+      "cmdline": "python3 /w/bin/agent.py",
+      "cwd": "/w",
+      "name": "python3",
+      "pid": 248444
+     }
+    ],
+    "pane_id": "w1:p3",
+    "shell_pid": 247988
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "nested-shell": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 246849,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash",
+       "--norc"
+      ],
+      "cmdline": "bash --norc",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 246849
+     }
+    ],
+    "pane_id": "w1:p2",
+    "shell_pid": 246119
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "nested-shell-with-file": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 249477,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash",
+       "--rcfile",
+       "/w/bin/agent.rc"
+      ],
+      "cmdline": "bash --rcfile /w/bin/agent.rc",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 249477
+     }
+    ],
+    "pane_id": "w1:p3",
+    "shell_pid": 248740
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "agent-without-job-control": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 250292,
+    "foreground_processes": [
+     {
+      "argv": [
+       "/bin/bash"
+      ],
+      "cmdline": "/bin/bash",
+      "cwd": "/w",
+      "name": "bash",
+      "pid": 250292
+     },
+     {
+      "argv": [
+       "python3",
+       "/w/bin/agent.py"
+      ],
+      "cmdline": "python3 /w/bin/agent.py",
+      "cwd": "/w",
+      "name": "python3",
+      "pid": 251905
+     }
+    ],
+    "pane_id": "w1:p4",
+    "shell_pid": 250292
+   },
+   "type": "pane_process_info"
+  }
+ },
+ "shell-integration": {
+  "id": "cli:pane:process_info",
+  "result": {
+   "process_info": {
+    "foreground_process_group_id": 246114,
+    "foreground_processes": [
+     {
+      "argv": [
+       "bash (kiro-cli-term)",
+       "/w/bin/proxy.py"
+      ],
+      "cmdline": "bash (kiro-cli-term) /w/bin/proxy.py",
+      "cwd": "/w",
+      "name": "kiro-cli-term",
+      "pid": 246114
+     }
+    ],
+    "pane_id": "w1:p2",
+    "shell_pid": 246114
+   },
+   "type": "pane_process_info"
+  }
+ }
+}

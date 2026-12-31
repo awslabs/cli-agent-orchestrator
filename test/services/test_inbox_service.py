@@ -1,6 +1,7 @@
 """Tests for the event-driven InboxService."""
 
 import asyncio
+import math
 import textwrap
 import threading
 import time
@@ -18,6 +19,7 @@ from cli_agent_orchestrator.constants import (
     INBOX_MAX_DELIVERY_ATTEMPTS,
     INBOX_RECONCILE_GRACE_SECONDS,
     INBOX_RECONCILE_INTERVAL,
+    INBOX_SUBMIT_CONFIRM_TIMEOUT,
     INBOX_SWEEP_FANOUT,
 )
 from cli_agent_orchestrator.models.inbox import InboxMessage, MessageStatus, OrchestrationType
@@ -1528,6 +1530,15 @@ class TestNextPasteWaitsWhereNothingConfirms:
 
         return SimpleNamespace(monitor=monitor, typed=typed, use=use, at=at)
 
+    @pytest.fixture
+    def deadline_pane(self, pane, monkeypatch):
+        # This timestamp rounds down when adding the timeout to reach 1024.
+        # At the deadline, subtracting it again yields less than the timeout.
+        sent_at = math.nextafter(1024.0 - INBOX_SUBMIT_CONFIRM_TIMEOUT, math.inf)
+        monkeypatch.setattr(pane.monitor, "last_input_at", lambda _terminal_id: sent_at)
+        pane.at(0)
+        return pane
+
     @staticmethod
     def _output(monitor, status):
         """One chunk of terminal output landed and was detected as ``status``."""
@@ -1577,20 +1588,18 @@ class TestNextPasteWaitsWhereNothingConfirms:
 
     @pytest.mark.parametrize("path", UNCONFIRMED)
     def test_a_paste_that_never_shows_work_holds_the_next_only_for_the_confirm_timeout(
-        self, pane, path
+        self, deadline_pane, path
     ):
         """A swallowed Enter never shows work: the inbox must not wedge behind it."""
-        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
-
-        pane.use(path)
+        deadline_pane.use(path)
         service = InboxService()
         assert service.deliver_pending("term-1") == 1
 
-        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT - 0.5)
+        deadline_pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT - 0.5)
         assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
-        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT + 0.01)  # at the exact limit, rounding decides
+        deadline_pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
         assert service.deliver_pending("term-1") == 1
-        assert pane.typed == ["first", "second"]
+        assert deadline_pane.typed == ["first", "second"]
 
     @pytest.mark.parametrize("path", UNCONFIRMED)
     def test_an_input_the_inbox_did_not_type_holds_nothing(self, pane, path):
@@ -1649,17 +1658,18 @@ class TestNextPasteWaitsWhereNothingConfirms:
         assert pane.typed == ["first", "second"]
 
     @pytest.mark.parametrize("path", UNCONFIRMED)
-    def test_a_question_that_is_kept_back_forwards_no_answer_yet(self, pane, path, monkeypatch):
+    def test_a_question_that_is_kept_back_forwards_no_answer_yet(
+        self, deadline_pane, path, monkeypatch
+    ):
         """The last answer is forwarded when the question is typed (#1936), not while it waits."""
         from cli_agent_orchestrator.clients.database import (
             create_delegation_edge,
             get_inbox_messages,
         )
-        from cli_agent_orchestrator.constants import INBOX_SUBMIT_CONFIRM_TIMEOUT
         from cli_agent_orchestrator.models.delegation import EdgeSource
         from cli_agent_orchestrator.services import delegation_callback_service
 
-        pane.use(path)
+        deadline_pane.use(path)
         [second] = [m for m in get_inbox_messages("term-1") if m.message == "second"]
         create_delegation_edge("sender-1", "term-1", EdgeSource.SEND_MESSAGE, message_id=second.id)
         forward = MagicMock(return_value=None)
@@ -1670,7 +1680,7 @@ class TestNextPasteWaitsWhereNothingConfirms:
         assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
         assert forward.call_count == 0
 
-        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        deadline_pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
         assert service.deliver_pending("term-1") == 1
         assert forward.call_count == 1
 
@@ -3536,7 +3546,6 @@ class TestInboxRecoveryCoverageByProvider:
     # or stale.
     NO_RECOVERY = {
         "copilot_cli",
-        "cursor_cli",
         "grok_cli",
         "hermes",
         "mock_cli",

@@ -873,7 +873,7 @@ class InboxService:
         sent_at = status_monitor.last_input_at(terminal_id)
         if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
             return False
-        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
+        return time.monotonic() < sent_at + INBOX_SUBMIT_CONFIRM_TIMEOUT
 
     def _next_batch(
         self, terminal_id: str, first: InboxMessage, now: datetime, tag: str
@@ -1031,7 +1031,8 @@ class InboxService:
 
         Reads the pane only for a terminal that ``note_enter_withheld`` listed. A box
         without the text ends its item once the agent is ready. ``None``: the text may be
-        there, but CAO can never read this CLI's box, and waiting would block the inbox for good.
+        there, but CAO can never read this CLI's box, or the pane is back at its shell,
+        and waiting would block the inbox for good.
         """
         entry = self._unsubmitted.get(terminal_id)
         if entry is None:

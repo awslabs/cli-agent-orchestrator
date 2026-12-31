@@ -728,6 +728,18 @@ class TestT7FutureDatedTimestamp:
         # Same instant, naive ↔ aware match.
         assert s == pytest.approx(W_RECENCY)
 
+    def test_recency_handles_naive_now_as_utc(self):
+        naive_now = datetime(2026, 5, 15)
+        aware_updated = datetime(2026, 5, 15, tzinfo=timezone.utc)
+        naive_updated = datetime(2026, 5, 15)
+        assert score_memory(0.0, aware_updated, 0, now=naive_now) == pytest.approx(W_RECENCY)
+        assert score_memory(0.0, naive_updated, 0, now=naive_now) == pytest.approx(W_RECENCY)
+
+    def test_nan_bm25_clamps_to_zero(self):
+        now = datetime(2026, 5, 15, tzinfo=timezone.utc)
+        s = score_memory(float("nan"), now, 0, now=now)
+        assert s == pytest.approx(W_RECENCY)
+
     def test_store_sets_updated_at_server_side(self, svc, db_engine):
         """Caller cannot inject updated_at; the store path always uses
         ``datetime.now(timezone.utc)`` server-side.

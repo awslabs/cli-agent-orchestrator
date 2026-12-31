@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple, cast
 
+import psutil
+
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
     TerminalBackendError,
@@ -193,6 +195,9 @@ class HerdrBackend(TerminalBackend):
     - terminal_id → stable identifier stored in CAO DB
     - pane_id → compact ID resolved via herdr pane list before each operation
     """
+
+    # A shell that runs a slow hook before the launch looks like one at its prompt.
+    foreground_shows_start = False
 
     def __init__(
         self, send_delay_ms: int = 0, herdr_session: str = "cao", auto_start: bool = True
@@ -874,18 +879,16 @@ class HerdrBackend(TerminalBackend):
             return None
 
     def get_pane_current_command(self, session_name: str, window_name: str) -> Optional[str]:
-        """Get the pane's live foreground process name via ``herdr pane
-        process-info``.
+        """Name the program in front of the pane, from ``herdr pane process-info``.
 
-        NOT ``herdr pane get``: that command's ``foreground_process`` field
-        is null/absent across all pane states on herdr 0.7.5 (confirmed
-        live against a running herdr server), so this callable would always
-        return ``None`` and every caller that branches on it (this class's
-        own ``_pane_is_bracketed_paste_incompatible``, plus
-        ``codex``/``kiro_cli``'s ``shell_baseline`` TUI-exit detection) would
-        silently never fire on herdr. ``pane process-info`` instead reports
-        real process names (``"bash"``, ``"claude"``, etc.) via
-        ``foreground_processes``.
+        herdr answers under ``process_info`` (measured on 0.9.3). Any other
+        answer is None: CAO does not know.
+
+        Callers take the name of the pane's shell to mean that the agent has
+        exited, and then refuse its input. A running agent must never get that
+        name, so the shell is named only when it is surely alone at its prompt:
+        it is the pane's own process, nothing else is in the foreground group,
+        and it has no child that could be the agent. In doubt the answer is None.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
 
@@ -893,14 +896,53 @@ class HerdrBackend(TerminalBackend):
         if result.returncode != 0:
             return None
         try:
-            data = self._parse_herdr_json(result.stdout)
-            info = data.get("pane", data) if isinstance(data, dict) else data
-            processes = info.get("foreground_processes")
-            if not processes:
+            answer = json.loads(result.stdout)["result"]
+            info = answer["process_info"]
+            if answer["type"] != "pane_process_info" or info["pane_id"] != pane_id:
                 return None
-            return cast(Optional[str], processes[0].get("name"))
-        except (json.JSONDecodeError, AttributeError, IndexError, TypeError):
+            processes = [(p["pid"], p["name"]) for p in info["foreground_processes"]]
+            leader, shell = info["foreground_process_group_id"], info["shell_pid"]
+            if not (
+                all(type(pid) is int for pid in (leader, shell, *(p for p, _ in processes)))
+                and all(type(name) is str and name for _, name in processes)
+            ):
+                return None
+            # herdr lists the whole foreground group by process id, so a helper
+            # of the agent can come first. The group's leader is the program.
+            group = dict(processes)
+            name = cast(str, group.pop(leader))
+            if leader == shell:
+                return None if group else self._program_of_pane_process(leader, name)
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             return None
+        if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            # Not the pane's shell. With company it is a script that started the
+            # agent without ``exec``; alone it can be anything.
+            return f"{name} script" if group else None
+        return name
+
+    @staticmethod
+    def _program_of_pane_process(pid: int, name: str) -> Optional[str]:
+        """The program to name when the pane's own process ``pid`` is in front.
+
+        That is the shell at its prompt, or a PTY proxy that a shell startup file
+        put there (Kiro CLI's shell integration) and that stays in front whatever
+        runs inside. A shell is named only if no other process lives below it.
+        """
+        from cli_agent_orchestrator.clients.tmux import _command_inside_pty_proxy
+
+        inner = _command_inside_pty_proxy(pid)
+        if inner is not None and inner not in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            return inner
+        try:
+            below = [
+                child.name()
+                for child in psutil.Process(pid).children(recursive=True)
+                if child.status() != psutil.STATUS_ZOMBIE
+            ]
+        except psutil.Error:
+            return None
+        return (inner or name) if below == ([inner] if inner else []) else None
 
     # --- Attach ---
 
