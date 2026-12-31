@@ -405,6 +405,8 @@ def _target_binding_denial(
     * With ``allow_parent``: the caller's own creator, found through the
       caller's ``caller_id`` row or ``CAO_CALLBACK_TERMINAL_ID`` for a remote
       worker: allowed. Only ``send_message`` wants this (a worker replying up).
+      Checked before the target is looked up, because it does not need the
+      target's row: a reply still goes up when that row cannot be read.
     * With ``allow_discovered_sibling``: when the caller holds the
       ``discovery`` grant (same test as ``_require_discovery_marker``), a
       target that ``GET /terminals/{own}/siblings`` returns (widest scope the
@@ -417,8 +419,10 @@ def _target_binding_denial(
       made.
 
     A target the server does not know (404) is NOT refused here, so the tool's
-    own request still produces its usual not-found result. Any other lookup
-    failure refuses, fail closed, with the detail attached.
+    own request still produces its usual not-found result. Any other failure of
+    the target's lookup refuses, fail closed, with the detail attached. A failed
+    lookup of the caller's own row refuses only when the target's row does not
+    already prove the relation.
 
     This runs in the MCP server process next to the agent. It stops a confused
     or prompt-injected agent from steering a tool at another terminal through
@@ -436,6 +440,27 @@ def _target_binding_denial(
     if allow_parent:
         _, callback_terminal_id = _callback_route()
         if callback_terminal_id and target_id == callback_terminal_id:
+            return None
+
+    own_meta: Optional[Dict[str, Any]] = None
+    own_error: Optional[Exception] = None
+    if (allow_parent or allow_discovered_sibling) and not is_remote:
+        try:
+            own_response = requests.get(
+                f"{API_BASE_URL}/terminals/{own_id}",
+                headers=_auth_headers() or None,
+                timeout=_mcp_timeout(),
+            )
+            own_response.raise_for_status()
+            own_meta = own_response.json()
+        except (requests.RequestException, ValueError) as exc:
+            # Not a refusal yet: the target's row may still name this caller.
+            own_error = exc
+        # The caller's row alone proves this one, so it is settled before the
+        # target is read: a supervisor whose row has damaged JSON still gets
+        # replies by id. One with a bad ``last_active`` or non-UTF-8 TEXT does
+        # not: this check passes, but the inbox route then fails to read the row.
+        if allow_parent and own_meta is not None and own_meta.get("caller_id") == target_id:
             return None
 
     if target_meta is None:
@@ -466,15 +491,8 @@ def _target_binding_denial(
 
     if (allow_parent or allow_discovered_sibling) and not is_remote:
         try:
-            own_response = requests.get(
-                f"{API_BASE_URL}/terminals/{own_id}",
-                headers=_auth_headers() or None,
-                timeout=_mcp_timeout(),
-            )
-            own_response.raise_for_status()
-            own_meta = own_response.json()
-            if allow_parent and own_meta.get("caller_id") == target_id:
-                return None
+            if own_meta is None:
+                raise own_error or ValueError(f"terminal {own_id} answered no record")
             if allow_discovered_sibling and has_discovery_grant(own_meta.get("allowed_tools")):
                 # The server compares against the caller's OWN persisted group
                 # and clamps depth to it, so this is exactly what list_siblings
