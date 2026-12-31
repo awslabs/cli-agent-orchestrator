@@ -587,7 +587,9 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin
   scope. Unless the terminal's status is `waiting_user_answer` it returns
-  `{"answers": []}`. Otherwise it returns `answers`, a `prompt_digest` (a hash of
+  `{"answers": []}`, with `"question_on_screen": true` if CAO sees an open question
+  on the screen that the status doesn't report. CAO looks for one only for Claude
+  Code on a herdr backend, and a screen it can't read there is a `500`. Otherwise it returns `answers`, a `prompt_digest` (a hash of
   the provider, the terminal's output generation and the last lines of its
   output) and a `server_run_id` (new on every server start). `answers` is `["o"]`
   for a Hermes once-approval prompt, `["y", "n"]` for Codex's approval modal

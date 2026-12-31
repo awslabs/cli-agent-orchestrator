@@ -870,6 +870,31 @@ class TestDispatchRefusesIntoUnreportedDialog:
         backend.send_keys.assert_called_once()
         assert _screen_reads(backend) == []
 
+    @pytest.mark.parametrize("name", sorted(DIALOG_PANES))
+    @pytest.mark.parametrize("native", [TerminalStatus.IDLE, TerminalStatus.PROCESSING])
+    def test_guarded_web_text_is_refused_like_an_agents(self, name, native):
+        """``refuse_if_waiting``: a person's text from the web page has no orchestration type."""
+        backend = _backend(DIALOG_PANES[name], native=native)
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, refuse_if_waiting=True)
+        assert len(_screen_reads(backend)) == 1
+        assert ts._pane_check_holding == {}  # nobody retries it, so it starts no hold
+
+    @pytest.mark.parametrize("name", sorted(READY_PANES))
+    def test_guarded_web_text_reaches_a_ready_pane(self, name):
+        backend = _backend(READY_PANES[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
+        backend.send_keys.assert_called_once()
+        assert len(_screen_reads(backend)) == 1
+
+    def test_guarded_web_text_on_tmux_reads_no_pane(self):
+        backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=None, event_inbox=False)
+        with _terminal(_claude(), backend, status=TerminalStatus.IDLE):
+            ts.dispatch_input("term-1", MESSAGE, refuse_if_waiting=True)
+        backend.send_keys.assert_called_once()
+        assert _screen_reads(backend) == []
+
     def test_tmux_backend_is_never_read(self):
         """Not a native-status backend: no capture at all, and nothing changes."""
         backend = _backend(DIALOG_PANES[ASK_USER_QUESTION], native=None, event_inbox=False)
@@ -1671,3 +1696,41 @@ class TestHoldEpisodeLogging:
                 "term-1", {"tmux_session": "cao-session", "tmux_window": "developer-abcd"}
             )
         assert set(ts._pane_check_holding) == {"term-2"}
+
+
+class TestQuestionOnScreen:
+    """``question_on_screen``: the same read for the web page, which only asks."""
+
+    @pytest.mark.parametrize("name", sorted(DIALOG_PANES))
+    def test_sees_each_dialog_and_starts_no_hold(self, name):
+        backend = _backend(DIALOG_PANES[name], native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            assert ts.question_on_screen("term-1") is True
+        assert ts._pane_check_holding == {}
+
+    @pytest.mark.parametrize("name", sorted(READY_PANES))
+    def test_sees_none_on_a_ready_pane(self, name):
+        with _terminal(_claude(), _backend(READY_PANES[name], native=TerminalStatus.IDLE)):
+            assert ts.question_on_screen("term-1") is False
+
+    @pytest.mark.parametrize("pane", ["", " \n ", OSError("herdr is gone")])
+    def test_a_screen_it_cannot_read_is_not_an_answer(self, pane):
+        with _terminal(_claude(), _backend(pane, native=TerminalStatus.IDLE)):
+            with pytest.raises((RuntimeError, OSError)):
+                ts.question_on_screen("term-1")
+
+    @pytest.mark.parametrize("case", ["tmux", "provider that cannot tell", "no provider"])
+    def test_reads_no_pane_where_it_cannot_help(self, case):
+        backend = _backend(
+            DIALOG_PANES[ASK_USER_QUESTION],
+            native=TerminalStatus.IDLE,
+            event_inbox=case != "tmux",
+        )
+        provider = {
+            "tmux": _claude(),
+            "provider that cannot tell": CodexProvider("term-1", "cao-session", "developer-abcd"),
+            "no provider": None,
+        }[case]
+        with _terminal(provider, backend, status=TerminalStatus.IDLE):
+            assert ts.question_on_screen("term-1") is False
+        assert _screen_reads(backend) == []

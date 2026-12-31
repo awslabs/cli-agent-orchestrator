@@ -710,6 +710,24 @@ def test_answer_options_require_waiting_status(client):
         service.get_output.assert_not_called()
 
 
+@pytest.mark.parametrize("on_screen", [True, False])
+def test_answer_options_report_a_question_that_the_status_missed(client, on_screen):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {"status": "idle", "provider": "claude_code"}
+        service.question_on_screen.return_value = on_screen
+        response = client.get(f"/terminals/{TERMINAL_ID}/answer-options")
+    assert response.status_code == 200
+    assert response.json() == {"answers": [], **({"question_on_screen": True} if on_screen else {})}
+
+
+def test_answer_options_fail_when_the_screen_cannot_be_read(client):
+    with patch("cli_agent_orchestrator.api.main.terminal_service") as service:
+        service.get_terminal.return_value = {"status": "idle", "provider": "claude_code"}
+        service.question_on_screen.side_effect = RuntimeError("the screen came back empty")
+        response = client.get(f"/terminals/{TERMINAL_ID}/answer-options")
+    assert response.status_code == 500
+
+
 def test_web_chip_labels_equal_server_answer_vocabulary():
     from cli_agent_orchestrator.services.prompt_answer_service import prompt_chip_answers
 
