@@ -400,21 +400,28 @@ test('start: a wait lookup without a number sends no Start', async () => {
   assert.ok(dialog().querySelector('[role=alert]').textContent.includes('did not say how long a Start may take'))
 })
 
-test('start: a Start CAO is still running keeps the dialog open and says to check the shelf', async () => {
-  const still = 'CAO is still starting the session. It appears on the shelf if it starts; check the shelf before you start it again.'
+test('start: a Start whose CAO wait ran out (502 result_unknown, still_starting) closes the dialog, says to check the shelf and holds Start', async () => {
+  // pr-review F1 on ac663a69: the Hermes backend's real answer (result_unknown is on, so it comes
+  // before cao_timeout in actions.py; test_hermes_api.py
+  // test_a_start_cao_did_not_answer_is_result_unknown_still_starting), not a 504 cao_timeout
+  const said = 'CAO did not answer, so it is not known whether the session started. Check the shelf before you start it again.'
+  const answer = { error: { code: 'result_unknown', message: said, retryable: false, detail: { reason: 'still_starting' } } }
   await mount({
-    'GET /shelf': () => shelf(UP, []),
+    'GET /shelf': () => ({ ...shelf(UP, []), snapshot_age_seconds: 0 }),
     'GET /profiles': () => ({ profiles: [{ name: 'dev' }], start_timeout_seconds: 445 }),
-    'POST /sessions': () => {
-      throw { status: 504, error: { code: 'cao_timeout', message: still, retryable: false, detail: { reason: 'still_starting' } } }
-    }
+    // Hermes Desktop's REST failure: an Error of "<status>: <body>" (api-transport.ts httpStatusError)
+    'POST /sessions': () => { throw new Error(`502: ${JSON.stringify(answer)}`) }
   })
   await click(button('Start session'))
   await type(field('Working directory (required)'), '/tmp/x')
   await click(button('Start'))
-  assert.ok(dialog(), 'the dialog stays')
-  assert.equal(dialog().querySelector('[role=alert]').textContent.includes(still), true)
+  assert.equal(sent('/sessions').length, 1)
+  assert.equal(dialog(), null, 'the dialog closes: the Start is not sent again with its key')
+  assert.ok(text().includes(said), text())
+  assert.equal(button('Start session').disabled, true, 'Start is held while the outcome is not known')
+  assert.ok(button('Start session').title.includes('Start is off on this machine'), button('Start session').title)
   assert.ok(!text().includes('Try again'))
+  assert.ok(!text().includes('CAO is still starting the session'), 'the shelf-core cao_timeout text is not what Hermes shows')
 })
 
 test('start: while a Start is pending, Cancel and Escape do not close the dialog', async () => {
