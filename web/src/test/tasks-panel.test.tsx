@@ -93,7 +93,8 @@ describe('the five parts', () => {
   it.each([
     ['a task with no check', { without_check: 'Tag it', without_check_key: 'release:tag' }, '“Tag it” (release:tag) has no check that says when it is done. Add one with cao backlog set-check'],
     ['a check that is no longer valid', { invalid_check: 'Tag it', invalid_check_key: 'release:tag' }, 'the check of “Tag it” (release:tag) is no longer valid. Set a new one with cao backlog set-check'],
-    ['checks it did not look at', { not_checked: true }, 'CAO has not looked at their checks here, because too many tasks wait for a yes. In a terminal, cao backlog approve looks at them'],
+    ['no check, and others it did not look at', { without_check: 'Tag it', without_check_key: 'release:tag', not_checked: true }, 'New, and 1 more in the group “release”, but “Tag it” (release:tag) has no check that says when it is done. Add one with cao backlog set-check, then you can say yes. CAO has not looked at the other checks yet, because too many wait'],
+    ['a name that can’t be pasted, and checks it did not look at', { unprintable_group: true, group: 'a\u0003b', not_checked: true }, 'New (release:notes), and 1 more. The name of their group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key. CAO has not looked at their checks yet, because too many wait'],
     ['a name that can’t be pasted', { unprintable_group: true, group: 'a\u0003b' }, 'The name of their group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key'],
   ])('offers no approval command, and says why: %s', async (_name, changes, why) => {
     const needs_you = backlog.overview.needs_you.map(({ action, ...need }) => need.reason === 'approval_required' ? { ...need, ...changes } : { ...need, action })
@@ -102,6 +103,33 @@ describe('the five parts', () => {
     expect(text).toContain(why)
     expect(text).not.toContain('Run this')
     expect(rows('Waits for you')).toHaveLength(3)
+  })
+
+  it.each([
+    ['one task', { group: undefined, approves: 1, action: 'cao backlog approve --workplace demo release:notes' },
+      'New (release:notes). CAO has not looked at its check yet, because too many wait', 'Run this to say yes. '],
+    ['a group', {}, 'New, and 1 more in the group “release”. CAO has not looked at their checks yet, because too many wait', 'Run this to say yes to the whole group. '],
+  ])('names what it did not look at, and gives its command: %s', async (_name, changes, why, how) => {
+    const needs_you = backlog.overview.needs_you.map(need => need.reason === 'approval_required' ? { ...need, not_checked: true, ...changes } : need)
+    await open({ [OVERVIEW]: overview({ needs_you }) })
+    const text = row('Waits for you', 'Write the release notes')
+    expect(text).toContain(why)
+    expect(text).toContain(`${how}CAO looks at the checks then, and approves nothing if one is not valid.`)
+    expect(text).toContain(needs_you.find(need => need.reason === 'approval_required')!.action)
+  })
+
+  it('says what a yes to a group does, and does not promise that all of it starts', async () => {
+    await open()
+    const text = row('Waits for you', 'Write the release notes')
+    expect(text).toContain('in the group “release”. Your yes approves them, and their checks stay as they are now. A task that waits for something else still waits')
+    expect(text).not.toContain('can start')
+  })
+
+  it('keeps the spaces of a name, and no line breaks', async () => {
+    const needs_you = backlog.overview.needs_you.map(need => need.group ? { ...need, group: 'my   group', without_check: 'Tag\n\n\nit', without_check_key: 'release:tag' } : need)
+    await open({ [OVERVIEW]: overview({ needs_you }) })
+    const text = screen.getByText(/in the group/).textContent
+    expect(text).toContain('in the group “my   group”, but “Tag it” (release:tag)')
   })
 
   it('shows every question that one command answers, and says so', async () => {

@@ -110,7 +110,7 @@ def _needs_you(
             )
             left -= looked_at
             row |= fields
-            if row["without_check"] or row["invalid_check"] or row["not_checked"]:
+            if row["without_check"] or row["invalid_check"]:
                 row.pop("action", None)
     return found
 

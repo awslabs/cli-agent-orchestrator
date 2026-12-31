@@ -18,14 +18,14 @@ export const BACKLOG = JSON.parse(
 )
 
 /** Turns the backlog on, after mockApi. `refused` answers as the server does behind a proxy. */
-export async function mockBacklog(page: Page, { refused = false } = {}): Promise<string[]> {
+export async function mockBacklog(page: Page, { refused = false, overview = BACKLOG.overview } = {}): Promise<string[]> {
   const calls: string[] = []
   await page.clock.setFixedTime(new Date(BACKLOG.now))
   await page.route(url => url.pathname.startsWith('/backlog/'), route => {
     const path = new URL(route.request().url()).pathname
     calls.push(`${route.request().method()} ${path}`)
     if (refused) return route.fulfill({ status: 403, json: { detail: 'direct local backlog access required' } })
-    const json = { status: BACKLOG.status, workplaces: BACKLOG.workplaces, overview: BACKLOG.overview }[path.split('/').pop()!]
+    const json = { status: BACKLOG.status, workplaces: BACKLOG.workplaces, overview }[path.split('/').pop()!]
     return json ? route.fulfill({ json }) : route.fulfill({ status: 404, json: { detail: 'Not Found' } })
   })
   return calls

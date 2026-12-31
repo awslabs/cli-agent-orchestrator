@@ -112,8 +112,9 @@ conductor, in its terminal or with a message.
 
 A new item with no check, or with a check that is no longer valid, can't be approved. So its row
 says what is wrong, names the item with its key, and has no command. On each refresh the page looks
-at up to 200 conditions of such checks. A row past that limit stays, says that its checks were not
-looked at, and has no command: `cao backlog approve` looks at them.
+at up to 200 conditions of the checks that wait for approval. A row past that limit stays, says that
+its checks were not looked at, and keeps its command: the server looks at them when you run it, and
+approves nothing if one is not valid.
 
 If one acceptance answers several questions, the row shows them all and says so. A task that waits
 for you and is late says both.

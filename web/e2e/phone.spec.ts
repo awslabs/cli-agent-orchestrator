@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { FIXED_NOW, mockApi, mockBacklog, type ApiLog } from './fixtures'
+import { BACKLOG, FIXED_NOW, mockApi, mockBacklog, type ApiLog } from './fixtures'
 
 // Read and reply on a phone (the mobile Web UI issue): open an agent from
 // Home, read its latest output as plain text, reply to it or answer its prompt,
@@ -357,6 +357,22 @@ test('Tasks: More leads to the page, which fits, only reads, and opens the agent
   await expect(you).toBeVisible()
   expect(calls.filter(call => !call.startsWith('GET '))).toEqual([])
   expect(api.writes).toEqual([])
+})
+
+test('Tasks: names and commands are shown exactly as they are', async ({ page }) => {
+  const groups = ['my group', 'my   group', `a${' '.repeat(62)}b`]
+  const [need] = BACKLOG.overview.needs_you
+  const needs_you = groups.map((group, id) => ({ ...need, id: `n-${id}`, group, action: `cao backlog approve --workplace demo '--group=${group}'` }))
+  await mockBacklog(page, { overview: { ...BACKLOG.overview, needs_you } })
+  await page.goto('/#/tasks')
+  const rows = page.getByRole('region', { name: 'Waits for you' }).getByRole('listitem')
+  await expect(rows).toHaveCount(groups.length)
+  for (const [index, group] of groups.entries()) {
+    // The text as the browser draws it, not as the page's source has it.
+    expect(await rows.nth(index).innerText()).toContain(`in the group “${group}”`)
+    expect(await rows.nth(index).locator('code').innerText()).toBe(needs_you[index].action)
+  }
+  await sideways(page)
 })
 
 test('Tasks: a refused read says so in words', async ({ page }) => {

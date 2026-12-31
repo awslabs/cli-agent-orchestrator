@@ -106,15 +106,18 @@ function waitingText(item: BacklogOpenItem, titles: Map<string, string>): string
 }
 
 function approvalText(need: BacklogNeed): string {
-  const { group, approves = 1, without_check, invalid_check } = need
+  const { group, approves = 1, without_check, invalid_check, not_checked, unprintable_group } = need
   const many = approves > 1
+  const named = group != null && !unprintable_group
+  const start = `New${!named && (not_checked || unprintable_group) ? ` (${need.key})` : ''}${many ? `, and ${approves - 1} more` : ''}${named ? ` in the group “${group}”` : ''}`
+  const unseen = not_checked ? `. CAO has not looked at ${without_check ? 'the other checks' : many ? 'their checks' : 'its check'} yet, because too many wait` : ''
   // The server refuses to approve a task that has no valid check, and with it the whole group.
-  if (without_check) return `New, but “${without_check}” (${need.without_check_key}) has no check that says when it is done. Add one with cao backlog set-check, then you can say yes`
-  if (invalid_check) return `New, but the check of “${invalid_check}” (${need.invalid_check_key}) is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
-  if (need.unprintable_group) return `New${many ? `, and ${approves - 1} more` : ''}. The name of ${many ? 'their' : 'its'} group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key`
-  if (need.not_checked) return `New${many ? `, and ${approves - 1} more` : ''}. CAO has not looked at ${many ? 'their checks' : 'its check'} here, because too many tasks wait for a yes. In a terminal, cao backlog approve looks at ${many ? 'them' : 'it'}`
-  if (group == null) return 'New. It can start after your yes'
-  return `New${many ? `, and ${approves - 1} more` : ''} in the group “${group}”. ${many ? 'They' : 'It'} can start after your yes`
+  if (without_check) return `${start}, but “${without_check}” (${need.without_check_key}) has no check that says when it is done. Add one with cao backlog set-check, then you can say yes${unseen}`
+  if (invalid_check) return `${start}, but the check of “${invalid_check}” (${need.invalid_check_key}) is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
+  if (unprintable_group) return `${start}. The name of ${many ? 'their' : 'its'} group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key${unseen}`
+  if (unseen) return `${start}${unseen}`
+  if (!named) return `${start}. It can start after your yes`
+  return `${start}. Your yes approves ${many ? 'them, and their checks stay as they are' : 'it, and its check stays as it is'} now. A task that waits for something else still waits`
 }
 
 function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
@@ -125,6 +128,7 @@ function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
   const text = need.reason === 'approval_required' ? approvalText(need)
     : need.reason === 'person_accept' ? `${item?.rule === 'attempt_delivered' ? 'The work is delivered. ' : ''}It needs your OK${all && `, one for ${all}`}`
     : known?.text ?? 'It waits for you'
+  const yes = need.group != null ? 'Run this to say yes to the whole group.' : known?.how
   return {
     id: need.id,
     title: known?.title ?? need.title ?? 'Something needs you',
@@ -134,7 +138,8 @@ function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
     since: Date.parse(need.waiting_since),
     action: need.action,
     how: all ? `This answers ${all}. If all of it is good, run this to say so. If not, tell your agent what to change.`
-      : need.reason === 'approval_required' && need.group != null ? 'Run this to say yes to the whole group.' : known?.how,
+      : need.reason !== 'approval_required' ? known?.how
+        : need.not_checked ? `${yes} CAO looks at the checks then, and approves nothing if one is not valid.` : yes,
   }
 }
 

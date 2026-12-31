@@ -261,8 +261,9 @@ function Row({ row, onOpenAgent }: { row: TaskRow; onOpenAgent: (id: string) => 
       <div className="min-w-0 wrap-anywhere">
         <p className="text-base font-medium text-gray-100">{row.title}</p>
         {row.asks?.map(ask => <p key={ask} className="text-base text-gray-200">{ask}</p>)}
-        <p className={`text-sm ${row.late ? 'text-amber-300' : 'text-gray-400'}`}>
-          {row.agent ? <AgentLink agent={row.agent} onOpenAgent={onOpenAgent} /> : row.text}
+        {/* Names are shown exactly as they are; a line break is still one space. */}
+        <p className={`whitespace-break-spaces text-sm ${row.late ? 'text-amber-300' : 'text-gray-400'}`}>
+          {row.agent ? <AgentLink agent={row.agent} onOpenAgent={onOpenAgent} /> : row.text.replace(/[\n\r]+/g, ' ')}
           {age && ` · ${age}`}
         </p>
       </div>
@@ -296,7 +297,7 @@ function Command({ text, label }: { text: string; label?: string }) {
   }, [state])
   return (
     <div className="flex overflow-hidden rounded-lg border border-gray-700 bg-[#0b0d13]">
-      <code className="min-w-0 flex-1 self-center overflow-x-auto whitespace-nowrap px-3 py-2 font-mono text-sm text-gray-300 select-all">{text}</code>
+      <code className="min-w-0 flex-1 self-center overflow-x-auto whitespace-pre px-3 py-2 font-mono text-sm text-gray-300 select-all">{text}</code>
       <button type="button" aria-label={`Copy the command${label ? ` for ${label}` : ''}`}
         onClick={async () => setState(await copyText(text) ? 'Copied' : 'Not copied')}
         className="min-h-11 shrink-0 bg-gray-800 px-4 text-sm font-medium text-gray-200 hover:bg-gray-700">

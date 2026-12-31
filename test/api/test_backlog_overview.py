@@ -569,7 +569,7 @@ def test_a_check_that_cannot_be_read_blocks_only_its_own_approval(isolated, tmp_
 
 
 def test_one_answer_looks_at_a_fixed_number_of_conditions(isolated, tmp_path, clock, monkeypatch):
-    """A row past the limit stays, says so, and has no command. A big group doesn't use it up."""
+    """A row past the limit stays, says so, and keeps its command. A big group doesn't use it up."""
     monkeypatch.setattr(overview_service, "CONDITION_LIMIT", 3)
     _, settings = isolated
     configure(settings)
@@ -594,14 +594,33 @@ def test_one_answer_looks_at_a_fixed_number_of_conditions(isolated, tmp_path, cl
             lambda check, root: validated.append(check) or validate(check, root),
         )
         found = overview(api)["needs_you"]
-    assert [(row["key"], row["not_checked"], "action" in row) for row in found] == [
-        ("big-1", True, False),
-        ("two", False, True),
-        ("one", False, True),
-        ("last", True, False),
+        looked_at = list(validated)
+        submit(api, "approve", group="big")
+        refresh(api)
+        assert "big-1" not in {row["key"] for row in overview(api)["needs_you"]}
+    approve = "cao backlog approve --workplace demo"
+    assert [(row["key"], row["not_checked"], row["action"]) for row in found] == [
+        ("big-1", True, f"{approve} --group=big"),
+        ("two", False, f"{approve} two"),
+        ("one", False, f"{approve} one"),
+        ("last", True, f"{approve} last"),
     ]
     assert [row["approves"] for row in found] == [2, 1, 1, 1]
-    assert validated == [double, ARTIFACT]
+    assert looked_at == [double, ARTIFACT]
+
+
+def test_a_group_past_the_limit_still_says_that_a_check_is_missing(isolated, tmp_path, monkeypatch):
+    monkeypatch.setattr(overview_service, "CONDITION_LIMIT", 0)
+    _, settings = isolated
+    configure(settings)
+    with client() as api:
+        register(api, tmp_path)
+        add(api, "checked", group="release")
+        submit(api, "add", key="bare", title="Bare", group="release")
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+    assert (row["not_checked"], row["without_check_key"]) == (True, "bare")
+    assert "action" not in row
 
 
 def test_an_acceptance_shows_every_question_it_answers(isolated, tmp_path):
