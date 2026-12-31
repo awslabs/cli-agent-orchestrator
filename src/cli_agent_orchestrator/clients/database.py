@@ -4015,34 +4015,78 @@ def _is_pending_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
     return isinstance(delivery, dict) and delivery.get("state") == "pending"
 
 
+class TerminalRecordCorruptError(Exception):
+    """A stored terminal row exists but cannot be read.
+
+    A column does not decode, or the row does not satisfy the ``Terminal``
+    model. ``JSONDecodeError`` and pydantic's ``ValidationError`` both subclass
+    ``ValueError``, which callers and routes read as "no such terminal" (404) or
+    as a bad request (400), so either one would blame the caller for a corrupt
+    server-side row (review on PR #634). As a plain ``Exception`` this reaches
+    each endpoint's catch-all and is reported as a 500.
+    """
+
+
+def unreadable_terminal_row(terminal_id: str, reason: str) -> TerminalRecordCorruptError:
+    """The error for a row that exists but cannot be read, naming the terminal."""
+    return TerminalRecordCorruptError(
+        f"Terminal '{terminal_id}' exists but its stored row cannot be read: {reason}"
+    )
+
+
 def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
-    """Get terminal metadata by ID."""
+    """Get terminal metadata by ID, or ``None`` when the terminal has no row.
+
+    Raises:
+        TerminalRecordCorruptError: the row exists but a column does not decode.
+    """
     import json as _json
 
+    def decode(column: str, raw: Any) -> Any:
+        try:
+            return _json.loads(raw)
+        except (ValueError, RecursionError) as exc:  # RecursionError: nested too deep
+            raise unreadable_terminal_row(terminal_id, f"{column} is not valid JSON") from exc
+
     with SessionLocal() as db:
-        terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
+        try:
+            terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
+        except (ValueError, TypeError) as exc:
+            # ``last_active`` is the one column decoded while the row is fetched;
+            # a number in it is a TypeError.
+            raise unreadable_terminal_row(
+                terminal_id, "last_active is not a valid timestamp"
+            ) from exc
         if not terminal:
             logger.warning(f"Terminal metadata not found for terminal_id: {terminal_id}")
             return None
         logger.debug(
             f"Retrieved terminal metadata for {terminal_id}: provider={terminal.provider}, session={terminal.tmux_session}"
         )
-        allowed_tools = _json.loads(terminal.allowed_tools) if terminal.allowed_tools else None
+        allowed_tools = (
+            decode("allowed_tools", terminal.allowed_tools) if terminal.allowed_tools else None
+        )
         raw_delegate_tools = getattr(terminal, "delegate_tools", None)
         delegate_tools = (
-            _json.loads(raw_delegate_tools) if isinstance(raw_delegate_tools, str) else None
+            decode("delegate_tools", raw_delegate_tools)
+            if isinstance(raw_delegate_tools, str)
+            else None
         )
-        group = _json.loads(terminal.group) if terminal.group else None
-        metadata = _json.loads(terminal.metadata_json) if terminal.metadata_json else None
+        group = decode("group", terminal.group) if terminal.group else None
+        metadata = decode("metadata", terminal.metadata_json) if terminal.metadata_json else None
         raw_deferred_failure = getattr(terminal, "deferred_init_failure_json", None)
         deferred_init_failure = (
-            _json.loads(raw_deferred_failure) if isinstance(raw_deferred_failure, str) else None
+            decode("deferred_init_failure", raw_deferred_failure)
+            if isinstance(raw_deferred_failure, str)
+            else None
         )
         initial_delivery = _decode_initial_delivery(
             getattr(terminal, "initial_delivery_json", None)
         )
         raw_briefing = getattr(terminal, "memory_briefing_json", None)
-        memory_briefing = _json.loads(raw_briefing) if isinstance(raw_briefing, str) else None
+        memory_briefing = (
+            decode("memory_briefing", raw_briefing) if isinstance(raw_briefing, str) else None
+        )
         return {
             "id": terminal.id,
             "tmux_session": terminal.tmux_session,

@@ -87,6 +87,20 @@ Then open the same URLs (localhost:5173 or localhost:9889) in your local browser
 
 Manage sessions, spawn agents, browse, install (by name, https:// URL, or from local `.md` files) and author agent profiles (create from templates or from scratch, edit, clone, delete — with server-side validation before every write), create scheduled flows, configure agent directories, and interact with live terminals — all from the browser. Includes live status badges, an inbox for agent-to-agent messaging, output viewer, and provider auto-detection.
 
+### Send a message to an agent
+
+An agent's page has a message bar. An unsent draft is kept for the browser
+session.
+
+A text leaves the field when you send it. Only one text at a time is on its way
+to an agent. If it takes longer than a second, a line shows its words as "Still
+sending". On the herdr-app backend this can take up to 60 seconds after someone
+typed straight into the terminal. The page waits up to 95 seconds. Without a
+clear answer, the text comes back with the note that it may have arrived
+already: look at the terminal, then tap Send and Send again.
+A duplicated browser tab starts with a copy of the draft and doesn't know what
+the first tab sends, so the same text can go out from both.
+
 ### Edit agent descriptions
 
 In Home or Agents, use the pencil beside an agent's description to edit it.

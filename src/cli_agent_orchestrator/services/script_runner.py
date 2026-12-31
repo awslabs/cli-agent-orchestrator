@@ -33,7 +33,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import sqlite3
 import sys
 from dataclasses import dataclass
@@ -67,9 +66,9 @@ from cli_agent_orchestrator.services import (
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
 from cli_agent_orchestrator.services.secret_gate import (
-    _strip_invisible,
     redact_json_leaves,
     redact_secrets,
+    redactable_tail,
 )
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
@@ -254,12 +253,9 @@ def require_live_script_run(run_id: Optional[str]) -> None:
 # A7 — bounded ring-buffer capture (Q7=A, NFR-REL-1 intent)
 # ---------------------------------------------------------------------------
 _RING_OVERLAP = 4096  # bytes kept beyond the cap, only to choose a safe cut
-_RING_CONTEXT = 64  # visible characters before a cut; more than any pattern's keyword part
-_LINE_END = re.compile(rb"[\r\n]+")
 _NOTHING_KEPT = (
     "nothing shown, because the last line is too long or a cut could expose part of a credential"
 )
-_NOT_SEPARATOR = re.compile(r"[^\s:=]")  # what no pattern allows between keyword and value
 
 
 class _RingBuffer:
@@ -273,8 +269,8 @@ class _RingBuffer:
 
     The text is redacted later, by its consumers, so the cut must not split a
     credential: the rest of it would no longer match a pattern. The buffer holds
-    ``_RING_OVERLAP`` bytes more than ``cap`` for ``_safe_tail`` to see what the
-    cut would separate.
+    ``_RING_OVERLAP`` bytes more than ``cap`` for ``redactable_tail`` to see what
+    the cut would separate.
 
     ``sentinel_seen`` latches when a line of the stream starts with the sentinel
     prefix, so that a result line dropped later is still known.
@@ -307,7 +303,9 @@ class _RingBuffer:
     def text(self) -> str:
         """The retained text. Slow once truncated: call it off the event loop."""
         if self.truncated:
-            tail = self._safe_tail()
+            # Once the buffer is full, bytes before it may be gone as well.
+            dropped = len(self._buf) >= self._cap + _RING_OVERLAP
+            tail = redactable_tail(bytes(self._buf), len(self._buf) - self._cap, dropped=dropped)
             shown = "showing tail only" if tail else _NOTHING_KEPT
             return f"[... output truncated: exceeded {self._cap} bytes; {shown} ...]\n{tail}"
         return self.raw_text()
@@ -315,36 +313,6 @@ class _RingBuffer:
     def raw_text(self) -> str:
         """Everything retained, uncut. It can start inside a credential: never show it."""
         return self._buf.decode("utf-8", errors="replace")
-
-    def _safe_tail(self) -> str:
-        """The longest suffix tried, at most ``cap`` bytes, that is safe to redact alone.
-
-        It starts after a line end, so the rest of a cut line is dropped whatever
-        its length; a last line longer than ``cap`` leaves nothing. A pattern can
-        also match across a line end (``token:`` then the value on the next line),
-        so the suffix must redact to the same text alone as it does in the whole
-        buffer. If it does not, retry further on, in doubling steps so that no
-        output can cause more than a few retries.
-
-        The buffer itself may start after a keyword whose value is still to come,
-        with any number of separators between them. So once bytes were dropped, a
-        cut also needs enough visible text before those separators to show it.
-        """
-        lost_bytes = len(self._buf) >= self._cap + _RING_OVERLAP
-        start = len(self._buf) - self._cap
-        step = _RING_OVERLAP
-        whole: Optional[str] = None
-        while (line_end := _LINE_END.search(self._buf, start - 1)) is not None:
-            head = self._buf[: line_end.end()].decode("utf-8", errors="replace")
-            if not lost_bytes or _NOT_SEPARATOR.search(_strip_invisible(head), _RING_CONTEXT - 1):
-                tail = self._buf[line_end.end() :].decode("utf-8", errors="replace")
-                if whole is None:
-                    whole = redact_secrets(self._buf.decode("utf-8", errors="replace"))[0]
-                if whole.endswith(redact_secrets(tail)[0]):
-                    return tail
-            start = line_end.end() + step
-            step *= 2
-        return ""
 
 
 async def _pump(stream: Optional[asyncio.StreamReader], ring: _RingBuffer) -> None:

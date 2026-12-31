@@ -176,8 +176,10 @@ were not run in this check.
   message at most about 90 seconds after the last activity, or 60 seconds after the message
   was sent if that is later. New work, older messages or a late sweep can make it longer.
   If CAO can read the input box of this CLI, you can also empty it: the next trigger then
-  types the message. For another CLI, the keys that clear the box start the 60 s again.
-  `0` turns the check off.
+  types the message. For another CLI, the keys that clear the box start the 60 s again. But
+  the wait has a limit there: 5 minutes (5 times the 60 s) after the first check that held
+  the message, the next trigger types it, also into an unsent draft. The log then says
+  `Message <id> waits no longer`. `0` turns the check off.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

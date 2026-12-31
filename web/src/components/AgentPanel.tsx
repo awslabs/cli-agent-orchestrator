@@ -71,7 +71,7 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
   const [exitingTerminal, setExitingTerminal] = useState<string | null>(null)
   const [sendInputOpen, setSendInputOpen] = useState<Record<string, boolean>>({})
   const [sendInputValues, setSendInputValues] = useState<Record<string, string>>({})
-  const [sendingInput, setSendingInput] = useState<string | null>(null)
+  const [sendingInput, setSendingInput] = useState<string[]>([])
   const { showSnackbar } = useStore()
   const [outputTerminalId, setOutputTerminalId] = useState<string | null>(null)
   // "Shut down all sessions" (the `cao shutdown --all` equivalent): one confirm,
@@ -140,19 +140,21 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
   }
 
   const handleSendInput = async (terminalId: string) => {
-    const message = (sendInputValues[terminalId] || '').trim()
-    if (!message) return
-    setSendingInput(terminalId)
+    const typed = sendInputValues[terminalId] || ''
+    const message = typed.trim()
+    if (!message || sendingInput.includes(terminalId)) return
+    setSendingInput(prev => [...prev, terminalId])
     try {
       await api.sendInput(terminalId, message, true)
-      setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
+      // Keep what was typed while it was being sent.
+      setSendInputValues(prev => prev[terminalId] === typed ? { ...prev, [terminalId]: '' } : prev)
       showSnackbar({ type: 'success', message: `Message sent to terminal ${terminalId}` })
     } catch (error) {
       const failure = error as { status?: number; kind?: string }
       showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
         ? 'The agent is waiting for an answer: open it to answer.' : `Failed to send message to terminal ${terminalId}` })
     }
-    setSendingInput(null)
+    setSendingInput(prev => prev.filter(id => id !== terminalId))
   }
 
   useEffect(() => {
@@ -497,11 +499,11 @@ export function AgentPanel({ openSpawn = false, onSpawnClose }: AgentPanelProps 
                     />
                     <button
                       onClick={() => handleSendInput(t.id)}
-                      disabled={sendingInput === t.id || !(sendInputValues[t.id] || '').trim()}
+                      disabled={sendingInput.includes(t.id) || !(sendInputValues[t.id] || '').trim()}
                       className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium rounded-lg transition-colors"
                     >
                       <Send size={12} />
-                      {sendingInput === t.id ? 'Sending...' : 'Send'}
+                      {sendingInput.includes(t.id) ? 'Sending...' : 'Send'}
                     </button>
                   </div>
                 )}

@@ -358,6 +358,9 @@ class StatusMonitor:
         # stopped for PYTE_QUIESCENCE_DELAY_S) — never mid-burst, which is what
         # keeps status flap-free.
         self._screens: Dict[str, Tuple["pyte.Screen", "pyte.Stream"]] = {}
+        # Reuse the full viewport across idle mode sequences, never the verdict:
+        # a provider may see a new turn or a timeout on an identical screen.
+        self._screen_displays: Dict[str, List[str]] = {}
         # Per-terminal rendered text of each screen row the screen has marked dirty, so a
         # chunk that rewrites the screen to what it already showed (or touches no row) can be
         # told from one that changes it (#1367). An absent row reads as blank.
@@ -1000,9 +1003,18 @@ class StatusMonitor:
             stream = _StatusStream(screen)
             scr = (screen, stream)
             self._screens[terminal_id] = scr
-        scr[1].feed(chunk)
         try:
-            return self._screen_text_changed_locked(terminal_id, scr[0], len(chunk), fresh)
+            scr[1].feed(chunk)
+        finally:
+            # The comparison below consumes dirty. Invalidate first, including
+            # when a feed raised after a partial write or resized the screen.
+            if scr[0].dirty:
+                self._screen_displays.pop(terminal_id, None)
+        try:
+            changed = self._screen_text_changed_locked(terminal_id, scr[0], len(chunk), fresh)
+            if fresh and not changed:
+                self._screen_displays[terminal_id] = [" " * scr[0].columns] * scr[0].lines
+            return changed
         except Exception:
             logger.debug("screen change check failed for %s", terminal_id, exc_info=True)
             self._screen_rows.pop(terminal_id, None)
@@ -1075,7 +1087,11 @@ class StatusMonitor:
             scr = self._screens.get(terminal_id)
             buffer = self._buffers.get(terminal_id, "")
             try:
-                return (list(scr[0].display) if scr is not None else []), buffer
+                if scr is None:
+                    return [], buffer
+                if terminal_id not in self._screen_displays:
+                    self._screen_displays[terminal_id] = scr[0].display
+                return self._screen_displays[terminal_id].copy(), buffer
             except Exception:
                 # pyte can transiently hold zero-length cell data while rendering
                 # complex TUI redraws. Report the failure so status detection can
@@ -1788,6 +1804,7 @@ class StatusMonitor:
             self._input_sent_at.pop(terminal_id, None)
             self._native_activity_at.pop(terminal_id, None)
             self._screens.pop(terminal_id, None)
+            self._screen_displays.pop(terminal_id, None)
             self._screen_rows.pop(terminal_id, None)
             self._dispatch_latch.discard(terminal_id)
             self._bursting.pop(terminal_id, None)
@@ -1840,6 +1857,7 @@ class StatusMonitor:
             # Drop the rendered screen too so the relaunched CLI mode is
             # detected against a fresh viewport, not the failed attempt's.
             self._screens.pop(terminal_id, None)
+            self._screen_displays.pop(terminal_id, None)
             self._screen_rows.pop(terminal_id, None)
             self._dispatch_latch.discard(terminal_id)
             self._bursting.pop(terminal_id, None)

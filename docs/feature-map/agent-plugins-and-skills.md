@@ -243,6 +243,15 @@ rather than executed live here.
   symlink at `SKILLS_DIR/<name>` unless `--force` is passed
   (`cli/commands/skills.py:146-148`). **Fix:** pass `--force` if you intend to replace
   the installed skill (and take ownership if a plugin previously projected it).
+- **Symptom:** `cao skills add <folder> --force` or `cao skills remove <name>` fails with
+  `Cannot remove a skill with a mount in it`. **Cause:** `_require_no_mount()`
+  (`cli/commands/skills.py`) found a mount point on or below the installed skill, and the
+  removal would delete the mounted files. **Fix:** unmount the path in the message.
+- **Symptom:** `cao skills remove <name>`, or `cao skills add <folder> --force` in a store
+  that is its own mount, fails with `Cannot remove what another user owns in a sticky
+  folder`. **Cause:** `_require_not_sticky()` (`cli/commands/skills.py`) found an entry
+  that only its owner or the owner of the folder can remove. **Fix:** let the owner of the
+  path in the message remove or replace the skill.
 - **Symptom:** `cao skills remove <name>` refuses to delete a skill that appears in
   `cao skills list`. **Cause:** `projection_owner()` (`cli/commands/skills.py:288`,
   `agent_plugins/projection.py:188-254`) identifies a skill as plugin-owned through
@@ -266,15 +275,15 @@ rather than executed live here.
   (`cli/commands/skills.py:188`, `agent_plugins/projection.py:118`), so the user copy
   survives later `cao plugin remove` and rebuilds. **Fix:** check `cao plugin list` to
   confirm the released skill appears under `not projected:`.
-- **Symptom:** `cao skills add <folder> --force` aborts with
-  `Refusing to replace the skill: ... Nothing was changed; retry when the agent-plugin
-  operation finishes.` **Cause:** `_lifecycle_guard()` waits up to
+- **Symptom:** `cao skills add <folder>` or `cao skills remove <name>` aborts with
+  `Refusing to change the skill store: another plugin or skill operation is in progress.
+  Nothing was changed; retry when it finishes.` **Cause:** `_lifecycle_guard()` waits up to
   `_LIFECYCLE_LOCK_TIMEOUT_SECONDS` (60 s) on `.lifecycle.lock` via
   `installer._lifecycle()` (`cli/commands/skills.py:31-69`,
   `agent_plugins/installer.py:83-96`). Note that `store.PluginBusyError` and
   `installer.PluginBusyError` are sibling classes (`agent_plugins/store.py:55`,
   `agent_plugins/installer.py:71`), so routing through `installer._lifecycle()` is
-  required for the retry message. **Fix:** wait for the concurrent plugin operation to
+  required for the retry message. **Fix:** wait for the concurrent operation to
   finish and retry.
 - **Symptom:** `cao skills add` / `remove` succeeds, or prints
   `Warning: failed to refresh installed agent prompts: ...`, yet an existing Copilot
@@ -299,4 +308,5 @@ rather than executed live here.
   (`^[a-z0-9]+(-[a-z0-9]+)*$`, 64 char name, 1024 char description, 500 line body).
   Those are checked separately by `agent_skills_limit_violations()`
   (`utils/skills.py:232-273`). **Fix:** run the `cao-agent-plugin-audit` skill
-  validator or check against those limits before sharing.
+  validator or check against those limits before sharing. In package mode that
+  validator reads Agent Plugins 1.0.0 and 1.1.0 manifests, chosen by `$schema`.

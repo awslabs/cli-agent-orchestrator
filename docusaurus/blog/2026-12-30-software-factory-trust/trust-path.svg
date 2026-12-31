@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="946" viewBox="0 0 480 946" role="img" aria-labelledby="title desc">
+  <title id="title">What a larger change passes before it is public</title>
+  <desc id="desc">Three parts from top to bottom. Inside, where the agents hold no key: an agent builds the change, a second agent looks for faults, and a program runs the tests and records the result. The door: a request names one exact version, title and text. A tap on the phone or a standing permission says yes. A separate account holds the key, measures the change again and publishes it. Stop takes back a yes that wasn't used yet. Outside, in public: the project's tests, its review bot and a maintainer check the change, and a person merges it.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#64748b"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .eyebrow { font-size: 15px; font-weight: 700; letter-spacing: 1px; fill: #64748b; }
+      .step { font-size: 18px; font-weight: 700; fill: #0f172a; }
+      .copy { font-size: 16px; fill: #475569; }
+      .gate { font-size: 18px; font-weight: 700; fill: #92400e; }
+      .done { font-size: 18px; font-weight: 700; fill: #047857; }
+      .label { font-size: 16px; font-weight: 700; fill: #1d4ed8; }
+      .grey { font-size: 16px; font-weight: 700; fill: #64748b; }
+    </style>
+  </defs>
+
+  <rect width="480" height="946" fill="#ffffff"/>
+  <rect x="12" y="12" width="456" height="308" rx="16" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text class="eyebrow" x="30" y="40">INSIDE: THE AGENTS HOLD NO KEY</text>
+  <rect x="30" y="54" width="420" height="66" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="step" x="46" y="81">1. An agent builds</text>
+  <text class="copy" x="46" y="105">the change and its tests</text>
+  <path d="M240 120V143" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="146" width="420" height="66" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="step" x="46" y="173">2. A second agent</text>
+  <text class="copy" x="46" y="197">looks for faults, and they get repaired</text>
+  <path d="M240 212V235" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="238" width="420" height="66" rx="12" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
+  <text class="step" x="46" y="265">3. A program</text>
+  <text class="copy" x="46" y="289">runs the tests and records the result</text>
+  <rect x="12" y="350" width="456" height="338" rx="16" fill="#fffbeb" stroke="#d97706" stroke-width="1.5"/>
+  <text class="eyebrow" x="30" y="378">THE DOOR</text>
+  <path d="M240 322V347" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="392" width="420" height="66" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+  <text class="gate" x="46" y="419">4. A request</text>
+  <text class="copy" x="46" y="443">for one exact version, title and text</text>
+  <path d="M240 458V481" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="484" width="420" height="66" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+  <text class="gate" x="46" y="511">5. A yes</text>
+  <text class="copy" x="46" y="535">a tap on my phone or a standing permission</text>
+  <path d="M240 550V573" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="576" width="420" height="66" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5"/>
+  <text class="gate" x="46" y="603">6. A separate account</text>
+  <text class="copy" x="46" y="627">holds the key, measures again, publishes</text>
+  <text class="copy" x="30" y="672">Stop takes back a yes that wasn't used yet.</text>
+  <rect x="12" y="718" width="456" height="216" rx="16" fill="#ecfdf5" stroke="#047857" stroke-width="1.5"/>
+  <text class="eyebrow" x="30" y="746">OUTSIDE: PUBLIC</text>
+  <path d="M240 690V715" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="760" width="420" height="66" rx="12" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+  <text class="done" x="46" y="787">7. The project checks it</text>
+  <text class="copy" x="46" y="811">its tests, its review bot, a maintainer</text>
+  <path d="M240 826V849" fill="none" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <rect x="30" y="852" width="420" height="66" rx="12" fill="#ffffff" stroke="#047857" stroke-width="1.5"/>
+  <text class="done" x="46" y="879">8. A person merges</text>
+  <text class="copy" x="46" y="903">this step stays with a person on purpose</text>
+</svg>
