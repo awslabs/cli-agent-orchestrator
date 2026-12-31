@@ -47,6 +47,8 @@ def home(tmp_path, monkeypatch):
     odd.symlink_to(user)
     monkeypatch.setattr(telemetry.Path, "home", lambda: odd)
     monkeypatch.setattr(claude_code, "stop_hook_settings", lambda name: HOOK)
+    # Exercise telemetry independently of the host CLI and socket directory.
+    monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: None)
     tools = tmp_path / "bin"
     tools.mkdir()
     for name in ("env", "sed", "grep", "awk", "mv"):
@@ -206,6 +208,25 @@ async def test_on_from_the_launch_to_the_file(on, monkeypatch):
     for file in (on / "cao").rglob("*"):  # The key was only in that one file.
         assert file.is_dir() or key not in file.read_text(), file
     assert key not in command
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proxy", ["", "example.invalid"])
+async def test_socket_and_stop_hook_survive_telemetry_shell_check(running, monkeypatch, proxy):
+    """Keep the inbox and hook in both private files the shell can select.
+
+    :param running: Isolated home with a telemetry receiver.
+    :param monkeypatch: Reserve a deterministic socket path.
+    :param proxy: A proxy blocks the telemetry route in the launch shell.
+    """
+    path = running / "worker.sock"
+    monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: path)
+    command, got = await launch(running, hook="demo", http_proxy=proxy)
+    assert command.count("--settings ") == 1
+    assert f"--messaging-socket-path {path}" in command
+    assert got["hooks"] == json.loads(HOOK)["hooks"]
+    assert got["crossSessionInbound"] == "accept"
+    assert ("env" in got) == (not proxy)
 
 
 @pytest.mark.asyncio

@@ -8,11 +8,15 @@ import logging
 import os
 import re
 import shlex
+import shutil
+import socket
 import stat
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 from uuid import uuid4
@@ -55,6 +59,67 @@ _SETTINGS_WRITE_LOCK = threading.Lock()
 # The flag that makes Claude Code show its "Bypass Permissions mode" warning, and
 # the only reason CAO ever writes ~/.claude/settings.json.
 BYPASS_PERMISSIONS_FLAG = "--dangerously-skip-permissions"
+_SOCKET_TIMEOUT = 2.0
+_VERSION_LOCK = threading.Lock()
+
+
+class SocketPreWriteError(OSError):
+    """The socket received no bytes, so delivery can fall back to the terminal."""
+
+
+@cache
+def _claude_version(binary: str) -> tuple[int, ...] | None:
+    """Read the local CLI version once per executable.
+
+    :param binary: Path returned by shutil.which.
+    :returns: Version components, or None if the probe was inconclusive.
+    """
+    try:
+        output = subprocess.check_output(
+            [binary, "--version"], stderr=subprocess.DEVNULL, timeout=_SOCKET_TIMEOUT
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Could not determine Claude Code version: %s", exc)
+        return None
+    match = re.search(rb"\b(\d+)\.(\d+)\.(\d+)\b", output)
+    return tuple(map(int, match.groups())) if match else None
+
+
+def _prepare_socket(terminal_id: str) -> Path | None:
+    """Reserve a private path below both Linux and macOS sun_path limits.
+
+    :param terminal_id: Local terminal identifier.
+    :returns: A free socket path, or None for PTY-only launches.
+    """
+    binary = shutil.which("claude")
+    if binary:
+        with _VERSION_LOCK:
+            version = _claude_version(binary)
+        if version is not None and version < (2, 1, 224):
+            return None
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    directories = [CAO_HOME_DIR / "tmp"]
+    if uid is not None:
+        for root in (os.environ.get("XDG_RUNTIME_DIR"), "/tmp"):
+            if root and os.path.isabs(root):
+                directories.append(Path(root) / f"cao-sock-{uid}")
+    for directory in directories:
+        path = directory / f"{terminal_id}.sock"
+        if path.parent != directory or len(os.fsencode(path)) > 96:
+            continue
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = os.lstat(directory)
+            if not stat.S_ISDIR(info.st_mode) or (uid is not None and info.st_uid != uid):
+                raise PermissionError(f"Unsafe Claude Code socket directory: {directory}")
+            if stat.S_IMODE(info.st_mode) & 0o077:
+                os.chmod(directory, 0o700)
+            path.unlink(missing_ok=True)
+            return path
+        except OSError as exc:
+            logger.warning("Claude Code socket unavailable: %s", exc)
+            return None
+    return None
 
 
 class _SettingsUnusable(Exception):
@@ -891,6 +956,58 @@ def cursor_option_text(text: str) -> Optional[str]:
 class ClaudeCodeProvider(BaseProvider):
     """Provider for Claude Code CLI tool integration."""
 
+    @property
+    def has_messaging_socket(self) -> bool:
+        """:returns: Whether this launch requested a local inbox."""
+        return self._messaging_socket_path is not None
+
+    def can_send_orchestrated_via_socket(self) -> bool:
+        """:returns: Whether the initialized CLI has a socket at the configured path."""
+        path = self._messaging_socket_path
+        if not self._initialized or path is None:
+            return False
+        try:
+            return stat.S_ISSOCK(os.lstat(path).st_mode)
+        except OSError:
+            return False
+
+    def send_orchestrated_via_socket(
+        self, payload: str, pre_write_hook: Callable[[], None] | None = None
+    ) -> None:
+        """Deliver one peer message without touching the composer.
+
+        :param payload: The complete task including any initial memory.
+        :param pre_write_hook: Sample output immediately before the first possible byte.
+        :raises SocketPreWriteError: No write was attempted.
+        :raises OSError: Delivery is uncertain once sendall starts.
+        """
+        writing = False
+        try:
+            if not self.can_send_orchestrated_via_socket():
+                raise OSError("Claude Code inbox socket is not ready")
+            frame = {
+                "msgV": 1,
+                "msg_id": str(uuid4()),
+                "type": "user",
+                "message": {"role": "user", "content": payload},
+                "priority": "next",
+            }
+            data = (json.dumps(frame, ensure_ascii=False) + "\n").encode()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(_SOCKET_TIMEOUT)
+                sock.connect(str(self._messaging_socket_path))
+                if pre_write_hook is not None:
+                    pre_write_hook()
+                writing = True
+                sock.sendall(data)
+                sock.shutdown(socket.SHUT_WR)
+                # Claude closes the connection without sending a receipt.
+                sock.recv(1024)
+        except Exception as exc:
+            if writing:
+                raise
+            raise SocketPreWriteError(str(exc)) from exc
+
     @classmethod
     def honors_model(
         cls,
@@ -929,6 +1046,7 @@ class ClaudeCodeProvider(BaseProvider):
         """Initialize provider state."""
         super().__init__(terminal_id, session_name, window_name, allowed_tools, skill_prompt)
         self._initialized = False
+        self._messaging_socket_path: Path | None = None
         # Footers already warned about (see _warn_unrecognised_footer); one warning each.
         self._warned_footers: set = set()
         self._agent_profile = agent_profile
@@ -938,7 +1056,6 @@ class ClaudeCodeProvider(BaseProvider):
         self._ephemeral = ephemeral is True
         # `cao launch --workplace` (#1648): the workplace whose Stop hook this launch gets.
         self._stop_hook_workplace = stop_hook_workplace
-        self._telemetry_settings: Optional[str] = None
         # When set, the launched claude process resumes this Claude Code
         # session id (--resume <sid>) instead of starting a fresh
         # conversation. Used to re-open a supervisor conversation inside a
@@ -1055,10 +1172,9 @@ class ClaudeCodeProvider(BaseProvider):
            native agent store (~/.claude/agents/)
         3. Full CAO profile -> decompose into CLI flags (model, prompt, MCP, etc.)
 
-        Args:
-            profile: Pre-loaded profile. When omitted, the profile is loaded from
-                disk here. initialize() loads it once and passes it in so the
-                profile is not read from disk twice per launch.
+        :param profile: Pre-loaded profile, read from disk only when omitted.
+        :returns: The shell-escaped launch command.
+        :raises ProviderError: The MCP configuration cannot be encoded.
         """
         # --dangerously-skip-permissions: bypass the workspace trust dialog and
         # tool permission prompts. CAO already confirms workspace access during
@@ -1100,11 +1216,19 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts.extend(["--session-id", self._session_id])
 
         # For every profile branch, and for this process only: no settings file is written.
-        # Except with telemetry on (#2197): then CAO's private file, which also has the Stop hook.
-        if self._telemetry_settings:
-            command_parts.extend(["--settings", self._telemetry_settings])
-        elif self._stop_hook_workplace:
-            command_parts.extend(["--settings", stop_hook_settings(self._stop_hook_workplace)])
+        launch_settings = (
+            json.loads(stop_hook_settings(self._stop_hook_workplace))
+            if self._stop_hook_workplace
+            else {}
+        )
+        self._messaging_socket_path = (
+            _prepare_socket(self.terminal_id)
+            if getattr(profile, "container", None) is None
+            else None
+        )
+        if self._messaging_socket_path:
+            command_parts.extend(["--messaging-socket-path", str(self._messaging_socket_path)])
+            launch_settings["crossSessionInbound"] = "accept"
 
         # Route based on profile state
         native = getattr(profile, "native_agent", None) if profile else None
@@ -1274,6 +1398,9 @@ class ClaudeCodeProvider(BaseProvider):
             command_parts[1:1] = ["--autocompact", str(window)]
         if ttl is not None:
             command_parts.insert(0, f"CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}")
+        # Keep the inline settings last so telemetry can replace just this pair after the probe.
+        if launch_settings:
+            command_parts.extend(["--settings", json.dumps(launch_settings)])
         claude_cmd = shlex.join(command_parts)
 
         # When cao-server runs inside a Claude Code session, CLAUDE* env vars
@@ -2015,20 +2142,31 @@ class ClaudeCodeProvider(BaseProvider):
 
             await asyncio.sleep(1.0)
 
-    async def _prepare_telemetry(self, profile: Optional["AgentProfile"]) -> Optional[str]:
-        """This launch's private settings file, or None. Telemetry never fails a launch."""
-        hook, pane = self._stop_hook_workplace, (self.session_name, self.window_name)
+    async def _prepare_telemetry(
+        self, profile: Optional["AgentProfile"], base_settings: Optional[str]
+    ) -> Optional[str]:
+        """Keep the launch settings whether or not the shell accepts telemetry.
+
+        :param profile: The profile loaded for this launch.
+        :param base_settings: Inline JSON for the Stop hook and supported inbox socket.
+        :returns: The private settings path, or None to keep the inline settings.
+        """
+        pane = (self.session_name, self.window_name)
         return await telemetry_launch.prepare_claude(
             self.terminal_id,
             self._agent_profile,
             lambda: get_backend().get_pane_shell(*pane),
             lambda: get_backend().get_pane_working_directory(*pane),
             contained=profile is not None and profile.container is not None,
-            base_settings=stop_hook_settings(hook) if hook else None,
+            base_settings=base_settings,
         )
 
     async def initialize(self) -> bool:
-        """Initialize Claude Code provider by starting claude command."""
+        """Start Claude Code and wait for its first ready screen.
+
+        :returns: True when the CLI is ready.
+        :raises TimeoutError: The shell or CLI failed to initialize in time.
+        """
         from cli_agent_orchestrator.services.status_monitor import status_monitor
 
         # Load the profile once so the per-profile provider_init_timeout override
@@ -2050,9 +2188,8 @@ class ClaudeCodeProvider(BaseProvider):
         if get_backend().foreground_shows_start:
             self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
-        self._telemetry_settings = await self._prepare_telemetry(profile)
         # Build properly escaped command string
-        command = self._build_claude_command(profile)
+        command = await asyncio.to_thread(self._build_claude_command, profile)
         await self._check_context_launch(command, init_timeout)
 
         # Prevent the bypass permissions dialog from appearing (settings-based
@@ -2061,9 +2198,6 @@ class ClaudeCodeProvider(BaseProvider):
         # This does blocking file I/O (~/.claude/settings.json read+write)
         # directly on the event loop this coroutine runs on -- small in
         # practice, but offloaded for the same reason as the calls below (#451).
-        # Not exhaustive: wait_for_shell's own backend polling, _load_profile(),
-        # and _build_claude_command's temp-file I/O above/below are still
-        # loop-side -- tens of ms each, not the multi-second pileup #451 fixes.
         if self._command_bypasses_permissions(command):
             await asyncio.to_thread(self._ensure_skip_bypass_prompt_setting)
 
@@ -2074,11 +2208,18 @@ class ClaudeCodeProvider(BaseProvider):
         # single subprocess exec can't add to the same event-loop-blocking
         # pileup under concurrent session creation.
         # Keep the telemetry shell step out of the context and permission checks.
+        unset, separator, invocation = command.partition("; ")
+        args = shlex.split(invocation)
+        base_settings = args[-1] if args[-2:-1] == ["--settings"] else None
+        telemetry_settings = await self._prepare_telemetry(profile, base_settings)
         launch_command = command
-        if self._telemetry_settings:
-            unset, separator, invocation = command.partition("; ")
+        if telemetry_settings:
+            if base_settings:
+                args[-1] = telemetry_settings
+            else:
+                args.extend(["--settings", telemetry_settings])
             telemetry_check = telemetry_launch.check_line(self.terminal_id)
-            launch_command = f"{unset}{separator}{telemetry_check}{invocation}"
+            launch_command = f"{unset}{separator}{telemetry_check}{shlex.join(args)}"
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
             get_backend().send_keys, self.session_name, self.window_name, launch_command
@@ -2146,7 +2287,7 @@ class ClaudeCodeProvider(BaseProvider):
         await self.wait_until_input_ready()
 
         await asyncio.to_thread(self._share_launch_shell_with_input_guard)
-        if self._telemetry_settings:
+        if telemetry_settings:
             await telemetry_launch.settle(self.terminal_id, self._agent_profile)
 
         self._initialized = True
@@ -3275,8 +3416,14 @@ class ClaudeCodeProvider(BaseProvider):
         return "/exit"
 
     def cleanup(self) -> None:
-        """Clean up Claude Code provider."""
+        """Remove the launch's local inbox socket and temporary prompt and MCP files."""
         self._initialized = False
+        if self._messaging_socket_path:
+            try:
+                self._messaging_socket_path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Could not remove Claude Code socket: %s", exc)
+            self._messaging_socket_path = None
         # Remove temp files created during initialization
         tmp_dir = CAO_HOME_DIR / "tmp"
         for suffix in (".prompt", ".mcp.json"):

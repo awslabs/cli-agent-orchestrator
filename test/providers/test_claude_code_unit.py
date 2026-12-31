@@ -4,13 +4,16 @@ import json
 import os
 import re
 import shlex
+import socket
 import stat
+import tempfile
 import threading
 import time
 from pathlib import Path
 from test.providers.claude_bypass_dialog import ASKS_FOR_BYPASS, DIALOG, frames
 from test.providers.claude_ready_screen import READY_SCREEN
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
+from uuid import UUID
 
 import pyte
 import pytest
@@ -21,6 +24,7 @@ from cli_agent_orchestrator.models.agent_profile import (
     ContainerPathMap,
 )
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers import claude_code
 from cli_agent_orchestrator.providers.claude_code import (
     EXTRACTION_RESPONSE_PATTERN,
     NEW_TUI_BOX_SPINNER_PATTERN,
@@ -1399,6 +1403,108 @@ Map<String, List<Integer>> nested = getMap();
         result = provider.extract_last_message_from_script(output)
         assert "New response" in result
         assert "Old response" not in result
+
+
+@pytest.fixture
+def socket_home(monkeypatch):
+    """Keep even the runtime fallback short enough for a macOS socket."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as home:
+        monkeypatch.setattr(claude_code, "CAO_HOME_DIR", Path(home))
+        monkeypatch.setenv("XDG_RUNTIME_DIR", home)
+        monkeypatch.setattr("shutil.which", lambda name: None)
+        yield Path(home)
+
+
+@pytest.mark.parametrize("workplace", [None, "demo"])
+def test_socket_settings_and_cleanup(socket_home, workplace):
+    """Combine the inbox with the optional Stop hook and remove both stale and live paths."""
+    provider = ClaudeCodeProvider("worker", "s", "w", stop_hook_workplace=workplace)
+    path = socket_home / "tmp" / "worker.sock"
+    path.parent.mkdir(mode=0o755)
+    path.touch()
+    with patch.object(claude_code, "stop_hook_settings", return_value='{"hooks":{"Stop":[]}}'):
+        args = shlex.split(provider._build_claude_command(None))
+    assert args[args.index("--messaging-socket-path") + 1] == str(path)
+    assert not path.exists() and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert args.count("--settings") == 1
+    settings = json.loads(args[args.index("--settings") + 1])
+    assert settings.pop("crossSessionInbound") == "accept"
+    assert settings == ({"hooks": {"Stop": []}} if workplace else {})
+    with socket.socket(socket.AF_UNIX) as server:
+        server.bind(str(path))
+        assert not provider.can_send_orchestrated_via_socket()
+        provider._initialized = True
+        assert provider.can_send_orchestrated_via_socket()
+        provider.cleanup()
+        assert not provider.has_messaging_socket and not path.exists()
+
+
+def test_socket_path_byte_limit(socket_home, monkeypatch):
+    """A multibyte home can exceed sun_path with fewer than 96 characters."""
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", socket_home / ("é" * 48))
+    args = shlex.split(ClaudeCodeProvider("worker", "s", "w")._build_claude_command(None))
+    path = Path(args[args.index("--messaging-socket-path") + 1])
+    assert path == socket_home / f"cao-sock-{os.getuid()}" / "worker.sock"
+    assert len(os.fsencode(path)) <= 96 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("reason", ["symlink", "container", "old"])
+def test_socket_disabled(socket_home, reason):
+    """Unsafe or unsupported launches stay on the PTY, including repeated builds."""
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    profile = AgentProfile(name="dev", description="d", system_prompt="")
+    if reason == "symlink":
+        (socket_home / "tmp").symlink_to(socket_home)
+    if reason == "container":
+        profile.container = ContainerConfig()
+    binary = str(socket_home / "claude") if reason == "old" else None
+    with patch("shutil.which", return_value=binary), patch("subprocess.check_output") as probe:
+        probe.return_value = b"2.1.223 (Claude Code)"
+        for _ in range(2):
+            assert "--messaging-socket-path" not in provider._build_claude_command(profile)
+            assert not provider.has_messaging_socket
+        assert probe.call_count == int(reason == "old")
+
+
+@pytest.mark.parametrize("failure", [None, "connect", "sendall", "shutdown", "recv"])
+def test_socket_write_boundary(socket_home, failure):
+    """Only connect failures can retry after the file check, even on timeout."""
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    provider._build_claude_command(None)
+    provider._initialized = True
+    with pytest.raises(claude_code.SocketPreWriteError):
+        provider.send_orchestrated_via_socket("missing")
+    path = provider._messaging_socket_path
+    path.touch()
+    with pytest.raises(claude_code.SocketPreWriteError):
+        provider.send_orchestrated_via_socket("regular file")
+    path.unlink()
+    with socket.socket(socket.AF_UNIX) as server, patch("socket.socket") as factory:
+        server.bind(str(path))
+        sock = factory.return_value.__enter__.return_value
+        sock.recv.return_value = b""
+        if failure:
+            getattr(sock, failure).side_effect = TimeoutError()
+            error = claude_code.SocketPreWriteError if failure == "connect" else TimeoutError
+            with pytest.raises(error):
+                provider.send_orchestrated_via_socket("task")
+            return
+        provider.send_orchestrated_via_socket("λ\nnext", sock.sample)
+        data = sock.sendall.call_args.args[0]
+        assert sock.method_calls[1:4] == [
+            call.connect(str(path)),
+            call.sample(),
+            call.sendall(data),
+        ]
+        assert data.endswith(b"\n") and data.count(b"\n") == 1
+        frame = json.loads(data)
+        assert UUID(frame.pop("msg_id")).version == 4
+        assert frame == {
+            "msgV": 1,
+            "type": "user",
+            "message": {"role": "user", "content": "λ\nnext"},
+            "priority": "next",
+        }
 
 
 class TestClaudeCodeProviderMisc:

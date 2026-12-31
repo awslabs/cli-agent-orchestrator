@@ -131,6 +131,8 @@ class BaseProvider(ABC):
         _allowed_tools: CAO-vocabulary tool names this agent is allowed to use
     """
 
+    last_dispatch_used_socket: bool = False
+
     @classmethod
     def honors_model(
         cls,

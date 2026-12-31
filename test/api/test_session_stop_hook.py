@@ -141,12 +141,16 @@ PROFILES = {
 
 @pytest.mark.parametrize("profile", PROFILES)
 def test_claude_code_gets_the_hook_once_and_nothing_else_changes(hook, profile):
+    """Adding the Stop hook preserves the inbox settings and other launch flags."""
     plain = command(PROFILES[profile])
-    assert "--settings" not in plain
     found = command(PROFILES[profile], stop_hook_workplace="demo")
     at = found.index("--settings")
-    assert found[:at] + found[at + 2 :] == plain and found.count("--settings") == 1
     settings = json.loads(found[at + 1])
+    if "--settings" in plain:
+        assert json.loads(plain[at + 1]) == {"crossSessionInbound": "accept"}
+        assert settings.pop("crossSessionInbound") == "accept"
+        del plain[at : at + 2]
+    assert found[:at] + found[at + 2 :] == plain and found.count("--settings") == 1
     ((entry,),) = [group["hooks"] for group in settings["hooks"]["Stop"]]
     assert list(settings) == ["hooks"] and list(settings["hooks"]) == ["Stop"]
     assert (entry["type"], entry["timeout"]) == ("command", 10)
