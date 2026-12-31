@@ -264,7 +264,11 @@ one on every attempt.
   Give 1 to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
 - **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each file
   that failed and says whether it is missing, empty, unchanged or unreadable (for example
-  a folder, or more than 64 MiB). Then it quotes the agent's answer, or the last 512
+  a folder, or more than 64 MiB). If the content passes these checks but the resolved
+  path changed, a Python script step reports `changed target`. For example, the
+  agent might replace `plan.md` with a symlink to `draft.md` in the same directory.
+  Write to the original target or declare `draft.md` before the step starts.
+  The message quotes the agent's answer, or the last 512
   characters of a long one, because that often says why. Secrets that CAO recognizes are
   redacted. An empty answer, for example an empty turn of Codex CLI, adds no quote. If CAO
   found no answer on the agent's screen, a line that begins with `[NO RESPONSE` or
@@ -309,23 +313,22 @@ one on every attempt.
   discard the edit.
   CAO does not restore earlier versions. Overlapping writes or a gap between one step's
   final content and the next step's starting content require a decision.
-- **If a file is missing, unreadable or different**, the step stops with HTTP 409
-  (`decision_required`), even for `idempotent`. The message identifies the file by
-  its index in the current call, counting from zero. Use `cao workflow status <run-id>`
-  or `cao workflow result <run-id>` to see the relative paths and byte counts recorded
-  at completion. These commands do not read the files again.
-  Restore the expected content and resume, or [authorize a rerun](#resolving-a-halt).
-  Before rerunning `edit` alone, restore the draft it will read. To use the stored
-  result despite missing or changed content, explicitly choose `skip` for the named
-  writer. This accepts the result once and leaves the files as they are. It also lets
-  you accept a change made between two ordered writes. It does not waive checks on
-  files owned by another step. If writes overlap or an older server has rerun a step
-  without updating its file evidence, restore the inputs and authorize a rerun.
-  An automatic retry after an interruption can also leave the order unknown. If the
-  previous attempt still showed `running` when the retry started, even a successful
-  retry can halt the next replay with `produces_unverifiable`. A `skip` cannot
-  establish write order. Confirm the earlier writers have stopped, restore the inputs
-  and authorize a rerun of the named step.
+- **If replay stops with HTTP 409** (`decision_required`), check the returned `rule`
+  and `step_id`. This also applies to `idempotent` steps. The file index starts at
+  zero in the current call. Use `cao workflow status <run-id>` or
+  `cao workflow result <run-id>` to see the paths and byte counts saved at completion.
+  Neither command reads the files again.
+
+  | Rule | How to resume |
+  | --- | --- |
+  | `produces_missing` or `produces_changed` | Restore the expected content, or [authorize a rerun](#resolving-a-halt). Before rerunning `edit` alone, restore the draft it needs. To accept missing or changed content, choose `skip` for the named writer. |
+  | `produces_unreadable` | Check the working directory, path, permissions and file size. Make sure the target is readable and inside the directory, then resume. |
+  | `produces_unverifiable` | If someone changed the file after one writer finished and before the next started, inspect the change. You can accept that gap with `skip` for the named writer. If attempts overlapped or an older server left stale evidence, stop any remaining writers, restore the inputs and authorize a rerun. |
+
+  A `skip` accepts the stored result once and leaves the files in place. It cannot
+  waive another writer's checks or establish write order. Even a successful retry can
+  leave the order unknown if the previous attempt was still marked `running` when
+  the retry began.
 - **Runs saved without file evidence** keep their previous replay behavior. CAO
   cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it

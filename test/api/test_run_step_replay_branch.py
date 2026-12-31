@@ -2046,6 +2046,55 @@ class TestProducesInAScript:
         created.assert_awaited_once()
         assert workflow_journal.get_step(run, "a-edit").attempts == 2
 
+    def test_rerunning_an_earlier_writer_invalidates_the_old_edit(self, client, tmp_path, run):
+        plan = tmp_path / "plan.md"
+
+        def call(step_id):
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run, step_id), produces=["plan.md"]),
+            )
+
+        with self._agent(writes=lambda: plan.write_text("draft")):
+            assert call("draft").status_code == 200
+        with self._agent(writes=lambda: plan.write_text("edited")):
+            assert call("edit").status_code == 200
+        workflow_journal.apply_decisions(run, {"draft": "rerun"})
+        with self._agent(writes=lambda: plan.write_text("new draft")):
+            assert call("draft").json()["replayed"] is False
+
+        with self._agent() as created:
+            halted = call("edit")
+            assert halted.status_code == 409
+            detail = halted.json()["detail"]
+            assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+        created.assert_not_awaited()
+
+    @pytest.mark.parametrize("existing_link", [False, True])
+    def test_changed_target_during_a_step_fails_even_inside_the_directory(
+        self, client, tmp_path, run, existing_link
+    ):
+        plan = tmp_path / "plan.md"
+        if existing_link:
+            (tmp_path / "original").write_text("old")
+            plan.symlink_to("original")
+
+        def redirect():
+            (tmp_path / "replacement").write_text("new")
+            plan.unlink(missing_ok=True)
+            plan.symlink_to("replacement")
+
+        with self._agent(writes=redirect):
+            response = client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run), produces=["plan.md"]),
+            )
+        assert response.status_code == 502
+        detail = response.json()["detail"]
+        assert detail["kind"] == "produces_failed"
+        assert "changed target" in detail["message"]
+        assert workflow_journal.get_step(run, "s1").state == "failed"
+
     def test_skip_accepts_a_gap_between_ordered_writes_only_once(self, client, tmp_path, run):
         plan = tmp_path / "plan.md"
 
