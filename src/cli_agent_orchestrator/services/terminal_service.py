@@ -8181,13 +8181,15 @@ def _refuse_if_provider_gone(
     """
     failed_turn = status_monitor.get_status(terminal_id) == TerminalStatus.ERROR
     if failed_turn:
-        allowed = allow_failed_turn is True and _runs_after_failed_turn(provider, metadata)
-    else:
-        allowed = not passed_error or _cli_in_foreground(provider, metadata)
-    if not allowed:
+        if not (allow_failed_turn is True and _runs_after_failed_turn(provider, metadata)):
+            raise ProviderExitedInputBlockedError(
+                f"Terminal {terminal_id} provider is in ERROR state "
+                "(provider process may have exited). Refusing to deliver input."
+            )
+    elif passed_error and not _cli_in_foreground(provider, metadata):
         raise ProviderExitedInputBlockedError(
-            f"Terminal {terminal_id} provider is in ERROR state "
-            "(provider process may have exited). Refusing to deliver input."
+            f"Terminal {terminal_id} left ERROR, but its foreground process could not be "
+            "confirmed as the provider's CLI. Refusing to deliver input."
         )
     if failed_turn or passed_error:
         # The CLI's own name was just read; another read could only accept more names.

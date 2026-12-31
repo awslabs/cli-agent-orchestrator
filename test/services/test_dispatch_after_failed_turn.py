@@ -255,7 +255,9 @@ def test_the_last_foreground_read_must_be_the_cli(make_world, monkeypatch, provi
         return seen[-1]
 
     world.backend.get_pane_current_command.side_effect = probe
-    with pytest.raises(ProviderExitedInputBlockedError, match=REFUSED):
+    # Once the status has left ERROR, the refusal names the real reason.
+    reason = REFUSED if status == ERROR else "left ERROR, but its foreground process"
+    with pytest.raises(ProviderExitedInputBlockedError, match=reason):
         send()
     assert seen == [APPS[provider_cls], "vim"]
     world.backend.send_keys.assert_not_called()
