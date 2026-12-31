@@ -4548,7 +4548,7 @@ async def test_gate_settles_awaiting_approval_and_stores_the_gate(monkeypatch: p
 @pytest.mark.asyncio
 async def test_gate_line_survives_a_cut_that_hides_the_shown_tail(monkeypatch: pytest.MonkeyPatch):
     """``text()`` shows nothing when a cut could expose a credential. The run must still stop."""
-    monkeypatch.setattr(script_runner._RingBuffer, "_safe_tail", lambda self: "")
+    monkeypatch.setattr(script_runner, "redactable_tail", lambda *args, **kwargs: "")
     stdout = b"x" * (script_runner.WORKFLOW_SCRIPT_LOG_CAP + 1) + b"\n"
     stdout += _gate_line("run-gate-cut")
 

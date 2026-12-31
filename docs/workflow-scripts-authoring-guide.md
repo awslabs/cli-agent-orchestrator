@@ -409,12 +409,19 @@ exits 0. No process waits, so the run survives a restart of `cao-server`, and th
 sweep leaves it alone.
 
 There is no command or route for the approval yet. It is a Python call on the machine
-of the server, with the same `CAO_HOME_DIR` and with the Python that CAO is installed in:
+of the server, with the same `CAO_HOME_DIR` and with the Python that CAO is installed in.
+After `uv tool install`, this starts it:
+
+```bash
+"$(uv tool dir)/cli-agent-orchestrator/bin/python"
+```
+
+If CAO is installed in a virtual environment, start the `python` of that environment. Then:
 
 ```python
 from cli_agent_orchestrator.services import gate_store
 
-print(gate_store.get_gates("my-run"))  # name, summary and artifacts of each gate
+gate_store.get_gates("my-run")[-1]  # name, summary and artifacts of the last gate it stopped at
 gate_store.approve("my-run", "plan-approved")  # True if the gate is approved now
 ```
 
@@ -433,6 +440,8 @@ gate again. `cao workflow cancel my-run` ends the wait instead.
   `except` around it runs past the gate. If the line and the exit code do not agree at the end, the
   run is `failed`. If a script runs past a gate and its line is also lost, the server
   cannot notice it.
+- **Do not print a line that starts with `CAO_WORKFLOW_GATE:::`,** for example in the output of an
+  agent. The server takes it for a gate that the script ran past, so the run is `failed`.
 - **A misused `gate()` raises `RuntimeError`, not `ShimError`,** so the `except ShimError` around a
   fan-out unit does not skip it.
 - **Once the run waits, the server refuses steps** from processes that the script left running.

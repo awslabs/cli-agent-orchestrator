@@ -50,13 +50,15 @@ def _connect() -> sqlite3.Connection:
 def record_reached(
     run_id: str, gate: str, summary: Optional[str], artifacts: Sequence[str]
 ) -> None:
-    """Record that the run stopped at ``gate``. A repeat updates what it shows, never the approval."""
+    """Record that the run stopped at ``gate``. A repeat updates all but the approval, so the
+    run's newest ``reached_at`` is where it stopped last."""
     with closing_transaction(_connect()) as conn:
         conn.execute(
             "INSERT INTO workflow_run_gate (run_id, gate, summary, artifacts_json, reached_at) "
             "VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(run_id, gate) DO UPDATE SET "
-            "summary = excluded.summary, artifacts_json = excluded.artifacts_json",
+            "summary = excluded.summary, artifacts_json = excluded.artifacts_json, "
+            "reached_at = excluded.reached_at",
             (run_id, gate, summary, json.dumps(artifacts), _now()),
         )
 
@@ -64,8 +66,8 @@ def record_reached(
 def approve(run_id: str, gate: str) -> bool:
     """Approve a gate the run waits at. Returns whether the gate is approved now.
 
-    ``False``: the run never stopped at ``gate``, or no longer waits, for example because it was
-    cancelled. The state is part of the UPDATE, so a cancel cannot land in between. A repeat is
+    ``False``: the run stopped last at another gate, or no longer waits, for example because it
+    was cancelled. The state is part of the UPDATE, so a cancel cannot land in between. A repeat is
     ``True`` and keeps the first approval. ``approved_by`` is the local account, as for a plan: a
     note about who ran this, not a checked identity.
     """
@@ -73,14 +75,23 @@ def approve(run_id: str, gate: str) -> bool:
         conn.execute(
             "UPDATE workflow_run_gate SET approved_at = ?, approved_by = ? "
             "WHERE run_id = ? AND gate = ? AND approved_at IS NULL "
+            "AND reached_at = (SELECT MAX(reached_at) FROM workflow_run_gate WHERE run_id = ?) "
             "AND EXISTS (SELECT 1 FROM workflow_run WHERE run_id = ? AND state = ?)",
-            (_now(), local_account(), run_id, gate, run_id, RunState.AWAITING_APPROVAL.value),
+            (
+                _now(),
+                local_account(),
+                run_id,
+                gate,
+                run_id,
+                run_id,
+                RunState.AWAITING_APPROVAL.value,
+            ),
         )
     return gate in approved_gates(run_id)
 
 
 def get_gates(run_id: str) -> List[RunGate]:
-    """Every gate the run has stopped at, oldest first."""
+    """Every gate the run has stopped at, the last stop last."""
     with closing_transaction(_connect()) as conn:
         rows = conn.execute(
             "SELECT run_id, gate, summary, artifacts_json, reached_at, approved_at, approved_by "

@@ -386,7 +386,8 @@ def _record_gate(record: ScriptRunRecord, rc: int, stdout_ring: _RingBuffer) -> 
 
     A gate line names this run and generation, or neither if ``gate()`` ran in a process that the
     script started without its environment. Any other line with the prefix is only text that the
-    script printed, for example the output of an agent.
+    script printed, for example the output of an agent. The cost of the second form: printed text
+    with a line that starts with the prefix and ``::`` fails a run that would have completed.
     """
     prefixes = (f"{_GATE_PREFIX}{record.run_id}:{record.generation}:", f"{_GATE_PREFIX}::")
     lines = [x for x in stdout_ring.raw_text().splitlines() if x.startswith(prefixes)]

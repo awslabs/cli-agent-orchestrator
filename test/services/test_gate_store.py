@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
 from cli_agent_orchestrator.services import gate_store, workflow_journal
@@ -43,11 +43,7 @@ def test_an_approval_records_who_and_when_and_is_written_once(monkeypatch):
 
     again = gate_store.get_gates("run-1")[0]
     assert (again.summary, again.artifacts) == ("second look", ["b.md"])
-    assert (again.reached_at, again.approved_at, again.approved_by) == (
-        first.reached_at,
-        first.approved_at,
-        "alice",
-    )
+    assert (again.approved_at, again.approved_by) == (first.approved_at, "alice")
 
 
 def test_deleting_a_run_deletes_only_its_gates():
@@ -70,23 +66,26 @@ def test_deleting_a_run_deletes_only_its_gates():
         max_size=12,
     )
 )
+# A gate that an earlier attempt stopped at, and the run waits at another one now.
+@example(ops=[("reach", "a"), ("reach", "b"), ("approve", "a"), ("approve", "b")])
+@example(ops=[("reach", "a"), ("reach", "b"), ("reach", "a"), ("approve", "a")])
 @settings(deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
-def test_only_a_reached_gate_of_a_waiting_run_can_be_approved(ops) -> None:
-    """Invariant: a gate becomes approved only by an approval given after the run reached it
-    and while the run waits, whatever stops, resumes and cancels come around it. It then stays
-    approved, and no other run gets the approval."""
+def test_only_the_gate_a_run_waits_at_can_be_approved(ops) -> None:
+    """Invariant: a gate becomes approved only by an approval given while the run waits and
+    this is the gate it stopped at last, whatever stops, resumes and cancels come around it.
+    It then stays approved, and no other run gets the approval."""
     run_id, other = str(uuid4()), str(uuid4())
     _run(run_id)
     _run(other)
     for gate in ("a", "b"):
         gate_store.record_reached(other, gate, None, [])
-    state, reached, approved = "awaiting_approval", set(), set()
+    state, stopped_at, approved = "awaiting_approval", None, set()
     for op, gate in ops:
         if op == "reach":
             gate_store.record_reached(run_id, gate, None, [])
-            reached.add(gate)
+            stopped_at = gate
         elif op == "approve":
-            if gate in reached and state == "awaiting_approval":
+            if gate == stopped_at and state == "awaiting_approval":
                 approved.add(gate)
             assert gate_store.approve(run_id, gate) is (gate in approved)
         else:

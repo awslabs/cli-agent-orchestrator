@@ -79,8 +79,10 @@ Its public surface:
   `{}` when nothing was declared; never raises on absence.
 - `emit_output(value)` — print the run-level `CAO_WORKFLOW_OUTPUT:` sentinel (the run's return).
 - `gate(name, *, summary=None, artifacts=None)` — stop the run until a person approves. The script
-  exits, the run is `awaiting_approval`, and a resume after the approval goes on from there. Never
-  approve a gate yourself. See `docs/workflow-scripts-authoring-guide.md`.
+  exits, the run is `awaiting_approval`, and a resume after the approval goes on from there. When
+  a run is `awaiting_approval`, show the user the name and summary of the gate it stopped at, then
+  **stop**. Never approve a gate yourself, and resume only after the user says it is approved.
+  `docs/workflow-scripts-authoring-guide.md` shows how to read the gate and how a person approves it.
 - `ShimError` (and `ShimIdentityError`, `ShimTransportError`, `ShimHTTPError`) — the failure
   hierarchy `step` and `run_step` raise. Failures surface **unchanged** — the shim never
   retries. A structured HTTP error with a non-empty string `detail.kind` prints as
