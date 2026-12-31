@@ -863,18 +863,23 @@ class HerdrBackend(TerminalBackend):
             return None
 
     def get_pane_current_command(self, session_name: str, window_name: str) -> Optional[str]:
-        """Get the pane's live foreground process name via ``herdr pane
-        process-info``.
+        """Name the program in front of the pane, from ``herdr pane process-info``.
 
-        NOT ``herdr pane get``: that command's ``foreground_process`` field
-        is null/absent across all pane states on herdr 0.7.5 (confirmed
-        live against a running herdr server), so this callable would always
-        return ``None`` and every caller that branches on it (this class's
-        own ``_pane_is_bracketed_paste_incompatible``, plus
-        ``codex``/``kiro_cli``'s ``shell_baseline`` TUI-exit detection) would
-        silently never fire on herdr. ``pane process-info`` instead reports
-        real process names (``"bash"``, ``"claude"``, etc.) via
-        ``foreground_processes``.
+        herdr answers under ``process_info`` (measured on 0.9.3). Any other
+        answer is None: CAO does not know, and callers must not read an exit
+        from it.
+
+        Callers take the name of the pane's shell to mean that the agent has
+        exited, and then refuse its input. So a running agent must not get that
+        name:
+
+        * herdr lists every process of the foreground group by process id, so a
+          helper of the agent can come first. Only the group's leader counts.
+        * A shell startup file can replace the pane's own process with a PTY
+          proxy, which then stays in front. The program inside it counts, as on
+          tmux.
+        * A start script that does not ``exec`` the agent is in front as
+          ``bash``. It is not the pane's own process, so it reads ``bash script``.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
 
@@ -882,13 +887,21 @@ class HerdrBackend(TerminalBackend):
         if result.returncode != 0:
             return None
         try:
-            data = self._parse_herdr_json(result.stdout)
-            info = data.get("pane", data) if isinstance(data, dict) else data
-            processes = info.get("foreground_processes")
-            if not processes:
-                return None
-            return cast(Optional[str], processes[0].get("name"))
-        except (json.JSONDecodeError, AttributeError, IndexError, TypeError):
+            info = self._parse_herdr_json(result.stdout)["process_info"]
+            leader_pid = info["foreground_process_group_id"]
+            leader = next(p for p in info["foreground_processes"] if p["pid"] == leader_pid)
+            name = cast(Optional[str], leader["name"])
+            if leader_pid == info["shell_pid"]:
+                from cli_agent_orchestrator.clients.tmux import _command_inside_pty_proxy
+
+                return _command_inside_pty_proxy(leader_pid) or name
+            arguments = (leader.get("argv") or [])[1:]
+            if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS and any(
+                not argument.startswith("-") for argument in arguments
+            ):
+                return f"{name} script"
+            return name
+        except (json.JSONDecodeError, AttributeError, KeyError, StopIteration, TypeError):
             return None
 
     # --- Attach ---

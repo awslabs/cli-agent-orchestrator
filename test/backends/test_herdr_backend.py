@@ -13,6 +13,7 @@ from cli_agent_orchestrator.backends.base import (
     TerminalNotFoundError,
 )
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+from cli_agent_orchestrator.services import terminal_service
 
 # --- Fixtures ---
 
@@ -65,6 +66,144 @@ def _completed(stdout="", returncode=0):
     mock.returncode = returncode
     mock.stderr = ""
     return mock
+
+
+# --- Program in front of the pane ---
+
+
+def _process(pid, name, *argv):
+    return {"argv": list(argv), "cmdline": " ".join(argv), "cwd": "/w", "name": name, "pid": pid}
+
+
+def _process_info(shell_pid, leader_pid, *processes):
+    """A ``herdr pane process-info`` answer, with the fields herdr 0.9.3 gives."""
+    return json.dumps(
+        {
+            "id": "cli:pane:process_info",
+            "result": {
+                "process_info": {
+                    "foreground_process_group_id": leader_pid,
+                    "foreground_processes": list(processes),
+                    "pane_id": "w1:p2",
+                    "shell_pid": shell_pid,
+                },
+                "type": "pane_process_info",
+            },
+        }
+    )
+
+
+# Captured from herdr 0.9.3 on Linux with stand-in programs; only paths are shortened.
+AT_THE_PROMPT = _process_info(3734065, 3734065, _process(3734065, "bash", "/bin/bash"))
+AGENT = _process_info(3734065, 3734671, _process(3734671, "python3", "python3", "/w/agent.py"))
+# The agent's helper is a shell script with a lower process id than the agent.
+HELPER_FIRST = _process_info(
+    3741619,
+    3741873,
+    _process(3741872, "bash", "bash", "/w/helper"),
+    _process(3741873, "python3", "python3", "/w/agent.py"),
+    _process(3742432, "sleep", "sleep", "1"),
+)
+LEADER_GONE = _process_info(
+    3742492,
+    3742778,
+    _process(3742777, "bash", "bash", "/w/helper"),
+    _process(3743559, "sleep", "sleep", "1"),
+)
+# ``#!/usr/bin/env bash``, and the agent started without ``exec``.
+START_SCRIPT = _process_info(
+    3736459,
+    3736869,
+    _process(3736869, "bash", "bash", "/w/start-agent"),
+    _process(3736872, "python3", "python3", "/w/agent.py"),
+)
+NESTED_SHELL = _process_info(3743786, 3744131, _process(3744131, "bash", "bash", "--norc"))
+# Kiro CLI's shell integration: this answer is the same at the prompt and with an agent running.
+PTY_PROXY = _process_info(
+    3746514,
+    3746514,
+    _process(3746514, "kiro-cli-term", "bash (kiro-cli-term)", "/w/proxy.py"),
+)
+
+NOT_KNOWN = {
+    "leader-gone": LEADER_GONE,
+    "no-group": _process_info(10, None, _process(10, "bash", "/bin/bash")),
+    "no-processes": _process_info(10, 10),
+    "under-pane": '{"result": {"pane": {"foreground_processes": [{"name": "bash", "pid": 10}]}}}',
+    "flat": '{"result": {"foreground_processes": [{"name": "bash", "pid": 10}]}}',
+    "null": '{"result": {"process_info": null}}',
+    "list": '{"result": []}',
+    "error": '{"error": {"code": "pane_not_found"}}',
+    "not-json": "bash",
+}
+
+
+class TestProgramInFront:
+    """``get_pane_current_command`` and the input guard that relies on it (#1018)."""
+
+    @pytest.fixture
+    def answer(self, backend):
+        """Set what ``pane process-info`` answers; the backend's own parsing runs."""
+        reply = _completed()
+        with (
+            patch("subprocess.run", return_value=reply) as run,
+            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p2"),
+            patch(
+                "cli_agent_orchestrator.clients.tmux._command_inside_pty_proxy", return_value=None
+            ) as inside,
+        ):
+
+            def _set(stdout, inside_proxy=None):
+                reply.stdout = stdout
+                inside.return_value = inside_proxy
+                return backend.get_pane_current_command("cao-test", "window-0")
+
+            _set.run, _set.inside, _set.reply = run, inside, reply
+            yield _set
+
+    @staticmethod
+    def _refused(backend):
+        """Would CAO refuse input here, for an agent started from bash?"""
+        provider = MagicMock(shell_baseline="bash")
+        metadata = {"tmux_session": "cao-test", "tmux_window": "window-0"}
+        with patch("cli_agent_orchestrator.backends.registry._backend", backend):
+            return terminal_service._pane_back_at_shell(provider, metadata) == "bash"
+
+    @pytest.mark.parametrize("stdout", [AT_THE_PROMPT, NESTED_SHELL])
+    def test_the_shell_is_named_and_input_is_refused(self, answer, backend, stdout):
+        assert answer(stdout) == "bash"
+        assert self._refused(backend)
+        assert answer.run.call_args[0][0][-4:] == ["pane", "process-info", "--pane", "w1:p2"]
+
+    @pytest.mark.parametrize(
+        ("stdout", "name"),
+        [(AGENT, "python3"), (HELPER_FIRST, "python3"), (START_SCRIPT, "bash script")],
+        ids=["agent", "helper-first", "start-script"],
+    )
+    def test_a_running_agent_is_not_the_shell(self, answer, backend, stdout, name):
+        assert answer(stdout) == name
+        assert not self._refused(backend)
+
+    def test_the_program_inside_a_pty_proxy_counts(self, answer, backend):
+        assert answer(PTY_PROXY, inside_proxy="codex") == "codex"
+        assert not self._refused(backend)
+        assert answer(PTY_PROXY, inside_proxy="bash") == "bash"
+        assert self._refused(backend)
+        answer.inside.assert_called_with(3746514)
+
+    def test_only_the_panes_own_process_can_be_a_proxy(self, answer):
+        answer(AGENT)
+        answer.inside.assert_not_called()
+
+    @pytest.mark.parametrize("stdout", NOT_KNOWN.values(), ids=NOT_KNOWN)
+    def test_any_other_answer_is_not_known_and_never_an_exit(self, answer, backend, stdout):
+        assert answer(stdout) is None
+        assert not self._refused(backend)
+
+    def test_a_failed_call_is_not_known(self, answer, backend):
+        answer.reply.returncode = 1
+        assert answer(AT_THE_PROMPT) is None
+        assert not self._refused(backend)
 
 
 # --- ABC Compliance ---
@@ -856,74 +995,6 @@ class TestHerdrBackendCommands:
 
         result = backend.get_pane_working_directory("cao-test", "window-0")
         assert result == "/home/user/project"
-
-    @patch("subprocess.run")
-    def test_get_pane_current_command_parses_a_realistic_process_info_payload(
-        self, mock_run, backend
-    ):
-        """Regression: must-fix from PR #500 review -- `herdr pane get`'s
-        `foreground_process` field is null/absent across all pane states on
-        herdr 0.7.5 (confirmed live), so get_pane_current_command must call
-        `herdr pane process-info --pane <id>` and read
-        `foreground_processes[0].name` instead. This feeds a realistic
-        process-info-shaped payload through the real subprocess/JSON-parsing
-        path (not a mock of get_pane_current_command itself, which would
-        hide exactly this kind of field-name bug)."""
-        ws = [{"label": "cao-test", "workspace_id": "w1"}]
-        tabs = [{"tab_id": "tab-0", "workspace_id": "w1", "label": "window-0"}]
-        panes = [{"tab_id": "tab-0", "pane_id": "w1-1", "workspace_id": "w1"}]
-        process_info = json.dumps(
-            {
-                "id": "cli:pane:process-info",
-                "result": {
-                    "pane": {"foreground_processes": [{"name": "bash", "pid": 4242}]},
-                    "type": "pane_process_info",
-                },
-            }
-        )
-
-        mock_run.side_effect = [
-            _completed(_make_workspace_list_response(ws)),
-            _completed(_make_tab_list_response(tabs)),
-            _completed(_make_pane_list_response(panes)),
-            _completed(stdout=process_info),  # pane process-info
-        ]
-
-        result = backend.get_pane_current_command("cao-test", "window-0")
-
-        assert result == "bash"
-        process_info_call = mock_run.call_args_list[-1][0][0]
-        assert "process-info" in process_info_call
-        assert "--pane" in process_info_call
-
-    @patch("subprocess.run")
-    def test_get_pane_current_command_returns_none_for_empty_foreground_processes(
-        self, mock_run, backend
-    ):
-        """An idle pane with no foreground process (or the old, broken
-        `herdr pane get` shape with a null `foreground_process`) must
-        degrade to None, not raise -- this feeds the caller's fail-closed
-        `_pane_is_bracketed_paste_incompatible` behavior."""
-        ws = [{"label": "cao-test", "workspace_id": "w1"}]
-        tabs = [{"tab_id": "tab-0", "workspace_id": "w1", "label": "window-0"}]
-        panes = [{"tab_id": "tab-0", "pane_id": "w1-1", "workspace_id": "w1"}]
-        process_info = json.dumps(
-            {
-                "id": "cli:pane:process-info",
-                "result": {"pane": {"foreground_processes": []}, "type": "pane_process_info"},
-            }
-        )
-
-        mock_run.side_effect = [
-            _completed(_make_workspace_list_response(ws)),
-            _completed(_make_tab_list_response(tabs)),
-            _completed(_make_pane_list_response(panes)),
-            _completed(stdout=process_info),  # pane process-info
-        ]
-
-        result = backend.get_pane_current_command("cao-test", "window-0")
-
-        assert result is None
 
     @patch("subprocess.run")
     def test_pipe_pane_is_noop(self, mock_run, backend):
