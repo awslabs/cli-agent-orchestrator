@@ -381,7 +381,9 @@ sent: a newer draft typed while the call ran stays.
 | Stop | `<name>: not known whether it stopped` | The next read shows whether the session is gone. The plan is used, so open **Stop…** again if it is still there. |
 
 A Start over REST (`pluginCtx.rest`) that fails without the plugin's own error is "not known"
-too: Hermes Desktop ends a REST call after 30 seconds, and the plugin may still make the session.
+too: the page ends a REST Start 15 seconds after the plugin's Start wait (460 seconds at CAO's
+default `provider_init_timeout` of 60 s; see [Start a session](#start-a-session)), and a call can
+also fail before that (a dropped connection), while the plugin may still make the session.
 A Start the plugin refused with its own error is a known failure, and so is a plain 4xx, which
 Hermes answers before the plugin runs (a 401 from its sign-in check, a 404).
 
@@ -468,7 +470,8 @@ the Hermes default of 30 s: right before each Start the page asks
 `GET /api/plugins/cao-shelf/profiles/{name}/start-timeout?idempotency_key=...`, which answers CAO's
 own allowance for that profile plus 15 s (445 s at CAO's default `provider_init_timeout` of 60 s;
 CAO releases after 2.8.0 report it, an older CAO gets a fixed 445 s), and the backend's Start with
-that key waits exactly that, while the page waits 15 s more. If the lookup fails, the Start is not
+that key waits exactly that, while the page waits 15 s more (over a machine's gateway 17 s: the
+connect too, so 462 s at the default). If the lookup fails, the Start is not
 sent and the dialog shows the error. Only the Start waits longer; every other request keeps the
 Hermes default.
 
@@ -879,7 +882,12 @@ its hold at once. The page keeps this record while the plugin is loaded: leaving
 coming back, or a switch between one machine and several, keeps it, also on a Hermes Desktop
 without several machines. To start again after a not-known Start:
 
-1. Wait until the start's time has run out (about 50 seconds after you pressed Start). Until
+1. Wait until the start's time has run out: the plugin's Start wait for that profile plus
+   about 17 seconds after you pressed Start (over a machine's gateway the connect's 2 s and 15 s;
+   over REST 15 s). At CAO's default `provider_init_timeout` of 60 s the wait is 445 s, so that is
+   about 462 seconds (7.7 minutes); a profile with its own 300 s waits 1275 s, about 1292 seconds
+   (21.5 minutes). A Start whose result came back (it started, or CAO refused it) holds nothing.
+   Until
    then the machine says "Start is off on this machine: the last start's result is not known.
    It stays off until that start's time has run out and this machine has read CAO since then."
 2. Wait for a read of that machine that its backend made after that time, of any profile. That

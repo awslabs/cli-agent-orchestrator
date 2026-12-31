@@ -941,8 +941,9 @@ Hermes README has the user's view of it.
 - Hermes Desktop throws a REST answer of 400 or more as an `Error` of `"<status>: <body>"`. The
   REST adapter reads a body that is the backend's envelope back with its status, so every code
   (`result_unknown` too) means on REST what it means on RPC. Any other body stays a plain failure,
-  but for a Start: a REST Start that fails without the envelope (Desktop's 30 s deadline, a
-  transport error, a proxy's 5xx) is `result_unknown`, so the record of Starts holds (pr-review
+  but for a Start: a REST Start that fails without the envelope (its deadline, the Start wait
+  plus 15 s, `startTimeoutMs`: 460 s at CAO's default `provider_init_timeout`; a transport error;
+  a proxy's 5xx) is `result_unknown`, so the record of Starts holds (pr-review
   F2). A plain 4xx stays a known failure: Hermes refused it before the plugin ran.
 
 #### The Start wait on each machine
@@ -992,7 +993,8 @@ Hermes README has the user's view of it.
   backend clock, no later than when the page gives up (less half the round trip and 1 s). A write
   before the page read that clock is not sent.
 - `served.expiry_of` refuses a past one before any CAO call (`request_expired`). `Actions` makes
-  each CAO call of the write only if it can end by then (12 s a call, 32 s a Start), so a queued
+  each CAO call of the write only if it can end by then (12 s a call; a Start's create call,
+  2 s connect plus its Start wait: 447 s at CAO's default `provider_init_timeout`), so a queued
   write sends nothing to CAO after the page gave up, with two limits: a jump of the backend's wall
   clock moves that time, and a suspend or pause between the last check and the send lets that
   send go out late (CAO takes no deadline, so the check and the send stay two steps).
@@ -1029,6 +1031,10 @@ Hermes README has the user's view of it.
   `127.0.0.1` can be one CAO).
 - A Start pressed on a held machine is refused with the held text, and nothing is sent or
   recorded (the focus can move there after the page last drew its Start button).
+- A Start's time (its expiry) is its deadline: over RPC 2 s connect plus the Start wait plus
+  15 s (`startRpcTimeoutMs`: 462 s at CAO's default, 1292 s for a profile with its own 300 s),
+  over REST the Start wait plus 15 s from the POST's send (`startTimeoutMs`: 460 s), never less
+  than the fixed 47 s (`RPC_TIMEOUT_MS.start`) from the send.
 - Once the start's time ran out (its expiry), the page waits for a list read after it, on the
   machine's own clock (an answer after the expiry can carry a snapshot read before it). A read's
   time is when it was sent. The first answer to a read of that machine (any route) sent after
