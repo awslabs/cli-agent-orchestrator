@@ -1963,6 +1963,44 @@ class TestProducesInAScript:
         assert workflow_service.run_registry[run].step_states["s1"].output is None
         assert script_runner.step_output_store.get(run, "s1") is None
 
+    def test_refused_overlap_preserves_the_active_terminals_output(self, client, tmp_path, run):
+        from cli_agent_orchestrator.services.step_output_store import record_step_output
+
+        plan = tmp_path / "plan"
+
+        def call():
+            body = _body(env_vars=_env(run), produces=["plan"], recovery="idempotent")
+            return client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        def first():
+            plan.write_text("one")
+            record_step_output(run, "s1", {"version": 1})
+
+        with self._agent(writes=first):
+            assert call().status_code == 200
+        assert call().json()["replayed"]
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+
+        def second():
+            output = record_step_output(run, "s1", {"version": 2})
+            plan.unlink()
+            plan.mkdir()
+            # A concurrent retry cannot start a terminal. Its failure must
+            # not discard the result waiting for this terminal to settle.
+            assert call().status_code == 502
+            assert script_runner.step_output_store.get(run, "s1") is output
+            workflow_journal.apply_decisions(run, {"s1": "rerun"})
+            assert call().status_code == 502
+            assert script_runner.step_output_store.get(run, "s1") is output
+            plan.rmdir()
+            plan.write_text("two")
+
+        with self._agent(writes=second) as created:
+            assert call().status_code == 200
+        created.assert_awaited_once()
+        row = workflow_journal.get_step(run, "s1")
+        assert json.loads(row.output_json) == {"version": 2}
+
     def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
         """The way out that the authoring guide names for a step that wrote only some files."""
         first, second = tmp_path / "first.md", tmp_path / "second.md"
@@ -2219,6 +2257,8 @@ class TestProducesInAScript:
         if fail:
             workflow_journal.apply_decisions(run, {"draft": "skip"})
         with self._agent() as created:
+            if fail:
+                assert call("draft").json()["status"] == "failed"
             edit = call("edit")
             if rewritten:
                 assert edit.status_code == 409

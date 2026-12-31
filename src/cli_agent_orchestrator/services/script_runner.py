@@ -720,6 +720,10 @@ def make_step_terminal_recorder(
         if st is None:
             st = StepRunState(step_id=step_id, state=StepState.RUNNING)
             record.step_states[step_id] = st
+        # A retry can reuse a settled record. Publish its running state before
+        # another request can mistake this terminal's output for an old result.
+        st.state = StepState.RUNNING
+        st.output = None
         st.terminal_id = terminal_id
         # BR-2: in-memory publication. The durable column is begin_step's to write.
         st.call_fingerprint = call_fingerprint
@@ -1098,7 +1102,11 @@ def record_step_completion(
     # identify the cached object that predates this request.
     previous = record.step_states.get(step_id)
     cached = None
-    if effects is not None and previous is not None and previous.state != StepState.RUNNING:
+    if (
+        effects is not None
+        and previous is not None
+        and previous.state in (StepState.COMPLETED, StepState.COMPLETED_UNVALIDATED)
+    ):
         cached = step_output_store.get(run_id, step_id)
 
     def _settle(
