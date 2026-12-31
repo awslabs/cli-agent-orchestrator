@@ -28,6 +28,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from cli_agent_orchestrator.clients.database import upsert_handoff_result
+from cli_agent_orchestrator.models.inbox import OrchestrationType
 from cli_agent_orchestrator.models.kiro_engine import (
     KiroEngine,
     canonical_kiro_engine,
@@ -560,11 +561,14 @@ async def run_agent_step(
     spawn_primitive: str = "unknown",
     lineage_run_id: Optional[str] = None,
     *,
+    orchestration_type: OrchestrationType | None = None,
     timeout_excludes_waiting: bool = False,
     max_waiting: Optional[float] = None,
     produces: Optional[list[str]] = None,
 ) -> AgentStepResult:
     """Run one agent step and return its result (success only).
+
+    :param orchestration_type: An explicit handoff can use the provider's local inbox.
 
     ``delegating_terminal_id`` and ``caller_ceiling`` are forwarded to
     ``create_terminal`` unchanged; see its docstring. Workflow steps pass the
@@ -575,7 +579,7 @@ async def run_agent_step(
     Sequence:
       1. Create a terminal (or reuse ``reuse_terminal_id``).
       2. Wait until it is ready to accept input (IDLE/COMPLETED).
-      3. Send ``prompt`` (sync, bracketed-paste — the existing input path).
+      3. Send ``prompt``, retaining the orchestration type of an explicit handoff.
       4. Wait until COMPLETED (in-process status poll).
       5. Extract the last agent message (provider-specific extraction).
       6. Persist the result durably (issue #447, if ``job_id`` given).
@@ -951,10 +955,7 @@ async def run_agent_step(
             )
             watermark_unavailable = True
 
-    # Send the prompt. send_input is synchronous tmux I/O (bracketed paste +
-    # key sends); run it off the event loop so a slow tmux call cannot freeze
-    # the whole server for other requests (same hazard as issue #382, which was
-    # only fixed for DELETE /sessions). Any failure raises and propagates.
+    # Both socket and terminal sends can block the server's event loop.
     # issue #583 Bolt 2, ``memory-resolve-once``: hand this run's FROZEN memory block to the terminal
     # so a replayed run sees the memory the ORIGINAL run recorded rather than the store's state today
     # (FR-9). The run id is read from ``env_vars`` rather than taken as a new parameter, because the
@@ -973,18 +974,12 @@ async def run_agent_step(
         terminal_id,
         prompt,
     )
-    if frozen_memory is None:
-        # No `frozen_memory` argument on this path (C-1): a non-workflow step reaches
-        # ``send_input`` without one.
-        await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, is_task=True)
-    else:
-        await asyncio.to_thread(
-            terminal_service.send_input,
-            terminal_id,
-            prompt,
-            frozen_memory=frozen_memory,
-            is_task=True,
-        )
+    send_options: dict[str, Any] = {"is_task": True}
+    if frozen_memory is not None:
+        send_options["frozen_memory"] = frozen_memory
+    if orchestration_type is not None:
+        send_options["orchestration_type"] = orchestration_type
+    await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, **send_options)
 
     # Wait for completion — IN-PROCESS poll of status_monitor (NOT the
     # HTTP-polling wait_until_terminal_status, which would reintroduce the

@@ -1,9 +1,14 @@
-"""Unit tests for terminal service get_working_directory and send_special_key functions."""
+"""Tests for terminal input, working directories, and special keys."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends.base import InputNotSentError
+from cli_agent_orchestrator.models.inbox import OrchestrationType
+from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider, SocketPreWriteError
+from cli_agent_orchestrator.services import terminal_service as service
 from cli_agent_orchestrator.services.terminal_service import (
     exit_terminal_cli,
     get_working_directory,
@@ -48,6 +53,108 @@ def test_minimax_code_uses_runtime_skills_with_soft_tool_enforcement():
 
 
 _TS = "cli_agent_orchestrator.services.terminal_service"
+
+
+@pytest.fixture
+def socket_dispatch():
+    """Isolate a Claude launch while retaining real dispatch and one-time memory injection."""
+    provider = ClaudeCodeProvider("worker", "s", "w")
+    provider._messaging_socket_path = Path("worker.sock")
+    metadata = {"tmux_session": "s", "tmux_window": "w", "provider": "claude_code"}
+    with (
+        patch.object(service, "get_terminal_metadata", return_value=metadata),
+        patch.object(service.provider_manager, "get_provider", return_value=provider),
+        patch.object(service, "status_monitor") as monitor,
+        patch.object(service, "update_last_active"),
+        patch.object(service, "_memory_injected_terminals", set()),
+        patch(
+            "cli_agent_orchestrator.services.settings_service.is_memory_enabled", return_value=True
+        ),
+        patch("cli_agent_orchestrator.backends.registry._backend") as backend,
+        patch.object(provider, "send_orchestrated_via_socket") as send,
+    ):
+        backend.supports_event_inbox.return_value = False
+        backend.get_history.return_value = ""
+        monitor.output_generation.side_effect = range(1, 10)
+        yield provider, send, backend
+
+
+@pytest.mark.parametrize("kind", list(OrchestrationType))
+def test_socket_dispatch_and_manual_answer(socket_dispatch, kind):
+    """The socket samples the write boundary and only manual input uses keys."""
+    provider, send, backend = socket_dispatch
+    send.side_effect = lambda text, pre_write_hook: pre_write_hook()
+    assert service.dispatch_input("worker", "task", orchestration_type=kind, frozen_memory="") == 2
+    assert send.call_args.args == ("task",) and provider.last_dispatch_used_socket is True
+    backend.send_keys.assert_not_called()
+    service.dispatch_input("worker", "yes")
+    assert not provider.last_dispatch_used_socket and backend.send_keys.call_args.args[-1] == "yes"
+    send.assert_called_once()
+
+
+def test_socket_fallback_retains_memory_and_protects_draft(socket_dispatch):
+    """The operator's draft blocks fallback and the retry still receives the memory once."""
+    provider, send, backend = socket_dispatch
+    send.side_effect = SocketPreWriteError("gone")
+    backend.has_recent_client_input.return_value = True
+    memory = "<cao-memory>context</cao-memory>"
+    options = dict(orchestration_type=OrchestrationType.SEND_MESSAGE, frozen_memory=memory)
+    with patch.object(service, "input_box_is_empty", side_effect=[False, True]):
+        with pytest.raises(InputNotSentError, match="typing"):
+            service.dispatch_input("worker", "task", **options)
+        backend.send_keys.assert_not_called()
+        service.dispatch_input("worker", "task", **options)
+    assert backend.send_keys.call_args.args[-1] == memory + "\n\ntask"
+    assert not provider.last_dispatch_used_socket
+
+
+@pytest.mark.asyncio
+async def test_uncertain_socket_write_never_resubmits(socket_dispatch):
+    """An earlier stamp or a draft cannot justify another send, even after a timeout."""
+    provider, send, backend = socket_dispatch
+    send.side_effect = TimeoutError()
+    kind = OrchestrationType.ASSIGN
+    with pytest.raises(TimeoutError):
+        service.dispatch_input("worker", "task", orchestration_type=kind, frozen_memory="")
+    assert provider.last_dispatch_used_socket is True
+    with (
+        patch.object(service, "_message_in_composer", return_value=True) as box,
+        patch.object(service, "_observe_post_dispatch_start", return_value=(False, True)),
+        patch.object(service, "_wait_for_post_dispatch_start", return_value=False),
+        patch.object(service, "_worker_is_started_direct", return_value=False),
+    ):
+        assert not await service._confirm_worker_started_or_resubmit(
+            "worker", "task", None, None, kind, provider, 2, earlier_dispatch_generation=1
+        )
+        box.assert_not_called()
+    backend.send_keys.assert_not_called()
+    backend.send_special_key.assert_not_called()
+    send.assert_called_once()
+
+
+def test_socket_lost_while_typing_keeps_immediate_message_pending(
+    socket_dispatch, isolated_memory_db
+):
+    """An immediate sender sees a deferred message even when the socket vanishes on connect."""
+    from cli_agent_orchestrator.clients import database
+    from cli_agent_orchestrator.models.terminal import TerminalStatus
+    from cli_agent_orchestrator.services import inbox_service as inbox
+
+    provider, send, backend = socket_dispatch
+    database.create_terminal("worker", "s", "w", "claude_code")
+    message = database.create_inbox_message("sender", "worker", "task")
+    send.side_effect = SocketPreWriteError("gone")
+    backend.has_recent_client_input.return_value = True
+    with (
+        patch.object(provider, "can_send_orchestrated_via_socket", return_value=True),
+        patch.object(inbox.status_monitor, "get_status", return_value=TerminalStatus.IDLE),
+        patch.object(service, "input_box_is_empty", return_value=False),
+        patch.object(service, "inject_memory_context", return_value="task"),
+    ):
+        result = inbox.InboxService().deliver_pending("worker", report_to_sender=message.id)
+    send.assert_called_once()
+    assert result == inbox.DELIVERY_DEFERRED
+    assert database.get_pending_messages("worker") == [message]
 
 
 class TestTerminalServiceWorkingDirectory:

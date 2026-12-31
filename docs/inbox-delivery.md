@@ -2,7 +2,14 @@
 
 ## Overview
 
-When an agent calls the `send_message` tool with a `receiver_id` and a `message`, the message is queued in the database and delivered to the target terminal's input area as a bracketed paste. On the tmux backend, how the bracketing is applied depends on the host's tmux version (issue #413):
+CAO queues each `send_message` in the database. A live [Claude Code inbox socket](claude-code.md#local-inbox-socket)
+can receive it while the operator types. If connection fails before the first write,
+CAO checks for recent typing and a possible draft again before falling back to paste.
+Once a socket write starts, CAO never repeats the message or presses Enter for it,
+even after a timeout. Claude Code may still process the message later.
+
+Containers, older Claude Code versions and launches without a private socket use
+terminal paste. On tmux, bracketing depends on the host's tmux version (issue #413):
 
 - **tmux < 3.7**: CAO wraps the buffer in hand-crafted `ESC [200~` / `ESC [201~` markers and pastes with `paste-buffer -r`. This guarantees bracketed framing even for TUIs that never enable bracketed paste mode (DECSET 2004) themselves — e.g. kiro-cli — so multi-line messages arrive as one input.
 - **tmux >= 3.7**: pasted buffer content passes through `vis(3)` sanitization (hardening against bracket-end injection), so hand-crafted markers would render as literal `^[[200~` garbage. CAO loads only the raw message bytes and pastes with `paste-buffer -p`; tmux emits genuine markers conditionally on the pane's DECSET 2004 state. TUIs that never enable 2004 receive raw text and multi-line content submits per line — tmux-sanctioned semantics with no workaround short of `paste-buffer -S`, which CAO refuses because it bypasses the sanitization.
@@ -14,7 +21,7 @@ Delivery has four main paths:
 3. **OpenCode poller**: every `INBOX_POLLING_INTERVAL` (5s) attempts delivery for OpenCode terminals that have pending messages
 4. **Reconciliation sweep**: every `INBOX_RECONCILE_INTERVAL` (30s) attempts delivery for messages the other paths missed (see [Reconciliation Sweep](#reconciliation-sweep))
 
-A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which gates delivery based on terminal status and, on tmux, holds it [while a person types](#while-a-person-types). One call types at most one text: the oldest PENDING message, or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
+A few other callers start a delivery attempt too, such as the delegation callback service for the replies it forwards and the herdr TUI inbox service's settle retries. All of them converge on `InboxService.deliver_pending()`, which checks terminal status and holds tmux pastes [while a person types](#while-a-person-types). One call delivers the oldest PENDING message or, on some terminals, several waiting messages together (see [Messages Typed Together](#messages-typed-together)).
 
 ### One Delivery at a Time per Terminal
 
@@ -85,7 +92,7 @@ The send itself (`dispatch_input`) has its own guard, the WAITING_USER_ANSWER gu
 
 On the herdr backends that status is herdr's own agent state, not a reading of the screen, and herdr has reported `idle` and `done` with a Claude Code dialog open. So before typing an orchestrated message (inbox, assign, handoff) into a terminal whose provider sets `blocks_orchestrated_input_while_waiting_user_answer` and implements `shows_user_answer_dialog`, CAO reads the visible pane once and asks the provider whether a dialog is on screen. If the provider sees a dialog, the send is refused with the same error type and reason as a send in WAITING_USER_ANSWER (issue #896). Today only Claude Code implements the check, with the detection its buffer-path status uses on tmux; the other providers that set the flag inherit a method that cannot tell, and their panes are not read. The cost is one pane read per delivery to such a terminal on herdr; tmux reads nothing extra. If the pane cannot be read (the read fails or comes back empty), what happens depends on whether a hold is on for that terminal, that is, whether the check has refused an inbox message there and has not seen a clear screen since (see below for when a hold ends or expires). With no hold, the check fails open: the input is typed on herdr's status, as it was before this check existed. While a hold is on, the check does not fail open: the last screen that CAO could read showed a dialog, so the input is refused as if the dialog were still on screen, until a read succeeds and shows no dialog.
 
-What a refusal by this pane check means depends on what was being sent. An inbox message is held: it goes back to PENDING and is delivered after the dialog is answered. An assign's first task and a handoff sent through `POST /terminals/{id}/input` are refused and CAO does not send them again: the assign is reported as not delivered, the input call returns HTTP 409, and the sender has to send again once the dialog is answered. A handoff that goes through `run-step` types into a terminal it has just created and waited on, and it sends without an orchestration type, so this check does not run for it.
+An inbox message returns to PENDING until someone answers the dialog. CAO reports a refused assignment as undelivered. A refused handoff through `POST /terminals/{id}/input` returns HTTP 409. Explicit handoffs through `run-step` also pass the dialog check. CAO does not automatically retry refused assignments or handoffs.
 
 The refusal differs from the WAITING_USER_ANSWER one in its remedy. The terminal's reported status is still herdr's (`idle` or `completed`), so `GET /terminals/{id}` does not show the hold, and `answer_user_prompt`, which acts only on a terminal whose reported status is `waiting_user_answer`, refuses. The dialog has to be answered in the terminal itself, and the refusal text says so. The hold is visible only in the server log. The first refusal of a held inbox message writes three lines: `Native-status pane check held input to <terminal>` at INFO, `Failed to send input to terminal <terminal>` at ERROR, and `cannot take input yet` at WARNING. The retries while the dialog stays open repeat them at DEBUG, and one INFO line (`Native-status pane check released <terminal>`) marks the end.
 
@@ -118,7 +125,7 @@ A retry of the message in the hold continues it with the same start time, howeve
 
 ## While a Person Types
 
-On the tmux backend, a message waits while a person types in the receiver's window. CAO delivers a message by typing it into the agent's input box and pressing Enter. If the box held a person's unsent text, the message would join it, and the Enter would submit both as one prompt.
+On tmux, a paste waits while a person types in the receiver's window. Otherwise the paste and Enter could submit both texts as one prompt. Socket delivery leaves the input box untouched.
 
 Before CAO types, it asks tmux whether a client that shows the receiver's pane sent input in the last 60 seconds. A browser terminal is such a client too. If one did, CAO reads the input box:
 
@@ -348,7 +355,9 @@ export CAO_EAGER_INBOX_DELIVERY=true
 cao-server
 ```
 
-When disabled (default), delivery behavior is unchanged -- messages wait for IDLE or COMPLETED.
+By default, messages wait for IDLE or COMPLETED. Even with eager delivery enabled,
+CAO defers delivery during PROCESSING if another caller is waiting for an answer.
+It also defers a message that opens a wait of its own while the receiver has an open wait.
 
 ### Two-Flag Gate
 

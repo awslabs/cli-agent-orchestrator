@@ -59,9 +59,8 @@ def test_handoff_round_trip_through_real_claude(claude_cao_server, fake_llm, tmp
         assert f"ECHO: {marker}" in response["last_message"], response
         assert response["torn_down"] is True
 
-        # The model saw the delegated task, through the real CLI's agent loop.
-        turns = fake_llm.agent_turns()
-        assert any(marker in json.dumps(body.get("messages")) for body in turns)
+        turn = next(body for body in fake_llm.agent_turns() if marker in last_user_text(body))
+        assert "Another Claude session sent a message" in json.dumps(turn["messages"])
 
     finally:
         requests.delete(f"{base}/sessions/{session}", timeout=60)
@@ -83,7 +82,7 @@ def _wait_for(predicate, timeout=90, name="condition"):
     pytest.fail(f"{name} did not settle within {timeout}s (last: {last!r})")
 
 
-def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, fake_llm):
+def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, fake_llm, tmp_path):
     """The fake model makes real Claude call CAO's send_message tool; the supervisor receives it.
 
     Covers the MCP wiring CAO generates for Claude (--mcp-config, terminal
@@ -101,8 +100,9 @@ def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, 
         return Reply(tool_name=SEND_MESSAGE_TOOL, tool_input={"message": result})
 
     def responder(body):
+        """Follow the latest tool result even when the CLI appends system context."""
         tools = [tool["name"] for tool in body.get("tools") or []]
-        last = (body.get("messages") or [{}])[-1]
+        last = next((m for m in reversed(body["messages"]) if m["role"] == "user"), {})
         content = last.get("content")
         if isinstance(content, list) and any(b.get("type") == "tool_result" for b in content):
             if sent:
@@ -137,6 +137,7 @@ def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, 
                 "provider": "claude_code",
                 "agent_profile": "developer",
                 "caller_id": supervisor,
+                "working_directory": str(tmp_path),
                 "defer_init": "true",
             },
             json={"initial_message": marker, "initial_message_orchestration_type": "assign"},
@@ -158,6 +159,26 @@ def test_assigned_claude_worker_reports_back_through_cao_mcp(claude_cao_server, 
             return result in output, output[-500:]
 
         _wait_for(supervisor_received, name="supervisor received the worker's report")
+
+        # Type a draft without Enter. Only the later manual Enter may send it.
+        fake_llm.responder = echo_last_user_text
+        draft = "draft" + uuid.uuid4().hex[:6]
+        terminal = f"{base}/terminals/{worker}"
+        for key in draft:
+            _post(f"{terminal}/key", params={"key": key})
+        followup = "inbox-" + uuid.uuid4().hex
+        _post(f"{terminal}/inbox/messages", params={"sender_id": supervisor, "message": followup})
+
+        def received(text):
+            """Check the actual payload seen by the real CLI's model."""
+            texts = [last_user_text(turn) for turn in fake_llm.agent_turns()]
+            return text in texts, texts[-1:]
+
+        _wait_for(lambda: received(followup), name="socket delivery alongside draft")
+        _wait_for(worker_completed, name="inbox completion")
+        assert not received(draft)[0]
+        _post(f"{terminal}/key", params={"key": "Enter"})
+        _wait_for(lambda: received(draft), name="intact draft after manual Enter")
     finally:
         fake_llm.responder = echo_last_user_text
         requests.delete(f"{base}/sessions/{session}", timeout=60)

@@ -7295,6 +7295,10 @@ async def run_step(
     MCP-transport timeout can retrieve the result via
     ``GET /handoff-results/{job_id}`` at any point thereafter. Requests without
     a ``job_id`` behave exactly as before (no persistence overhead).
+
+    :param body: Step request including the optional handoff type.
+    :returns: The completed step or a structured failure.
+    :raises HTTPException: The request cannot proceed.
     """
     job_id = body.job_id  # None when the caller omits it (backward-compatible)
     if body.memory_pack is not None and body.reuse_terminal_id is not None:
@@ -7800,6 +7804,9 @@ async def run_step(
                     raise
         try:
             result = await run_agent_step(
+                orchestration_type=(
+                    OrchestrationType(body.orchestration_type) if body.orchestration_type else None
+                ),
                 keep_on_success=keep_hook,
                 provider=step_provider,
                 agent=cast(str, step_agent),
@@ -7958,9 +7965,7 @@ async def run_step(
         # running for answer_user_prompt) apart from "generic failure, worker
         # dead" (tear down) -- see terminal_service.py's own
         # _schedule_deferred_init. run_step never goes through that deferred
-        # path: run_agent_step calls terminal_service.send_input with no
-        # orchestration_type, so the WAITING_USER_ANSWER guard can never fire
-        # here. Three producers can: send_input's ERROR-state and bare-shell
+        # path. A handoff can trip the dialog guard, in addition to the ERROR-state and bare-shell
         # guards (the provider process has exited), and the Kiro identity gate
         # (#1074) for a reused terminal (reuse_terminal_id): identity_pending,
         # agent_changed (#1135) or init_failed. Nothing was typed in any of them.

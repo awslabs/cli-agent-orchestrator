@@ -282,6 +282,34 @@ def _typed_together(messages):
         yield
 
 
+def test_socket_delivers_and_confirms_with_a_draft():
+    """A live inbox bypasses typing and accepts a fresh processing stamp despite a draft."""
+    from cli_agent_orchestrator.services import inbox_service as inbox
+    from cli_agent_orchestrator.services.status_monitor import StatusObservation
+
+    service = InboxService()
+    with (
+        patch.object(inbox, "provider_manager") as providers,
+        patch.object(inbox, "get_pending_messages", return_value=[_make_message()]),
+        patch.object(inbox, "update_message_status"),
+        patch.object(inbox, "status_monitor") as monitor,
+        patch.object(inbox, "INBOX_SUBMIT_CONFIRM_TIMEOUT", 0),
+        patch.object(service, "_person_is_typing", return_value=True) as typing,
+        patch.object(inbox.terminal_service, "dispatch_input", return_value=7),
+        patch.object(inbox.terminal_service, "inbox_draft_pending", return_value=True) as draft,
+    ):
+        provider = providers.get_provider.return_value
+        provider.can_send_orchestrated_via_socket.return_value = True
+        provider.last_dispatch_used_socket = True
+        monitor.get_status.return_value = TerminalStatus.IDLE
+        monitor.status_observation.return_value = StatusObservation(TerminalStatus.PROCESSING, 8)
+        assert service.deliver_pending("term-1") == 1
+        assert service._wait_for_pickup("term-1", 7)
+        assert not service._wait_for_pickup("term-1", 8)
+        typing.assert_not_called()
+        draft.assert_not_called()
+
+
 class TestInboxSubmitConfirmation:
     """Issue #78: an inbox message whose submitting Enter was swallowed.
 

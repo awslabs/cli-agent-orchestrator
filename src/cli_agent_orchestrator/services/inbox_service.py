@@ -18,10 +18,12 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set,
 from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalNotFoundError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.clients.database import (
+    TerminalRecordCorruptError,
     close_edges_replied_by,
     fail_orphaned_pending_messages,
     get_pending_messages,
     get_terminal_metadata,
+    list_open_edges_into,
     list_open_message_edges,
     list_pending_receiver_ids_by_provider,
     list_pending_receiver_ids_older_than,
@@ -58,12 +60,14 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalStatus,
 )
 from cli_agent_orchestrator.plugins import PluginRegistry, PostSendMessageEvent
+from cli_agent_orchestrator.providers.base import BaseProvider
 from cli_agent_orchestrator.providers.manager import provider_manager
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
 from cli_agent_orchestrator.services.terminal_service import (
+    DraftBlocksPasteError,
     TerminalRowMissingError,
     end_pane_hold_if_clear,
     keep_pane_hold,
@@ -93,6 +97,18 @@ _SUBMIT_STARTED_STATUSES = {
     TerminalStatus.COMPLETED,
     TerminalStatus.WAITING_USER_ANSWER,
 }
+
+
+def _delivery_provider(terminal_id: str) -> BaseProvider | None:
+    """Look up optional capabilities without preempting dispatch's missing-row handling.
+
+    :param terminal_id: Inbox recipient.
+    :returns: Its provider, or None if its terminal record is unavailable.
+    """
+    try:
+        return provider_manager.get_provider(terminal_id)
+    except (ValueError, TerminalRecordCorruptError):
+        return None
 
 
 def _short_reason(exc: Exception) -> str:
@@ -483,7 +499,10 @@ class InboxService:
         hand_off: Optional[DeliveryHandOff] = None,
         deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
-        """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
+        """Deliver the next eligible message while holding the terminal lock.
+
+        :param terminal_id: The inbox recipient.
+        :returns: Zero if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
         0 can also mean that messages stay queued: the first one was no longer
         waiting when this call claimed it, so the next delivery starts over.
@@ -517,7 +536,7 @@ class InboxService:
         if status not in (TerminalStatus.IDLE, TerminalStatus.COMPLETED):
             # Not ready on the normal path. Eager delivery (#251) lets providers
             # that accept input mid-turn receive messages while PROCESSING or
-            # WAITING_USER_ANSWER; only in that case do we need the provider.
+            # WAITING_USER_ANSWER.
             eager_eligible = False
             if EAGER_INBOX_DELIVERY and status in (
                 TerminalStatus.PROCESSING,
@@ -527,6 +546,17 @@ class InboxService:
                 eager_eligible = provider is not None and getattr(
                     provider, "accepts_input_while_processing", False
                 )
+                if eager_eligible and status == TerminalStatus.PROCESSING:
+                    # A question opens its own edge before delivery. Only earlier waits compete.
+                    first = messages[0]
+                    other = [
+                        e for e in list_open_edges_into(terminal_id) if e.message_id != first.id
+                    ]
+                    if other and (
+                        any(edge.caller_id != first.sender_id for edge in other)
+                        or list_open_message_edges([first.id])
+                    ):
+                        eager_eligible = False
                 # ...except into an open dialog on a provider whose choice widget
                 # EATS pasted text (#896). WAITING_USER_ANSWER on claude_code means
                 # an AskUserQuestion/approval dialog is up: the Ink Select consumes
@@ -547,6 +577,8 @@ class InboxService:
                     deferred_pane_hold_check(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
+        else:
+            provider = _delivery_provider(terminal_id)
 
         confirm = INBOX_SUBMIT_CONFIRMATION and not eager
         # Event-inbox backends whose service delivers off the event loop
@@ -568,7 +600,8 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
-        waits = self._person_is_typing(terminal_id, messages[0].id)
+        live_socket = getattr(provider, "can_send_orchestrated_via_socket", lambda: False)()
+        waits = live_socket is not True and self._person_is_typing(terminal_id, messages[0].id)
         if waits:
             return DELIVERY_DEFERRED
 
@@ -772,6 +805,9 @@ class InboxService:
                     payload={"inbox_id": message.id, "attempts": message.delivery_attempts + 1},
                 )
             self._settle_reply_edges(terminal_id, batch)
+        except DraftBlocksPasteError:
+            # A draft postpones even immediate delivery without spending a retry.
+            requeued_pending = self._put_back(terminal_id, batch, report)
         except TerminalNotFoundError as e:
             # Pane not resolvable yet (e.g. a herdr pane that isn't mapped
             # for this window). Treat as transient: reset to PENDING so the
@@ -1289,7 +1325,10 @@ class InboxService:
         native: bool = False,
         pre_dispatch_status: TerminalStatus | None = None,
     ) -> bool:
-        """Wait for a started status that is EVIDENCE OF THIS DELIVERY.
+        """Wait for evidence that the receiver started this delivery.
+
+        :param boundary: The last output generation before the write.
+        :returns: Whether the receiver picked up the message before the timeout.
 
         Mirrors ``terminal_service._wait_for_post_dispatch_start`` (the
         deferred-init path's confirmation) in synchronous form, and for the same
@@ -1331,6 +1370,11 @@ class InboxService:
                 and observation.output_generation > boundary
             ):
                 if observation.status != TerminalStatus.PROCESSING:
+                    return True
+                if (
+                    getattr(_delivery_provider(terminal_id), "last_dispatch_used_socket", False)
+                    is True
+                ):
                     return True
                 # A draft repaint can earn PROCESSING without a submit.
                 # Read a visible draft at most once per stamp. Recovery rechecks
