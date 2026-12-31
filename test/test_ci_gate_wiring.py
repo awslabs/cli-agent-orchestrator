@@ -423,8 +423,7 @@ def test_dependency_review_job_matches_the_gate_skip_rule():
     """The job must run exactly when ci-gate requires its result."""
     job = _ci_jobs()["dependency-review"]
     assert job["if"] == (
-        "github.event_name == 'pull_request' && "
-        f"github.repository == '{UPSTREAM_REPOSITORY}'"
+        "github.event_name == 'pull_request' && " f"github.repository == '{UPSTREAM_REPOSITORY}'"
     )
 
 
