@@ -6,7 +6,8 @@ The [setup guide](setup/lower-cost.md) recommends settings, asks before each cha
 Supervisors and watchers can cost the most when they take many turns in the
 same growing conversation. Each turn can add earlier messages and tool
 results to the input bill again. A routine check that wakes the agent starts
-another turn even when there is nothing to do. Our [field report](long-running-agents-report.md)
+another turn even when there is nothing to do. Our
+[blog post](https://awslabs.github.io/cli-agent-orchestrator/blog/2026/12/31/long-running-agents-cost)
 shows what these steps did for one team, and what they have not proven.
 
 ## Keep context ready for an hour

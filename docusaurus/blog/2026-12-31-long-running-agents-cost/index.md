@@ -1,15 +1,28 @@
-# Field report: what changed in our agents' cost
+---
+title: "What happened when we tried to lower the cost of our long-running agents"
+authors: [fanhongy]
+tags: [case-study]
+description: "Three standing agents made more than half of our agents' cost. What we changed, what an Opus call cost in four periods before and after, and why the drop doesn't prove that our changes caused it."
+---
+
+From 22 to 28 December, three of our agents made more than half of our agents' cost, with 39% of the calls. They are the ones we keep running: a lead, a watcher and a dashboard keeper. After a pause, a wake could have to store much of a long conversation again.
+
+We changed five things on 29 and 30 December. This post gives you those changes, the cost per call before and after them, and a list of what the numbers don't prove. You also get three steps to try first.
+
+{/* truncate */}
 
 These are results from our own software factory: a customized conductor mode that
 we built on top of CAO. **Installing CAO doesn't give you this setup.** CAO provides
 the orchestration. The conductor's rules, the pull request watcher, the dashboard
 and the cost count are ours.
 
-**In short:** After our changes, an Opus call cost about 44% less than in the
+:::tip[In short]
+After our changes, an Opus call cost about 44% less than in the
 week before. With that week as 100, it cost 86 from 29 November to 11 December,
 48 in the next ten days, and 56 after our changes. Writes that looked like
 storing the conversation again went from about half of our cost to about 3%.
-We have only 22 hours of data after the changes. See [the settings guide](long-running-agents.md).
+We have only 22 hours of data after the changes.
+:::
 
 ## What we run
 
@@ -17,7 +30,7 @@ A person sets goals and approves. A lead agent, the conductor, splits the work.
 Standing agents watch pull requests and keep a dashboard. Short-lived workers
 build, review and test. A separate account publishes after the person's approval.
 A person always merges. CAO provides terminals, agent profiles, messages and
-scheduled flows. [Our blog post](https://awslabs.github.io/cli-agent-orchestrator/blog/2026/12/30/software-factory-trust)
+scheduled flows. [An earlier post](/blog/2026/12/30/software-factory-trust)
 says more about this setup, which runs on one machine.
 
 Claude Code (Opus, Sonnet, Haiku) and Codex run on Amazon Bedrock with
@@ -37,7 +50,7 @@ much of the conversation to the cache again.
 - **10:54: a fresh start with a handover file** for the watcher and dashboard
   agent. We reset both again on 30 December at 05:53, along with the publishing agent.
 - **10:54: wake the dashboard agent only with news.** Our own script. A CAO
-  flow can [do the same check](flows.md#run-only-when-there-is-news).
+  flow can [do the same check](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/flows.md#run-only-when-there-is-news).
 - **14:00: a 300,000-token compaction setting** for Claude agents. We set it for
   the lead agent on 30 December at 00:38. CAO's main branch offers this too.
 - **30 December, 05:59: a small keep-warm call** for the lead agent after 55
@@ -47,7 +60,7 @@ much of the conversation to the cache again.
 
 “After” is 30 December 06:00 to 31 December 04:00 UTC. The base week is 22 to 28 December.
 
-![Cost per Opus call, base week = 100. 29 Nov–11 Dec 86, 12–21 Dec 48, 22–28 Dec 100, after 56. Writes that looked like storing the conversation again contributed 32, 15, 46, and under 1 index point.](media/long-running-agents-cost-periods.svg)
+![Cost per Opus call, base week = 100. 29 Nov–11 Dec 86, 12–21 Dec 48, 22–28 Dec 100, after 56. Writes that looked like storing the conversation again contributed 32, 15, 46, and under 1 index point.](./cost-periods.svg)
 
 | Base week = 100, unless in % | 29 Nov–11 Dec | 12–21 Dec | 22–28 Dec | After |
 |---|---:|---:|---:|---:|
@@ -72,7 +85,7 @@ against the base week. Older records are incomplete, so we start at 29 November.
 
 **The cost moved before our changes.**
 
-![Cost per Opus call by UTC day, base-week cost per call = 100. 29 Nov–11 Dec ranged from 60 to 166, 12–21 Dec from 42 to 61, and the base week from 79 to 144. 29 Dec was 107. 30 Dec was 55 for the full day and 31 Dec was 55 for its first four hours.](media/long-running-agents-cost-days.svg)
+![Cost per Opus call by UTC day, base-week cost per call = 100. 29 Nov–11 Dec ranged from 60 to 166, 12–21 Dec from 42 to 61, and the base week from 79 to 144. 29 Dec was 107. 30 Dec was 55 for the full day and 31 Dec was 55 for its first four hours.](./cost-days.svg)
 
 Claude Code 2.1.334 lowered the usual summary limit to near 400,000 tokens for
 most models with a million-token window at the time. On 12 December, our lead
@@ -105,7 +118,7 @@ calls we couldn't assign to an agent.
 62% after scaling the 22-hour sample to 24 hours. Four of those hours cost more
 than an average hour in the base week.
 
-![Total cost by hour after the changes, average base-week hour = 100. Four hours are above 100, the highest 148. Hourly cost was close to zero from 15:00 through 00:59 UTC.](media/long-running-agents-cost-hours.svg)
+![Total cost by hour after the changes, average base-week hour = 100. Four hours are above 100, the highest 148. Hourly cost was close to zero from 15:00 through 00:59 UTC.](./cost-hours.svg)
 
 **Pull request activity was lower.** We opened 9.7 pull requests a day in the
 base week and 7.6 after. We merged 11.0 a day before and 5.5 after. Pull requests
@@ -139,3 +152,15 @@ turns less than five minutes or more than an hour apart.
 To measure your own, read the token counts in the session files of Claude Code
 and Codex. Compare cost per call for one model, and count the calls that look
 like storing a long conversation again. Use more than one earlier period.
+
+The settings are on CAO's main branch and in no release yet. On such a build, you can ask
+your agent to run `cao setup show lower-cost` and follow it. It asks before each change. The
+[guide for people](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/long-running-agents.md)
+explains the settings and how to start a fresh conversation safely.
+
+## About the author
+
+Stan Fan (`fanhongy`) is a Solutions Architect at AWS. He works with teams on agentic
+systems and developer tooling, with a particular interest in how agents accumulate and reuse
+context reliably across sessions, models, and tools, without turning memory into an
+unbounded transcript. He runs the setup described in this post, and the numbers come from its own records.
