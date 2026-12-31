@@ -16,6 +16,7 @@ import time
 
 import pytest
 
+from cli_agent_orchestrator.services import secret_gate
 from cli_agent_orchestrator.services.secret_gate import (
     _SECRET_PATTERNS,
     _cascade_step,
@@ -27,6 +28,7 @@ from cli_agent_orchestrator.services.secret_gate import (
     fingerprint_secrets,
     redact_secrets,
     redact_secrets_with_acceptances,
+    scan_for_secrets,
     span_sha256,
 )
 
@@ -606,6 +608,44 @@ def test_no_character_depends_on_the_lines_before_it(invisible):
             hidden += len(rest) - len(alone)
             assert {offset for offset in shown if offset >= before} <= alone, ascii((text, line))
     assert hidden > 100_000, "the texts must hold values that are redacted"
+
+
+def test_where_the_cascade_finds_nothing_there_is_nothing_to_add():
+    """Such a text is returned without the second search. Without this it could show a value."""
+    rng = random.Random(20270102)
+    # Many of these are one character short of a match, or split by an invisible character.
+    pieces = (
+        *("aws", "secret", "access", "SecretAccessKey", "token", "api_key", "bearer", PWD, "pwd="),
+        *(KEY_ID, KEY_ID[:-1], AWS_VALUE, AWS_VALUE[:39], VALUE[:16], VALUE[:15], "hunter2"),
+        *("gh" + "p_" + "a1" * 18, PEM_HEADER, "sk-" + "ant-", "ey" + "J" + "a1" * 5, JWT_REST),
+        *(" ", "\n", "\r", "=", ":", "'", "-", ".", "x"),
+    )
+    invisible = "\u200b\u00ad\ufeff\ufe0f\u180e"
+    nothing = 0
+    for _ in range(20_000):
+        text = "".join(rng.choices(pieces, k=rng.randrange(1, 6)))
+        for _ in range(rng.randrange(1, 4)):
+            at = rng.randrange(len(text) + 1)
+            text = text[:at] + rng.choice(invisible) + text[at:]
+        fired = redact_secrets(text)[1]
+        if not fired:
+            nothing += 1
+            assert scan_for_secrets(text) is None, ascii(text)
+            assert redact_secrets(text) == (text, [])
+            assert not fingerprint_secrets(text).fingerprints
+    assert 5_000 < nothing < 18_000, "the texts must include both answers"
+
+
+def test_ordinary_text_with_an_emoji_does_not_pay_for_the_second_search(monkeypatch):
+    def search(*_args):
+        raise AssertionError("the second search ran")
+
+    monkeypatch.setattr(secret_gate, "_matches_from_later_lines", search)
+    text = "All checks passed \u2705\ufe0f\nnext line\n" * 3
+    assert redact_secrets(text) == (text, [])
+    assert fingerprint_secrets(text).render(()) == (text, ())
+    with pytest.raises(AssertionError, match="second search ran"):
+        redact_secrets(f"{text}token\n{VALUE}\n")
 
 
 def _visible(text, offsets):

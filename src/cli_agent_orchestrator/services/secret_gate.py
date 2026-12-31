@@ -542,15 +542,22 @@ def redact_secrets(content: str) -> Tuple[str, List[str]]:
     """
     if not content:
         return content, []
-    if _has_invisible(content):
+    invisible = _has_invisible(content)
+    if invisible:
         # An invisible character may be hiding a credential from the patterns;
         # remove the ones inside any such credential so the cascade sees,
         # and redacts, the whole token. Invisible characters elsewhere stay.
         content = _strip_invisible_inside_matches(content)
     text, fired = _cascade(content)
+    if not fired:
+        # Then the second search finds nothing either. A match in the text without its invisible
+        # characters has none left inside, so the cascade finds it too. A test checks this.
+        return text, fired
     # A marker holds no line end. If none is gone, the second search has nothing to add, unless
     # its own reading, without the invisible characters that are left, differs.
-    if _has_invisible(content) or any(text.count(end) < content.count(end) for end in "\r\n"):
+    if (invisible and _has_invisible(content)) or any(
+        text.count(end) < content.count(end) for end in "\r\n"
+    ):
         return SecretFingerprints(content).redacted()
     return text, fired
 
@@ -870,6 +877,8 @@ class SecretFingerprints:
         self._added = self._find_added()
 
     def _find_added(self) -> List[_Span]:
+        if not self._spans:
+            return []  # see ``redact_secrets``
         content = self._content
         hidden = _merged((span.start, span.end) for _start, _end, span in self._runs)
         # The search reads the content without the invisible characters that are left in it.
