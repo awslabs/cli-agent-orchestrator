@@ -38,7 +38,7 @@ These use `mock_cli`, so no provider login is needed (see [providers](providers.
 putting it on `PATH`). On herdr, start the herdr server from a shell with
 `test/providers/fixtures/bin` on `PATH`: an already-running herdr server keeps its old
 environment, so stop your existing test server first and use a scratch session name
-(`backends/herdr_backend.py:1269-1289`).
+(`backends/herdr_backend.py:1270-1290`).
 
 **tmux**, with a server started by plain `cao-server`:
 
@@ -132,7 +132,7 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   server ([tmux.md](../tmux.md#scrollback-depth-history-limit)). herdr finds its socket
   from `HOME` (or `XDG_CONFIG_HOME`) and the session name, so a scratch server with the
   default `cao` session talks to your real herdr session
-  (`backends/herdr_backend.py:1247-1257`). For a fully separate run, also set `HOME` (or
+  (`backends/herdr_backend.py:1247-1258`). For a fully separate run, also set `HOME` (or
   a different `terminal.herdr_session`). For tmux, set a private `TMUX_TMPDIR`
   **and** start the server with `env -u TMUX -u TMUX_PANE cao-server`; tmux gives
   `TMUX` priority over `TMUX_TMPDIR` inside an agent pane (see [DEVELOPMENT.md](../../DEVELOPMENT.md#running-tests)).
@@ -145,27 +145,27 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   `CAO_*` and `HERDR_*` before a test run.
 - **herdr.md says herdr must be running before `cao-server` starts. It needn't be.**
   CAO starts `herdr --session <name> server` itself when the socket is missing, and
-  waits up to 15 s for it (`backends/herdr_backend.py:1259-1305`). The
+  waits up to 15 s for it (`backends/herdr_backend.py:1260-1305`). The
   troubleshooting text at [herdr.md](../herdr.md#socket-connection-errors-in-cao-logs)
   predates this. herdr.md also lists `--terminal` as `tmux` or `herdr`; `herdr-app` is
   accepted too (`api/main.py:12737-12742`).
 - **That herdr server outlives `cao-server`.** It's started in its own session
-  (`start_new_session=True`, `backends/herdr_backend.py:1284-1289`). After a test run or
+  (`start_new_session=True`, `backends/herdr_backend.py:1285-1290`). After a test run or
   a scratch server, a `herdr --session cao server` process stays behind. Find yours by
   the socket it holds open under your own `HOME`, and stop only that one. Seen on
   2026-11-20.
 - **`--env` values that work on tmux can fail on herdr.** On herdr, a forwarded
   value with shell characters such as `$ ; | & ! * ? < >` fails terminal creation; tmux
-  accepts it (`backends/herdr_backend.py:1335-1340`).
+  accepts it (`backends/herdr_backend.py:1336-1341`).
 - **A message to an exited agent isn't always refused on herdr.** For `codex`, `kiro_cli`,
-  `omp`, `opencode_cli` and `vibe`, CAO refuses messages and keys once the pane is back at
-  the shell, but only when it is sure (`get_pane_current_command`, herdr 0.9.3). In doubt
-  it types them, as it does for providers without this check. In doubt means: the shell has
-  a live child (a background job, a suspended agent, a prompt theme with a worker process
-  other than `gitstatusd`), the shell in front isn't the pane's own (you ran `bash` inside
-  it), or herdr's answer has another shape. So test an exit from a plain prompt with no
-  background jobs. A terminal without a saved shell name, such as one an older CAO started
-  on herdr, has no check.
+  `omp` and `vibe`, CAO refuses messages and keys once the pane is back at the shell, but
+  only when it is sure (`get_pane_current_command`, herdr 0.9.3) and only after the start
+  has succeeded. In doubt it types them, as it does for providers without this check. In
+  doubt means: the shell has any live child (a background job, a suspended agent, a prompt
+  theme with a worker process), the shell in front isn't the pane's own (you ran `bash`
+  inside it), or herdr's answer has another shape. So test an exit from a plain prompt with
+  no background jobs. `opencode_cli` has no such check on herdr, and neither has a terminal
+  without a saved shell name, such as one an older CAO started there.
 - **`cao session list` empty after a server restart on herdr.** It's usually expected:
   startup removes database rows whose herdr tabs are gone, and logs
   `Startup DB cleanup: removed N ghost terminal(s)`

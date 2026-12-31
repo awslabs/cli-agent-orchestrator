@@ -196,6 +196,9 @@ class HerdrBackend(TerminalBackend):
     - pane_id → compact ID resolved via herdr pane list before each operation
     """
 
+    # A shell that runs a slow hook before the launch looks like one at its prompt.
+    foreground_shows_start = False
+
     def __init__(
         self, send_delay_ms: int = 0, herdr_session: str = "cao", auto_start: bool = True
     ) -> None:
@@ -882,15 +885,24 @@ class HerdrBackend(TerminalBackend):
         if result.returncode != 0:
             return None
         try:
-            info = self._parse_herdr_json(result.stdout)["process_info"]
+            answer = json.loads(result.stdout)["result"]
+            info = answer["process_info"]
+            if answer["type"] != "pane_process_info" or info["pane_id"] != pane_id:
+                return None
+            processes = [(p["pid"], p["name"]) for p in info["foreground_processes"]]
+            leader, shell = info["foreground_process_group_id"], info["shell_pid"]
+            if not (
+                all(type(pid) is int for pid in (leader, shell, *(p for p, _ in processes)))
+                and all(type(name) is str and name for _, name in processes)
+            ):
+                return None
             # herdr lists the whole foreground group by process id, so a helper
             # of the agent can come first. The group's leader is the program.
-            group = {p["pid"]: p["name"] for p in info["foreground_processes"]}
-            leader = info["foreground_process_group_id"]
-            name = cast(Optional[str], group.pop(leader))
-            if leader == info["shell_pid"]:
+            group = dict(processes)
+            name = cast(str, group.pop(leader))
+            if leader == shell:
                 return None if group else self._program_of_pane_process(leader, name)
-        except (json.JSONDecodeError, AttributeError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             return None
         if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
             # Not the pane's shell. With company it is a script that started the
@@ -899,7 +911,7 @@ class HerdrBackend(TerminalBackend):
         return name
 
     @staticmethod
-    def _program_of_pane_process(pid: int, name: Optional[str]) -> Optional[str]:
+    def _program_of_pane_process(pid: int, name: str) -> Optional[str]:
         """The program to name when the pane's own process ``pid`` is in front.
 
         That is the shell at its prompt, or a PTY proxy that a shell startup file
@@ -919,8 +931,6 @@ class HerdrBackend(TerminalBackend):
             ]
         except psutil.Error:
             return None
-        # gitstatusd draws a shell prompt; it is the one known harmless child.
-        below = [child for child in below if not child.startswith("gitstatusd")]
         return (inner or name) if below == ([inner] if inner else []) else None
 
     # --- Attach ---

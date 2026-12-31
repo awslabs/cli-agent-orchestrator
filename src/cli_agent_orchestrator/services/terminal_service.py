@@ -8525,8 +8525,9 @@ def dispatch_input(
             # before the write, which folds that output into the baseline for
             # the same reason the sample above follows the clear.
             #
-            # A failed sample must cost only the later boundary, not the send.
-            # The earlier sample then stands.
+            # Never raises: the backend calls it between its preparation and
+            # the write, and a failed sample must cost only the later boundary,
+            # not the send. The earlier sample then stands.
             nonlocal dispatch_boundary
             try:
                 dispatch_boundary = status_monitor.output_generation(terminal_id)
@@ -8539,13 +8540,6 @@ def dispatch_input(
                     terminal_id,
                     exc,
                 )
-            # The provider can exit after the check above, so look once more; a
-            # refusal here still types nothing. Only on herdr: the other backends
-            # keep their one check.
-            if isinstance(backend, HerdrBackend):
-                _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
-
-        from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 
         backend = get_backend()
         submit_delay = provider.paste_submit_delay if provider else 0.3

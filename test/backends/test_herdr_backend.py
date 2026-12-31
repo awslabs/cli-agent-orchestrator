@@ -75,7 +75,7 @@ def _completed(stdout="", returncode=0):
 # --- Program in front of the pane ---
 
 # Answers of ``herdr pane process-info``, captured from herdr 0.9.3 on Linux with
-# stand-in programs. Only the paths are shortened.
+# stand-in programs. Paths are shortened.
 HERDR_ANSWERS = json.loads(
     (Path(__file__).parent / "fixtures" / "herdr_0_9_3_process_info.json").read_text()
 )
@@ -84,26 +84,49 @@ HERDR_ANSWERS = json.loads(
 PROMPT = "at-the-prompt"
 PROXY = "shell-integration"
 
+
+def _changed(result=None, **info):
+    """The captured answer of a shell at its prompt, with some fields replaced."""
+    answer = json.loads(json.dumps(HERDR_ANSWERS[PROMPT]))
+    answer["result"]["process_info"].update(info)
+    answer["result"].update(result or {})
+    return json.dumps(answer)
+
+
+_SHELL = HERDR_ANSWERS[PROMPT]["result"]["process_info"]["shell_pid"]
 NOT_KNOWN = {
-    "no-group": {
-        "foreground_process_group_id": None,
-        "foreground_processes": [{"name": "bash", "pid": 10}],
-        "shell_pid": 10,
-    },
-    "no-processes": {
-        "foreground_process_group_id": 10,
-        "foreground_processes": [],
-        "shell_pid": 10,
-    },
-    "null": None,
-    "list": [],
-}
-NOT_KNOWN = {
-    **{key: json.dumps({"result": {"process_info": info}}) for key, info in NOT_KNOWN.items()},
+    "another-pane": _changed(pane_id="w1:p9"),
+    "no-pane-id": _changed(pane_id=None),
+    "another-type": _changed({"type": "pane_info"}),
+    "no-type": _changed({"type": None}),
+    "no-group": _changed(foreground_process_group_id=None),
+    "no-processes": _changed(foreground_processes=[]),
+    "processes-null": _changed(foreground_processes=None),
+    "process-is-text": _changed(foreground_processes=["bash"]),
+    "name-is-list": _changed(foreground_processes=[{"name": ["bash"], "pid": _SHELL}]),
+    "name-is-empty": _changed(foreground_processes=[{"name": "", "pid": _SHELL}]),
+    "pid-is-float": _changed(foreground_processes=[{"name": "bash", "pid": float(_SHELL)}]),
+    "pid-is-true": _changed(
+        foreground_processes=[{"name": "bash", "pid": True}],
+        foreground_process_group_id=1,
+        shell_pid=1,
+    ),
+    "group-is-float": _changed(foreground_process_group_id=float(_SHELL)),
+    "shell-pid-is-text": _changed(shell_pid=str(_SHELL)),
+    "pid-too-large": _changed(
+        foreground_processes=[{"name": "bash", "pid": 10**30}],
+        foreground_process_group_id=10**30,
+        shell_pid=10**30,
+    ),
+    "info-null": _changed({"process_info": None}),
+    "info-list": _changed({"process_info": []}),
     "under-pane": '{"result": {"pane": {"foreground_processes": [{"name": "bash", "pid": 10}]}}}',
-    "flat": '{"result": {"foreground_processes": [{"name": "bash", "pid": 10}]}}',
+    "no-envelope": json.dumps(HERDR_ANSWERS[PROMPT]["result"]),
     "result-list": '{"result": []}',
+    "list": "[]",
     "error": '{"error": {"code": "pane_not_found"}}',
+    "cut-off": _changed()[:-5],
+    "too-deep": "[" * 200_000,
     "not-json": "bash",
 }
 
@@ -128,9 +151,9 @@ class TestProgramInFront:
         reply = _completed(json.dumps(HERDR_ANSWERS[PROMPT]))
         with (
             patch("subprocess.run", return_value=reply) as run,
-            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p2"),
+            patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p2") as pane,
         ):
-            reply.run = run
+            reply.run, reply.pane = run, pane
             yield reply
 
     @pytest.fixture
@@ -145,6 +168,8 @@ class TestProgramInFront:
 
             def _read(name, below=(), inside_proxy=None):
                 reply.stdout = json.dumps(HERDR_ANSWERS[name])
+                info = HERDR_ANSWERS[name]["result"]["process_info"]
+                reply.pane.return_value = info["pane_id"]
                 process.return_value.children.return_value = list(below)
                 inside.return_value = inside_proxy
                 return self._read(backend)
@@ -166,16 +191,21 @@ class TestProgramInFront:
         assert answer(PROMPT) == ("bash", True)
         assert reply.run.call_args[0][0][-4:] == ["pane", "process-info", "--pane", "w1:p2"]
 
-    @pytest.mark.parametrize(
-        "harmless", [_child("gitstatusd-linux-x86_64"), _child("codex", psutil.STATUS_ZOMBIE)]
-    )
-    def test_a_child_that_cannot_be_the_agent_changes_nothing(self, answer, harmless):
-        assert answer(PROMPT, below=[harmless]) == ("bash", True)
+    def test_a_dead_child_changes_nothing(self, answer):
+        assert answer(PROMPT, below=[_child("codex", psutil.STATUS_ZOMBIE)]) == ("bash", True)
 
-    @pytest.mark.parametrize("status", [psutil.STATUS_SLEEPING, psutil.STATUS_STOPPED])
-    def test_a_shell_with_a_live_child_is_not_known(self, answer, status):
-        """A background job, or an agent that was suspended with Ctrl+Z."""
-        assert answer(PROMPT, below=[_child("python3", status)]) == (None, False)
+    @pytest.mark.parametrize(
+        "child",
+        [
+            _child("python3"),
+            _child("codex", psutil.STATUS_STOPPED),
+            _child("gitstatusd-linux-x86_64"),
+        ],
+        ids=["background-job", "suspended-agent", "prompt-theme"],
+    )
+    def test_a_shell_with_a_live_child_is_not_known(self, answer, child):
+        """Any live child: a name does not prove that a process is harmless."""
+        assert answer(PROMPT, below=[child]) == (None, False)
 
     def test_an_agent_in_the_shells_own_group_is_not_known(self, answer):
         """Without job control the shell stays the leader while the agent runs.

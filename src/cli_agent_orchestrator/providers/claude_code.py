@@ -2029,7 +2029,8 @@ class ClaudeCodeProvider(BaseProvider):
         # told apart from a pane whose ``claude`` exited (see
         # _busy_with_evidence_of_real_work). Best-effort: no reading only means
         # a busy start is never accepted, the pre-#1277 behaviour.
-        self._launch_shell = await asyncio.to_thread(self._read_pane_command)
+        if get_backend().foreground_shows_start:
+            self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
         # Build properly escaped command string
         command = self._build_claude_command(profile)

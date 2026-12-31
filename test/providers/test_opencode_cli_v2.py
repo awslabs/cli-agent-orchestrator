@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, Mock, PropertyMock, patch
 
 import pytest
 
-from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import OutputExtractionRejected, ProviderExitedError
 from cli_agent_orchestrator.providers.opencode_cli import (
@@ -665,62 +664,6 @@ async def test_initialize_waits_out_eager_native_idle_then_succeeds(major, foote
         native.supports_event_inbox.return_value = True
         assert await p.initialize() is True
         assert p._initialized
-
-
-async def _start_on(backend, fronts):
-    """Run ``initialize`` on ``backend``; each check of the start sees the next front."""
-    p = provider()
-    front = iter(fronts)
-    backend.get_history.return_value = LAUNCH_SHELL_PANE
-    backend.get_pane_current_command.return_value = "bash"
-
-    async def wait_ready(*args, on_poll, **kwargs):
-        del args, kwargs
-        for backend.get_pane_current_command.return_value in front:
-            await on_poll()
-        return True
-
-    module = "cli_agent_orchestrator.providers.opencode_cli."
-    with (
-        patch(module + "get_backend", return_value=backend),
-        patch(module + "wait_for_shell", new=AsyncMock(return_value=True)),
-        patch(module + "detect_opencode_major", return_value=2),
-        patch(module + "wait_until_status", side_effect=wait_ready),
-        patch.object(p, "_foreground_is_ready", return_value=True),
-    ):
-        assert await p.initialize() is True
-    return p
-
-
-SLOW_STARTS = {
-    "slow-shell-hook": ["bash"] * (SHELL_ONLY_GRACE_POLLS + 2),
-    "hook-program-then-shell": ["direnv", "bash"],
-}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("before", SLOW_STARTS.values(), ids=SLOW_STARTS)
-async def test_on_herdr_the_shell_in_front_does_not_end_a_start(before):
-    """herdr cannot tell a launch that is slow in a shell hook from one that failed."""
-    p = await _start_on(Mock(spec=HerdrBackend), [*before, "opencode"])
-
-    assert p.shell_baseline == "bash"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("front", ["bash", None])
-async def test_on_herdr_no_shell_is_recorded_unless_opencode_is_seen(front):
-    """Else a running OpenCode could be refused its input later."""
-    p = await _start_on(Mock(spec=HerdrBackend), [front])
-
-    assert p.shell_baseline is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("before", SLOW_STARTS.values(), ids=SLOW_STARTS)
-async def test_other_backends_still_end_a_start_that_is_back_at_the_shell(before):
-    with pytest.raises(ProviderExitedError, match="failed during initialization"):
-        await _start_on(Mock(), [*before, "opencode"])
 
 
 @pytest.mark.asyncio

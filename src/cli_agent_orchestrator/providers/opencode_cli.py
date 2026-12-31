@@ -28,7 +28,6 @@ from typing import List, Optional
 
 from wcwidth import wcswidth
 
-from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import OPENCODE_CONFIG_DIR, OPENCODE_CONFIG_FILE
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -225,14 +224,11 @@ class OpenCodeCliProvider(BaseProvider):
             raise TimeoutError(f"Shell initialization timed out after {init_timeout}s")
 
         self._cli_major = await asyncio.to_thread(detect_opencode_major)
-        launch_shell = await asyncio.to_thread(
+        self._shell_baseline = await asyncio.to_thread(
             get_backend().get_pane_current_command, self.session_name, self.window_name
         )
-        # On herdr the start does not judge by the shell: a launch that is slow in
-        # a shell hook looks like one that failed. The shell is recorded below,
-        # once OpenCode is up, and only guards the input after that.
-        on_herdr = isinstance(get_backend(), HerdrBackend)
-        self._shell_baseline = None if on_herdr else launch_shell
+        if not get_backend().foreground_shows_start:
+            self._shell_baseline = None  # no exit check there, not even after the start
         command = self._build_launch_command()
         self._startup_history = strip_terminal_escapes(
             await asyncio.to_thread(get_backend().get_history, self.session_name, self.window_name)
@@ -258,10 +254,6 @@ class OpenCodeCliProvider(BaseProvider):
                 break
             await self._check_startup()
             if self._foreground_is_ready():
-                if on_herdr:
-                    front = await asyncio.to_thread(self._known_foreground)
-                    if front is not None and front != launch_shell:
-                        self._shell_baseline = launch_shell
                 self._initialized = True
                 return True
             pause = min(1.0, deadline - time.monotonic())

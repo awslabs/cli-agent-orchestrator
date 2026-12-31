@@ -92,6 +92,11 @@ class TerminalBackend(ABC):
     multiplexer APIs.
     """
 
+    #: Whether the program in front of a pane tells how a launch is going. If
+    #: False, the shell in front never ends a start, and another program in
+    #: front never proves one. An exit is then seen only after the start.
+    foreground_shows_start = True
+
     # --- Session lifecycle ---
 
     @abstractmethod
@@ -365,9 +370,9 @@ class TerminalBackend(ABC):
                 called when the call fails, or has nothing to write, before
                 that point. ``dispatch_input`` uses it to sample its dispatch
                 boundary as late as possible (#709), and keeps an earlier
-                sample for a backend that never calls it. The hook raises only
-                to refuse the send: backends do not guard the call, so an
-                exception propagates and nothing is written.
+                sample for a backend that never calls it. The hook must not
+                raise: backends do not guard the call, so an exception
+                propagates and nothing is written.
         """
         ...
 
