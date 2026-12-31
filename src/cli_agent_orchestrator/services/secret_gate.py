@@ -18,6 +18,7 @@ credential shapes.
 
 import bisect
 import hashlib
+import itertools
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -242,8 +243,9 @@ def _strip_invisible_inside_matches(content: str) -> str:
 # both serve it. A fault in this search can hide too much. It can not show what the cascade hides.
 #
 # KNOWN LIMIT: a value can be long enough, or be cut off from what follows, only because of an
-# invisible character. A match before it can remove that character. The cascade has the same
-# limit, and this search does not read the text in a second way to get around it.
+# invisible character in it or next to it. A match before it can remove that character. The
+# cascade has the same limit, and this search does not read the text in a second way to get
+# around it.
 _AWS_SECRET_NAME = "aws_secret_access_key"
 _AWS_SECRET_REACH = 50  # the most characters from "aws" to the value: 3 + 20 + 6 + 20 + 1
 # The marker of a key ID is the context of an AWS secret after it. This has the length of a key ID.
@@ -286,11 +288,14 @@ def _overlapping_matches(name: str, pattern: Pattern[str], text: str) -> Iterato
             at = keyword.start() if keyword else end
 
 
-def _matches_from_later_lines(text: str, hidden: Iterable[_Range]) -> List[_Found]:
+def _matches_from_later_lines(
+    text: str, hidden: Iterable[_Range], invisible: Sequence[int] = ()
+) -> List[_Found]:
     """The matches in ``text`` when it starts at a line that begins inside a ``hidden`` range.
 
-    ``text`` has no invisible characters. With no line end in a hidden range there is nothing to
-    find: then the cascade gives the same result from every line start.
+    ``text`` has no invisible characters. ``invisible`` holds the places where the content still
+    has some: a match with one inside counts too, because the cascade can not see it. Else, with
+    no line end in a hidden range, the cascade gives the same result from every line start.
     """
     # Each entry: start, end, pattern. An entry with no pattern is the rest of a hidden range
     # after its first line end.
@@ -299,7 +304,7 @@ def _matches_from_later_lines(text: str, hidden: Iterable[_Range]) -> List[_Foun
         for start, end in hidden
         if (line_end := _LINE_BREAK.search(text, start, end)) is not None
     ]
-    if not found:
+    if not found and not invisible:
         return []
     joined: List[_Range] = []  # matches that hold a blank, which their marker does not
     text_with_contexts = _KEY_ID.sub(_KEY_ID_CONTEXT, text)
@@ -329,7 +334,8 @@ def _matches_from_later_lines(text: str, hidden: Iterable[_Range]) -> List[_Foun
             spans = list(_overlapping_matches(name, pattern, text_with_markers))
             found += ((start, end, name) for start, end in spans)
 
-    # Keep what starts in a hidden range after its first line end, or in a match kept before.
+    # Keep what starts in a hidden range after its first line end, or in a match kept before, or
+    # has an invisible character inside.
     kept: List[_Found] = []
     reach = 0
     over = (0, "")  # of the other matches, the one with the last end: it can go over a line end
@@ -338,7 +344,9 @@ def _matches_from_later_lines(text: str, hidden: Iterable[_Range]) -> List[_Foun
             if over[0] > start:
                 kept.append((start, *over))
             reach = max(reach, end)
-        elif start < reach:
+        elif start < reach or (
+            bisect.bisect_right(invisible, start) < bisect.bisect_left(invisible, end)
+        ):
             kept.append((start, end, name))
             reach = max(reach, end)
         else:
@@ -649,9 +657,6 @@ class _Span:
     def marker(self) -> str:
         return f"[REDACTED:{self.pattern}]"
 
-    def overlaps(self, other: "_Span") -> bool:
-        return self.start < other.end and other.start < self.end
-
     @property
     def pair(self) -> Tuple[str, str]:
         return self.pattern, span_sha256(self.text)
@@ -744,21 +749,19 @@ class SecretFingerprints:
     def _find_added(self) -> List[_Span]:
         content = self._content
         hidden = _merged((span.start, span.end) for _start, _end, span in self._runs)
-        ranges = hidden
         # The search reads the content without the invisible characters that are left in it.
         text = _strip_invisible(content)
         visible: Sequence[int] = range(len(content))  # the offset in the content of each character
+        ranges, invisible = hidden, []
         if len(text) < len(content):
             visible = [i for i, ch in enumerate(content) if not _INVISIBLE.match(ch)]
             ranges = [
                 (bisect.bisect_left(visible, i), bisect.bisect_left(visible, j)) for i, j in hidden
             ]
-            # The matches that decided which invisible characters were removed count as well.
-            for _name, pattern in _SECRET_PATTERNS:
-                ranges += (match.span() for match in pattern.finditer(text))
+            invisible = [m.start() - i for i, m in enumerate(_INVISIBLE.finditer(content))]
         starts = [start for start, _end in hidden]
         added: List[_Span] = []
-        for start, end, name in _matches_from_later_lines(text, ranges):
+        for start, end, name in _matches_from_later_lines(text, ranges, invisible):
             start, end = visible[start], visible[end - 1] + 1
             i = bisect.bisect_right(starts, start) - 1
             if i < 0 or end > hidden[i][1]:
@@ -796,10 +799,14 @@ class SecretFingerprints:
             (self._spans, blocking),
             (self._added, [span for span, _text in hidden]),
         ):
+            # ``others`` is sorted by start. ``reach`` holds the last end so far, so that the first
+            # one that overlaps is found without a walk over all of them for each span.
+            reach = list(itertools.accumulate((other.end for other in others), max))
             for span in own:
-                if span.passed:
-                    span.blocked_by = next((o.pattern for o in others if o.overlaps(span)), None)
-                    span.passed = span.blocked_by is None
+                i = bisect.bisect_right(reach, span.start)
+                if span.passed and i < len(others) and others[i].start < span.end:
+                    span.blocked_by = others[i].pattern
+                    span.passed = False
         return text, tuple(self._match(span) for span in spans)
 
     def redacted(self) -> Tuple[str, List[str]]:

@@ -8,9 +8,11 @@ the value of the one before. Two rules are tested here:
 * What is hidden when the text starts at a line is hidden in any longer text too.
 """
 
+import itertools
 import random
 import re
 import string
+import time
 
 import pytest
 
@@ -258,8 +260,21 @@ PWD = "pass" + "word"
         (f"pwd=passwd=\r{VALUE}\u200b", f"{M_PASSWORD}\r{VALUE}\u200b"),
         # A long match and a shorter one inside it, both over a line end.
         (f"api_key\nawsaccess\n{AWS_VALUE}[\ufe0f{PWD} =hunter2x", M_PASSWORD),
-        # The text between two spans stays, and spans that only touch stay two.
-        (f"api_key:{VALUE}{PWD}:\nhunter2x\u202e", f"{M_TOKEN}\n{M_PASSWORD}\u202e"),
+        # An invisible character before a match is not inside it, and its place is counted without
+        # the ones before it.
+        (
+            f"\ufeff{'sk'}-ant-{VALUE[:17]}token {VALUE[:16]}",
+            f"\ufeff[REDACTED:anthropic_api_key] {VALUE[:16]}",
+        ),
+        ("\u200d\u034fpwd:secret= hunter2", f"\u200d\u034f{M_PASSWORD} hunter2"),
+        # A match that is kept goes on after the end of a hidden range that starts later.
+        (
+            f"api_ke\ufeffy:awssecret\r{AWS_VALUE}={'xa'}pp-0-{VALUE[:9]}-api_key\r{VALUE[:16]}",
+            M_TOKEN,
+        ),
+        # Also the same line, and the character after the value changes nothing.
+        (f"api_key:{VALUE}{PWD}:\nhunter2x\u202e", f"{M_TOKEN}\nhunter2x\u202e"),
+        # Spans that only touch stay two.
         (
             f"{'gl'}pat-{VALUE[:20]}_awspwd=secret\n{AWS_VALUE},",
             f"{M_GITLAB}{M_PASSWORD}",
@@ -366,6 +381,24 @@ class TestInvisibleCharactersAroundAnAwsSecret:
         text = f"{'gl'}pat-{VALUE[:20]}{'pass'}word:\u200b\n{line}"
         assert VALUE not in redact_secrets(line.replace("\u200b", ""))[0]
         assert VALUE not in redact_secrets(text)[0]
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("", "\nok\nwo\u200brd"),
+        ("wo\u200brd ", ""),
+        ("", "\u00ad"),
+        ("\ufeffok\n", "\nwo\u2060rd"),
+        (f"{PWD}=\nwoxxxxx\u200brd ", "\nok"),
+    ],
+)
+def test_an_invisible_character_elsewhere_changes_nothing(before, after):
+    """The token uses the keyword up, and no rule asks to redact the word on the next line."""
+    word = VALUE[:17]
+    token = f"{'gh'}p_{VALUE}{VALUE[:4]}BEARER"
+    assert word in redact_secrets(f"{token}\n{word}\n")[0]
+    assert word in redact_secrets(f"{before}{token}\n{word}{after}\n")[0]
 
 
 def test_a_value_long_enough_only_by_an_invisible_character_is_a_known_limit():
@@ -575,6 +608,9 @@ class TestVaultReport:
         text, matches = found.render([first, second])
         assert text == self.CHAIN
         assert all(match.passed and match.blocked_by is None for match in matches)
+        # A match that is not accepted names no other one.
+        _text, matches = found.render(())
+        assert [(match.passed, match.blocked_by) for match in matches] == [(False, None)] * 2
         # The object can be rendered again with less.
         assert found.render(()) == redact_secrets_with_acceptances(self.CHAIN, ())
 
@@ -602,6 +638,64 @@ class TestVaultReport:
             (False, "bearer_token"),
             (False, None),
         ]
+
+    @pytest.mark.parametrize("share", [1, 2], ids=["cascade", "every second"])
+    def test_the_time_grows_with_the_length(self, share):
+        """Each accepted span was once compared with each one that blocks."""
+
+        def seconds(size):
+            values = "".join(f"pwd=a{i:06}\n" for i in range(size // 24))
+            text = values + "\n" + names("api_token", size // 64)
+            found = fingerprint_secrets(text)
+            accepted = cascade(text)[3] if share == 1 else found.fingerprints[::share]
+            times = []
+            for _ in range(3):
+                start = time.process_time()
+                _result, matches = found.render(accepted)
+                times.append(time.process_time() - start)
+            assert any(match.passed for match in matches)
+            assert any(match.blocked_by for match in matches)
+            return min(times)
+
+        # Linear is 4 and quadratic is 16. A busy machine gets more tries.
+        ratios = []
+        while len(ratios) < 5 and not (ratios and ratios[-1] < 8):
+            ratios.append(seconds(1 << 18) / seconds(1 << 16))
+        assert ratios[-1] < 8, ratios
+
+    def test_a_long_span_blocks_after_a_shorter_one_inside_it(self):
+        text = f"api_key awsco\u202enfigu\u202ere set cret_access {AWS_VALUE}{KEY_ID}"
+        _result, matches = self.report(text, "aws_access_key")
+        assert [(match.passed, match.blocked_by) for match in matches] == [
+            (False, "bearer_token"),
+            (False, None),
+            (False, None),
+        ]
+
+    def test_a_match_right_after_an_added_span_is_served(self):
+        text = f"secretaccesskey:{AWS_VALUE[:39]}\u2060Q{KEY_ID}"
+        result, matches = self.report(text, "aws_access_key")
+        assert result == f"{M_AWS}{KEY_ID}"
+        assert [(match.passed, match.blocked_by) for match in matches] == [
+            (True, None),
+            (False, None),
+        ]
+
+    def test_the_first_span_that_blocks_is_named(self):
+        """Also when it is long and others that end before it start later."""
+        text = names("api_token", 3) + VALUE + f" x\napi_key\nprod/x_{PWD}: hunter2x\n"
+        found = fingerprint_secrets(text)
+        for size in range(3):
+            for accepted in itertools.combinations(found.fingerprints, size + 1):
+                _result, matches = found.render(accepted)
+                hidden = [span for span, _text in found._hidden(found._text, found._runs)]
+                blocking = [span for span in found._added if span.pair not in accepted]
+                for span, match in zip((*found._spans, *found._added), matches):
+                    others = hidden if span in found._added else blocking
+                    if match.accepted and span.parent is None:
+                        overlap = [o for o in others if o.start < span.end and span.start < o.end]
+                        assert match.passed == (not overlap)
+                        assert match.blocked_by == (overlap[0].pattern if overlap else None)
 
     def test_an_accepted_added_span_opens_no_other_one(self):
         other = names("api_token", 2) + VALUE[::-1]
@@ -638,7 +732,7 @@ class TestVaultReport:
             # A match that goes over a line start counts for the matches that start inside it.
             (
                 f"awssecret:t\n{AWS_VALUE}\u00ad{PEM_HEADER}",
-                [M_AWS, M_PEM, M_PASSWORD, M_PASSWORD],
+                [M_AWS, M_PEM, M_PASSWORD],
             ),
             # An invisible character before a match is not a part of it.
             (
