@@ -1,0 +1,1 @@
+- On the herdr TUI backend, a pane read that hangs for a terminal whose messages an open dialog holds no longer delays the inbox messages and events of every other terminal when herdr reports the held terminal as idle, done or unknown. CAO reads the pane in the background and delivers the held message once the screen shows no dialog.

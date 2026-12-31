@@ -86,9 +86,9 @@ hello herdr
 ```
 
 The workspace `label` is the CAO session name. Inbox delivery on herdr logs its trigger
-(`trigger: herdr-event`, `herdr-settle`, `settled-sweep`, `reconcile-sweep`), so
-`grep trigger: ~/.aws/cli-agent-orchestrator/logs/cao_*.log` shows whether the event path
-is alive ([herdr.md](../herdr.md#event-driven-inbox-delivery)).
+(`trigger: herdr-event`, `herdr-settle`, `herdr-hold-released`, `settled-sweep`,
+`reconcile-sweep`), so `grep trigger: ~/.aws/cli-agent-orchestrator/logs/cao_*.log` shows
+whether the event path is alive ([herdr.md](../herdr.md#event-driven-inbox-delivery)).
 
 **herdr-app**, with a scratch `HOME` and `CAO_HOME_DIR`, and `hc` 0.1.22 on `PATH`:
 
