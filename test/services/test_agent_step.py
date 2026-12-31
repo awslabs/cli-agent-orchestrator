@@ -23,6 +23,7 @@ from cli_agent_orchestrator.models.kiro_engine import KiroEngine
 from cli_agent_orchestrator.models.terminal import (
     AgentStepResult,
     TerminalInputBlockedError,
+    TerminalInputBlockedReason,
     TerminalStatus,
 )
 from cli_agent_orchestrator.services.agent_step import (
@@ -1235,16 +1236,26 @@ class TestPromptDeliveryVerification:
         create, send, delete, _, _, _, wait, _ = _patch_terminal_layer(created_id="worker")
         options = dict(orchestration_type=OrchestrationType.HANDOFF)
         with create, send as dispatch, delete as teardown, wait:
-            for refusal in (TerminalInputBlockedError("dialog"), InputNotSentError("not ready")):
+            dialog = TerminalInputBlockedError(
+                "dialog", reason=TerminalInputBlockedReason.WAITING_USER_ANSWER
+            )
+            for refusal in (dialog, InputNotSentError("not ready")):
                 dispatch.side_effect = refusal
                 with pytest.raises(type(refusal)) as caught:
                     asyncio.run(run_agent_step("claude_code", "dev", "task", **options))
                 assert caught.value is refusal
+                if refusal is dialog:
+                    assert caught.value.terminal_id == "worker"
             dispatch.side_effect = failure
             with pytest.raises(StepExecutionError, match="uncertain prompt delivery") as error:
                 asyncio.run(run_agent_step("claude_code", "dev", "task", **options))
         assert error.value.kind == "error" and error.value.terminal_id == "worker"
-        assert error.value.__cause__ is failure
+        cause = error.value.__cause__
+        if isinstance(failure, TimeoutError):
+            # asyncio.to_thread recreates TimeoutError on Python 3.11 and 3.12.
+            assert isinstance(cause, TimeoutError) and cause.args == failure.args
+        else:
+            assert cause is failure
         teardown.assert_not_called()
 
     def test_handoff_redelivery_keeps_the_dialog_guard(self):

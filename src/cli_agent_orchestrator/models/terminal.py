@@ -1,3 +1,5 @@
+"""Terminal identities, lifecycle states and step results."""
+
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Annotated, Any, Dict, List, Optional
@@ -49,8 +51,7 @@ class TerminalInputBlockedReason(str, Enum):
 
 
 class TerminalInputBlockedError(Exception):
-    """Raised when a terminal is alive but blocked on an interactive prompt that needs a human
-    (or an explicit answer_user_prompt call) to proceed -- never auto-answered.
+    """Input was refused before delivery. A step attaches its worker's ``terminal_id``.
 
     Defined here (not in services/terminal_service.py, its original home) because
     providers/claude_code.py (and any other provider) needs to raise it from initialize() and
@@ -113,9 +114,19 @@ class TerminalInputBlockedError(Exception):
         *,
         repeat_of_logged_hold: bool = False,
         dialog_unreported_by_status: bool = False,
+        terminal_id: Optional[str] = None,
     ) -> None:
+        """Describe the refusal without losing the worker that needs attention.
+
+        :param message: Explanation for the caller.
+        :param reason: Cause reported by the input guard.
+        :param repeat_of_logged_hold: Whether this hold was already logged.
+        :param dialog_unreported_by_status: Whether only the pane shows the dialog.
+        :param terminal_id: Worker that refused input, when known.
+        """
         super().__init__(message)
         self.reason = reason
+        self.terminal_id = terminal_id
         self.repeat_of_logged_hold = repeat_of_logged_hold
         self.dialog_unreported_by_status = dialog_unreported_by_status
 

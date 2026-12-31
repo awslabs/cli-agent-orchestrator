@@ -7273,6 +7273,8 @@ async def run_step(
       ``provider_error`` and ``produces_failed`` the server has already tried to delete
       a terminal that the step created, unless the request set ``teardown=False``. A
       reused terminal is never deleted.
+    - A dialog refusal returns 409 with ``kind="waiting_user_answer"`` and the live
+      worker's id. A pending identity check returns a retryable 409.
     - An output-extraction failure (the step ran on a known worker, but no
       usable answer could be read from it) -> 500 with the structured detail
       ``{"message": str, "kind": "extraction_failed", "terminal_id": str|None}``
@@ -7958,26 +7960,24 @@ async def run_step(
             detail={"message": str(e), "kind": e.kind, "terminal_id": e.terminal_id},
         )
     except (TimeoutError, TerminalInputBlockedError) as e:
-        # TerminalInputBlockedError (PR #539) is kept a DISTINCT type from
-        # TimeoutError rather than collapsed into it, because
-        # _schedule_deferred_init's async path genuinely needs to tell
-        # "blocked on a recognized user prompt, worker still alive" (leave it
-        # running for answer_user_prompt) apart from "generic failure, worker
-        # dead" (tear down) -- see terminal_service.py's own
-        # _schedule_deferred_init. run_step never goes through that deferred
-        # path. A handoff can trip the dialog guard, in addition to the ERROR-state and bare-shell
-        # guards (the provider process has exited), and the Kiro identity gate
-        # (#1074) for a reused terminal (reuse_terminal_id): identity_pending,
-        # agent_changed (#1135) or init_failed. Nothing was typed in any of them.
-        #
-        # identity_pending is transient: the same call can succeed later, so it
-        # gets its own retryable 409 rather than a timeout. agent_changed is a 409
-        # that needs a person first: someone has to switch the agent back.
-        # Provisional (#1074): the kinds are not yet settled strings.
-        # The others keep the pre-PR-#539 kind="timeout" / 504 for a call that
-        # failed to complete, instead of the generic kind-less 500 below.
-        _settle_step(None, str(e))
-        await _record_job_state(job_id, "error", error_message=str(e))
+        # A send refusal leaves the worker in place. Keep its id in both records
+        # and the response so a caller can resolve a dialog even after a lost reply.
+        raw_worker_id = getattr(e, "terminal_id", None) or body.reuse_terminal_id
+        worker_id = raw_worker_id if isinstance(raw_worker_id, str) and raw_worker_id else None
+        _settle_step(worker_id, str(e))
+        await _record_job_state(job_id, "error", terminal_id=worker_id, error_message=str(e))
+        if (
+            isinstance(e, TerminalInputBlockedError)
+            and e.reason == TerminalInputBlockedReason.WAITING_USER_ANSWER
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": str(e),
+                    "kind": TerminalInputBlockedReason.WAITING_USER_ANSWER.value,
+                    "terminal_id": worker_id,
+                },
+            )
         if isinstance(e, TerminalInputBlockedError) and e.reason in (
             TerminalInputBlockedReason.IDENTITY_PENDING,
             TerminalInputBlockedReason.AGENT_CHANGED,
@@ -7987,13 +7987,13 @@ async def run_step(
                 detail={
                     "message": str(e),
                     "kind": e.reason.value,
-                    "terminal_id": None,
+                    "terminal_id": worker_id,
                     "retryable": e.reason == TerminalInputBlockedReason.IDENTITY_PENDING,
                 },
             )
         raise HTTPException(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail={"message": str(e), "kind": "timeout", "terminal_id": None},
+            detail={"message": str(e), "kind": "timeout", "terminal_id": worker_id},
         )
     except (
         KiroV3Refusal,

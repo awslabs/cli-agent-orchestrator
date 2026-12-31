@@ -20,6 +20,7 @@ import pytest
 from cli_agent_orchestrator.utils.orchestration import (
     HandoffContext,
     _handoff_impl,
+    _run_step_and_build_result_sync,
     _shape_handoff_message,
 )
 
@@ -269,6 +270,24 @@ class TestHandoffOutcomes:
             asyncio.run(_handoff_impl("developer", "Do task", use_worktree=True))
 
         assert mock_requests.post.call_args[1]["json"]["use_worktree"] is True
+
+    def test_endpoint_409_identifies_worker_waiting_for_an_answer(self):
+        """Keep a dialog refusal and its live worker distinct from a handoff timeout."""
+        with patch("cli_agent_orchestrator.utils.orchestration.requests.post") as post:
+            post.return_value.status_code = 409
+            post.return_value.json.return_value = {
+                "detail": {
+                    "message": "dialog",
+                    "kind": "waiting_user_answer",
+                    "terminal_id": "abc12345",
+                }
+            }
+            result = _run_step_and_build_result_sync({}, "developer", "claude_code", 600, 0)
+
+        assert result.success is False
+        assert result.terminal_id == "abc12345"
+        assert "dialog" in result.message
+        assert "timed out" not in result.message
 
     @patch("cli_agent_orchestrator.utils.orchestration._resolve_handoff_provider")
     def test_endpoint_504_maps_to_timeout_result(self, mock_provider):

@@ -15,7 +15,12 @@ import pytest
 from fastapi import BackgroundTasks
 
 from cli_agent_orchestrator.constants import TERMINALS_RUN_STEP_ROUTE
-from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    AgentStepResult,
+    TerminalInputBlockedError,
+    TerminalInputBlockedReason,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.agent_step import StepExecutionError
@@ -58,6 +63,8 @@ def _body(**overrides):
 
 
 class TestRunStepEndpoint:
+    """Exercise step dispatch and HTTP failure responses."""
+
     def test_happy_path_returns_result(self, client):
         result = AgentStepResult(
             terminal_id="abc12345",
@@ -526,26 +533,14 @@ class TestRunStepEndpoint:
         assert "not inside a git repository" in resp.json()["detail"]
 
     def test_terminal_input_blocked_error_maps_to_504_not_500(self, client):
-        """PR #539 review (call-me-ram, round 3, "ask 1"): by this head,
-        TerminalInputBlockedError is no longer raised by initialize()'s
-        init-failure fallback -- that outer raise was reverted back to a bare
-        TimeoutError in round 3, once send_input's own WAITING_USER_ANSWER
-        guard took over as the keep-alive signal for the deferred-init path.
-        The one producer that can still reach run_agent_step's synchronous
-        `terminal_service.send_input` call (which never states an
-        orchestration_type, so the WAITING guard itself can't fire here) is
-        send_input's ERROR-state guard: a terminal whose provider process has
-        already exited (or flips to ERROR between the readiness wait and the
-        send) raises TerminalInputBlockedError to refuse pasting into a dead
-        terminal. Without a dedicated except-arm for that, it would fall
-        through to the generic `except Exception -> 500` below -- silently
-        shifting this synchronous caller's (handoff MCP client, future run
-        engine) response from 504 Gateway Timeout to 500 Internal Server
-        Error, and from the structured {message, kind, terminal_id} shape to
-        a plain string. This confirms the restored 504 + structured
-        kind="timeout" body for that ERROR-state case."""
-        from cli_agent_orchestrator.services.terminal_service import TerminalInputBlockedError
+        """Keep HTTP 504 and ``kind="timeout"`` for ERROR-state and bare-shell refusals.
 
+        Explicit run-step handoffs pass ``OrchestrationType.HANDOFF``. A
+        ``WAITING_USER_ANSWER`` refusal returns HTTP 409 with
+        ``kind="waiting_user_answer"`` and the live worker's ``terminal_id``.
+
+        :param client: Run-step API client.
+        """
         with patch(
             _RUN_STEP,
             new=AsyncMock(
@@ -559,13 +554,44 @@ class TestRunStepEndpoint:
         assert resp.status_code == 504
         detail = resp.json()["detail"]
         assert detail["kind"] == "timeout"
+        assert detail["terminal_id"] is None
+
+    def test_handoff_dialog_refusal_reports_and_records_live_worker(self, client):
+        """Identify the worker waiting for an answer in the response and the job.
+
+        :param client: Run-step API client.
+        """
+        refusal = TerminalInputBlockedError(
+            "dialog", reason=TerminalInputBlockedReason.WAITING_USER_ANSWER, terminal_id="abc12345"
+        )
+        job_id = "cafe1234" * 4
+        body = _body(
+            provider="claude_code",
+            orchestration_type="handoff",
+            delegation_message="do it",
+            job_id=job_id,
+        )
+        with (
+            patch(_RUN_STEP, side_effect=refusal),
+            patch("cli_agent_orchestrator.api.main.upsert_handoff_result") as record,
+        ):
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == {
+            "message": "dialog",
+            "kind": "waiting_user_answer",
+            "terminal_id": "abc12345",
+        }
+        record.assert_called_with(job_id, "error", terminal_id="abc12345", error_message="dialog")
 
     def test_a_reused_kiro_terminal_still_being_checked_is_a_retryable_409(self, client):
         """#1074: a reused Kiro terminal whose identity check is still running
         refuses input as identity_pending. Nothing was typed and the same call
-        can succeed once it is ready, so it is not reported as a timeout."""
-        from cli_agent_orchestrator.models.terminal import TerminalInputBlockedReason
-        from cli_agent_orchestrator.services.terminal_service import TerminalInputBlockedError
+        can succeed once it is ready, so it is not reported as a timeout.
+
+        :param client: Run-step API client.
+        """
 
         refusal = TerminalInputBlockedError(
             "Terminal abc12345 has not passed its Kiro identity check yet. "
@@ -573,10 +599,11 @@ class TestRunStepEndpoint:
             reason=TerminalInputBlockedReason.IDENTITY_PENDING,
         )
         with patch(_RUN_STEP, new=AsyncMock(side_effect=refusal)):
-            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body())
+            resp = client.post(TERMINALS_RUN_STEP_ROUTE, json=_body(reuse_terminal_id="abc12345"))
 
         assert resp.status_code == 409
         detail = resp.json()["detail"]
+        assert detail["terminal_id"] == "abc12345"
         assert (detail["kind"], detail["retryable"]) == ("identity_pending", True)
         assert "Retry when it is ready" in detail["message"]
 

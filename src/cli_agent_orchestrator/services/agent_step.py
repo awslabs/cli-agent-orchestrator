@@ -35,7 +35,11 @@ from cli_agent_orchestrator.models.kiro_engine import (
     parse_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
-from cli_agent_orchestrator.models.terminal import AgentStepResult, TerminalStatus
+from cli_agent_orchestrator.models.terminal import (
+    AgentStepResult,
+    TerminalInputBlockedError,
+    TerminalStatus,
+)
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.providers.base import OutputExtractionError
 from cli_agent_orchestrator.services import frozen_run_memory, launch_guard, terminal_service
@@ -576,6 +580,7 @@ async def run_agent_step(
     """Run one agent step and return its result (success only).
 
     :param orchestration_type: An explicit handoff can use the provider's local inbox.
+    :raises TerminalInputBlockedError: Input was refused before delivery to the named worker.
 
     ``delegating_terminal_id`` and ``caller_ceiling`` are forwarded to
     ``create_terminal`` unchanged; see its docstring. Workflow steps pass the
@@ -715,8 +720,7 @@ async def run_agent_step(
             with ``use_worktree`` or ``reuse_terminal_id`` because the directory
             is unknown at the first read. The default ``None`` reads no files.
 
-    Returns:
-        ``AgentStepResult`` with status COMPLETED — ONLY on success.
+    :returns: ``AgentStepResult`` with status COMPLETED on success.
 
     Raises:
         StepExecutionError: readiness/completion wait timed out (``kind="timeout"``),
@@ -992,6 +996,9 @@ async def run_agent_step(
     try:
         await asyncio.to_thread(terminal_service.send_input, terminal_id, prompt, **send_options)
     except Exception as exc:
+        if isinstance(exc, TerminalInputBlockedError):
+            exc.terminal_id = terminal_id
+            raise
         if not terminal_service._dispatch_may_have_written(exc):
             raise
         raise StepExecutionError(
