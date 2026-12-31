@@ -115,6 +115,10 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   **Cause:** both steps wrote the file. CAO checks the last writer's version
   ([authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
   **Fix:** restore the edited file and resume. To rerun `edit` alone, restore its input first.
+- **Symptom:** a replay still stops with `produces_unverifiable` after `skip`.
+  **Cause:** a retry began while the original attempt was still running. A successful
+  result from either terminal cannot establish which attempt wrote the final file.
+  **Fix:** confirm that both attempts have stopped, restore the inputs and authorize a rerun.
 - **Symptom:** a rerun fails with `unchanged since the step began`, but the file is right.
   **Cause:** an earlier attempt already wrote the file. In `services/agent_step.py`,
   `_snapshot_produces` records the state of each file at the start of each attempt.

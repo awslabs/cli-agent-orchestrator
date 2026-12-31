@@ -966,7 +966,10 @@ completion, when available. Replay checks each file against its last recorded wr
 A mismatch returns `409` with `detail.kind = "decision_required"`, a `step_id` and one
 of four `rule` values. These are `produces_missing`, `produces_changed`,
 `produces_unreadable` and `produces_unverifiable` (inconsistent evidence or uncertain
-write order). The server starts no worker. See
+write order). Use the returned `step_id` for the decision. It can name another
+step. For example, if `edit` last wrote a file declared by `draft`, replaying
+`draft` can return `step_id: "edit"` when the file has changed.
+The server starts no worker. See
 [Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
 ### Durable handoff results

@@ -49,6 +49,9 @@ class StepEffects(BaseModel):
     first: int = Field(default=0, ge=0)
     started: int | None = Field(default=None, ge=0)
     settled: int | None = None
+    # A skip replaces the journal state. An absent settlement position alone
+    # cannot distinguish a failure from a late successful terminal.
+    failed: bool = False
 
     def declare(self, directory: str, snapshot: list[tuple[dict, dict]]) -> None:
         for check, baseline in snapshot:
@@ -133,7 +136,7 @@ def _last_writer(
     """Require consecutive, non-overlapping versions of this one file."""
     chain = []
     for step, (state, effects) in writers.items():
-        if state == "replay_authorized" and effects.settled is None:
+        if state == "replay_authorized" and effects.failed and effects.settled is None:
             # Accepting a failed outcome does not make it a successful writer.
             continue
         if key in effects.files:

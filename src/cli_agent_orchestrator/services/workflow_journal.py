@@ -1405,6 +1405,7 @@ def settle_step(
         ).fetchone()
         if effects:
             effects.attempt = current[2] + 1 if current else 1
+            effects.failed = state == "failed"
             if (
                 current
                 and current[:2] == ("running", terminal_id)

@@ -57,7 +57,8 @@ Its public surface:
   step has to write, relative to its working directory. The step fails as HTTP 502 with
   `kind="produces_failed"` unless each file is new, or its content changed since the step
   began. Missing, empty and unchanged files fail, and so do the same bytes written again.
-  Declare the files whenever a later step reads them, and give parallel steps different files.
+  Declare the files whenever a later step reads them. Every step that changes a declared
+  file must list it too. Give parallel steps different files.
   A replay checks the last recorded version of each file. On a `produces_*` rule in a 409
   response, check the paths and byte counts in `cao workflow status <run-id>`. Restore the
   expected files or ask the user for a decision. A `skip` accepts the saved result once and
@@ -359,6 +360,14 @@ A halt reaches your script as a `ShimHTTPError` whose `.status` is `409` and who
 unverifiable: it was dispatched and never settled and no declared policy permits re-execution; its
 stored result is unreadable; its recorded provenance cannot be verified under the current scheme;
 or its author declared `recovery="manual"` and asked to see it.
+
+For files declared in [the script API](#the-script-api), check for a missing
+(`produces_missing`), changed (`produces_changed`) or unreadable file
+(`produces_unreadable`), or uncertain evidence or write order (`produces_unverifiable`).
+Use the returned `step_id`, which may name a different writer. If an undeclared edit
+was intentional, ask before restoring the file. A `skip` can keep the edit for this
+resume. It cannot establish write order after overlapping attempts, including a retry
+while the earlier attempt still showed `running`. Follow the rerun checks above.
 
 Resolve it by naming a decision per halted step and resuming again:
 

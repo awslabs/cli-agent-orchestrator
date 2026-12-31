@@ -302,6 +302,11 @@ one on every attempt.
 - **Before replay**, the server checks the size and SHA-256 of each file against the
   evidence saved when the step completed. If `draft` writes `plan.md` and `notes.md` and
   `edit` then changes `plan.md`, replay checks the edited plan and the original notes.
+  Each step that changes a declared file must list it in `produces`. If a script or
+  an undeclared writer edits the file later, CAO still checks the last declared version.
+  For an intentional edit, inspect the file and choose `skip` for the writer named in
+  the response to keep the edit for this resume. Restoring the recorded version would
+  discard the edit.
   CAO does not restore earlier versions. Overlapping writes or a gap between one step's
   final content and the next step's starting content require a decision.
 - **If a file is missing, unreadable or different**, the step stops with HTTP 409
@@ -316,6 +321,11 @@ one on every attempt.
   you accept a change made between two ordered writes. It does not waive checks on
   files owned by another step. If writes overlap or an older server has rerun a step
   without updating its file evidence, restore the inputs and authorize a rerun.
+  An automatic retry after an interruption can also leave the order unknown. If the
+  previous attempt still showed `running` when the retry started, even a successful
+  retry can halt the next replay with `produces_unverifiable`. A `skip` cannot
+  establish write order. Confirm the earlier writers have stopped, restore the inputs
+  and authorize a rerun of the named step.
 - **Runs saved without file evidence** keep their previous replay behavior. CAO
   cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it
@@ -365,6 +375,12 @@ dispatched and never settled and no declared policy permits re-execution; its
 stored result is unreadable; its recorded provenance cannot be verified under
 the current scheme; or its author declared `recovery="manual"` and asked to see
 it.
+
+A [declared file](#declaring-the-files-a-step-writes) can also halt replay when
+it is missing (`produces_missing`), changed (`produces_changed`), unreadable
+(`produces_unreadable`), or its evidence or write order cannot be verified
+(`produces_unverifiable`). Use the returned `step_id` for the decision. It can
+name a different step that wrote the same file.
 
 Inside your script a halt arrives as a `ShimHTTPError` with `.status == 409`,
 whose `.body` names `kind: "decision_required"`, the `step_id`, and which
