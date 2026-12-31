@@ -56,6 +56,8 @@ from cli_agent_orchestrator.models.workflow_runtime import (
     StepState,
     WorkflowRunResult,
 )
+from cli_agent_orchestrator.security import run_tokens
+from cli_agent_orchestrator.security.auth import is_auth_enabled
 from cli_agent_orchestrator.services import (
     approval_gate,
     gate_store,
@@ -166,6 +168,8 @@ class ScriptRunRecord:
     # record, keyed by the generation-fenced run id, is the source. None for an
     # operator-started run.
     caller_id: Optional[str] = None
+    # Inspection may use a terminal row only after any resume has reopened it.
+    journal_reopened: bool = True
 
 
 def run_root_for(env: Optional[Dict[str, str]]) -> Optional[str]:
@@ -211,6 +215,46 @@ def step_delegating_terminal_id(env_vars: Optional[Dict[str, str]]) -> Optional[
     if not isinstance(record, ScriptRunRecord):
         return None
     return record.caller_id
+
+
+def fields_refused_under_run_token(
+    run_id: str,
+    *,
+    caller_id: Optional[str],
+    caller_ceiling: Optional[List[str]],
+    handoff_fields: Mapping[str, Any],
+) -> List[str]:
+    """Name the run-step body fields a run-token caller may not set (issue #829).
+
+    A run token serves its own run and nothing else, and the server knows which
+    run that is. So, unlike an operator bearer, it can check what the body
+    asserts about the caller:
+
+    * ``caller_id`` may be absent or repeat the run's recorded starter
+      (``ScriptRunRecord.caller_id``). ``create_terminal`` bounds a new terminal
+      by ``caller_id`` ahead of the run's own starter, so any other value would
+      let a script pick the delegation ceiling, supervisor and working
+      directory of a terminal it does not run under. With no live record there
+      is no starter to repeat, and any ``caller_id`` is refused.
+    * ``caller_ceiling`` is refused when the run has a starter. It is the
+      ceiling of a caller with no row on this node; a run with a starter is
+      bounded by that starter's row.
+    * ``handoff_fields`` (``orchestration_type``, ``delegation_message``,
+      ``claim_id``, ``job_id``) belong to a handoff, which a script step is not.
+      Any that is set is refused.
+
+    Returns the offending field names, empty when the body is acceptable. Names
+    only: no value from the request is put in the result.
+    """
+    record = run_registry.get(run_id)
+    starter = record.caller_id if isinstance(record, ScriptRunRecord) else None
+    refused: List[str] = []
+    if caller_id is not None and caller_id != starter:
+        refused.append("caller_id (other than the run's own starter)")
+    if caller_ceiling is not None and starter is not None:
+        refused.append("caller_ceiling")
+    refused.extend(name for name, value in handoff_fields.items() if value is not None)
+    return refused
 
 
 class OrphanedScriptRunError(Exception):
@@ -436,7 +480,10 @@ def build_env(
     The spawn env is CONSTRUCTED, never ``os.environ`` inherited-and-extended:
     exactly ``{CAO_WORKFLOW_RUN_ID, CAO_WORKFLOW_GENERATION, CAO_API_BASE_URL,
     CAO_WORKFLOW_INPUTS, PATH, HOME}`` (+ ``CAO_WORKFLOW_RESUME=1`` on resume). No
-    secret in the API process environment can leak into the child. ``PATH``/
+    secret in the API process environment can leak into the child. The one
+    credential the child does get, its own run token (issue #829), is not built
+    here: ``_drive_process`` adds it at spawn, because it lives exactly as long
+    as that process's drive. ``PATH``/
     ``HOME`` are the OS floor a Python subprocess needs to exec + resolve its
     interpreter/home; they are deliberately NOT in U2's forwarded allowlist (a
     script that tries to forward them on a run-step call is 422'd — the two-clause
@@ -1365,21 +1412,11 @@ async def _finalize(
     failure/timeout/cancel NEVER raises — it returns a FAILED/CANCELLED result.
 
     THE JOURNAL WRITE LANDS BEFORE THE LIVE RECORD IS SETTLED, and the order is
-    load-bearing (issue #1514). ``GET /workflows/runs/{id}`` answers from this
-    in-memory record; ``GET /workflows/runs/{id}/result`` answers from the journal
-    row, which is journal-authoritative by contract (FR-6.2, A-5). Settling the
-    record first made the status route report a terminal state for the whole
-    duration of the ``to_thread`` hop and its sqlite commit, so a client that
-    polled the status route to terminal and then fetched the result — which is
-    exactly what ``cao workflow`` and the MCP ``workflow_wait``/``workflow_result``
-    pair do — could read ``running`` with no step outputs for a finished run.
-    Journaling first inverts the window into the harmless direction: while the
-    write is in flight the status route still says ``running``, so no route
-    advertises a terminal state the result route cannot yet answer. The reverse
-    gap (journal landed, record not yet updated) cannot be cancelled into a
-    contradiction either: ``finished_at`` is set here before the await, and
-    ``cancel_script_run`` and the cancel route both refuse a run whose settlement
-    has begun, so the status route simply converges microseconds later.
+    load-bearing (issue #1514). The result route reads the journal row, which is
+    authoritative by contract (FR-6.2, A-5). Settling the record first let a CLI
+    or MCP client read a terminal status and then fetch a still-running result.
+    Status can read the terminal row as soon as it commits, while the live record
+    is still settling. Both cancel paths refuse once ``finished_at`` is set.
     """
     record.finished_at = _now()
     await asyncio.to_thread(_journal_run_state, record, state, _sanitise_error(error), kind)
@@ -1392,9 +1429,13 @@ async def _finalize(
     # run-level error (stderr tail on crash/timeout) is surfaced in ``warnings`` —
     # the FAILED state + ``kind`` already carry the failure semantics; the tail is
     # the diagnostic detail (US-B5 observability).
+    # The tail goes through the same redaction as the journaled error: a script
+    # that printed a credential (its run token, a key from its environment) must
+    # not get it back in the response of the route that ran it. It is not bounded
+    # here; the stderr ring already is.
     all_warnings = list(warnings or [])
     if error:
-        all_warnings.append(error)
+        all_warnings.append(redact_secrets(error)[0])
     return WorkflowRunResult(
         run_id=record.run_id,
         workflow_name=record.workflow_name,
@@ -1462,6 +1503,56 @@ def _close_pipes(process: asyncio.subprocess.Process) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# A drive that starts after its run was cancelled or resumed (issue #829)
+# ---------------------------------------------------------------------------
+_GENERATION_ENV_KEY = "CAO_WORKFLOW_GENERATION"
+
+
+def _drive_is_stale(record: ScriptRunRecord) -> bool:
+    """Whether ``record``'s drive must not start.
+
+    True when the run was cancelled before the drive started, or when the
+    registry now holds another record for the run: a cancelled script run is
+    resumable, and the resume registers a new record at a new generation. A
+    record that is not in the registry at all is not stale.
+    """
+    current = run_registry.get(record.run_id)
+    return record.cancelled or (current is not None and current is not record)
+
+
+async def _settle_unstarted_drive(record: ScriptRunRecord) -> WorkflowRunResult:
+    """Return CANCELLED for a stale drive without spawning anything.
+
+    If another record now owns the run (it was resumed), nothing is written:
+    the journal row and the liveness mark belong to that drive. Otherwise the
+    run was cancelled, and this settles the record with ``_finalize``, as
+    ``run_script_workflow`` does for a cancel before its spawn and as a drive
+    does when a cancel arrives while its script runs.
+    """
+    current = run_registry.get(record.run_id)
+    if current is not None and current is not record:
+        logger.info(
+            "script run '%s': a queued drive found its run resumed and did not start",
+            record.run_id,
+        )
+        return WorkflowRunResult(
+            run_id=record.run_id,
+            workflow_name=record.workflow_name,
+            state=RunState.CANCELLED,
+            steps=_build_steps(record),
+            started_at=record.started_at,
+            finished_at=record.finished_at or _now(),
+            kind="cancelled",
+            output=None,
+            warnings=["this drive was cancelled before it started; the run was resumed since"],
+        )
+    logger.info(
+        "script run '%s': cancelled before its drive started; no script spawned", record.run_id
+    )
+    return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
+
+
+# ---------------------------------------------------------------------------
 # Shared drive: spawn -> concurrent drain -> reap -> bounded drain -> exit interp -> finalize
 # ---------------------------------------------------------------------------
 async def _drive_process(
@@ -1471,11 +1562,73 @@ async def _drive_process(
     *,
     working_directory: Optional[str] = None,
 ) -> WorkflowRunResult:
-    """Spawn, drain both pipes concurrently, reap under the bound, interpret exit.
+    """Drive one script process, with a run token for as long as the drive lasts.
 
     THE single execution path for both a fresh run (A1) and a resume (A2) — the
     only difference is the env (``CAO_WORKFLOW_RESUME``). Both execute an
     engine-owned source snapshot. Never ``shell=True`` (C-2).
+
+    Issue #829: with API authentication on, the script's run-step calls need a
+    bearer, and the constructed env deliberately carries none of the server's.
+    So a run token is minted here, bound to this run and the generation being
+    spawned, and passed to the child as ``CAO_WORKFLOW_RUN_TOKEN``. It is
+    revoked as soon as the script's exit is observed (or its timeout reaped),
+    before the drive waits for the pipes or sweeps, so a process the script
+    left behind cannot launch another step with it; the ``finally`` covers
+    every other way out (a failed spawn, a cancelled task). Minting here, on the one path all
+    three callers share, is what keeps the blocking run, the background run and
+    the resume from differing. With authentication off no token exists and the
+    env is passed through untouched.
+    """
+    # The check on the one spawn path, for every caller. A drive whose run was
+    # cancelled, or cancelled and then resumed, before this point must neither
+    # spawn nor mint: minting would leave a live token after the cancel and,
+    # because a run has one live token, would take the resumed drive's token
+    # away. Today's callers each rule this out before they get here: the
+    # background route refuses a queued run in that state (#745), the blocking
+    # run checks ``cancelled`` after its insert, and a resume registers its
+    # record with nothing awaited before the fork. So this is a backstop: it
+    # keeps the rule true if one of them gains an await before the spawn.
+    if _drive_is_stale(record):
+        return await _settle_unstarted_drive(record)
+
+    # Bound to the generation the script is told it runs at, so the token and
+    # the script's own identity cannot differ.
+    generation = env.get(_GENERATION_ENV_KEY, record.generation)
+    run_token = run_tokens.mint(record.run_id, generation) if is_auth_enabled() else None
+    spawn_env = env if run_token is None else {**env, run_tokens.RUN_TOKEN_ENV_VAR: run_token}
+
+    def revoke_run_token() -> None:
+        if run_token is not None:
+            run_tokens.revoke(run_token)
+
+    try:
+        return await _spawn_and_reap(
+            record,
+            script_path,
+            spawn_env,
+            working_directory=working_directory,
+            on_exit=revoke_run_token,
+        )
+    finally:
+        # The backstop for every path that never observed an exit (a failed
+        # spawn, a cancelled task). Revoking twice is a no-op.
+        revoke_run_token()
+
+
+async def _spawn_and_reap(
+    record: ScriptRunRecord,
+    script_path: str,
+    env: Dict[str, str],
+    *,
+    working_directory: Optional[str] = None,
+    on_exit: Optional[Callable[[], None]] = None,
+) -> WorkflowRunResult:
+    """Spawn, drain both pipes concurrently, reap under the bound, interpret exit.
+
+    ``on_exit`` is called once, as soon as the script process is known to be
+    gone (it exited, or the timeout arm reaped it) and before anything that can
+    wait: the pipe drain, the orphan sweep, the journal write.
     """
     try:
         record.process = await asyncio.create_subprocess_exec(
@@ -1521,6 +1674,11 @@ async def _drive_process(
         # Timeout arm: refuse later cancels -> reap -> sweep -> bump+persist
         # generation (INV-6, the straggler fence a timeout-reaped run needs) ->
         # FAILED,kind=timeout.
+        # Revoke the run token before the reap, as cancel_script_run does: a
+        # script that traps SIGTERM stays alive for the whole grace, and must
+        # not be able to launch a step after its bound (issue #829).
+        if on_exit is not None:
+            on_exit()
         _begin_settling(record)
         await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
         for task in drain:
@@ -1542,6 +1700,8 @@ async def _drive_process(
             warnings=[f"run exceeded the {WORKFLOW_SCRIPT_TIMEOUT}s wall-clock bound"],
         )
 
+    if on_exit is not None:
+        on_exit()
     _begin_settling(record)
 
     # Flush both tails. The script has exited, but a process it started in the
@@ -1880,6 +2040,16 @@ async def run_script_workflow_prepared(
     blocking run. The ``finally`` clears the ``_active_drives`` liveness mark on
     EVERY exit path so a settled run stays resumable.
     """
+    # A backstop, not the owner of this rule. ``_run_in_background`` refuses a
+    # queued run that was cancelled or superseded while it waited for a drive
+    # slot (#745) and calls this entry with nothing awaited in between, so on
+    # that path this never fires. It is here for any other caller, and because
+    # it has to come before the liveness mark is touched: a resumed drive holds
+    # that mark under the same run id, and the ``finally`` below would clear it.
+    # Unlike the route, which returns without a result, this settles the record
+    # the way ``run_script_workflow`` does for a cancel before its spawn.
+    if _drive_is_stale(record):
+        return await _settle_unstarted_drive(record)
     _active_drives.add(record.run_id)
     try:
         return await _drive_frozen(record, source, env, working_directory=working_directory)
@@ -2105,6 +2275,7 @@ async def resume_script_run(
             finished_at=None,
             tier="script",
             working_directory=working_directory,
+            journal_reopened=False,
             # The ORIGINAL starter (journaled) keeps bounding the re-run steps; a
             # resume by a different actor must not widen them. Only a run started
             # with no caller takes the resumer's bound.
@@ -2157,6 +2328,7 @@ async def resume_script_run(
         # No await from the final admission check through registration until the child is forked.
         try:
             workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
+            record.journal_reopened = True
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal reopen write is best-effort; live floor serves (INV-4)
@@ -2309,6 +2481,13 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
         logger.info("cancel: run '%s' already cancelling — no-op", record.run_id)
         return
     record.cancelled = True
+
+    # Revoke the run token before anything can fail or wait (issue #829). The
+    # generation bump below fences the script's late calls only once it is
+    # persisted, and the reap can take the whole grace; the token is in memory,
+    # so from here on the script and anything it started gets a 401.
+    run_tokens.revoke_run(record.run_id)
+
     _cancels_in_progress.add(record.run_id)
     try:
         # 1. Bump generation on cancel too (DR-11) — fence a reparented straggler.
@@ -2336,9 +2515,8 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
 
         # 4. THEN journal CANCELLED (retained -> resumable for scripts, BR-18), and only
         #    then settle the LIVE record. Same order as ``_finalize``, for the same
-        #    reason (issue #1514): the status route reads the record and the result
-        #    route reads the journal, so the record must never publish a terminal state
-        #    the journal cannot answer yet.
+        #    reason (issue #1514): inspection can read the terminal row as soon as
+        #    the result can answer it.
         record.finished_at = _now()
         from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 

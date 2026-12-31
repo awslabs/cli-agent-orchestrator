@@ -32,6 +32,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
+from cli_agent_orchestrator.backends.tmux_backend import TmuxBackend
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
@@ -190,7 +192,13 @@ async def test_fresh_launch_also_accepts_the_composer_but_never_the_banner_alone
 
 
 async def _initialize(
-    provider, *, status_at_deadline, frames, during_init=None, pane_commands=("zsh", "claude")
+    provider,
+    *,
+    status_at_deadline,
+    frames,
+    during_init=None,
+    pane_commands=("zsh", "claude"),
+    backend_class=TmuxBackend,
 ):
     """Run ``initialize()`` with the readiness wait timing out.
 
@@ -237,6 +245,7 @@ async def _initialize(
     ):
         backend.get_history.side_effect = _history
         backend.get_pane_current_command.side_effect = _pane_command
+        backend.foreground_shows_start = backend_class.foreground_shows_start
         return await provider.initialize()
 
 
@@ -422,6 +431,20 @@ async def test_busy_with_no_pre_launch_shell_reading_is_not_accepted(real_db):
             status_at_deadline=TerminalStatus.PROCESSING,
             frames=[RESUMED_LONG],
             pane_commands=(None, "claude"),
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("front", ["direnv", "claude"])
+async def test_busy_on_herdr_is_not_accepted(real_db, front):
+    """There a helper of a slow shell hook in front would pass for claude."""
+    with pytest.raises(TimeoutError, match="Claude Code initialization timed out"):
+        await _initialize(
+            _provider(),
+            status_at_deadline=TerminalStatus.PROCESSING,
+            frames=[RESUMED_LONG],
+            pane_commands=("zsh", front),
+            backend_class=HerdrBackend,
         )
 
 

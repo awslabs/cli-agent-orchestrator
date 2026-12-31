@@ -22,7 +22,7 @@ import threading
 from typing import Any, Optional
 
 from cao_workflow._counter import _next_call_key
-from cao_workflow._identity import _read_identity_env
+from cao_workflow._identity import _read_identity_env, _read_run_token
 from cao_workflow._inputs import get_inputs
 from cao_workflow._transport import URLError, _post
 from cao_workflow.exceptions import (
@@ -186,7 +186,9 @@ def _execute_step(
     body.update(opts)
 
     try:
-        response = _post(f"{base_url}{_RUN_STEP_PATH}", body, timeout=timeout)
+        response = _post(
+            f"{base_url}{_RUN_STEP_PATH}", body, timeout=timeout, bearer=_read_run_token()
+        )
     except URLError as e:
         raise ShimTransportError(str(e)) from e
 
