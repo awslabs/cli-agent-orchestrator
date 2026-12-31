@@ -467,8 +467,11 @@ def test_live_script_launch_is_out_of_scope(handler_path, orchestration, monkeyp
     monkeypatch.setattr(
         script_runner, "run_registry", {"live": object.__new__(script_runner.ScriptRunRecord)}
     )
-    for name in ("make_step_terminal_recorder", "record_step_completion", "record_step_replay"):
-        monkeypatch.setattr(script_runner, name, lambda env: None)
+    monkeypatch.setattr(
+        script_runner, "make_step_terminal_recorder", lambda env, effects=None: None
+    )
+    monkeypatch.setattr(script_runner, "record_step_completion", lambda env, effects=None: None)
+    monkeypatch.setattr(script_runner, "record_step_replay", lambda env: None)
     response = client.post(
         "/terminals/run-step",
         json={
@@ -547,8 +550,10 @@ def test_nonlaunch_step_paths_never_call_seam(handler_path, gate, monkeypatch):
             "CAO_WORKFLOW_STEP_ID": "step",
             "CAO_WORKFLOW_GENERATION": "1",
         }
-        monkeypatch.setattr(script_runner, "make_step_terminal_recorder", lambda env: Mock())
-        monkeypatch.setattr(script_runner, "record_step_completion", lambda env: None)
+        monkeypatch.setattr(
+            script_runner, "make_step_terminal_recorder", lambda env, effects=None: Mock()
+        )
+        monkeypatch.setattr(script_runner, "record_step_completion", lambda env, effects=None: None)
         monkeypatch.setattr(script_runner, "record_step_replay", lambda env: None)
         if gate == "fenced":
             monkeypatch.setattr(
