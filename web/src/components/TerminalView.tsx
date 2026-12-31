@@ -25,6 +25,8 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
   const [typingInTerminal, setTypingInTerminal] = useState(false)
   const [barGrowth, setBarGrowth] = useState(0)
   const [lost, setLost] = useState(false)
+  const lostRef = useRef(false)
+  const slotRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const sessionRef = useRef<XtermSession | null>(null)
   const linger = useRef(0)
@@ -42,9 +44,10 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
     const el = containerRef.current
     if (!el) return
     const session = touch
-      ? createXtermSession(terminalId, undefined, 250, () => setLost(true))
+      ? createXtermSession(terminalId, undefined, 250, () => { lostRef.current = true; setLost(true) })
       : createXtermSession(terminalId)
     sessionRef.current = session
+    lostRef.current = false
     setLost(false)
     el.appendChild(session.element)
     // Initial fit after layout settles
@@ -146,7 +149,7 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
         // so what does not fit is cut off at the top and the last lines stay in
         // view. It ignores the growth of the bar below, so a longer draft never
         // resizes the agent, and it never goes under 12 rows.
-        <div className="relative min-h-0 flex-1 overflow-clip"
+        <div ref={slotRef} className="relative min-h-0 flex-1 overflow-clip"
           onFocus={() => setTypingInTerminal(true)} onBlur={() => setTypingInTerminal(false)}>
           <div ref={containerRef} data-testid="terminal-host"
             className="absolute inset-x-0 bottom-0 [&>div]:flex [&>div]:flex-col [&>div]:justify-end [&_.xterm]:shrink-0 [&_textarea]:text-base"
@@ -157,8 +160,8 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
           <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }} />
         </div>
       )}
-      {touch && <TerminalBar key={terminalId} terminalId={terminalId} typingInTerminal={typingInTerminal} disconnected={lost}
-        maxFieldHeight={tight ? 68 : 140} onGrow={setBarGrowth} onClose={tight ? onClose : undefined} />}
+      {touch && <TerminalBar key={terminalId} terminalId={terminalId} typingInTerminal={typingInTerminal} disconnected={lost} lost={lostRef}
+        seen={() => slotRef.current!.clientHeight} maxFieldHeight={!tight ? 140 : viewport.height < 240 && window.innerWidth < 640 ? 44 : 68} onGrow={setBarGrowth} onClose={tight ? onClose : undefined} />}
     </div>
   )
 }

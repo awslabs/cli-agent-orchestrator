@@ -670,7 +670,9 @@ def _check_pane_for_unreported_dialog(
     does. Only such a refusal starts or continues a hold episode.
 
     ``guarded``: the caller asked for ``refuse_if_waiting``, as the web page does for
-    a person's text. Then the check applies without an orchestration type too.
+    a person's text. Then the check applies without an orchestration type too. Nobody
+    retries such a text, so it is refused only for a dialog the provider is certain of
+    (``user_answer_dialog_is_certain``); otherwise the status alone decides.
 
     Logging: the first hold of an episode is one INFO line, the holds that
     follow while the dialog stays open are the same line at DEBUG and come back
@@ -681,9 +683,10 @@ def _check_pane_for_unreported_dialog(
     read that fails neither starts nor ends an episode; a held one continues it.
     """
     # Same provider and input condition as the status guard, by construction.
-    if not (guarded and provider is not None) and not _dialog_blocks_orchestrated_input(
+    orchestrated = _dialog_blocks_orchestrated_input(
         provider, orchestration_type, TerminalStatus.WAITING_USER_ANSWER
-    ):
+    )
+    if not orchestrated and not (guarded and provider is not None):
         return _NO_PANE_HOLD
     if not _provider_can_see_dialogs(provider):
         return _NO_PANE_HOLD
@@ -706,6 +709,8 @@ def _check_pane_for_unreported_dialog(
             newer_dialog = _release_pane_hold(terminal_id, hold)
             if not newer_dialog:
                 return _NO_PANE_HOLD
+        elif not orchestrated and provider.user_answer_dialog_is_certain(pane_text) is False:
+            return _NO_PANE_HOLD  # a hold for an agent's message stays on
     except Exception as exc:  # noqa: BLE001 - whatever failed, the screen is unknown
         failure = str(exc) or type(exc).__name__
     check, lasted = _note_pane_hold(
@@ -744,17 +749,13 @@ def _check_pane_for_unreported_dialog(
     return check
 
 
-def question_on_screen(terminal_id: str) -> bool:
+def question_on_screen(terminal_id: str) -> Optional[bool]:
     """Whether the screen shows a question that the backend's status may not report.
 
-    The read of :func:`_check_pane_for_unreported_dialog` for a caller that sends
-    nothing. It has the same limits: False where the status comes from the screen
-    anyway, and for a provider that cannot recognize its dialogs. It starts and ends
-    no hold.
-
-    Raises:
-        RuntimeError: The screen came back empty, so it says nothing.
-        Exception: The screen could not be read.
+    What a guarded text would meet (:func:`_check_pane_for_unreported_dialog`), for a
+    caller that sends nothing. It has the same limits: False where the status comes
+    from the screen anyway, and for a provider that cannot recognize its dialogs. None
+    if the screen could not be read. It starts and ends no hold.
     """
     provider = provider_manager.get_provider(terminal_id)
     if provider is None or not _provider_can_see_dialogs(provider):
@@ -764,10 +765,17 @@ def question_on_screen(terminal_id: str) -> bool:
     metadata = get_terminal_metadata(terminal_id)
     if not metadata:
         return False
-    pane_text = _read_visible_pane(metadata)
+    try:
+        pane_text = _read_visible_pane(metadata)
+    except Exception as exc:  # noqa: BLE001 - whatever failed, the screen is unknown
+        logger.debug("Could not read the screen of %s: %s", terminal_id, exc)
+        return None
     if not isinstance(pane_text, str) or not pane_text.strip():
-        raise RuntimeError("the screen came back empty")
-    return _screen_shows_dialog(terminal_id, provider, pane_text) is True
+        return None
+    return (
+        _screen_shows_dialog(terminal_id, provider, pane_text) is True
+        and provider.user_answer_dialog_is_certain(pane_text) is not False
+    )
 
 
 _DEFERRED_INIT_FAILURE_MESSAGE_MAX = 4096

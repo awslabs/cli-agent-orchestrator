@@ -25,6 +25,8 @@ const KEYS: { label: string; name: string; key: string; commits?: boolean }[] = 
 ]
 const ONE_LINE = 44
 const DROPPED = new Error('dropped')
+// Two rows of the terminal: with less in view, nobody can see what Enter would answer.
+const MIN_SEEN = 36
 const AMBER = 'bg-amber-950 px-3 py-2 text-sm text-amber-100'
 
 /** What the agent is doing, to notice that it changed. Null if it can't be read. */
@@ -35,8 +37,11 @@ interface TerminalBarProps {
   terminalId: string
   /** True while the terminal itself has the focus, so typing skips the field. */
   typingInTerminal: boolean
-  /** True once the terminal's connection is gone. */
+  /** True once the terminal's connection is gone. The ref knows it at once, before the page is drawn again. */
   disconnected: boolean
+  lost: { readonly current: boolean }
+  /** How many px of the terminal are in view above the bar. */
+  seen: () => number
   maxFieldHeight: number
   /** By how many px the bar is now taller than with one line and no notice. */
   onGrow: (px: number) => void
@@ -44,7 +49,7 @@ interface TerminalBarProps {
   onClose?: () => void
 }
 
-export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFieldHeight, onGrow, onClose }: TerminalBarProps) {
+export function TerminalBar({ terminalId, typingInTerminal, disconnected, lost, seen, maxFieldHeight, onGrow, onClose }: TerminalBarProps) {
   const { draft, sending, unsure, asking, armed, arm } = useOutbox(terminalId)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const linesRef = useRef<HTMLDivElement>(null)
@@ -56,26 +61,35 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
   // Nothing is typed that the user can't see: when the view closes, the page is
   // hidden or the terminal's connection ends, every key that still waits is
   // dropped, and so is a text that waits behind one.
+  const drop = (why: string) => {
+    if (keys.unsent) setNote(`${why}, so what still waited was not sent. Look, then try again.`)
+    keys.batch++
+  }
+  /** Checked right before each request: the connection can end in the same moment. */
+  const dropped = (batch: number) => {
+    if (batch === keys.batch && lost.current) drop('The connection was lost')
+    return batch !== keys.batch
+  }
   useEffect(() => {
-    const drop = (why: string) => {
-      if (keys.unsent) setNote(`${why}, so what still waited was not sent. Look, then try again.`)
-      keys.batch++
-    }
-    if (disconnected) drop('The connection was lost')
     const onVisibility = () => { if (document.visibilityState === 'hidden') drop('You left the page') }
     document.addEventListener('visibilitychange', onVisibility)
     return () => { document.removeEventListener('visibilitychange', onVisibility); keys.batch++ }
-  }, [keys, disconnected])
+  }, [keys])
 
   useEffect(() => { if (!sending && !keyOnItsWay) setMustWait('') }, [sending, keyOnItsWay])
 
   // After every render, because each line above the keys changes the height too.
   useLayoutEffect(() => {
     const field = fieldRef.current!
+    const lines = linesRef.current!
     field.style.height = 'auto'
     const height = Math.min(Math.max(field.scrollHeight + 2, ONE_LINE), maxFieldHeight) // 2: the border
     field.style.height = `${height}px`
-    onGrow(height - ONE_LINE + linesRef.current!.offsetHeight)
+    // The notices scroll before they take the last rows of the terminal.
+    lines.style.maxHeight = ''
+    const room = seen() + lines.offsetHeight
+    lines.style.maxHeight = `${room > MIN_SEEN ? room - MIN_SEEN : room}px`
+    onGrow(height - ONE_LINE + lines.offsetHeight)
   })
 
   // One key at a time, in the order tapped. A key that can answer or stop something
@@ -83,10 +97,11 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
   // the page can't tell whether the question is still the one the user saw. Any
   // other key that had to wait is sent only if the agent's state is still the same.
   const press = ({ name, label, key, commits }: (typeof KEYS)[number]) => {
-    if (disconnected) return // the notice says so
+    if (lost.current) return // the notice says so
     const ahead = sending ? 'your text' : keys.commit
     if (ahead) { setMustWait(`${label} must wait: ${ahead} is still being sent.`); return }
     if (commits && keys.onTheWay) { setNote(`${name} was not sent, because another key was still being sent. Look, then tap again.`); return }
+    if (commits && seen() < MIN_SEEN - 2) { setNote(`${name} was not sent, because the terminal is out of view. Close the keyboard, look, then tap again.`); return }
     setNote(null)
     const mine = keys.batch
     const first = keys.onTheWay++ === 0
@@ -103,7 +118,7 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
             setNote(`The agent moved on, so ${name} was not sent. Look, then tap again.`)
           }
         }
-        if (mine !== keys.batch) return
+        if (dropped(mine)) return
         setKeyOnItsWay(name)
         keys.unsent--
         sent = true
@@ -121,6 +136,7 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
   }
 
   const send = async () => {
+    if (lost.current) return // the notice says so
     if (unsure && !armed) { arm(); return }
     setNote(null)
     const mine = keys.batch
@@ -128,8 +144,9 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
       await sendDraft(terminalId, async message => {
         keys.unsent++
         await keys.queue
+        const stop = dropped(mine)
         keys.unsent--
-        if (mine !== keys.batch) throw DROPPED
+        if (stop) throw DROPPED
         await api.sendInput(terminalId, message, true)
       })
     } catch (e) {
@@ -183,7 +200,7 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
             placeholder="Message the agent…"
             className="block min-w-0 flex-1 resize-none overscroll-contain rounded-lg border border-gray-600 bg-gray-950 px-3 py-[9px] text-base leading-6 text-gray-100 caret-emerald-400 placeholder-gray-400 focus:border-emerald-500 focus:outline-hidden"
           />
-          <button type="button" aria-label={armed ? 'Send again' : 'Send'} aria-disabled={Boolean(sending) || !draft.trim()} onClick={() => void send()}
+          <button type="button" aria-label={armed ? 'Send again' : 'Send'} aria-disabled={Boolean(sending) || disconnected || !draft.trim()} onClick={() => void send()}
             className="flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded-lg bg-emerald-600 px-1 text-sm text-white active:bg-emerald-500 aria-disabled:opacity-40">
             {armed ? 'Send again' : <Send size={18} aria-hidden="true" />}
           </button>

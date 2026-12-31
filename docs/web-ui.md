@@ -125,11 +125,17 @@ to the terminal and never change your draft. They are sent one at a time, in the
 order you tapped them. While a text, or an Esc, Ctrl C or Enter, is still being
 sent, other keys do nothing and the page says why. Enter, Esc and Ctrl C never
 wait behind another key, because that key may have changed what they would
-answer: the page asks you to look and tap again. Tab or an arrow that had to
-wait is dropped if the agent's status changed meanwhile. If you close the
-terminal, switch to another app or lose the connection, everything that still
-waits is dropped, also a text behind a key; the text stays in the field. Without
-a connection the keys do nothing until you open the terminal again.
+answer: the page asks you to look and tap again. A text does wait for the keys
+you tapped before it. Tab or an arrow that had to wait is dropped if the agent's
+status changed meanwhile; the page can't see a change that the status doesn't
+show. If you close the terminal, switch to another app or lose the connection,
+everything that still waits is dropped, also a text behind a key; the text stays
+in the field. Without a connection the keys and Send do nothing until you open
+the terminal again.
+
+With very little room above the keyboard, the notices scroll, so that a part of
+the terminal stays in view. If there is no room for that, Enter, Esc and Ctrl C
+are not sent: close the keyboard first.
 
 This order covers the typing bar only. What you type straight into the terminal
 goes there at once and can land before or inside a text that is still being
@@ -137,15 +143,21 @@ sent. A key can't tell one question from the next while it is on its way: on
 herdr-app it can be held for about 3 seconds after someone typed, and then hit a
 question that opened in that time.
 
-While the agent asks a question or shows a permission menu that CAO recognizes,
-Send is refused, so a message can't answer it by accident. Your text stays.
-Answer with the keys, or tap the terminal and type there. CAO goes by the
-agent's status. With herdr or herdr-app that status can be late, so for Claude
-Code it also looks at the screen; for other agents a message can still go out in
-that time. The notice goes some seconds after the agent stopped asking, or when
-you send again. A key that arrived doesn't remove it. CAO checks for a question
-once, before it types: on herdr-app, a text that is held can still meet a
-question that opens later.
+While CAO sees that the agent waits for an answer, Send is refused, so a message
+can't answer a question by accident. Your text stays. Answer with the keys, or
+tap the terminal and type there. The notice goes after CAO found no question
+twice in a row, about 3 seconds apart, or when you send again. A key that arrived
+doesn't remove it.
+
+This guard has limits:
+
+- CAO goes by the agent's status. With herdr or herdr-app that status can be
+  late. For Claude Code CAO then also looks at the screen, and refuses only if it
+  surely shows a dialog with choices. For other agents, for a dialog it doesn't
+  recognize and for a screen it can't read, the status alone decides, so a
+  message can still go out.
+- CAO checks once, before it types. On herdr-app, a text that is held can still
+  meet a question that opens later.
 
 The agent's window follows the space on your phone. If you close the terminal or
 switch to another app with the keyboard open, the agent gets its size without

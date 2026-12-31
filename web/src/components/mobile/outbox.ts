@@ -155,17 +155,18 @@ export function useOutbox(terminalId: string) {
   // was delivered is no proof of that.
   const [answeredMark, setAnsweredMark] = useState('')
   // The answer can come from anywhere: this page, the terminal, another device.
-  // One other status can be a passing one, so it takes two in a row. And the status
-  // can be late, so the screen must not show a question either.
+  // One such reply can be a passing one, so it takes two in a row. Anything but a
+  // clear no starts the count again.
   const calm = useRef({ mark, reads: 0 })
   const open = useRef(false)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   usePoller(async () => {
-    const { status } = await api.getTerminal(terminalId)
-    const asks = status === 'waiting_user_answer' || (await api.getPromptOptions(terminalId)).question_on_screen
-    if (!open.current || document.visibilityState === 'hidden') return
     if (calm.current.mark !== mark) calm.current = { mark, reads: 0 }
-    calm.current.reads = asks ? 0 : calm.current.reads + 1
+    const before = calm.current.reads
+    calm.current.reads = 0
+    const { asking } = await api.getPromptOptions(terminalId)
+    if (!open.current || document.visibilityState === 'hidden' || calm.current.mark !== mark) return
+    if (asking === false) calm.current.reads = before + 1
     if (calm.current.reads > 1) clearAsking(terminalId, mark)
   }, 3000, { enabled: asking })
   // A text that may have arrived is sent again only on a second tap.

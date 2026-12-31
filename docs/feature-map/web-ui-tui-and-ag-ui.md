@@ -46,25 +46,30 @@
   send on Home and in the agent panel does not use this, and neither do the
   message bar's quick replies: they wait for a text on its way, but a text from
   the live terminal does not wait for them. If Send was refused
-  because the agent asks something, a notice says so. It goes after two reads in
-  a row without a question: no `waiting_user_answer`, and no `question_on_screen`
-  from `/answer-options`. While the notice shows and the page is visible, it reads
-  at once and then every 3 s, more slowly after errors. A delivered key, an edit
+  because the agent asks something, a notice says so. It goes after two replies in
+  a row from `/answer-options` with `asking: false`; `true`, `null` (unknown) and an
+  error start the count again. While the mark is set and the page is visible, it
+  reads at once and then every 3 s, more slowly after errors. A delivered key, an edit
   or a refused reply leaves the notice; after an accepted answer the message bar
   shows its own line instead. A new message removes the notice when it is sent, and
   a refusal brings it back. A text or a reply that may have arrived shows that
   mark instead, and keeps it if sending it again fails for any reason.
 - Guarded `/input` (`refuse_if_waiting`) refuses by the status. On the herdr
   backends the status can be late, so for a provider that recognizes its dialogs
-  (Claude Code) it also reads the screen once, as for an agent's message. A screen
-  that cannot be read does not refuse, unless a message is already held there.
+  (Claude Code) it also reads the screen once, as for an agent's message. Nobody
+  retries a person's text, so the words of a dialog are not enough here: the screen
+  must show the cursor on one of at least two choices and nothing under them that
+  shows it moved on (`user_answer_dialog_is_certain`). A screen that cannot be read
+  does not refuse, unless a message is already held there.
 - In the live terminal's key row nothing queues behind a text, Esc, Ctrl C or
   Enter, and those three never queue behind another key. Another key that waited
-  is dropped if the agent's `status` or `status_generation` changed. Hiding the
-  page, closing the view or losing the connection drops all that waits. `/key`
-  itself is not bound to a question.
-- If the view is too low for all notices, they scroll; the keys, Send and Close
-  stay in view.
+  is dropped if the agent's `status` or `status_generation` changed; two questions
+  can share both. A text does wait for the keys before it. Hiding the page, closing
+  the view or losing the connection drops all that waits. `/key` itself is not bound
+  to a question.
+- If the view is too low for all notices, they scroll and leave two rows of the
+  terminal, the keys, Send and Close in view. With less than that of the terminal in
+  view, Enter, Esc and Ctrl C are not sent.
 - On a touch screen the live terminal is a dialog that keeps the focus; its
   Close button moves into the typing bar when there is no room for the header.
 - `status_generation` versions the terminal status, but two different prompts

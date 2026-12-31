@@ -18,7 +18,6 @@ describe('MessageBar', () => {
   it('refreshes the status and retains the draft on an input waiting conflict', async () => {
     const onWaiting = vi.fn()
     const send = vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
-    vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'waiting_user_answer' } as never)
     render(<MessageBar terminalId="alpha001" waiting={false} onWaiting={onWaiting} />)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -31,7 +30,6 @@ describe('MessageBar', () => {
   it('keeps a backend-neutral waiting alert when no phone controls are available', async () => {
     const onWaiting = vi.fn()
     vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
-    vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'waiting_user_answer' } as never)
     const { rerender } = render(<MessageBar terminalId="alpha001" waiting={false} onWaiting={onWaiting} />)
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
@@ -231,7 +229,6 @@ describe('MessageBar', () => {
     ['Press Down', 'accepted', true],
     ['Approve once', 'refused', true],
   ])('%s, %s: the notice of a refused text stays: %s', async (name, reply, stays) => {
-    vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'waiting_user_answer' } as never)
     const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
     if (reply === 'refused') answer.mockRejectedValue(Object.assign(new Error('gone'), { status: 404 }))
     vi.spyOn(api, 'sendInput').mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
@@ -255,7 +252,6 @@ describe('MessageBar', () => {
     const notice = () => screen.queryByText(/The agent is waiting for an answer/)
     async function reply(words: string) {
       let answer!: { accept: () => void; refuse: (e: unknown) => void }
-      vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'waiting_user_answer' } as never)
       vi.spyOn(api, 'answerPrompt').mockReturnValue(new Promise((resolve, refuse) => {
         answer = { accept: () => resolve({ success: true }), refuse }
       }))
@@ -315,7 +311,7 @@ describe('MessageBar', () => {
       vi.useFakeTimers()
       try {
         const answer = await reply('o')
-        vi.mocked(api.getTerminal).mockResolvedValue({ status: 'idle' } as never)
+        vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: ['o'], prompt_digest: 'ready', server_run_id: 'run', asking: false })
         await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
         expect(notice()).toBeNull()
         answer.refuse(Object.assign(new Error('refused'), { status: 409, detail: 'The visible prompt has changed' }))

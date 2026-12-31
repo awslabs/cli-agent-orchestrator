@@ -364,7 +364,7 @@ const agentIs = async (page: Page, status: string) => {
   await page.route(/\/terminals\/alpha001$/, route => route.fulfill({
     json: { id: 'alpha001', provider: 'mock_cli', agent_profile: 'developer', session_name: 'cao-demo-alpha', status },
   }))
-  await page.route(/\/terminals\/alpha001\/answer-options$/, route => route.fulfill({ json: { answers: [] } }))
+  await page.route(/\/terminals\/alpha001\/answer-options$/, route => route.fulfill({ json: { answers: [], asking: status === 'waiting_user_answer' } }))
 }
 
 test('live terminal: the notice about a question goes once the question was answered', async ({ page }) => {
@@ -434,8 +434,8 @@ test('live terminal: two notices leave the keys, Send and Close above the keyboa
   await view.getByRole('button', { name: 'Send' }).tap()
   await expect(view.getByText('The agent is asking something')).toBeVisible()
   lose()
-  // First, because it is why the keys do nothing now.
-  await expect(view.getByText('Connection lost')).toBeInViewport({ ratio: 1 })
+  // First, because it is why the keys do nothing now. The terminal takes a bit of its lower edge.
+  await expect(view.getByText('Connection lost')).toBeInViewport({ ratio: 0.8 })
   for (const control of [field, ...await view.getByRole('button').all()]) {
     const box = (await control.boundingBox())!
     expect(box.y).toBeGreaterThanOrEqual(0)
@@ -520,6 +520,44 @@ test('live terminal: the size it gives back leaves out the home indicator', asyn
   await expect.poll(() => agent.sizes.at(-1)!.rows).toBeLessThan(full.rows)
   await view.getByRole('button', { name: 'Close terminal' }).tap()
   await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
+})
+
+test('live terminal: with little room a part of the terminal stays in view, or Enter does nothing', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  const { view, field } = await openLiveTerminal(page)
+  await agentIs(page, 'waiting_user_answer')
+  await field.tap()
+  await slide(page, 667 - 180)
+  await field.fill('one\ntwo\nthree\nfour')
+  // First a text that may have arrived, then its retry meets a question: two notices.
+  await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({ status: 500, json: { detail: 'failed' } }))
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(view.getByText('This may have arrived already')).toBeVisible()
+  await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({
+    status: 409, json: { detail: { kind: 'terminal_waiting_for_answer', message: 'waiting' } },
+  }))
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await view.getByRole('button', { name: 'Send again' }).tap()
+  await expect(view.getByText('The agent is asking something')).toHaveCount(1)
+  await expect(view.getByText('This may have arrived already')).toHaveCount(1)
+  const terminal = page.getByTestId('terminal-host').locator('..')
+  expect((await terminal.boundingBox())!.height).toBeGreaterThanOrEqual(34)
+  const last = (await lastLine(page))!
+  const shown = (await terminal.boundingBox())!
+  expect(last.y + last.height).toBeLessThanOrEqual(shown.y + shown.height + 0.5)
+  for (const control of [field, ...await view.getByRole('button').all()]) {
+    const box = (await control.boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(180.5)
+  }
+  await view.getByRole('button', { name: 'Enter' }).tap()
+  await expect.poll(() => api.writes).toContain('POST /terminals/alpha001/key?key=Enter')
+  // Even less: only the controls fit.
+  await slide(page, 667 - 110)
+  await view.getByRole('button', { name: 'Escape' }).tap()
+  await page.waitForTimeout(300)
+  expect(api.writes.filter(write => write.includes('key=Escape'))).toEqual([])
+  await slide(page, 0)
+  await expect(view.getByText('Escape was not sent, because the terminal is out of view.')).toBeVisible()
 })
 
 test('live terminal: a hardware keyboard stays inside and always has a way out', async ({ page }) => {

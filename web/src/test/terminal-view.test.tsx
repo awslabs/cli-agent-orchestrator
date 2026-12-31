@@ -14,6 +14,7 @@ vi.mock('../components/terminal/xtermSession', () => ({
     return { element, focus: session.focus, fit: session.fit, dispose: session.dispose }
   },
 }))
+import { api } from '../api'
 import { TerminalView } from '../components/TerminalView'
 
 const vv = Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 })
@@ -150,6 +151,31 @@ describe('TerminalView on a touch screen', () => {
       expect(session.fittedAt).not.toHaveBeenCalled()
       expect(session.dispose).toHaveBeenCalledExactlyOnceWith(0)
     })
+  })
+
+  it('sends nothing that waited when the connection ends in the same moment as the key before it', async () => {
+    let done!: (value: { success: boolean }) => void
+    const key = vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true }).mockReturnValueOnce(new Promise(resolve => { done = resolve }))
+    const input = vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
+    vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'idle' } as never)
+    show()
+    fireEvent.click(screen.getByRole('button', { name: 'Down' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Up' }))
+    const field = screen.getByRole('textbox', { name: 'Message to the agent' })
+    fireEvent.change(field, { target: { value: 'and this' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await act(async () => { await Promise.resolve() })
+    expect(key).toHaveBeenCalledExactlyOnceWith('t1', 'Down')
+    await act(async () => {
+      session.create.mock.calls[0][3]() // the socket closed
+      done({ success: true })
+      for (let i = 0; i < 20; i++) await Promise.resolve()
+    })
+    expect(key).toHaveBeenCalledOnce()
+    expect(input).not.toHaveBeenCalled()
+    expect(field).toHaveValue('and this')
+    sessionStorage.clear()
+    vi.restoreAllMocks()
   })
 
   it('says so when the connection is lost', () => {

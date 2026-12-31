@@ -10,7 +10,7 @@ const settle = () => act(async () => { for (let i = 0; i < 12; i++) await Promis
 const field = () => screen.getByRole('textbox', { name: 'Message to the agent' }) as HTMLTextAreaElement
 const type = (value: string) => fireEvent.change(field(), { target: { value } })
 const tap = (name: string) => fireEvent.click(screen.getByRole('button', { name }))
-const bar = (props = {}) => <TerminalBar terminalId="alpha001" typingInTerminal={false} disconnected={false} maxFieldHeight={140} onGrow={() => {}} {...props} />
+const bar = (props = {}) => <TerminalBar terminalId="alpha001" typingInTerminal={false} disconnected={false} lost={{ current: false }} seen={() => 300} maxFieldHeight={140} onGrow={() => {}} {...props} />
 
 const agentIs = (status: string, status_generation?: number) => vi.spyOn(api, 'getTerminal').mockResolvedValue({ status, status_generation } as never)
 const keysSent = () => vi.mocked(api.sendKey).mock.calls.map(call => call[1])
@@ -20,10 +20,13 @@ function slowKey() {
   return () => act(async () => { resolve({ success: true }); for (let i = 0; i < 12; i++) await Promise.resolve() })
 }
 
+const lost = { current: false }
+
 beforeEach(() => {
+  lost.current = false
   vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
   vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
-  vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: [] })
+  vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: [], asking: true })
   agentIs('idle')
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); sessionStorage.clear() })
@@ -140,16 +143,17 @@ describe('TerminalBar', () => {
       vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
       fireEvent(document, new Event('visibilitychange'))
     }],
-    ['the connection is lost', 'The connection was lost', (view: ReturnType<typeof render>) => view.rerender(bar({ disconnected: true }))],
+    // Not even drawn yet: the connection ends in the same moment as the key.
+    ['the connection is lost', 'The connection was lost', () => { lost.current = true }],
   ])('drops the keys and the text that still wait when %s', async (_what, why, leave) => {
     const release = slowKey()
-    const view = render(bar())
+    render(bar({ lost }))
     tap('Down')
     tap('Down')
     type('and this')
     tap('Send')
     await settle()
-    leave(view)
+    leave()
     await release()
     expect(keysSent()).toEqual(['Down'])
     expect(api.sendInput).not.toHaveBeenCalled()
@@ -183,12 +187,30 @@ describe('TerminalBar', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('sends no key into a terminal it can no longer show', async () => {
-    render(bar({ disconnected: true }))
+  it('sends nothing into a terminal it can no longer show, and keeps the text', async () => {
+    render(bar({ disconnected: true, lost: { current: true } }))
     tap('Enter')
+    type('later')
+    tap('Send')
     await settle()
     expect(api.sendKey).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Enter' })).toHaveAttribute('aria-disabled', 'true')
+    expect(api.sendInput).not.toHaveBeenCalled()
+    expect(field()).toHaveValue('later')
+    for (const name of ['Enter', 'Send']) expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it.each(['Enter', 'Escape', 'Control C'])('does not send %s while the terminal is out of view', async name => {
+    let height = 10
+    render(bar({ seen: () => height }))
+    tap(name)
+    await settle()
+    expect(api.sendKey).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent(`${name} was not sent, because the terminal is out of view. Close the keyboard, look, then tap again.`)
+    height = 200
+    tap(name)
+    await settle()
+    expect(api.sendKey).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it.each([
