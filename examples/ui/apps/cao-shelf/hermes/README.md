@@ -498,7 +498,11 @@ installed).
 - **The kiro_cli CLI started but did not become ready within CAO's start limit. Raise CAO's
   provider_init_timeout (now 60 s), or choose another provider.** CAO gave up on the CLI. The
   provider is named (here `kiro_cli`, which CAO uses when neither you nor the profile chose
-  one). Set `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server`, or type another **Provider**.
+  one). The number is the profile's own `provider_init_timeout` when it sets one, else the
+  server's, as that machine's CAO said it for this profile right before the Start; a CAO that did
+  not say it (2.8.0 or earlier) gets the sentence without a number. Set
+  `CAO_PROVIDER_INIT_TIMEOUT` for `cao-server` (or the profile's `provider_init_timeout` when the
+  profile sets one), or type another **Provider**.
 
 ### Stop a session, or clean up stale ones
 

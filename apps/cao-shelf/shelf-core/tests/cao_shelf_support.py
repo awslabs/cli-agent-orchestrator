@@ -147,6 +147,9 @@ class FakeCao:
         # GET /agents/profiles/{name}/start-allowance: a profile's start_allowance_seconds (any
         # other answers /health's), and the profiles it cannot load (400)
         self.start_allowances: Dict[str, Any] = {}
+        # and the provider_init_timeout it says with it (CAO: the profile's own, else the
+        # server's); 60 for a profile not listed
+        self.profile_init_timeouts: Dict[str, Any] = {}
         self.unloadable_profiles: Set[str] = set()
         self.screen_outputs: Dict[str, str] = {}
         self.screen_mode = True
@@ -317,7 +320,11 @@ class FakeCao:
                 allowance = self.start_allowances.get(
                     name, self.health_extra["start_allowance_seconds"]
                 )
-                return 200, {"provider_init_timeout": 60, "start_allowance_seconds": allowance}
+                init_timeout = self.profile_init_timeouts.get(name, 60)
+                return 200, {
+                    "provider_init_timeout": init_timeout,
+                    "start_allowance_seconds": allowance,
+                }
             if len(seg) == 3 and seg[:2] == ["agents", "profiles"]:
                 name = urllib.parse.unquote(seg[2])  # as the server decodes a path parameter
                 if name in self.profile_details:

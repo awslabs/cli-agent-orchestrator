@@ -30,6 +30,11 @@ GENERIC = (
 )
 
 
+# a CAO after 2.8.0: /health says its allowance, so a Start reads the profile's own from
+# GET /agents/profiles/{name}/start-allowance, which says the profile's provider_init_timeout (60)
+WITH_ALLOWANCE = {"provider_init_timeout": 60, "start_allowance_seconds": 430}
+
+
 def _rig(
     tmp_path: Path, health: Optional[Dict[str, Any]] = None, options: HostOptions = HERMES_OPTIONS
 ) -> ActionsRig:
@@ -207,7 +212,7 @@ CASES = [
 def test_cao_says_the_reason_the_shelf_says_its_message(
     tmp_path: Path, make: Callable[[], BaseException], status: int, reason: str, message: str
 ) -> None:
-    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
     _answer(rig, status, _cao_answer(status, make()))
     e = _start(rig)
     assert e.code == "cao_error"
@@ -227,7 +232,7 @@ def test_a_keyed_replay_says_the_first_tries_reason(
     message: str,
     retained: bool,
 ) -> None:
-    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
     answer = _replay_answer(make(), retained)
     assert ("retained" in answer.payload["detail"]) is retained
     _answer(rig, 424, answer)
@@ -242,6 +247,46 @@ def test_without_a_health_value_the_message_names_no_number(tmp_path: Path) -> N
     e = _start(rig)
     assert "(now" not in e.message
     assert e.message.endswith("Raise CAO's provider_init_timeout, or choose another provider.")
+
+
+def test_the_number_is_the_profiles_own_provider_init_timeout(tmp_path: Path) -> None:
+    """pr-review F2 on 24d821ff: a profile with its own ``provider_init_timeout`` (300 s) waits
+    that, whatever the server's (60 s): the message names the profile's, from CAO's start-allowance
+    lookup for that profile, never the server's from /health."""
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    rig.cao.start_allowances["analysis_supervisor"] = 1260
+    rig.cao.profile_init_timeouts["analysis_supervisor"] = 300
+    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    e = _start(rig)
+    assert "(now 300 s)" in e.message and "60" not in e.message
+
+
+def test_the_number_from_the_pages_lookup_is_the_starts(tmp_path: Path) -> None:
+    """The page's lookup with the dialog's key gave the wait and T: the Start uses both."""
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    rig.cao.profile_init_timeouts["analysis_supervisor"] = 240
+    rig.actions.profile_start_timeout("analysis_supervisor", f"{7:032x}")
+    rig.cao.profile_init_timeouts["analysis_supervisor"] = 999  # CAO says another since
+    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    assert "(now 240 s)" in _start(rig).message
+
+
+@pytest.mark.parametrize("said", [None, 0, "300", True, 86401])
+def test_a_lookup_without_a_believable_number_names_none(tmp_path: Path, said: Any) -> None:
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
+    rig.cao.profile_init_timeouts["analysis_supervisor"] = said
+    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    e = _start(rig)
+    assert "(now" not in e.message
+    assert e.message.endswith("Raise CAO's provider_init_timeout, or choose another provider.")
+
+
+def test_an_older_cao_names_no_number_though_health_says_the_servers(tmp_path: Path) -> None:
+    """A CAO whose /health says T but not its allowance (2.8.0 or earlier) has no per-profile
+    lookup, so the profile's T is not known: no number, not the server's."""
+    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    _answer(rig, 500, _cao_answer(500, _not_ready("codex", True)))
+    assert "(now" not in _start(rig).message
 
 
 @pytest.mark.parametrize(
@@ -268,7 +313,7 @@ def test_the_provider_a_message_names(
 
 
 def test_a_not_ready_without_the_setting_fact_names_no_remedy(tmp_path: Path) -> None:
-    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
     _answer(rig, 500, _headers(reason="provider_not_ready", provider="omp", follows="yes"))
     e = _start(rig)
     assert e.detail["reason"] == "provider_not_ready"
@@ -354,7 +399,7 @@ def test_the_header_names_are_caos() -> None:
 
 def test_the_header_names_are_read_in_any_case(tmp_path: Path) -> None:
     """HTTP header names are case-insensitive: a proxy may lower-case them."""
-    rig = _rig(tmp_path, {"provider_init_timeout": 60})
+    rig = _rig(tmp_path, WITH_ALLOWANCE)
     _answer(rig, 500, WithHeaders({"detail": "x"}, {
         "x-cao-start-reason": "provider_not_ready",
         "x-cao-start-provider": "codex",

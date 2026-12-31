@@ -309,8 +309,9 @@ def _start_error(
     """A refused Start's ``(reason, fixed_message)`` from the reason CAO declared (``failure``,
     what ``extract_cao_start_failure`` read from CAO's ``X-CAO-Start-*`` headers).
 
-    ``init_timeout`` is CAO's ``provider_init_timeout`` when /health said it; only that number,
-    and a provider name this app knows, enter a message.
+    ``init_timeout`` is the started profile's ``provider_init_timeout`` as CAO's start-allowance
+    lookup said it (the profile's own when it has one), else None and no number is named; only
+    that number, and a provider name this app knows, enter a message.
     """
     reason = failure.get("reason")
     if isinstance(reason, str) and reason in _START_REASON_MESSAGES:
@@ -541,9 +542,10 @@ class Actions:
         self._clock = clock
         self._monotonic = monotonic
         self._started: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
-        # (idempotency key, profile) -> (when, the Start wait reported for it): a Start with that
-        # key waits exactly what its page was told, so the page never gives up first
-        self._start_waits: Dict[Tuple[str, str], Tuple[float, int]] = {}
+        # (idempotency key, profile) -> (when, the Start wait reported for it, the profile's
+        # provider_init_timeout CAO gave with it): a Start with that key waits exactly what its
+        # page was told, so the page never gives up first
+        self._start_waits: Dict[Tuple[str, str], Tuple[float, int, Optional[int]]] = {}
         # host option ``start_jobs``: the Starts that run on a worker thread, by key
         self._start_jobs = StartJobs(monotonic) if options.start_jobs else None
         self._lock = threading.Lock()
@@ -1030,18 +1032,18 @@ class Actions:
         cannot be read this raises (the page then does not send the Start); it never answers
         the server-wide wait for a profile whose own could not be read."""
         check_start_timeout_request(agent_profile, idempotency_key)
-        seconds = self._profile_start_timeout(agent_profile)
+        seconds, init_timeout = self._profile_start_timeout(agent_profile)
         if idempotency_key is not None:
             now = self._clock()
             with self._lock:
                 for key in [
-                    k for k, (at, _) in self._start_waits.items() if now - at > START_WAIT_SECONDS
+                    k for k, (at, *_) in self._start_waits.items() if now - at > START_WAIT_SECONDS
                 ]:
                     del self._start_waits[key]
                 if len(self._start_waits) >= MAX_START_WAITS:
                     oldest = min(self._start_waits, key=lambda k: self._start_waits[k][0])
                     del self._start_waits[oldest]
-                self._start_waits[(idempotency_key, agent_profile)] = (now, seconds)
+                self._start_waits[(idempotency_key, agent_profile)] = (now, seconds, init_timeout)
         return {"start_timeout_seconds": seconds}
 
     def start_timeout(self) -> int:
@@ -1051,18 +1053,24 @@ class Actions:
         allowance = self._poller.start_allowance()
         return (allowance or FALLBACK_START_ALLOWANCE) + START_SETUP_MARGIN
 
-    def _profile_start_timeout(self, agent_profile: str, writer: Optional[CaoWriter] = None) -> int:
+    def _profile_start_timeout(
+        self, agent_profile: str, writer: Optional[CaoWriter] = None
+    ) -> Tuple[int, Optional[int]]:
+        """The Start wait of ``agent_profile`` and the ``provider_init_timeout`` CAO counted for
+        that profile (its own when it has one), None when CAO did not say it."""
         if self._poller.start_allowance() is None:
             # a CAO whose /health does not say it (2.8.0 or earlier, or none read yet) has no
-            # per-profile route either: the fixed fallback
-            return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN
+            # per-profile route either: the fixed fallback, and the profile's T is not known
+            return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN, None
         reader = writer if writer is not None else self._writer()
-        allowance = reader.profile_allowance(agent_profile, START_ALLOWANCE_READ_TIMEOUT)
-        return allowance + START_SETUP_MARGIN
+        allowance, init_timeout = reader.profile_allowance(
+            agent_profile, START_ALLOWANCE_READ_TIMEOUT
+        )
+        return allowance + START_SETUP_MARGIN, init_timeout
 
     def _start_wait(
         self, idempotency_key: str, agent_profile: str, writer: Optional[CaoWriter] = None
-    ) -> int:
+    ) -> Tuple[int, Optional[int]]:
         """The wait reported for this dialog's key and profile, or (a caller that did not ask)
         CAO's allowance read now (with ``writer``: the Start's, so a write's expiry bounds it).
         Raises, before anything is sent, when it cannot be read."""
@@ -1070,7 +1078,7 @@ class Actions:
         with self._lock:
             reported = self._start_waits.get((idempotency_key, agent_profile))
         if reported is not None and now - reported[0] <= START_WAIT_SECONDS:
-            return reported[1]
+            return reported[1], reported[2]
         return self._profile_start_timeout(agent_profile, writer)
 
     # ---------------------------------------------------------------------------------- start
@@ -1105,12 +1113,16 @@ class Actions:
         # the writer first: building it resolves ``localhost``, and the room is what is left after
         writer = self._writer_until(expiry)
         read_timeout = START_READ_TIMEOUT
+        # the started profile's provider_init_timeout, as CAO counted it for this Start's wait
+        # (pr-review F2 on 24d821ff: never the server's /health value, which a profile overrides)
+        init_timeout: Optional[int] = None
         if self._options.start_wait_from_cao:
             # outside the try below: a failed allowance read is an error of its own, and the
             # Start was not sent
-            read_timeout = float(
-                self._start_wait(req["idempotency_key"], req["agent_profile"], writer)
+            wait, init_timeout = self._start_wait(
+                req["idempotency_key"], req["agent_profile"], writer
             )
+            read_timeout = float(wait)
         # with an expiry (a host door's write), the create is made only when its connect and its
         # whole read can end by then
         creating = self._room(expiry, CONNECT_TIMEOUT + read_timeout)
@@ -1155,9 +1167,7 @@ class Actions:
             # fixed string this app chooses for that reason.
             failure = getattr(err, "_cao_start_failure", None)
             reason, message = _start_error(
-                failure if isinstance(failure, dict) else {},
-                provider,
-                self._poller.provider_init_timeout(),
+                failure if isinstance(failure, dict) else {}, provider, init_timeout
             )
             start_detail = dict(err.detail) if isinstance(err.detail, dict) else {}
             start_detail["reason"] = reason
