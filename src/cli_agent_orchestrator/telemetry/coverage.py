@@ -2,8 +2,7 @@
 
 Claude Code numbers its records from 0 in each process, but it names only the session, not the
 process. ``/clear`` starts a new session in the same process, and a resumed session goes on in a new
-one. So gaps are named only while the records of each session fit one process from its start.
-Otherwise the answer is "unknown", never "nothing is missing".
+one. One direct export can prove where a sequence continues under a new session ID.
 """
 
 import time
@@ -62,16 +61,39 @@ def add(seen: dict[str, Any], mark: Mark) -> None:
         seen["unknown"] = True
 
 
-def gaps(seen: dict[str, Any]) -> tuple[list[list[int]], bool]:
-    """The missing record numbers, or that they can't be known.
+def add_batch(seen: dict[str, Any], marks: list[Mark], *, linkable: bool) -> None:
+    """Remember session changes proved by consecutive records from one direct exporter."""
+    for mark in marks:
+        add(seen, mark)
+    if not linkable or seen.get("unknown"):
+        return
+    for left, right in zip(marks, marks[1:]):
+        if left is None or right is None:
+            continue
+        if left[0] != right[0] and left[1] + 1 == right[1] and left[2] < right[2]:
+            link = [left[0], right[1]]
+            if seen.setdefault("links", {}).setdefault(right[0], link) != link:
+                seen["unknown"] = True
 
-    A session without number 0, next to others, goes on in a process that began under another name.
-    """
-    sessions = list(seen["sessions"].values())
-    if seen.get("unknown") or (len(sessions) > 1 and any(ranges[0][0] for ranges in sessions)):
+
+def gaps(seen: dict[str, Any]) -> tuple[list[list[int]], bool]:
+    """The missing record numbers, or that they can't be known."""
+    if seen.get("unknown"):
         return [], True
+    sessions = seen["sessions"]
+    streams = list(sessions.values())
+    if len(streams) > 1 and any(ranges[0][0] for ranges in streams):
+        ordered = sorted(sessions, key=lambda session: sessions[session][0][0])
+        links = seen.get("links", {})
+        if sessions[ordered[0]][0][0]:
+            return [], True
+        for left, right in zip(ordered, ordered[1:]):
+            first = sessions[right][0][0]
+            if links.get(right) != [left, first] or sessions[left][-1][1] + 1 != first:
+                return [], True
+        streams = [[span for session in ordered for span in sessions[session]]]
     missing = []
-    for ranges in sessions:
+    for ranges in streams:
         expected = 0
         for low, high, *_ in ranges:
             if low > expected:

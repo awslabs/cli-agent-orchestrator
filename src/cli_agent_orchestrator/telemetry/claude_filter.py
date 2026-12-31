@@ -138,6 +138,7 @@ _RECORD_RULES: dict[str, Rule] = {
     "hook_event": _listed(names.HOOKS.__contains__),
     "error_type": _listed(_error),
     "query_source": _query_source,
+    "cache_outcome": _listed(names.CACHE_OUTCOMES.__contains__),
 }
 _RESOURCE_RULES: dict[str, Rule] = {name: _text(pattern) for name, pattern in _RESOURCE.items()}
 _DOCUMENTED = names.NOT_KEPT | _RECORD_RULES.keys() | _RESOURCE_RULES.keys()

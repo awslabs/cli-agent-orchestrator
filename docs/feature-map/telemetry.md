@@ -42,6 +42,8 @@ fake claude ready
 
 - **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
   in `intake.py` trusts only the lock file of the process that holds the lock.
+- **A session ID can change within one sequence.** After `/clear`, CAO can count both IDs together
+  when the same export and scope contain the consecutive boundary records in rising time order.
 - **No record arrives and Claude Code says nothing.** The state is `silent` after 2 minutes. A managed
   policy that CAO can't see can keep records away; Claude Code shows no error for that (unverified
   with the real CLI).

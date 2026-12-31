@@ -57,12 +57,41 @@ def test_the_documented_metadata_is_kept_with_its_own_names_and_types():
     assert values["input_tokens"] == {"intValue": "12"}
     assert values["cost_usd"] == {"doubleValue": 0.0125}
     texts = {"model": "claude-opus-5-6", "session.id": SESSION, **more}
-    texts.update(query_source="repl_main_thread")
+    texts.update(query_source="repl_main_thread", cache_outcome="hit")
     assert {name: values[name]["stringValue"] for name in texts} == texts
     assert record["body"] == {"stringValue": "claude_code.api_request"}
     assert resource["cao.manual.id"] == {"stringValue": "ab"}
     assert "cao.dropped.names" not in resource and "cao.time.replaced" not in values
-    assert resource["cao.dropped.other"] == {"intValue": "1"}  # Its values are not known yet.
+    assert "cao.dropped.other" not in resource
+
+
+@pytest.mark.parametrize(
+    "source, outcome, kept_source, kept_outcome",
+    [
+        ("generate_session_title", "cold", "generate_session_title", "cold"),
+        ("repl_main_thread", "hit", "repl_main_thread", "hit"),
+        ("planted_name", "planted_name", "other", "other"),
+    ],
+)
+def test_bedrock_api_request_metadata(source, outcome, kept_source, kept_outcome):
+    extra = {"query_source": source, "cache_outcome": outcome, "anthropic.provider": "bedrock"}
+    resource, _, values = parts(export([0], extra))
+    assert values["query_source"] == {"stringValue": kept_source}
+    assert values["cache_outcome"] == {"stringValue": kept_outcome}
+    assert values["anthropic.provider"] == {"stringValue": "bedrock"}
+    assert "cao.dropped.other" not in resource
+
+
+def test_a_dropped_cache_outcome_is_named():
+    request = export([0], {"cache_outcome": "hit"})
+    record = request.resource_logs[0].scope_logs[0].log_records[0]
+    put(record.attributes, "cache_outcome", "planted_name")  # Duplicate attribute.
+    resource, _, values = parts(request)
+    assert values["cache_outcome"] == {"stringValue": "hit"}
+    assert resource["cao.dropped.names"] == {
+        "arrayValue": {"values": [{"stringValue": "cache_outcome"}]}
+    }
+    assert "cao.dropped.other" not in resource
 
 
 @pytest.mark.parametrize(

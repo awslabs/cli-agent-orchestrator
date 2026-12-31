@@ -277,6 +277,27 @@ def test_an_agent_of_cao_is_named_and_its_coverage_shown_and_written(server, hom
     assert launch.coverage_of("abab0007")["state"] == "intake_unavailable"
 
 
+@pytest.mark.parametrize("layout", ["one scope", "two batches", "two scopes", "equal timestamps"])
+def test_clear_needs_one_export_to_prove_a_contiguous_transition(server, monkeypatch, layout):
+    register(until=None, started=time.time())
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    monkeypatch.setattr(coverage, "DRAIN_SECONDS", 0)
+    before = export([0, 2])
+    after = export([3, 5], {"session.id": "22222222-2222-4333-8444-555555555555"})
+    first, second = (batch.resource_logs[0].scope_logs[0] for batch in (before, after))
+    if layout == "equal timestamps":
+        second.log_records[0].time_unix_nano = first.log_records[-1].time_unix_nano
+    if layout == "two scopes":
+        before.resource_logs[0].scope_logs.append(second)
+    elif layout != "two batches":
+        first.log_records.extend(second.log_records)
+    for request in (before, after) if layout == "two batches" else (before,):
+        assert send(url(), request.SerializeToString()) == 200
+    found = {"state": "received", "records": 4}
+    proof = {"gaps": [[1, 1], [4, 4]]} if layout == "one scope" else {"gaps_unknown": True}
+    assert launch.coverage_of(AGENT) == {**found, **proof}
+
+
 def test_the_record_of_an_ended_agent_waits_for_the_last_word(server, home):
     register(until=time.time() - 1, started=1)
     server.tick()

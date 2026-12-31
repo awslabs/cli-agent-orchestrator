@@ -34,8 +34,9 @@ ElicitationResult SessionEnd""".split())
 
 QUERY_SOURCES = frozenset(
     """repl_main_thread compact sdk model_validation quota_check verify_api_key
-main subagent auxiliary plugin_model_complete plugin_model_classify""".split()
+main subagent auxiliary plugin_model_complete plugin_model_classify generate_session_title""".split()
 )
+CACHE_OUTCOMES = frozenset({"cold", "hit"})
 
 # ``error_type`` is a class, or a class and a system error: ``Error:ENOENT``.
 ERRORS = frozenset("""Error ShellError TypeError SyntaxError RangeError ReferenceError AbortError

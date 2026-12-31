@@ -45,10 +45,11 @@ Telemetry: received, 214 records, gap in the record numbers: 80-93
 | `unsupported` | CAO can't take telemetry from this CLI or this shell yet, or the agent runs in a container. |
 | `intake_unavailable` | No receiver was ready at the launch, or none is ready now, or the setup took too long. |
 
-A gap shows which numbers are missing, not why. Claude Code numbers its records in each process, but
-names only the session. CAO names gaps only if there is one way to sort the records into processes.
-If two are possible, for example after a resumed session or a hard stop of the receiver,
-`gaps_unknown` is true and the line says "unknown whether some are missing". Some may be missing then.
+A gap shows which numbers are missing, not why. Claude Code numbers its records in each process and
+can change session IDs with `/clear`. CAO treats the IDs as one sequence when the consecutive boundary
+records rise in time, arrive in the same export and scope, and fit one sequence from zero. A resume
+in a new CAO terminal can start its own sequence at zero. When CAO cannot tell how to group records,
+`gaps_unknown` is true and the line says "unknown whether some are missing".
 After a hard stop this holds for each agent from before until it ends, also if a new start fails.
 
 A change of the state or of the gaps is also a line in the file, with the event name
@@ -105,8 +106,9 @@ the profile has at most 64 letters, digits, dots, dashes and underscores, and no
 Prompts, answers, tool input and output, paths, email addresses, account ids and error texts are not
 stored. CAO keeps only fields on a fixed list, and checks each value:
 
-- Events, built-in tools, error types, query sources and models come from closed lists. Anything
-  else is `other`, for example the names of your own subagents and MCP tools.
+- Events, built-in tools, error types, query sources, cache outcomes and models come from closed
+  lists. The query sources include `generate_session_title`. The cache outcomes are `cold` and
+  `hit`. Anything else is `other`, for example the names of your own subagents and MCP tools.
 - Counts are whole numbers from 0. A time that can't be right is replaced by the time of arrival,
   and the record is marked with `cao.time.replaced`.
 - IDs of sessions, prompts, requests, tool calls and agents stay as Claude Code sends them. CAO

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from cli_agent_orchestrator.telemetry import coverage, intake
-from cli_agent_orchestrator.telemetry.claude_filter import attribute, filter_logs
+from cli_agent_orchestrator.telemetry.claude_filter import SCOPE, attribute, filter_logs
 
 MAX_BODY = 4 << 20
 MAX_LINE = 8 << 20
@@ -193,8 +193,9 @@ class Receiver(socketserver.ThreadingTCPServer):
             if status == 200 and marks and "started" in launch:
                 seen = self._seen(launch_id, launch)
                 before = coverage.gaps(seen)
-                for mark in marks:
-                    coverage.add(seen, mark)
+                scopes = logs[0]["scopeLogs"] if len(logs) == 1 else []
+                linkable = len(scopes) == 1 and scopes[0]["scope"].get("name") == SCOPE
+                coverage.add_batch(seen, marks, linkable=linkable)
                 if coverage.gaps(seen) != before:
                     seen["changed"] = time.time()
                 self._save(launch_id, seen)
