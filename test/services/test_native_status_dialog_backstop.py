@@ -169,6 +169,17 @@ LOOKALIKE_PANES = {
     "numbered_draft_in_a_named_session": (
         f"● Done.\n\n{_RAIL}\n❯ 1. fix the label\n  2. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
     ),
+    "draft_that_starts_at_2_in_a_named_session": (
+        f"● Done.\n\n{_RAIL}\n❯ 2. fix the label\n  3. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
+    ),
+    "draft_that_starts_at_2_below_a_list": (
+        f"● Two points:\n  1. label\n  2. text\n\n{_RAIL}\n❯ 2. fix the label\n"
+        f"  3. say ↑/↓ to navigate\n{_RAIL} add-readme ─"
+    ),
+    "quoted_end_of_a_preview_while_it_works": (
+        f"● It ends with:\n{_RAIL}\n  Chat about this\n"
+        "Enter to select · ↑/↓ to navigate · Esc to cancel\n\n✻ Thinking…"
+    ),
     "quoted_dialog_while_it_works": (
         "● The dialog was:\n  Pick a color:\n  ❯ 1. Red\n    2. Blue\n"
         "  Enter to select · ↑/↓ to navigate · Esc to cancel\n\n✻ Thinking…"
@@ -923,6 +934,19 @@ class TestDispatchRefusesIntoUnreportedDialog:
         backend = _backend(CAPTURED_DIALOGS[name], native=TerminalStatus.IDLE)
         with _terminal(_claude(), backend):
             _assert_refused(backend, refuse_if_waiting=True)
+
+    @pytest.mark.parametrize("name", sorted(n for n in CAPTURED_DIALOGS if "preview" in n))
+    def test_guarded_web_text_is_refused_at_a_preview_with_its_choices_cut_off(self, name):
+        """herdr-app reads only the visible rows: a low screen starts inside the preview."""
+        rows = CAPTURED_DIALOGS[name].rstrip("\n").split("\n")
+        cursor = max(i for i, row in enumerate(rows) if row.startswith("❯ 1. "))
+        rail = max(i for i, row in enumerate(rows) if "Chat about this" in row) - 1
+        assert rail - cursor > 8
+        for start in range(cursor + 1, rail + 1):
+            backend = _backend("\n".join(rows[start:]), native=TerminalStatus.IDLE)
+            with _terminal(_claude(), backend):
+                _assert_refused(backend, refuse_if_waiting=True)
+                assert ts.question_on_screen("term-1") is True
 
     @pytest.mark.parametrize("name", sorted(LOOKALIKE_PANES))
     def test_guarded_web_text_goes_out_when_only_the_words_are_there(self, name):
