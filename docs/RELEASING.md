@@ -275,8 +275,8 @@ The design behind the `release-deploy` environment and the three jobs that decla
     - `proof` fails on an empty key before its push. `with_deploy_key.sh` makes that check
       before it runs the push, and every push in `proof` runs through it. The script is
       compared whole from its first command to the end of that check;
-    - `proof` reads from and pushes to only the SSH address of this repository. The step names
-      it in `REMOTE`, and that value is compared whole.
+    - `proof` uses the key only on the SSH address of this repository. The step that pushes
+      names it in `REMOTE`, and that value is compared whole.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package
