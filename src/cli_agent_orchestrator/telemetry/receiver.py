@@ -397,9 +397,9 @@ def _connect() -> int:
         return 1
     if proxies := intake.proxies_in_the_way(os.environ):
         say(
-            f"a proxy is set ({', '.join(proxies)}), and NO_PROXY and no_proxy do not both leave "
-            f"out {intake.HOST}, so the records might not arrive. Add {intake.HOST} to both "
-            "variables, then run this command again and start Claude Code in the same shell."
+            f"a proxy is set ({', '.join(proxies)}). Set no_proxy or NO_PROXY. Each list that "
+            f"is set must include {intake.HOST} or be exactly *. Then run this command again "
+            "and start Claude Code in the same shell."
         )
         return 1
     try:

@@ -62,8 +62,9 @@ the state `kept_elsewhere`, if
 
 - the settings of the user, the project or a managed policy name anything about telemetry or a proxy,
   or can't be read. A policy that only sets other things doesn't count;
-- a proxy is set in the agent's shell, also by a start-up file, and `NO_PROXY` does not name
-  `127.0.0.1` or `*` (and `no_proxy` too, if it is set);
+- a proxy is set in the agent's shell, including by a start-up file, and the loopback exception
+  is missing. At least one of `no_proxy` and `NO_PROXY` must be set, and each list that is set must
+  include `127.0.0.1` or be exactly `*`;
 - the agent's shell has another `HOME` than cao-server, or this check fails there, for example
   without `awk` or `mv`. A failed check never stops the agent, also with `set -e`;
 - the agent's shell is not bash, zsh or sh. The state is then `unsupported`.
@@ -90,9 +91,10 @@ Run the printed `claude --settings <file>` for one Claude Code.
   Make a new file for each Claude Code; at most 64 keys work at a time.
 - **CAO does not look at whether this Claude Code already sends its records somewhere else. With
   this file they go to CAO instead.** Metrics and traces are turned off for that run.
-- Run the printed command in the same shell. If a proxy is set there, `NO_PROXY` must name
-  `127.0.0.1`, and `no_proxy` too if it is set; otherwise the command stops and makes no key. It does
-  not see a proxy that is set in Claude Code's own settings.
+- If a proxy is set, `--connect-claude` requires at least one of `no_proxy` and `NO_PROXY`.
+  Each list that is set must include `127.0.0.1` or be exactly `*`. If the check fails,
+  `--connect-claude` makes no key. Run the printed command in the same shell with the same
+  proxy settings. The check sees shell variables only.
 - A managed policy of your organization stays above this file, also for the proxy.
 
 ## What is in the file

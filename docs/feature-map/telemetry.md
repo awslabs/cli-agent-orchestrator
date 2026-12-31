@@ -43,6 +43,9 @@ fake claude ready
 - **The port can answer before the receiver is ready.** Another program can take the saved port.
   CAO checks the lock holder (`telemetry/intake.py:142`). Free the port, or follow the steps for
   changing it in [the receiver guide](../telemetry.md#the-receiver).
+- **The launch says `kept_elsewhere`.** CAO preserves a telemetry or proxy route from user, project
+  or managed settings (`telemetry/launch.py:211`). Review those settings and check the shell's
+  loopback exception using [the telemetry guide](../telemetry.md#when-cao-leaves-an-agent-alone).
 - **Coverage can show uncertainty after `/clear`.** CAO joins the two IDs when one export and scope
   contain the consecutive boundary records in rising time order (`telemetry/coverage.py:79`). Check
   the sequence numbers in the stored records before counting missing records.

@@ -582,6 +582,9 @@ def test_a_proxy_stops_before_a_key_exists(home, monkeypatch, capsys):
             assert receiver.main(["--connect-claude"]) == stops, (name, more)
         said = capsys.readouterr().err
         assert (f"({name})" in said) == bool(stops) and "PLANT" not in said
+        if stops:
+            assert "Set no_proxy or NO_PROXY" in said
+            assert "Each list that is set must include 127.0.0.1 or be exactly *" in said
         assert len(list((home / "telemetry/launches").glob("*.settings.json"))) == max(
             0, number - 4
         )
