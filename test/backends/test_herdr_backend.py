@@ -1108,6 +1108,16 @@ class TestHerdrBackendCommands:
         ):
             assert backend.get_pane_shell("s", "w") == "zsh"
 
+    @pytest.mark.parametrize("case", ["nested-shell", "agent-gone-helper-left"])
+    def test_launch_shell_is_unknown_when_its_pid_is_absent(self, backend, case):
+        answer = HERDR_ANSWERS[case]
+        pane_id = answer["result"]["process_info"]["pane_id"]
+        with (
+            patch.object(backend, "_resolve_pane_id_from_window", return_value=pane_id),
+            patch.object(backend, "_run_herdr", return_value=_completed(stdout=json.dumps(answer))),
+        ):
+            assert backend.get_pane_shell("s", "w") is None
+
     @patch("subprocess.run")
     def test_pipe_pane_is_noop(self, mock_run, backend):
         """pipe_pane should be a no-op (no subprocess calls)."""
