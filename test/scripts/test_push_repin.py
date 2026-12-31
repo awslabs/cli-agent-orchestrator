@@ -34,7 +34,7 @@ class World:
         for root in ROOTS:
             self.write(f"{root}/pin.json", "1.0.0\n")
         # git can be told to skip a submodule in every comparison.
-        ignored = '[submodule "s"]\n\tpath = agent-plugin/s\n\turl = ./s\n\tignore = all\n'
+        ignored = '[submodule "s"]\n\tpath = agent-plugin\n\turl = ./s\n\tignore = all\n'
         self.write(".gitmodules", ignored)
         self.base = self.commit("chore: init")
         self.git("push", "-q", str(self.origin), "HEAD:refs/heads/main")
@@ -134,9 +134,11 @@ def test_a_whole_root_that_the_repin_deleted_is_compared(
     assert world.main() == landed
 
 
-def test_a_submodule_that_only_main_has_is_compared(world: World) -> None:
-    commit = world.repin()
-    world.git("update-index", "--add", "--cacheinfo", f"160000,{world.base},agent-plugin/s")
+def test_a_submodule_in_the_place_of_a_deleted_root_is_compared(world: World) -> None:
+    """Its ``ignore = all`` in ``.gitmodules`` would leave it out of the comparison."""
+    world.git("rm", "-q", "-r", "agent-plugin")
+    commit = world.commit("chore(agent-plugin): repin packages to v1.0.1")
+    world.git("update-index", "--add", "--cacheinfo", f"160000,{world.base},agent-plugin")
     world.git("commit", "-q", "-m", "fix: landed meanwhile")
     landed = world.git("rev-parse", "HEAD")
     world.git("push", "-q", str(world.origin), f"{landed}:refs/heads/main")
