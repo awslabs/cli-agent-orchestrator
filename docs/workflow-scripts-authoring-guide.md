@@ -56,6 +56,8 @@ emit_output({"reviewed": True})
   whole script at `WORKFLOW_SCRIPT_TIMEOUT` (8,700 s), so a step cannot wait
   longer than what is left of that budget, and a larger `max_waiting` has no
   effect there.
+- **Both step calls accept `produces=[...]` through `**opts`:** the files that the
+  step has to write. See "Declaring the files a step writes" below.
 - **`StepHandle` has six fields:** `.step_id`, `.terminal_id`, `.output`,
   `.status`, `.replayed`, and `.waited_seconds`. **`.replayed` qualifies
   `.terminal_id`.** When it
@@ -235,6 +237,75 @@ to declare a policy, and `run_step` only to declare none. For the same reason,
 statically either, and validates as `unverifiable-recovery-policy` — pass
 `recovery=` explicitly if you want it seen.
 
+## Declaring the files a step writes
+
+An agent can answer "I wrote the plan" without writing it, and a file from an
+earlier run can hide that. Declare the files, and the server checks them before
+the step counts as completed:
+
+```python
+handle = step(
+    "claude_code", "planner", "Write the plan to docs/plan.md",
+    recovery="idempotent",
+    produces=["docs/plan.md"],
+)
+```
+
+The server reads the files before it creates the terminal and again after the
+answer. The step completes only if no file is empty, and each one is new or its
+content changed since the step began. This is the `artifact_present@1` check of
+[task records](tasks.md#check-kinds), so a `touch` or the same bytes written again do
+not count. A task keeps its first baseline when it is reassigned. A step takes a new
+one on every attempt.
+
+- **Paths** are relative to the step's `working_directory`. Without one, they are relative
+  to the directory of the terminal in `caller_id`, if you pass it, or else to the run's
+  project root. An absolute path, or a path or symlink that leads outside, is refused.
+  Give 1 to 16 paths. `produces` cannot be combined with `use_worktree=True` (HTTP 422).
+- **Failure** is an HTTP 502 with `kind="produces_failed"`. The message names each file
+  that failed and says whether it is missing, empty, unchanged or unreadable (for example
+  a folder, or more than 64 MiB). Then it quotes the agent's answer, or the last 512
+  characters of a long one, because that often says why. Secrets that CAO recognizes are
+  redacted. An empty answer, for example an empty turn of Codex CLI, adds no quote. If CAO
+  found no answer on the agent's screen, a line that begins with `[NO RESPONSE` or
+  `[PARTIAL RESPONSE` says so instead. With some providers, for example Cursor CLI, such a
+  step fails before the files are checked, as an HTTP 500 with
+  `kind="extraction_failed"`. The step is stored as failed. If an agent ran, a resume
+  replays it only with `--decide <step_id>=skip`, and then its `.status` is `failed`. A
+  path that is refused, or a file that cannot be read before the step, fails the step
+  before an agent starts, and the message names the first one. If no agent ever ran for
+  the step, `skip` replays nothing: with `idempotent` or `reconcile` a resume runs the
+  step again, whatever you decide, and otherwise the step needs `rerun`.
+- **A rerun reads the files again.** A file that an earlier attempt finished now counts
+  as an old one, so the rerun fails if the agent leaves it alone or writes the same
+  bytes. This happens after an attempt that wrote only some of its files, that timed
+  out or had another error after it wrote them, or whose run stopped before the step was
+  stored. The same rule applies to a retry under a new `step_id`. Before you rerun the step,
+  make sure the previous agent has stopped writing.
+
+  1. Find the step in `cao workflow status <run-id> --json`. Note its `terminal_id` if present.
+  2. If the step's `error_kind` is `timeout` or the step is still `running` because
+     `cao-server` stopped, run `cao agent status <terminal_id>`.
+  3. If `cao agent status` still finds the terminal, the agent may still be writing.
+     Close the terminal with `cao agent cancel --delete <terminal_id>` in a shell outside CAO.
+     Inside another agent's terminal, CAO refuses the command unless that terminal's ID
+     matches the step's `caller_id`. If CAO refuses, ask the user to run the command outside CAO.
+  4. Once the agent has stopped writing, delete the files the previous attempt created.
+     Restore the files it only edited. Alternatively, have the agent write new content
+     to each file on the rerun.
+- **Limits.** The check shows that a file changed while the step ran, not which agent
+  changed it: give parallel steps different files. The files are read one by one,
+  so background writers have to finish before the agent answers. The reads are not part of
+  `timeout`. They share the 30 seconds that the client adds to its own time limit, if any.
+- **A replay needs the same list.** A replayed step returns its stored result and does not
+  read the files again. The order of the list does not matter. With another list a
+  completed step diverges, as it does with another prompt.
+- **After an upgrade, restart `cao-server`.** A server from before this option ignores it
+  without an error and stores the step without a check. When you resume such a run, a
+  completed step diverges although the script is the same. Prepare the files as for any
+  rerun, then run `cao workflow resume <run-id> --decide <step_id>=rerun`.
+- **YAML steps** have no `produces`: the spec is refused as invalid.
+
 ## Resume re-executes the script, and the server decides each step
 
 `step()` and `run_step()` behave **identically** whether the surrounding script
@@ -255,11 +326,11 @@ step's key, that step **diverges** and the run fails with
 `ReplayDivergenceError`.
 
 Replay is decided from the step's *execution-affecting* inputs — the provider,
-the agent profile name, the prompt, and the other fields that determine what
-actually runs. Change one of them at the same step key and the step diverges
-rather than replaying. Only the agent profile's **name** counts, not its
-contents: edit the profile and the step still replays under its old
-definition.
+the agent profile name, the prompt, the files in `produces`, and the other
+fields that determine what actually runs. Change one of them at the same step
+key and the step diverges rather than replaying. Only the agent profile's
+**name** counts, not its contents: edit the profile and the step still replays
+under its old definition.
 
 So a resume no longer repeats completed work by default, and the old advice to
 "design for repeated steps" is now a fallback rather than the rule. What you
@@ -297,9 +368,11 @@ standing authorisation for a later one, and must never be presented to a user
 as though it were.
 
 A divergence arrives the same way, as a `409` with `kind: "diverged"`, and
-`str(exc)` shows `(diverged)` too, but it has a different remedy: there is no
-decision to make, because the fix is to look at what changed in the script at
-that step key.
+`str(exc)` shows `(diverged)` too, but it has a different remedy: look at what
+changed in the script at that step key. There is no decision to make, with one
+exception: a step with `produces` that an older server stored needs
+`--decide <step_id>=rerun` (see
+[Declaring the files a step writes](#declaring-the-files-a-step-writes)).
 
 **Do not let a blanket `except ShimError` swallow either one.**
 `ShimHTTPError` is a `ShimError`, so a catch-all written for per-unit timeout

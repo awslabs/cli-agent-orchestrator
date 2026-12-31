@@ -466,8 +466,9 @@ cao memory vault migrate --scope project
 cao memory vault migrate --scope global
 ```
 
-Review `planned`, `failed`, `errors`, `skipped_vault_authoritative` and
-`lossy_fields` with the user
+Review `planned`, `failed`, `errors`, `skipped_vault_authoritative`,
+`lossy_fields` and `source_kept` (notes that `--delete-source` would not move)
+with the user
 before considering a migration. Applying migration writes managed files and
 receipts and makes retained native copies dormant. If the user wants that
 separate operation, use the

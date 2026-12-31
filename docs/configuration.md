@@ -260,6 +260,27 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `startup_prompt_handler_timeout` | `20` | Idle gap, in seconds, between consecutive startup prompts (e.g. workspace trust / bypass dialogs, Kimi's upgrade dialog, Antigravity's trust/survey dialogs, Codex's trust and update dialogs). The handler polls and resets this timer each time it answers a prompt; it only starts counting once the FIRST prompt has been handled, so a first dialog arriving later than this value (e.g. a cold/containerized start) is still caught — before any prompt is seen, only `provider_init_timeout` bounds the wait. Once at least one prompt has been handled, the handler exits after this many seconds pass with no further prompt. |
 | `state_buffer_max` | `32768` | Bytes of raw terminal output `StatusMonitor` keeps per terminal for raw-path status detection and `GET /terminals/{id}/output` (`mode=full`). Not unbounded scrollback — a long, chatty session is truncated to this trailing window; raise it if a still-pending prompt is getting evicted before it's read back. |
 
+The following file settings apply to new launches of the named provider.
+A profile can override each one. To clear a CAO default, find the settings
+file with `cao config path` and remove the key from the `server` object.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `claude_prompt_cache_ttl` | `null` | Main-conversation cache lifetime. Accepts `5m` or `1h`. Requires Claude Code 2.1.242 or later. |
+| `claude_auto_compact_tokens` | `null` | Auto-compaction window, at least 100,000 tokens. Claude Code bounds it by the model's context window. Requires Claude Code 2.1.221 or later. |
+| `codex_auto_compact_tokens` | `null` | Positive integer token threshold for Codex automatic compaction. |
+
+CAO checks the Claude Code version in the launch pane when either Claude
+setting applies. With fish, the probe requires version 3.4.0 or later for
+quoted `$(...)` command substitution. [fish 3.4 release notes](https://fishshell.com/docs/3.4/relnotes.html)
+
+CAO names conflicting environment switches in the pane if they disable
+caching, force a shorter cache, or disable auto-compaction.
+For these options, the corresponding variables in a Claude Code settings
+file’s `env` block take precedence over the values CAO passes. See
+[Cache lifetime and compaction](agent-profile.md#cache-lifetime-and-compaction)
+for profile fields and when to choose a longer cache.
+
 ### Memory (`memory`)
 
 | Setting | Default | Description |
@@ -270,6 +291,7 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `receipt.enabled` | `false` | Opt into [worker write receipts](memory.md#worker-write-receipts). Nested under `memory.receipt`; no environment override. |
 | `usage_receipt.enabled` | `false` | Opt into [usage receipts](memory.md#usage-receipts): what `memory_recall` returns to agents and which notes they open with `memory_get`. Only a literal `true` turns it on. Nested under `memory.usage_receipt`; no environment override. |
 | `store_scope_feedback.enabled` | `false` | Opt into a one-line scope reach description on successful MCP stores and an advisory two-call move (store in project, then forget global only after success) for newly created repository-specific global notes. Set with `cao config set memory.store_scope_feedback.enabled true`. |
+| `store_similar.enabled` | `false` | List up to three [similar existing notes](memory.md#memory_store) in the reply to a new note. Nested under `memory.store_similar`; no environment override. |
 | `compile_mode` | `"llm"` | `llm` or `append`. `append` skips the LLM wiki-compiler entirely. |
 | `parser.lenient` | `true` | Parse header-valid native topics without canonical entry headings. Set to `false` to restore legacy parsing. |
 | `recall.v2_fields` | `false` | Add `fact_date`, `edited_at`, `match`, `status`, and `earlier_entries` to recall results. Env override: `CAO_MEMORY_RECALL_V2_FIELDS`. |
@@ -560,7 +582,7 @@ Lineage ([design](design/data-foundation-p0.md)). Lifecycle events are the `even
 
 | Setting | Default | Description |
 |---------|---------|--------------|
-| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. Pruned at startup. |
+| `spawn_edges.retention_days` | `90` | Days, counted from when a launch started, that its lineage row is kept once the launch has ended. `0` keeps them forever. A live launch keeps its row whatever its age, so a launch that ran longer than the window loses its row at the first prune after it ends. An ended launch also keeps its row while a kept row names it as the parent, so the chain above a live agent stays whole. Pruned at startup. |
 
 `spawn_edges` rows are written on every launch. No setting turns them off. They hold ids, the spawn primitive, the parent or root reason and trace ids, never message content.
 
@@ -652,7 +674,8 @@ agents file backlog requests with `caller_id` and registers the four backlog MCP
 tools, and it takes effect only while attempts are effective in a local
 installation ([agents and MCP](backlog.md#agents-and-mcp)). The
 `backlog.wake` block (default off) turns on [wakes](backlog.md#wakes), as a dry run or for real;
-it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. With a mode of `dry_run` or `on`, a bad value in it,
+it needs effective attempts, and `"mode": "on"` also needs `backlog.mcp.enabled`. In `on`, `backlog.wake.message` (default
+`false`) also [sends an idle conductor a message](backlog.md#waking-an-idle-conductor). With a mode of `dry_run` or `on`, a bad value in it,
 an unknown mode, or a `wake` value that isn't an object reports
 `"wake": "invalid_settings"` and behaves as off. None of these
 settings appears in the config output. Restart the server, and the MCP server,
@@ -742,6 +765,7 @@ A number of other `CAO_*` variables (runtime/process-identity vars like `CAO_TER
 | Env var | Default | Type | Purpose |
 |---|---|---|---|
 | `CAO_HOME_DIR` | `~/.aws/cli-agent-orchestrator` | str (path) | Base directory for all CAO state. See [Data directory](#data-directory-cao_home_dir) above. |
+| `CAO_INBOX_HOLD_WARNING_MINUTES` | `10` | float (minutes) | How long an open dialog may hold a terminal's inbox messages on the herdr backends before the server log gets one WARNING. A value that is not a positive number is ignored. It never causes a delivery. See [Inbox delivery](inbox-delivery.md). |
 | `CAO_INSTANCE_LABEL` | *(none)* | str | A short name for this server, such as `Cluster Mode`. `GET /health` reports it as `instance_label`, and the web UI shows it beside the title and in the browser tab, so two open UIs (a local server and a cluster supervisor) can be told apart. Display only. `/health` is open in every auth mode, so anyone who can reach the server can read it: do not put anything private in it. |
 
 Rendered-screen status detection adds `CAO_PYTE_STATUS` (default `true`) and `CAO_PYTE_MIDBURST_PROBE_S` (default `1.0`, the minimum interval between mid-burst PROCESSING probes; see [Event-Driven Architecture](event-driven-architecture.md#status-monitor-servicesstatus_monitorpy--publisher--consumer)), both read in `constants.py`. The pipe-pane liveness watchdog (issue #388, `services/fifo_reader.py`) adds seven more of these ad-hoc vars, read directly via `_env_int`/`_env_float` in `constants.py` rather than through `ConfigService` — they have no `settings.json` mapping like the rows in the table above (`CAO_PIPE_LIVENESS_CHECK_INTERVAL_S` reads through `_env_positive_float` and `CAO_PIPE_LIVENESS_FRAME_MATCH_MIN_FOLDED` through `_env_positive_int`, and both replace a non-positive value with the default; the rest read via `_env_int`/`_env_float`):

@@ -140,13 +140,20 @@ def _run_in_session(
     stdin: bytes | None,
     max_output: int | None,
 ) -> subprocess.CompletedProcess[Any]:
-    # A capped run writes to a file, whose size can be watched while git runs.
+    # A capped run writes to a file, whose size can be watched while git runs. Its stdin comes
+    # from a file too: on Python 3.11 and 3.12, communicate() never sends the rest of its input
+    # once a timeout has interrupted it (python/cpython#141473).
     capture = None if max_output is None else tempfile.TemporaryFile()
+    feed = None
     try:
+        if capture is not None and stdin is not None:
+            feed = tempfile.TemporaryFile()
+            feed.write(stdin)
+            feed.seek(0)
         process = subprocess.Popen(
             argv,
             cwd=cwd,
-            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+            stdin=feed or (subprocess.DEVNULL if stdin is None else subprocess.PIPE),
             stdout=capture or subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=text,
@@ -157,7 +164,7 @@ def _run_in_session(
             if capture is None or max_output is None:
                 stdout, stderr = process.communicate(stdin, timeout=timeout)
             else:
-                stderr = _wait_capped(process, capture, stdin, timeout, max_output)
+                stderr = _wait_capped(process, capture, timeout, max_output)
                 capture.seek(0)
                 stdout = capture.read()
         except (subprocess.TimeoutExpired, _OutputTooLarge):
@@ -168,15 +175,15 @@ def _run_in_session(
             process.communicate()
             raise
     finally:
-        if capture is not None:
-            capture.close()
+        for file in (capture, feed):
+            if file is not None:
+                file.close()
     return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 def _wait_capped(
     process: subprocess.Popen[Any],
     capture: IO[bytes],
-    stdin: bytes | None,
     timeout: float,
     max_output: int,
 ) -> Any:
@@ -186,10 +193,9 @@ def _wait_capped(
     while not done:
         try:
             left = max(0.0, deadline - time.monotonic())
-            _, stderr = process.communicate(stdin, timeout=min(0.1, left))
+            _, stderr = process.communicate(timeout=min(0.1, left))
             done = True
         except subprocess.TimeoutExpired:
-            stdin = None  # communicate goes on with what it was given.
             if time.monotonic() >= deadline:
                 raise
         if os.fstat(capture.fileno()).st_size > max_output:

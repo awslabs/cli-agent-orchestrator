@@ -110,6 +110,8 @@ GATE_CASE_DATA = [
         for result in ("failure", "cancelled", "timed_out", "skipped")
     ],
     ({"test": "skipped"}, "push", UPSTREAM_REPOSITORY),
+    ({"test": "failure", "coverage-ratchet": "skipped"}, "pull_request", UPSTREAM_REPOSITORY),
+    ({"test": "success", "coverage-ratchet": "failure"}, "merge_group", UPSTREAM_REPOSITORY),
     ({"filtered-gate": "success"}, "merge_group", UPSTREAM_REPOSITORY),
     ({"filtered-gate": "failure"}, "merge_group", UPSTREAM_REPOSITORY),
     *[
@@ -280,7 +282,10 @@ def test_every_filtered_condition_and_gate_mapping_refer_to_the_same_filter():
     }
     assert mapping == expected
     assert set(jobs["filtered-gate"]["needs"]) == set(mapping) | {"changed-paths"}
-    assert set(jobs["changed-paths"]["outputs"]) == set(FILTERS) | set(EXCLUDE_FILTERS)
+    # `python` reaches ci.yml as `unit_matrix`, the Unit Tests legs it selects.
+    assert set(jobs["changed-paths"]["outputs"]) == (
+        set(FILTERS) | set(EXCLUDE_FILTERS) - {"python"} | {"unit_matrix"}
+    )
     for job_id, filter_name in mapping.items():
         assert jobs[job_id]["if"] == (
             "${{ needs.changed-paths.outputs." + filter_name + " == 'true' }}"
@@ -502,17 +507,22 @@ def test_unit_tests_always_run_and_drop_only_the_3_11_leg_for_non_python_changes
     assert job["needs"] == ["changed-paths"]
     assert "test" in jobs["ci-gate"]["needs"]
     assert "test" not in jobs["filtered-gate"]["needs"]
-    assert job["strategy"]["matrix"]["python-version"] == (
-        "${{ fromJSON(needs.changed-paths.outputs.python == 'true'"
-        ' && \'["3.11", "3.12"]\' || \'["3.12"]\') }}'
-    )
-    # The leg that claims the must-run gate, uploads the ratchet report and
-    # installs Trivy is the one that always runs.
+    assert job["name"] == "Unit Tests (${{ matrix.label }})"
+    assert job["strategy"] == {
+        # One failed part must not cancel the others: re-running failed jobs then
+        # repeats that part alone.
+        "fail-fast": False,
+        "matrix": "${{ fromJSON(needs.changed-paths.outputs.unit_matrix) }}",
+    }
+    # The leg that claims the must-run gate, uploads its coverage and installs
+    # Trivy is the one that always runs.
     steps = {step.get("name"): step for step in job["steps"]}
     assert steps["Install Trivy for inventory regressions"]["if"] == (
         "matrix.python-version == '3.12'"
     )
-    assert steps["Upload coverage ratchet report"]["if"] == "matrix.python-version == '3.12'"
+    assert steps["Upload the part's coverage and report"]["if"] == (
+        "matrix.python-version == '3.12'"
+    )
 
 
 def test_changed_paths_is_bounded_because_unit_tests_and_filtered_jobs_wait_on_it():
@@ -538,10 +548,78 @@ def test_only_the_3_12_unit_leg_measures_coverage():
         "${{ matrix.python-version == '3.11' && '--no-cov' || '' }}"
     )
     assert "--no-cov" not in run["run"], "3.12 must keep measuring coverage"
-    assert "--cov-fail-under=80" in run["run"]
-    for name in ("Upload coverage to Codecov", "Upload coverage ratchet report"):
-        upload = next(step for step in steps if step.get("name") == name)
-        assert upload.get("if") == "matrix.python-version == '3.12'", name
+    # A part covers less than the suite, so no limit may be checked on one.
+    assert "--cov-fail-under" not in run["run"]
+    upload = next(step for step in steps if "upload-artifact@" in step.get("uses", ""))
+    assert upload.get("if") == "matrix.python-version == '3.12'"
+
+
+def test_the_limits_are_checked_only_after_every_part_is_combined():
+    """#1726: a part alone passes no floor, and a missing part must not pass one either."""
+    jobs = _ci_jobs()
+    run = next(
+        step for step in jobs["test"]["steps"] if step.get("name") == "Run unit tests with coverage"
+    )
+    assert run["env"]["CAO_TEST_PART"] == "${{ matrix.part }}"
+    assert run["env"]["CAO_TEST_PART_REPORT"] == ("unit-part/report-${{ strategy.job-index }}.json")
+    # Packing binds the coverage file to its report; the check refuses any other file.
+    pack = next(s for s in jobs["test"]["steps"] if s.get("name") == "Pack the part's coverage")
+    assert pack["if"] == "matrix.python-version == '3.12'"
+    assert pack["env"] == {"JOB_INDEX": "${{ strategy.job-index }}"}
+    assert pack["run"] == (
+        'uv run python scripts/unit_test_parts.py pack "unit-part/report-$JOB_INDEX.json"'
+    )
+    upload = next(s for s in jobs["test"]["steps"] if "upload-artifact@" in s.get("uses", ""))
+    # strategy.job-index is unique per leg; `/` in matrix.part is not allowed in a name.
+    assert upload["with"]["name"] == "unit-part-${{ strategy.job-index }}"
+    assert upload["with"]["path"] == "unit-part/"
+    # Skipping it would hide a missing part, so a missing file is an error here.
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    ratchet = jobs["coverage-ratchet"]
+    assert ratchet["needs"] == ["test", "cao-mcp-apps"]
+    assert 10 <= ratchet["timeout-minutes"] <= 30, "a hang must not hold the gate for 360 min"
+    # A failed 3.11 leg or MCP Apps job must not cost the Codecov upload. A failed part
+    # still fails this job: its artifact is missing. ci-gate fails on every other result.
+    assert ratchet["if"] == "${{ !cancelled() }}"
+    assert "continue-on-error" not in ratchet
+    assert not any("if" in s or "continue-on-error" in s for s in ratchet["steps"])
+    download = next(
+        s for s in ratchet["steps"] if s.get("with", {}).get("pattern") == "unit-part-*"
+    )
+    assert download["with"]["path"] == "unit-parts" and download["with"]["merge-multiple"]
+    names = [step.get("name") for step in ratchet["steps"]]
+    combine = next(s for s in ratchet["steps"] if s.get("name") == "Check and combine the parts")
+    assert combine["env"] == {"UV_PYTHON": "3.12", "CAO_MUST_RUN": "unit"}
+    order = [
+        "scripts/unit_test_parts.py check unit-parts",
+        "coverage combine unit-parts/coverage-*",
+        "coverage xml",
+        "coverage json",
+        # Unrounded like pytest-cov's --cov-fail-under: without a precision,
+        # coverage.py rounds 79.6 up to 80 and passes it.
+        "coverage report --show-missing --precision=2 --fail-under=80",
+    ]
+    positions = [combine["run"].index(command) for command in order]
+    assert positions == sorted(positions)
+    assert names.index(combine["name"]) < names.index("Upload coverage to Codecov")
+    assert names.index(combine["name"]) < names.index("Coverage ratchet")
+    # The frontend summary is missing when MCP Apps fails, so the upload comes first.
+    frontend = names.index("Download frontend coverage summary")
+    assert names.index("Upload coverage to Codecov") < frontend
+
+
+def test_a_part_can_be_re_run_days_later():
+    """Re-running one failed job needs the other jobs' artifacts from the first attempt."""
+    jobs = _ci_jobs()
+    uploads = [
+        step["with"]["retention-days"]
+        for job_id in ("test", "cao-mcp-apps")
+        for step in jobs[job_id]["steps"]
+        if "upload-artifact@" in step.get("uses", "")
+        and step["with"]["name"].startswith(("unit-part-", "coverage-ratchet-"))
+    ]
+    assert uploads == [7, 7]
 
 
 # Bare names too: `from sys import version_info`, `platform.python_version_tuple()`.

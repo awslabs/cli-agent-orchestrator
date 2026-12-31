@@ -949,6 +949,24 @@ def test_set_kind_uses_preamble_id_and_leaves_body_id_like_line_alone():
     assert read_kind(result) == "state"
 
 
+@pytest.mark.parametrize(
+    "after_id",
+    [
+        " <!-- cao-kind: future --> ",
+        "<!-- cao-kind: None -->",
+        "<!-- cao-kind:  state -->",
+        "<!-- cao-kind: state --> extra",
+        "\n<!-- cao-kind: state -->",
+        "## entry\n<!-- cao-kind: state -->",
+    ],
+)
+def test_kind_ignores_non_metadata_lines(after_id):
+    topic = f"# topic\n<!-- id: x -->\n{after_id}\n"
+
+    assert read_kind(topic) is None
+    assert set_kind(topic, None) == topic
+
+
 _TOPIC_SHAPES = [
     "# topic\n<!-- id: x | scope: global -->\n\n## 2025-01-01T00:00:00Z\n\nbody\n",
     "# topic\n<!-- id: x -->\n<!-- cao-kind: ruling -->\n\n## entry\nbody\n",
@@ -1229,7 +1247,12 @@ def test_remote_older_owner_refuses_kind(monkeypatch):
         )
 
 
-def test_v1_skips_state_and_unset_note_remains_identical(service, tmp_path):
+@pytest.mark.parametrize(
+    "kind_line",
+    ["<!-- cao-kind: state -->", "<!-- cao-kind: state --> ", " <!-- cao-kind: state -->"],
+    ids=["canonical", "trailing-space", "leading-space"],
+)
+def test_v1_skips_state_and_unset_note_remains_identical(service, tmp_path, kind_line):
     context = {
         "terminal_id": "reader",
         "session_name": "synthetic",
@@ -1238,6 +1261,11 @@ def test_v1_skips_state_and_unset_note_remains_identical(service, tmp_path):
     }
     asyncio.run(service.store("Deploy synthetic pipeline.", scope="global", key="pipeline"))
     asyncio.run(service.store("Hidden state pipeline.", scope="global", key="status", kind="state"))
+    path = service.get_wiki_path("global", None, "status")
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("<!-- cao-kind: state -->", kind_line),
+        encoding="utf-8",
+    )
     with patch(
         "cli_agent_orchestrator.services.memory_injection._generated_at",
         return_value="2025-01-01T00:00:00Z",
@@ -1652,17 +1680,27 @@ def test_owner_snippet_recall_reports_kind_through_the_gateway(
     assert recall(CURATOR_CONTEXT) == {"deploy-fact": ("fact", "deploy after review")}
 
 
-@pytest.mark.parametrize("topic_form", ["entries", "headingless", "compiled"])
-def test_snippet_and_exact_read_never_show_the_kind_line(service, topic_form):
+@pytest.mark.parametrize(
+    ("topic_form", "kind_line"),
+    [
+        ("entries", "<!-- cao-kind: ruling -->"),
+        ("headingless", "<!-- cao-kind: ruling -->"),
+        ("compiled", "<!-- cao-kind: ruling -->"),
+        ("headingless", " <!-- cao-kind: ruling --> "),
+    ],
+    ids=["entries", "headingless", "compiled", "headingless-with-spaces"],
+)
+def test_snippet_and_exact_read_never_show_the_kind_line(service, topic_form, kind_line):
     asyncio.run(service.store("Ship after review", scope="global", key="shape-rule", kind="ruling"))
     path = service.get_wiki_path("global", None, "shape-rule")
     preamble, entry = path.read_text(encoding="utf-8").split("\n## ", 1)
+    preamble = preamble.rstrip().replace("<!-- cao-kind: ruling -->", kind_line)
     if topic_form == "headingless":
-        path.write_text(f"{preamble.rstrip()}\n\nShip after review\n", encoding="utf-8")
+        path.write_text(f"{preamble}\n\nShip after review\n", encoding="utf-8")
     elif topic_form == "compiled":
         stamp = entry.splitlines()[0]
         path.write_text(
-            f"{preamble.rstrip()}\n<!-- cao-compiled: {stamp} entries=1 -->\n\n## {stamp}\n"
+            f"{preamble}\n<!-- cao-compiled: {stamp} entries=1 -->\n\n## {stamp}\n"
             "Ship after review\n",
             encoding="utf-8",
         )

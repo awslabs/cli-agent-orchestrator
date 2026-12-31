@@ -1,10 +1,11 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useStore } from '../store'
 import { api, TerminalMeta, sessionDescriptionRevision } from '../api'
-import { Bot, Zap, Package, Monitor, Terminal as TermIcon, Trash2, Mail, FileText, LogOut, Send, ChevronRight, ChevronDown, Users, Filter, ArrowDownUp } from 'lucide-react'
+import { Bot, Zap, Package, Monitor, Terminal as TermIcon, Trash2, FileText, LogOut, Send, ChevronRight, ChevronDown, Users, Filter, ArrowDownUp } from 'lucide-react'
 import { TerminalView } from './TerminalView'
 import { ConfirmModal } from './ConfirmModal'
 import { InboxPanel } from './InboxPanel'
+import { InboxButton } from './InboxButton'
 import { StatusBadge, STATUS_CONFIG } from './StatusBadge'
 import { OutputViewer } from './OutputViewer'
 import { AgentDescription } from './AgentDescription'
@@ -98,7 +99,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
   const [exitingTerminal, setExitingTerminal] = useState<string | null>(null)
   const [sendInputOpen, setSendInputOpen] = useState<Record<string, boolean>>({})
   const [sendInputValues, setSendInputValues] = useState<Record<string, string>>({})
-  const [sendingInput, setSendingInput] = useState<string | null>(null)
+  const [sendingInput, setSendingInput] = useState<string[]>([])
   const [agentTypeFilter, setAgentTypeFilter] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<string | null>(null)
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
@@ -236,19 +237,21 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
   }
 
   const handleSendInput = async (terminalId: string) => {
-    const message = (sendInputValues[terminalId] || '').trim()
-    if (!message) return
-    setSendingInput(terminalId)
+    const typed = sendInputValues[terminalId] || ''
+    const message = typed.trim()
+    if (!message || sendingInput.includes(terminalId)) return
+    setSendingInput(prev => [...prev, terminalId])
     try {
       await api.sendInput(terminalId, message, true)
-      setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
+      // Keep what was typed while it was being sent.
+      setSendInputValues(prev => prev[terminalId] === typed ? { ...prev, [terminalId]: '' } : prev)
       showSnackbar({ type: 'success', message: 'Message sent' })
     } catch (error) {
       const failure = error as { status?: number; kind?: string }
       showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
         ? 'The agent is waiting for an answer: open it to answer.' : 'Failed to send message' })
     }
-    setSendingInput(null)
+    setSendingInput(prev => prev.filter(id => id !== terminalId))
   }
 
   const toggleSession = (name: string) => {
@@ -459,7 +462,6 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                             const relCreated = fmtRel(t.created_at)
                             const relActive = fmtRel(t.last_active)
                             const showActive = relActive && relActive !== relCreated
-                            const pendingInboxCount = t.pending_inbox_count ?? 0
                             return (
                               <div key={t.id} className="bg-gray-900/50 border border-gray-700/30 rounded-lg px-3 py-2 space-y-1.5">
                                 <div className="flex items-center justify-between max-lg:flex-wrap max-lg:gap-x-2 max-lg:gap-y-1">
@@ -489,19 +491,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                     <span className="text-[10px] text-gray-600">{t.provider}</span>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
-                                    <button
-                                      onClick={() => setInboxTerminalId(t.id)}
-                                      className="relative p-1 text-gray-500 hover:text-white bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors"
-                                      title="Inbox"
-                                      aria-label={pendingInboxCount > 1 ? `Inbox: ${pendingInboxCount} pending messages` : 'Inbox'}
-                                    >
-                                      <Mail size={12} />
-                                      {pendingInboxCount > 1 && (
-                                        <span aria-hidden="true" className="pointer-events-none absolute -top-2.5 -right-1 flex h-4 min-w-4 items-center justify-center whitespace-nowrap rounded-full bg-red-600 px-1 text-[10px] font-semibold leading-none text-white">
-                                          {pendingInboxCount}
-                                        </span>
-                                      )}
-                                    </button>
+                                    <InboxButton terminal={t} onClick={() => setInboxTerminalId(t.id)} compact />
                                     <button onClick={() => setOutputTerminalId(t.id)} className="p-1 text-gray-500 hover:text-white bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors" title="Output"><FileText size={12} /></button>
                                     <button onClick={() => setLiveTerminal({ id: t.id, provider: t.provider, agentProfile: t.agent_profile })} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-medium rounded-sm transition-colors"><Monitor size={12} />Terminal</button>
                                     <button onClick={() => setPendingExit(t)} disabled={exitingTerminal === t.id} className="p-1 text-gray-500 hover:text-amber-400 bg-gray-800 hover:bg-gray-700 rounded-sm transition-colors" title="Graceful Exit"><LogOut size={12} /></button>
@@ -533,7 +523,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                 ) : (
                                   <div className="flex items-center gap-1.5">
                                     <input type="text" value={sendInputValues[t.id] || ''} onChange={e => setSendInputValues(prev => ({ ...prev, [t.id]: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter') handleSendInput(t.id) }} placeholder="Type a message..." className="flex-1 bg-gray-900 border border-gray-700 text-gray-200 text-[11px] font-mono rounded-sm px-2 py-1 focus:border-emerald-500 focus:outline-hidden" autoFocus />
-                                    <button onClick={() => handleSendInput(t.id)} disabled={sendingInput === t.id || !(sendInputValues[t.id] || '').trim()} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-medium rounded-sm transition-colors"><Send size={10} /></button>
+                                    <button onClick={() => handleSendInput(t.id)} disabled={sendingInput.includes(t.id) || !(sendInputValues[t.id] || '').trim()} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-medium rounded-sm transition-colors"><Send size={10} />{sendingInput.includes(t.id) && 'Sending…'}</button>
                                   </div>
                                 )}
                               </div>

@@ -48,9 +48,21 @@ one supervisor answering.
   [Permission Bypass](../claude-code.md#permission-bypass). Step 9 backs up the key's prior
   state first; step 12 explains how to restore it. This guide also installs packages,
   changes `PATH`, writes CAO's home and a profile, and starts a server.
-- **Prerequisites:** macOS or Linux, a shell with `python3` on `PATH`, `curl` and `lsof`, and an account for one
-  provider: Claude Code, Codex or Kiro CLI. If one is missing, stop and ask. On anything
-  other than macOS or Linux, stop: CAO doesn't run there.
+- **Prerequisites:** Use Bash on macOS or Linux. Have `python3` on `PATH`, plus
+  `curl` and `lsof`, before preflight. For a checkout or a source install, also
+  have Git and CA certificates for HTTPS. On minimal Ubuntu or Debian images,
+  have the user run this line as root. On a machine with `sudo`, the user can
+  prefix each `apt-get` command with `sudo`. Run the rest of the guide as a normal
+  user.
+
+  ```bash
+  apt-get update && apt-get install -y python3 curl lsof ca-certificates git sudo
+  ```
+
+  For missing packages on other systems, have the user use the system package
+  manager. If `python3` is missing when you run preflight, follow the Python
+  instructions in step 2. A provider account is needed from step 5 onward
+  for the first supervisor launch.
 - **The first launch talks to a model.** The smoke test in step 11 sends one short prompt,
   which your provider account pays for.
 
@@ -64,7 +76,8 @@ The operator is the person responsible for the server and its launch environment
    writing the agent profile (step 8), launching (step 9), sending the smoke-test prompt
    (step 11) and every undo (step 12).
 3. **Logins, keys and `sudo` are the user's.** Never type at their prompts or handle a
-   token or a password. Hand them the exact command (steps 2, 5 and 10).
+   token or a password. Hand them the exact command (before preflight and in
+   steps 2, 5 and 10).
 4. **Never print secrets.** No bare `env` or `printenv`, no echoed values, no `cat` of a key
    file, no `cao env list`. Report variable names only
    (`awk 'BEGIN { for (key in ENVIRON) print key }' | sort`).
@@ -100,20 +113,31 @@ Read-only. Run it in the shell you will start `cao-server` from:
 ```bash
 uname -s                                   # Darwin or Linux
 command -v uv && uv --version
-command -v python3 || { echo 'python3 missing: stop and ask'; exit 1; }
-uv python find '>=3.11' 2>/dev/null || python3 --version
+if command -v python3; then
+  uv python find '>=3.11' 2>/dev/null || python3 --version
+else
+  echo 'python3 missing: follow step 2'
+fi
 tmux -V
-command -v curl lsof
+command -v lsof
 command -v cao && cao --version
-PORT="${CAO_API_PORT:-9889}"
-curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" || echo "nothing answers on port $PORT"
+if command -v curl; then
+  PORT="${CAO_API_PORT:-9889}"
+  curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" || echo "nothing answers on port $PORT"
+else
+  echo 'curl missing: install the preflight packages and retry'
+fi
 ```
 
 **What you should see:** `Darwin` or `Linux`; paths for `python3`, `curl` and `lsof`; and
-`nothing answers on port 9889`. Write down which of uv, Python 3.11+, tmux 3.3+ and `cao`
-are missing: step 2 installs only those. If `python3` is missing, stop and ask;
-`uv python install 3.12` does not guarantee a bare `python3` on `PATH`.
+`nothing answers on port 9889` (or the port you set). Record any missing uv,
+Python 3.11+, tmux 3.3+ or `cao`. Steps 2 and 3 cover those installs.
 
+- If `curl` or `lsof` is missing, have the user install the preflight packages
+  above and repeat the check.
+- If preflight prints `python3 missing: follow step 2`, install a system
+  `python3` using step 2. If it is still missing when you repeat the check, report
+  `python3 missing: stop and ask` and check the shell with the user.
 - A JSON line with `"service": "cli-agent-orchestrator"` means a CAO server already runs here.
   Stop and ask the user: they may want [Updating CAO](../updating.md), or a second server on
   another port (set `CAO_API_PORT` in every shell that uses it).
@@ -130,11 +154,15 @@ OK first. A command that needs `sudo` is a **user step**: the password is theirs
 <https://docs.astral.sh/uv/getting-started/installation/>). Prefer a package manager
 (`brew install uv` on macOS). If the user picks the standalone installer, download the
 script to a file, let them read it, and let them run it: never pipe a download into a shell.
-uv's installer puts `uv` in `~/.local/bin`.
+uv's installer puts `uv` in `~/.local/bin`. Open a new shell or follow the
+installer's instructions to add it to `PATH` before the checks below.
 
 **Python 3.11 or later.** CAO needs 3.11+ (`requires-python = ">=3.11"` in
-`pyproject.toml`). If `uv python find '>=3.11'` found none, either install one with the
-system's package manager, or let uv fetch a managed one (this downloads a Python build):
+`pyproject.toml`). If preflight could not find `python3`, have the user install
+it with the system package manager. On Ubuntu or Debian, use the package line
+above. The guide's checks need a `python3` command on `PATH`.
+Once that command is available, run `uv python find '>=3.11'`. If it finds no
+suitable interpreter, install a newer system Python or let uv fetch one:
 
 ```bash
 uv python install 3.12
@@ -198,14 +226,15 @@ uv tool install git+https://github.com/awslabs/cli-agent-orchestrator.git@main -
 uv tool install cli-agent-orchestrator --upgrade
 ```
 
-**What you should see:** the last line is
-`Installed 4 executables: cao, cao-mcp-server, cao-ops-mcp-server, cao-server`.
+**What you should see:** uv reports the installed executables. Current builds
+include `cao`, `cao-mcp-server`, `cao-ops-mcp-server`, `cao-server` and
+`cao-stop-hook`. Older builds may have fewer entries.
 
 ```bash
-uv tool list --show-paths | grep -A4 '^cli-agent-orchestrator'
+uv tool list --show-paths
 ```
 
-**What you should see:** `cli-agent-orchestrator v<version> (<path>)`, then the four
+**What you should see:** `cli-agent-orchestrator v<version> (<path>)`, then its
 executables, each under the folder `uv tool dir --bin` prints (`~/.local/bin` by default).
 
 - `No interpreter found` or a Python version error: step 2's Python check didn't pass.
@@ -525,7 +554,7 @@ Each of these stops something or removes files, so get the user's OK for each.
    uv tool uninstall cli-agent-orchestrator
    ```
 
-   This removes the four commands, but leaves CAO's home folder
+   This removes the installed commands and leaves CAO's home folder
    (`~/.aws/cli-agent-orchestrator/`, with its database, logs, memory and installed profile),
    the Kiro agent file `~/.kiro/agents/code_supervisor.json` if Kiro was installed, and
    the shared tmux server CAO may have started (with `exit-empty off` and an increased

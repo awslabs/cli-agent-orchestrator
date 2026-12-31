@@ -66,7 +66,8 @@ A supervisor pod in a CAO cluster already has both set, which is why
 | `CAO_INSTANCE_LABEL` | A short name for this server, shown beside the web UI's title and in the browser tab, and reported by `GET /health` as `instance_label`. Use it to tell two open UIs apart, such as a local server and a cluster supervisor. `/health` needs no token, so do not put anything private in it | *(none)* |
 | `CAO_PYTE_STATUS` | Enable pyte-rendered status detection | `true` |
 | `CAO_EAGER_INBOX_DELIVERY` | Deliver inbox messages during PROCESSING for capable providers | `false` |
-| `CAO_INBOX_SUBMIT_CONFIRMATION` | After each inbox delivery, wait for the receiver to start processing it and recover a swallowed Enter (issue #78). Adds up to 8s per recovery attempt on a dropped delivery, for that terminal only. Set `false` to restore paste-and-forget delivery | `true` |
+| `CAO_INBOX_SUBMIT_CONFIRMATION` | After each inbox delivery, wait for the receiver to start processing it and recover a swallowed Enter (issue #78). Adds up to 8s per recovery attempt on a dropped delivery, for that terminal only. Set `false` to turn this off; the next message for that terminal then waits for it to show work on the one before. After 8s without any, it goes out on the next delivery attempt, which can take up to about a minute | `true` |
+| `CAO_INBOX_TYPING_QUIET_SECONDS` | On tmux, an inbox message waits until nobody has used the receiver's window for this many seconds, unless its input box is known to be empty. This keeps the message out of a person's unsent text. If CAO can't read the input box, this wait ends after 5 times this number of seconds. The next delivery attempt then types the message, and it can join unsent text. Whole seconds: any other value gives `60`. `0` or a negative value turns the check off | `60` |
 | `CAO_DELEGATION_PICKUP_TIMEOUT_SECONDS` | How long an assigned worker may stay idle with no sign of work after a message is delivered to it before its waiting caller is forwarded its last response with a warning that the message may not have been picked up | `300` |
 | `CAO_ENABLE_WORKING_DIRECTORY` | Enable `working_directory` parameter on orchestration tools | `false` |
 | `CAO_ENABLE_SENDER_ID_INJECTION` | Auto-append supervisor terminal ID to assign messages | `true` |
@@ -108,4 +109,6 @@ cao env list
 cao env unset MY_API_KEY
 ```
 
-Variables in the `.env` file can be referenced in agent profiles using `${VAR}` syntax. Flow prompts use a separate mechanism: `[[key]]` placeholders filled from the flow script's JSON `output` object.
+A variable name cannot be empty, start with a single quote or a byte order mark, or contain `=`, `#`, whitespace or a lone surrogate.
+
+Variables in the `.env` file can be referenced in agent profiles using `${VAR}` syntax. A value is used as written: a `${VAR}` inside a value is not replaced. Flow prompts use a separate mechanism: `[[key]]` placeholders filled from the flow script's JSON `output` object.

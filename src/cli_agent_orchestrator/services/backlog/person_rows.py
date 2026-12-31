@@ -14,11 +14,13 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import facts, store, tasks, wakes
-from .models import LOCAL_OPERATOR
+from .models import LOCAL_OPERATOR, Principal
 
 # The listing order. An item keeps the first reason it meets.
 REASONS = (
     "conductor_unbound",
+    "wake_failing",
+    "wake_stalled",
     "approval_required",
     "person_accept",
     "delivered_check_failing",
@@ -65,7 +67,7 @@ def shared(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _own_leaf(leaf: dict) -> bool:
+def own_leaf(leaf: dict) -> bool:
     return bool(leaf["kind"] == "person_accepted@1" and leaf["who"] == LOCAL_OPERATOR.identity)
 
 
@@ -75,7 +77,7 @@ def _passes_on_acceptance(check: dict) -> bool:
         return any(_passes_on_acceptance(child) for child in check["any"])
     if "all" in check:
         return all(_passes_on_acceptance(child) for child in check["all"])
-    return _own_leaf(check)
+    return own_leaf(check)
 
 
 def acceptance_matters(check: Any, failed: int) -> bool:
@@ -86,14 +88,26 @@ def acceptance_matters(check: Any, failed: int) -> bool:
     """
     if not isinstance(check, dict):
         return False
-    own = sum(_own_leaf(leaf) for leaf in facts.leaves(check))
+    own = sum(own_leaf(leaf) for leaf in facts.leaves(check))
     return own > 0 and (failed <= own or _passes_on_acceptance(check))
 
 
 def rows(
-    connection: sqlite3.Connection, slug: str, settings: wakes.WakeSettings
+    connection: sqlite3.Connection,
+    slug: str,
+    settings: wakes.WakeSettings | None,
+    *,
+    attempts: bool = True,
+    reader: Principal | None = LOCAL_OPERATOR,
 ) -> list[dict[str, Any]]:
-    """The workplace's needs-you rows: by reason in ``REASONS`` order, then time, then key."""
+    """The workplace's needs-you rows: by reason in ``REASONS`` order, then time, then key.
+
+    With no ``settings`` wakes are off, and the reasons that a wake pass finds are left out. The
+    attempts table exists only once attempts were on, so ``attempts`` says if it may be read.
+
+    A row has an ``action`` only if ``reader`` may run it. The local operator may run them all, and
+    anyone else only the release of a hold they filed. A ``reader`` of None may change nothing.
+    """
     store.workplace(connection, slug)
     found: list[tuple[int, int, str, dict[str, Any]]] = []
     listed: set[str] = set()
@@ -106,6 +120,7 @@ def rows(
         *,
         group: str | None = None,
         extra: dict[str, Any] | None = None,
+        filer: str | None = None,
     ) -> None:
         subject = f"{item['item_id']}:{reason}" if item is not None else reason
         suffix = f":{group}" if group is not None else ""
@@ -118,10 +133,13 @@ def rows(
         if item is not None:
             listed.add(item["item_id"])
             row |= {"item_id": item["item_id"], "key": item["item_key"]}
-        row |= {"reason": reason, "who": "user", "action": action} | (extra or {})
+        row |= {"reason": reason, "who": "user"}
+        if reader == LOCAL_OPERATOR or (reader is not None and reader.identity == filer):
+            row["action"] = action
+        row |= extra or {}
         found.append((REASONS.index(reason), since, item["item_key"] if item else "", row))
 
-    items = _items(connection, slug)
+    items = _items(connection, slug, attempts)
     # The next three read different rules or checks, so no item meets two of them.
     _approvals(items, slug, add)
     for item in items:
@@ -134,7 +152,7 @@ def rows(
                 item,
             )
     for item in items:
-        if _failing_delivery(item):
+        if attempts and _failing_delivery(item):
             add(
                 "delivered_check_failing",
                 item["delivered_at"],
@@ -149,8 +167,17 @@ def rows(
             hold = active[0]
             release = command("release", slug, item["item_key"], hold["hold_id"])
             # An agent may have written the ask, and people paste `action` into a shell.
-            add("user_hold", hold["created_at"], release, item, extra={"ask": hold["ask"]})
+            add(
+                "user_hold",
+                hold["created_at"],
+                release,
+                item,
+                extra={"ask": hold["ask"]},
+                filer=hold["created_by"],
+            )
 
+    if settings is None:
+        return _in_order(found)
     late = wakes.late_items(connection, slug, settings)
     unbound_since = _unbound_since(connection, slug)
     if not any(item["state"] == "ready" for item in items):
@@ -177,11 +204,17 @@ def rows(
             f"cao conductor backlog set --workplace {slug} <session>",
             extra={"ready_count": folded} if folded else None,
         )
-    found.sort(key=lambda entry: entry[:3])
-    return [row for *_, row in found]
+    paused = wakes.paused(connection, slug, settings)
+    if paused is not None:
+        add(*paused, command("wakes", slug))
+    return _in_order(found)
 
 
-def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
+def _in_order(found: list[tuple[int, int, str, dict[str, Any]]]) -> list[dict[str, Any]]:
+    return [row for *_, row in sorted(found, key=lambda entry: entry[:3])]
+
+
+def _items(connection: sqlite3.Connection, slug: str, attempts: bool) -> list[sqlite3.Row]:
     """Open items by key, each with when it entered its rule and when its attempt was delivered.
 
     ``state_changed`` is recorded whenever the rule changes, so the latest one dates the current
@@ -193,18 +226,24 @@ def _items(connection: sqlite3.Connection, slug: str) -> list[sqlite3.Row]:
                     WHERE h.workplace=i.workplace AND h.item_id=i.item_id
                       AND h.kind='backlog.{kind}' ORDER BY h.sequence DESC LIMIT 1)"""
 
+    attempt = "a.attempt_id" if attempts else "NULL"
+    live = (
+        """LEFT JOIN backlog_attempts a
+              ON a.workplace=i.workplace AND a.item_id=i.item_id AND a.closed_at IS NULL"""
+        if attempts
+        else ""
+    )
     return connection.execute(
         f"""SELECT i.item_id, i.item_key, i.group_name, i.check_spec, i.check_hash,
                    p.state, p.rule, p.ready_since, p.check_result, p.check_event_id, p.hold_ids,
-                   a.attempt_id,
+                   {attempt} AS attempt_id,
                    COALESCE({latest("state_changed")}, p.computed_at) AS entered_at,
                    CASE WHEN p.rule='attempt_delivered'
                         THEN COALESCE({latest("attempt_delivered")}, p.computed_at)
                    END AS delivered_at
             FROM backlog_items i
             JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
-            LEFT JOIN backlog_attempts a
-              ON a.workplace=i.workplace AND a.item_id=i.item_id AND a.closed_at IS NULL
+            {live}
             WHERE i.workplace=? AND p.state NOT IN ('done','cancelled') ORDER BY i.item_key""",
         (slug,),
     ).fetchall()
@@ -268,7 +307,7 @@ def _user_holds(connection: sqlite3.Connection, slug: str) -> dict[str, sqlite3.
     return {
         row["hold_id"]: row
         for row in connection.execute(
-            """SELECT hold_id, ask, created_at FROM backlog_holds
+            """SELECT hold_id, ask, created_at, created_by FROM backlog_holds
                WHERE workplace=? AND closed_at IS NULL AND who='user'""",
             (slug,),
         )

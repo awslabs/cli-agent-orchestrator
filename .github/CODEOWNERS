@@ -35,6 +35,7 @@
 /SECURITY.md @awslabs/multiq
 # Gate implementations and their policy tests.
 /scripts/mypy_ratchet.py @awslabs/multiq
+/scripts/unit_test_parts.py @awslabs/multiq
 /scripts/risk_label.py @awslabs/multiq
 /scripts/risk_label_github.py @awslabs/multiq
 /cao_mcp_apps/scripts/coverage-ratchet.mjs @awslabs/multiq
@@ -44,6 +45,7 @@
 /scripts/shipped-packages.d.mts @awslabs/multiq
 /scripts/assert_no_ffi.py @awslabs/multiq
 /test/_must_run.py @awslabs/multiq
+/test/_test_parts.py @awslabs/multiq
 /test/test_codeowners_risk.py @awslabs/multiq
 /test/test_http_only_boundary.py @awslabs/multiq
 # The AST guards over every HTTP call the MCP server makes: that each one carries the right bearer
@@ -54,6 +56,10 @@
 /test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
 # The shared parse the census and launch guards read ``src/`` through: a change here can blind both.
 /test/_support/src_ast.py @awslabs/multiq
+# The strict workflow parse the release-key tests read every workflow through: a change here can
+# blind the check on which jobs can read RELEASE_DEPLOY_KEY.
+/test/_support/workflow_secrets.py @awslabs/multiq
+/test/scripts/test_release_key_proof.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq
@@ -68,6 +74,8 @@
 /apps/cao-shelf/hermes/ui/tsconfig.json @awslabs/multiq
 /apps/cao-shelf/hermes/ui/scripts/ @awslabs/multiq
 /apps/cao-shelf/hermes/ui/vite.config.ts @awslabs/multiq
+# The Hermes page test gate: CI runs this manifest's `npm test` (which page test files run).
+/apps/cao-shelf/hermes/tests/page/package.json @awslabs/multiq
 # check_fixtures.py is the "Shelf-core fixtures" CI gate.
 /apps/cao-shelf/shelf-core/scripts/ @awslabs/multiq
 # The page's build config registers the recorder of what the bundle ships (the dependency gate).
@@ -95,13 +103,27 @@
 /apps/cao-shelf/shelf-core/cao_shelf/relays.py @awslabs/multiq
 /apps/cao-shelf/kiro-crew/install.sh @awslabs/multiq
 /apps/cao-shelf/kiro-crew/backend/server.py @awslabs/multiq
+# manifest.json's "api" names the module the Hermes dashboard imports as the REST door.
+/apps/cao-shelf/hermes/dashboard/manifest.json @awslabs/multiq
 /apps/cao-shelf/hermes/dashboard/plugin_api.py @awslabs/multiq
+# The Hermes RPC door: plugin_rpc.py checks the gateway's params before the same shelf-core calls,
+# __init__.py registers it, dashboard/runtimes.py holds the runtime table both doors share and
+# the single-owner lock of each Hermes data directory, and served.py refuses a write for another
+# profile than the served one (expect_profile).
+/apps/cao-shelf/hermes/dashboard/plugin_rpc.py @awslabs/multiq
+/apps/cao-shelf/hermes/__init__.py @awslabs/multiq
+/apps/cao-shelf/hermes/dashboard/runtimes.py @awslabs/multiq
+/apps/cao-shelf/shelf-core/cao_shelf/served.py @awslabs/multiq
+# The host options: all off is Kiro Crew's server as on main; only the Hermes host turns them on.
+/apps/cao-shelf/shelf-core/cao_shelf/options.py @awslabs/multiq
 # The App's permissions (app.json) and the relay agent's tool grants and denials.
 /apps/cao-shelf/kiro-crew/app.json @awslabs/multiq
 /apps/cao-shelf/kiro-crew/agents/ @awslabs/multiq
 # ...and the tests that pin those entry-point and loader guards.
 /apps/cao-shelf/kiro-crew/tests/test_cao_shelf_server_entry.py @awslabs/multiq
 /apps/cao-shelf/hermes/tests/test_hermes_backend_location.py @awslabs/multiq
+# The backend guards: which cao_shelf modules may write files or open connections.
+/apps/cao-shelf/shelf-core/tests/test_cao_shelf_guards.py @awslabs/multiq
 # Release scripts.
 /scripts/release_preflight.py @awslabs/multiq
 /scripts/bump_version.py @awslabs/multiq

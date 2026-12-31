@@ -1,6 +1,6 @@
 //! The static run-policy table: what the TUI offers, and how (issue #321).
 //!
-//! One row per leaf command of the CAO Click tree — **161 of them** — each classified `InApp`,
+//! One row per leaf command of the CAO Click tree, each classified `InApp`,
 //! `Handoff`, or `Hidden`. Three infallible lookups read that table and nothing else.
 //!
 //! # No I/O, and that is the security property (SR-1)
@@ -64,7 +64,7 @@ use std::vec::Vec;
 
 /// The number of leaf commands in the CAO Click tree.
 ///
-/// **161 as of this merged branch.** Successive changes brought relationship, workflow, approval,
+/// Successive changes brought relationship, workflow, approval,
 /// agent-orchestration, vault-maintenance, fleet, and worker leaves that this table did not know
 /// about. They were caught by `test/test_command_catalog_matches_click.py` rather than by review,
 /// several only in CI,
@@ -106,8 +106,7 @@ use std::vec::Vec;
 /// deletes other people's running agent sessions, and `cao worker attach` is an interactive
 /// read/send loop with no terminal semantics — two more things a reviewer should weigh before any
 /// of this reaches navigation. In the merged catalog that moves the count from 81 to 90 and the
-/// distribution from 24/18/39 to 24/18/48. With `cao workflow step` on top, the merged branch is
-/// 24/18/49 = **91**.
+/// distribution from 24/18/39 to 24/18/48.
 ///
 /// The count below the four additions was **61, not the 60 the design records** — and the discrepancy is a prediction coming true
 /// rather than a defect. `business-logic-model.md` wrote that `cao tui` was "absent from the
@@ -116,8 +115,7 @@ use std::vec::Vec;
 /// must not offer itself — giving **33 IN-APP / 5 HANDOFF / 23 HIDE = 61**. Recorded here
 /// because a reader comparing the design's 60 against this 61 would otherwise suspect drift.
 /// (#321)
-// Local launch-decision controls add fifteen hidden commands.
-const COMMAND_COUNT: usize = 161;
+const COMMAND_COUNT: usize = CommandId::COUNT;
 
 /// What the TUI does with a command.
 ///
@@ -204,19 +202,17 @@ pub struct Command {
 
 /// Every leaf command, in display order.
 ///
-/// **Order is by parent group, then leaf name** — the eight top-level leaves first, then each
+/// **Order is by parent group, then leaf name** — top-level leaves first, then each
 /// Click group contiguously. Not alphabetical across the flattened set, which would scatter
 /// `session list` away from `session status`; an operator scanning for session commands expects
 /// them adjacent.
 ///
-/// The length lives in the **type**, so a list that has drifted from [`COMMAND_COUNT`] is a
-/// compile error at this item rather than a short navigation list at run time. (#321)
+/// The array length comes from the number of `CommandId` variants. The compiler checks the
+/// length, and the tests check membership as well. (#321)
 ///
 /// `pub(crate)` since Bolt 3: `server-client`'s route-table tests walk it to assert that every
 /// IN-APP command has a route and that no HANDOFF or HIDE command does. Deriving that set any
-/// other way would mean re-listing 161 commands in a second place, which is a worse trade than
-/// widening the visibility of a compile-time constant. Still crate-private — no consumer outside
-/// this crate exists, and the table is not a public API. (#321)
+/// other way would duplicate the list. The table is crate-private. (#321)
 pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::Info,
     CommandId::Init,
@@ -227,6 +223,7 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::Tui,
     CommandId::Update,
     CommandId::ActCheck,
+    CommandId::ActRules,
     CommandId::AgentAssign,
     CommandId::AgentCancel,
     CommandId::AgentHandoff,
@@ -381,16 +378,28 @@ pub(crate) const DISPLAY_ORDER: [CommandId; COMMAND_COUNT] = [
     CommandId::WorkplaceInit,
 ];
 
-/// One variant per leaf command — **all 161**, the same figure [`COMMAND_COUNT`] pins.
-///
-/// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
-/// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
-///
-/// Variants are named by concatenating the command path, so `cao mcp-server` is `McpServer` and
-/// `cao workflow run` is `WorkflowRun`. Lifecycle: **compile time only** — the set is fixed when
-/// the crate is built. (#321)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum CommandId {
+// Count the variants where they are declared, preserving the array's compile-time length check.
+macro_rules! command_ids {
+    ($($(#[$doc:meta])* $id:ident,)+) => {
+        /// One variant per leaf command.
+        ///
+        /// Why an enum rather than a `String` key is the subject of this module's own docs: it is what
+        /// makes an unclassified command a **compile error** instead of a runtime `None` (FR-4.2).
+        ///
+        /// Variants are named by concatenating the command path, so `cao mcp-server` is `McpServer` and
+        /// `cao workflow run` is `WorkflowRun`. Lifecycle: **compile time only** — the set is fixed when
+        /// the crate is built. (#321)
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum CommandId {
+            $($(#[$doc])* $id,)+
+        }
+        impl CommandId {
+            const COUNT: usize = [$(CommandId::$id),+].len();
+        }
+    };
+}
+
+command_ids! {
     DecisionsOff,
     DecisionsEnable,
     DecisionsDisable,
@@ -431,6 +440,8 @@ pub enum CommandId {
     // cao act *
     /// `cao act check` (#2056)
     ActCheck,
+    /// `cao act rules` (#2056)
+    ActRules,
 
     // `cao agent *`
     /// `cao agent assign`
@@ -835,6 +846,18 @@ fn entry(id: CommandId) -> Command {
                 Param { name: "--body-file", required: false, kind: ParamKind::Text },
                 Param { name: "--online", required: false, kind: ParamKind::Flag },
                 Param { name: "--json", required: false, kind: ParamKind::Flag },
+            ],
+            handoff_reason: None,
+        },
+        CommandId::ActRules => Command {
+            id: CommandId::ActRules,
+            parent: Some("act"),
+            leaf_name: "rules",
+            summary: "Show your rules for a workplace, or confirm them.",
+            policy: Policy::Hidden,
+            params: &[
+                Param { name: "action", required: false, kind: ParamKind::Text },
+                Param { name: "--workplace", required: true, kind: ParamKind::Text },
             ],
             handoff_reason: None,
         },
@@ -2557,178 +2580,73 @@ mod tests {
         }
     }
 
-    /// Counts each policy across the whole table, by asking production code.
-    ///
-    /// Returns `(in_app, handoff, hidden)`. The counts are *derived*; every number they are
-    /// compared against is a hard-coded literal in the test body. That direction matters — see
-    /// [`the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen`].
-    fn distribution() -> (usize, usize, usize) {
-        let mut counts = (0, 0, 0);
-        for id in DISPLAY_ORDER {
-            match policy(id) {
-                Policy::InApp => counts.0 += 1,
-                Policy::Handoff => counts.1 += 1,
-                Policy::Hidden => counts.2 += 1,
-            }
-        }
-        counts
-    }
+    // These lists pin the reviewed policies by command path, in display order. Every other command defaults to
+    // Hidden. An intentional reclassification updates the corresponding command path here.
+    const IN_APP_COMMANDS: &[&str] = &[
+        "memory clear",
+        "memory delete",
+        "memory export",
+        "memory list",
+        "memory show",
+        "profile find",
+        "profile list",
+        "profile show",
+        "schedule add",
+        "schedule disable",
+        "schedule enable",
+        "schedule list",
+        "schedule remove",
+        "session list",
+        "session send",
+        "session status",
+        "workflow cancel",
+        "workflow delete",
+        "workflow get",
+        "workflow list",
+        "workflow result",
+        "workflow runs",
+        "workflow status",
+        "workflow validate",
+    ];
+    const HANDOFF_COMMANDS: &[&str] = &[
+        "install",
+        "launch",
+        "memory import",
+        "memory lint",
+        "memory promote",
+        "memory repair",
+        "profile create",
+        "profile remove",
+        "profile templates",
+        "profile validate",
+        "schedule run",
+        "skills add",
+        "skills list",
+        "skills remove",
+        "workflow events",
+        "workflow resume",
+        "workflow run",
+        "workflow wait",
+    ];
 
-    /// Test 1 — **the policy distribution is 24 IN-APP / 18 HANDOFF / 119 HIDE, totalling 161.**
-    ///
-    /// Every number here is a **hard-coded literal**, and that is the entire design of the test.
-    /// Deriving any of them from the table — `assert_eq!(in_app, TABLE.iter().filter(..).count())`
-    /// — compares production against itself and can never fail. That vacuous-guard shape is the
-    /// dominant failure mode in this project's history, so it is worth naming what this test
-    /// would look like if it had it.
-    ///
-    /// **Four assertions rather than one summed check**, also deliberately: a single
-    /// `in_app + handoff + hidden == 161` stays green when a command moves from IN-APP to HIDE,
-    /// because the total is conserved. Reclassification is exactly the change most likely to
-    /// happen by accident, so each policy is pinned separately and the failure names *which* one
-    /// moved.
-    ///
-    /// The distribution's own history is why the literals are worth this much care: the design
-    /// recorded 33/5/22 = 60, Bolt 1 added `cao tui`, and an earlier revision of the
-    /// implementation plan "corrected" the total to 61 while leaving the decomposition at
-    /// 33/5/24 — which sums to 62. Fixing an instance without re-deriving the count is the same
-    /// failure mode twice over. (#321)
-    ///
-    /// Then **OQ-6 moved 11 more**, from IN-APP to HANDOFF: `api/main.py` has no route that does
-    /// their work, and ADR-02 forbids the subprocess execution that would be the only alternative,
-    /// so they cannot run captured in-pane at all. `decisions.md:121` had claimed "33 of 38 IN-APP
-    /// commands have a route" — the real figure is 21 served plus `profile find` client-side.
-    /// The count reached 22/16/23 only after being wrong at 38/7/15, 33/5/22, and 33/5/24. (#321)
-    ///
-    /// **Then four commands turned up that had been missing entirely.** `cao memory relationships`
-    /// {list, inspect, promote, reject} were added to the CLI by PR #524 (issue #511) and never
-    /// reached this table, so the figures were 22/16/23 = 61 while the Click tree had 65 leaves.
-    /// All four are HIDE, per `project.md`'s mandated default for an unclassified command. A second
-    /// merge then brought `cao workflow` {`runs`, `result`, `wait`, `events`} from PR #525 — caught
-    /// in CI, which tests the PR merged against `main` and so saw four commands a local run could
-    /// not. `runs`/`result` are ordinary journal reads (IN-APP); `wait`/`events` are unbounded
-    /// (HANDOFF). That gave **24/18/27 = 69**. U11-A then added five local `memory vault`
-    /// maintenance commands, all HIDE because no TUI or MCP path may schedule vault reads,
-    /// yielding **24/18/32 = 74**. A third merge from `main` then brought a single leaf,
-    /// `cao workflow approve` (PR #650, issue #583 Bolt 2) — HIDE, because authorising a plan
-    /// identifier is not a front-door action — giving **24/18/33 = 75**.
-    /// Then issue **#616** added six `cao agent *` leaves (assign/cancel/handoff/result/
-    /// send-message/status), all HIDE per the same mandated default — none has been deliberately
-    /// reviewed for IN-APP or HANDOFF yet. That gives **24/18/39 = 81**.
-    ///
-    /// Then **CAO on EKS v2** added nine: `cao fleet {status, shutdown}` and `cao worker {list,
-    /// status, send, sessions, attach, logs, release}`, all HIDE. Unlike every earlier addition,
-    /// these are HIDE for a reason beyond "not yet reviewed" — they address a remote cluster
-    /// through two environment variables this process cannot read, so an offered row would be a
-    /// row that fails on any machine without them. **24/18/48 = 90**.
-    ///
-    /// **And it happened again.** `cao workflow step` (issue #640) reached the Click tree with no
-    /// row here, and the guard — not review — is what said so. It is HIDE, per `project.md`'s
-    /// mandated default for a command not yet deliberately reviewed. With `step` on top of the
-    /// EKS v2 nine, the figures are **24/18/49 = 91**. The guard catching a missing row again is
-    /// the argument for keeping the cross-language check. The shape of these failures was that
-    /// every count here remained internally consistent and every local test stayed green until
-    /// `test/test_command_catalog_matches_click.py` compared the table against the CLI.
-    ///
-    /// **Then `cao plugin` {add, list, remove, validate} landed** with Agent Plugins 1.0.0
-    /// support (#573). All four are HIDE: requirements.md 16.5 forbids the surface reaching
-    /// end users while the gate is closed. HANDOFF would not have satisfied that — a HANDOFF
-    /// row is offered in navigation and drives the terminal, so it ships the surface — and
-    /// only HIDE is "not offered at all" (FR-4.3). When the gate opens these become HANDOFF,
-    /// not IN-APP, because `remove` needs a warn-then-confirm exchange that a captured
-    /// one-shot request cannot carry. The twelve `cao decisions` leaves are also HIDE because
-    /// they are local operator controls, and so are the three `cao decisions match` leaves
-    /// {show, check, explain} that #1199 added: they read the local model catalog in-process,
-    /// with no HTTP route. Experimental `cao remote` adds four local/SSH commands, all HIDE
-    /// pending a reviewed TUI interaction, yielding **24/18/75 = 117**. `cao workflow upgrade`
-    /// then added one more HIDE (a review-then-write file rewrite with no TUI pane yet), giving
-    /// **24/18/76 = 118**. `cao memory dream` added a hidden dry-run command, yielding
-    /// **24/18/77 = 119**. The two `cao setup` leaves are hidden pending review,
-    /// yielding **24/18/79 = 121**. `cao remote connect` adds another HIDE
-    /// (interactive login and SSH setup), giving **24/18/80 = 122** on main. On the backlog
-    /// branch, six opt-in `cao task` leaves (all HIDE) had given **24/18/85 = 127** and the 22
-    /// opt-in backlog leaves **24/18/107 = 149**; the two lines merged give **24/18/108 = 150**.
-    /// The two backlog attempt leaves, shown only while `backlog.attempts.enabled` is on, are
-    /// HIDE too, giving **24/18/110 = 152**. The two `cao conductor backlog` leaves, shown
-    /// under the same flag, are HIDE as well, giving **24/18/112 = 154**. The backlog `wakes` leaf,
-    /// shown only while `backlog.wake.mode` makes wakes active, is HIDE too, giving
-    /// **24/18/113 = 155**. Two changes then landed side by side, each adding one more HIDE leaf:
-    /// `cao memory vault init` (#722), and the backlog `needs-you` leaf, shown under the same
-    /// setting as `wakes`. Together they give **24/18/115 = 157**. `cao workplace init` asks a
-    /// person at a terminal two questions, so it is HIDE too, giving **24/18/116 = 158**.
-    /// `cao act check` (#2056) is one more HIDE: it reads the repository of the current folder and
-    /// has no HTTP route, giving **24/18/117 = 159**.
-    /// The local `cao profile preview` command adds one HIDE, giving **24/18/118 = 160** on main.
-    /// Adding the hidden `cao memory store` leaf gives **24/18/119 = 161**.
     #[test]
-    fn the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen() {
-        let (in_app, handoff, hidden) = distribution();
-
-        assert_eq!(in_app, 24, "expected 24 IN-APP commands, found {in_app}");
-        assert_eq!(handoff, 18, "expected 18 HANDOFF commands, found {handoff}");
-        assert_eq!(hidden, 119, "expected 119 HIDE commands, found {hidden}");
+    fn each_command_has_its_reviewed_policy() {
+        // A count would miss two commands swapping policies. Compare the full paths instead.
+        let in_app: Vec<_> = DISPLAY_ORDER
+            .iter()
+            .copied()
+            .filter(|&id| policy(id) == Policy::InApp)
+            .map(|id| full_name(&entry(id)))
+            .collect();
         assert_eq!(
-            in_app + handoff + hidden,
-            161,
-            "the three policy counts must account for all 161 leaf commands of the Click tree"
+            in_app, IN_APP_COMMANDS,
+            "the reviewed IN-APP commands changed"
         );
-
-        // The three counts summing to 161 does not prove 161 *distinct* commands were counted: a
-        // duplicated entry in DISPLAY_ORDER would inflate one policy while a real command went
-        // uncounted, and the arithmetic above would still close. DISPLAY_ORDER is generated, so
-        // this is a live hazard rather than a theoretical one.
-        let distinct: BTreeSet<CommandId> = DISPLAY_ORDER.iter().copied().collect();
-        assert_eq!(
-            distinct.len(),
-            161,
-            "DISPLAY_ORDER must list 161 DISTINCT commands; a duplicate would let one command go \
-             uncounted while the totals still summed correctly"
-        );
+        // The corresponding HANDOFF list is checked in `every_handoff_entry_states_a_reason`.
     }
 
-    /// Test 1b — **every [`CommandId`] variant is listed in [`DISPLAY_ORDER`]** (FR-4.3).
-    ///
-    /// # The hole this closes, found by mutation rather than by review
-    ///
-    /// The exhaustive `match` in [`entry`] proves a variant is **classified**. Nothing proved it
-    /// was **reachable**. Measured: adding a `SessionKill` variant, satisfying both `E0004`
-    /// errors (a row here and a route arm in `server.rs`), and simply *forgetting*
-    /// [`DISPLAY_ORDER`] **compiled cleanly and passed all 151 tests** — leaving a command that
-    /// is classified, routed, and absent from navigation forever.
-    ///
-    /// That is defect #3 of the three motivating this rewrite wearing a new costume: the
-    /// superseded TUI's results pane was likewise built, tested, and never reached from
-    /// production. "The compiler has my back" is exactly where a contributor stops checking, so
-    /// the uncovered case needs a test rather than a caveat in a doc comment.
-    ///
-    /// Neither existing guard catches it. [`the_policy_distribution_is_twentyfour_eighteen_onehundrednineteen`]
-    /// counts what `DISPLAY_ORDER` *contains*, so a variant missing from it is simply never
-    /// counted; and its `distinct.len() == 161` assertion detects a **duplicate**, which is the
-    /// opposite direction. [`COMMAND_COUNT`] pins the array's *length*, never its membership.
-    ///
-    /// # Why an exhaustive match and NOT a discriminant trick
-    ///
-    /// The first version of this test used `CommandId::WorkflowValidate as usize + 1` to count
-    /// variants. **It did not work, and the mutation above is what proved it**: `LAST` names a
-    /// specific variant, so appending a new one *after* it leaves the constant stale and the
-    /// computed total too low — the very edit the test exists to catch is the edit that
-    /// invalidates its own yardstick. It passed the replayed mutation cleanly. A guard whose
-    /// reference value is maintained by hand fails exactly when the hand forgets, which is
-    /// always the same moment the defect arrives.
-    ///
-    /// So the count comes from the **compiler** instead. Stable Rust cannot iterate an enum's
-    /// variants — that needs `strum` or a macro generating the enum and the array from one list
-    /// (the real fix, and a larger change than this guard warrants today). What stable Rust
-    /// *does* offer is exhaustiveness: the `match` below has no `_` arm, so **adding a variant
-    /// makes this test file stop compiling**, and the contributor is sent here to add it to
-    /// `EVERY_ID` — at which point the length assertions do the rest.
-    ///
-    /// That inverts the maintenance burden. `LAST` had to be *remembered*; `EVERY_ID` cannot be
-    /// forgotten, because forgetting it is a build failure in this file.
-    ///
-    /// The two sources stay independent, which is what keeps this from being the vacuous
-    /// `assert_eq!(x.len(), x.len())` shape this project keeps rediscovering: `EVERY_ID` is
-    /// written against the **enum**, `DISPLAY_ORDER` against the **display sequence**. (#321)
+    /// Every enum variant must appear once in `DISPLAY_ORDER`. The array type checks the length.
+    /// Replacing a variant with a duplicate preserves that length, so also compare membership.
     #[test]
     fn display_order_lists_every_command_id() {
         /// Maps each variant to itself, purely so the `match` is exhaustive over `CommandId`.
@@ -2737,8 +2655,7 @@ mod tests {
         /// is what turns a new variant into a compile error right here.
         fn every_id() -> Vec<CommandId> {
             // A new `CommandId` variant makes this match non-exhaustive and this file stops
-            // compiling. Add the variant to this list AND to DISPLAY_ORDER, then bump
-            // COMMAND_COUNT.
+            // compiling. Add the variant to this list and to DISPLAY_ORDER.
             //
             // `needless_match` is allowed because the match is NEEDED for its exhaustiveness
             // check, not for its return value — clippy is judging the body while the type check
@@ -2773,6 +2690,7 @@ mod tests {
                     CommandId::Tui => CommandId::Tui,
                     CommandId::Update => CommandId::Update,
                     CommandId::ActCheck => CommandId::ActCheck,
+                    CommandId::ActRules => CommandId::ActRules,
                     CommandId::AgentAssign => CommandId::AgentAssign,
                     CommandId::AgentCancel => CommandId::AgentCancel,
                     CommandId::AgentHandoff => CommandId::AgentHandoff,
@@ -2939,6 +2857,7 @@ mod tests {
                 CommandId::Tui,
                 CommandId::Update,
                 CommandId::ActCheck,
+                CommandId::ActRules,
                 CommandId::AgentAssign,
                 CommandId::AgentCancel,
                 CommandId::AgentHandoff,
@@ -3091,11 +3010,7 @@ mod tests {
         assert!(
             missing.is_empty(),
             "these CommandId variants are absent from DISPLAY_ORDER and can therefore NEVER \
-             appear in navigation: {missing:?}. Such a command still COMPILES and still passes \
-             every other test — `entry()`'s exhaustive match forces it to be classified, and the \
-             distribution test only counts what DISPLAY_ORDER already contains. It is the same \
-             'built but never reached from production' defect this rewrite exists to fix \
-             (FR-4.3). Add each to DISPLAY_ORDER in its group's position and bump COMMAND_COUNT."
+             appear in navigation: {missing:?}. Add each to DISPLAY_ORDER in its group's position."
         );
 
         // The converse: a variant listed for display that the enum no longer has cannot occur
@@ -3109,8 +3024,7 @@ mod tests {
             DISPLAY_ORDER.len()
         );
 
-        // And pin both against the module's own literal, so a wrong-but-internally-consistent
-        // pair cannot drift past all three checks.
+        // Check the test inventory against the derived enum count too.
         assert_eq!(
             in_enum.len(),
             COMMAND_COUNT,
@@ -3124,21 +3038,21 @@ mod tests {
     /// FR-4.3 requires hidden commands be *absent from navigation*, not greyed out, so a
     /// `Hidden` row reaching a caller is a correctness defect rather than a display nit.
     ///
-    /// The length assertion is what stops this being vacuous in the other direction: a
-    /// `commands()` that returned an empty `Vec` would satisfy "contains no `Hidden` entry"
-    /// perfectly. 42 is `24 + 18` written as a literal for the same reason as test 1. (#321)
     #[test]
     fn commands_excludes_every_hidden_entry() {
         let offered = commands();
-
+        let offered_names: BTreeSet<_> = offered.iter().map(full_name).collect();
+        let expected: BTreeSet<_> = IN_APP_COMMANDS
+            .iter()
+            .chain(HANDOFF_COMMANDS)
+            .map(|&name| name.to_string())
+            .collect();
         assert_eq!(
             offered.len(),
-            42,
-            "commands() must offer the 24 IN-APP plus 18 HANDOFF commands and nothing else; an \
-             empty or short list would satisfy the Hidden check below while offering nothing. The \
-             four `cao plugin *` rows are HIDE pending graduation (#1393), so they are \
-             deliberately absent from navigation (requirements.md 16.5, FR-4.3)"
+            expected.len(),
+            "each visible command is offered once"
         );
+        assert_eq!(offered_names, expected, "the visible command paths changed");
 
         for command in &offered {
             assert_ne!(
@@ -3158,10 +3072,7 @@ mod tests {
     /// compiled cleanly, and were wrong — only human review found them. The reason field exists
     /// so the justification sits where a reviewer reads it.
     ///
-    /// The count assertion is load-bearing, not decoration. A loop over "every HANDOFF entry"
-    /// passes trivially when there are none, so reclassifying all five away would turn this test
-    /// green while destroying what it checks. The literal 5 is what makes the loop's body
-    /// guaranteed to execute. (#321)
+    /// The expected list ensures this also fails if every command is reclassified away. (#321)
     #[test]
     fn every_handoff_entry_states_a_reason() {
         let mut handoffs = Vec::new();
@@ -3204,47 +3115,26 @@ mod tests {
         // reasons name the in-process call site, because "no route exists" is a different reason
         // for HANDOFF than the original five's "interactive or unbounded".
         assert_eq!(
-            handoffs,
-            vec![
-                "install",
-                "launch",
-                "memory import",
-                "memory lint",
-                "memory promote",
-                "memory repair",
-                "profile create",
-                "profile remove",
-                "profile templates",
-                "profile validate",
-                "schedule run",
-                "skills add",
-                "skills list",
-                "skills remove",
-                "workflow events",
-                "workflow resume",
-                "workflow run",
-                "workflow wait"
-            ],
-            "expected exactly these 18 HANDOFF commands; without this assertion the loop above \
+            handoffs, HANDOFF_COMMANDS,
+            "expected exactly these HANDOFF commands; without this assertion the loop above \
              passes vacuously when zero entries are HANDOFF. `cao plugin *` is deliberately NOT \
              here: those four rows are HIDE until the surface graduates (#1393)"
         );
     }
 
-    /// Test 4 — **all six `cao flow *` commands are HIDE** (FR-4.4).
+    /// Test 4 — **all `cao flow *` commands are HIDE** (FR-4.4).
     ///
     /// `flow` is a deprecated alias for `schedule` whose group Click itself marks
     /// `hidden=True`, at `cli/commands/schedule.py:133` (issue **#378**). FR-4.4 forbids the TUI
     /// resurrecting a command the CLI conceals — and the alias is not inert: invoking it emits a
-    /// deprecation warning to stderr, so surfacing all six would give the operator six phantom
-    /// commands that complain when run.
+    /// deprecation warning to stderr, so surfacing them would offer commands that complain when run.
     ///
     /// The expected set is written out rather than filtered from the table, so the test reddens
-    /// in **both** directions: a seventh `flow` command appearing, and one of the six vanishing.
+    /// in **both** directions when a `flow` command appears or vanishes.
     /// A `filter(parent == "flow")` loop would silently shrink with the table. (#321)
     #[test]
     fn every_flow_alias_command_is_hidden() {
-        const FLOW_COMMANDS: [CommandId; 6] = [
+        const FLOW_COMMANDS: &[CommandId] = &[
             CommandId::FlowAdd,
             CommandId::FlowDisable,
             CommandId::FlowEnable,
@@ -3253,7 +3143,7 @@ mod tests {
             CommandId::FlowRun,
         ];
 
-        for id in FLOW_COMMANDS {
+        for &id in FLOW_COMMANDS {
             assert_eq!(
                 policy(id),
                 Policy::Hidden,
@@ -3263,14 +3153,14 @@ mod tests {
             );
         }
 
-        let in_table = DISPLAY_ORDER
+        let in_table: Vec<_> = DISPLAY_ORDER
             .iter()
-            .filter(|id| entry(**id).parent == Some("flow"))
-            .count();
+            .copied()
+            .filter(|&id| entry(id).parent == Some("flow"))
+            .collect();
         assert_eq!(
-            in_table, 6,
-            "expected exactly 6 `cao flow *` commands in the table; the hard-coded list above \
-             cannot notice a seventh being added"
+            in_table, FLOW_COMMANDS,
+            "the table must contain exactly the reviewed `cao flow *` commands"
         );
 
         assert!(
@@ -3287,10 +3177,6 @@ mod tests {
     /// recorded `cao tui` as "absent from the table … `skeleton-wheel-bundle` adds the
     /// subcommand", and Bolt 1 duly added it. It is HIDE because the TUI must not offer itself —
     /// launching a second TUI from inside the first is either a no-op or a nested-terminal mess.
-    ///
-    /// This test is what guards the arithmetic correction described in test 1: if `cao tui` were
-    /// ever reclassified, or dropped from the table, the 24/18/49 distribution would stop
-    /// describing reality and the reason would be this specific command. (#321)
     #[test]
     fn the_tui_command_does_not_offer_itself() {
         assert_eq!(

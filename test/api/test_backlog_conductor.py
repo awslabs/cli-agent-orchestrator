@@ -1727,14 +1727,12 @@ def test_request_kinds_including_2b_fit_the_history_bound():
     assert all(len(kind) <= 16 for kind in models.SLICE2_KINDS)
 
 
-def test_click_leaf_count_with_the_conductor_group(cao):
-    from test.test_command_catalog_matches_click import _click_leaves
+def test_click_leaves_with_the_conductor_group(cao):
+    from test.test_command_catalog_matches_click import _assert_click_matches_catalog, _catalog_rows
 
-    leaves = _click_leaves()
-    assert len(leaves) == 159
+    leaves = _assert_click_matches_catalog(attempts=True, wakes=False)
     assert {"conductor backlog set", "conductor backlog clear"} <= leaves
     assert not {leaf for leaf in leaves if leaf.startswith("backlog conductor")}
-    from test.test_command_catalog_matches_click import _catalog_rows
 
     catalog = _catalog_rows()
     assert catalog["conductor backlog set"] == "ConductorBacklogSet"

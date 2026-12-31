@@ -51,6 +51,11 @@ in; tracked files can appear changed in `git status`.
 
 Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
 
+Claude Code supports per-profile and server-default cache lifetime and
+compaction settings. Codex supports a compaction threshold. With neither a
+profile override nor a CAO default, the provider uses its own settings.
+[Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+
 ## How a user reaches it
 
 - `cao launch --agents <profile> --provider <name>`. Without `--provider`, the profile's
@@ -306,6 +311,13 @@ including when the terminal omits the column (for example, `ESC [ H`).
   [how to check an unconfirmed delivery](../inbox-delivery.md#unconfirmed-kimi-code-messages).
 - Replay the captures with `uv run pytest test/providers/test_kimi_cli_composer.py`.
 
+## omp
+
+- **A paste can read as `PROCESSING` before OMP receives Enter.** On tmux,
+  [inbox recovery](../omp-cli.md#inbox-recovery) checks the current band or
+  box and retries Enter only for a matching, complete draft. Replay the
+  captures with `uv run pytest test/providers/test_omp_composer.py`.
+
 ## vibe
 
 - **The status comes only from Vibe's OSC 7501 reports; the screen is not read.**
@@ -379,5 +391,5 @@ No in-depth entries yet. Facts checked so far:
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
 - `cursor_cli`: the binary is called `agent` (see above).
 
-Entries for `copilot_cli`, `antigravity_cli`, `omp`, `grok_cli`
+Entries for `copilot_cli`, `antigravity_cli`, `grok_cli`
 and `mcode`: to come. Start from each provider's doc page.

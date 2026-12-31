@@ -61,7 +61,9 @@ Provider precedence is the `--provider` flag, then the profile's frontmatter
 (`cli/commands/install.py:65`, `constants.py:64`). Install is a file
 operation: it does not call `cao-server`. Launching is the step that talks to
 the server, and it needs the profile installed for the provider being
-launched.
+launched. `--env KEY=VALUE` (and `env_vars` over HTTP) stores values in the managed
+env file. A name that could not be read back refuses the install, and none of the
+values is stored (`check_env_key` in `utils/env.py`).
 
 ## How to drive it
 

@@ -43,12 +43,15 @@ See [usage receipts](../memory.md#usage-receipts).
 
 ## How a user reaches it
 
-Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes; `memory.injection.note_rulings=["release-check"]` lists approved ruling-note keys, after explicit settings rules. The list defaults to empty.
+Use MCP `memory_store` and `memory_recall`, or the local `cao memory store` command. `memory.injection.mode=v2` enables task-ranked startup notes. In v2, eligible global `kind=ruling` notes listed in `memory.injection.note_rulings` are pinned after `memory.injection.pinned_rules` in the same six-rule slot. The approval list defaults to empty.
 
 Use the `memory.store_scope_feedback.enabled` setting (default `false`) for opt-in
 store replies showing the note's audience and a non-blocking project-scope hint.
 Use `project` for facts about one repository; `global` for facts true in every
 project. The existing MCP reply is unchanged when the setting is off.
+With `memory.store_similar.enabled` (default `false`), the reply to a new note
+lists up to three similar notes of its scope (`find_similar` in
+`src/cli_agent_orchestrator/services/memory_similar.py`).
 
 To keep notes in an Obsidian vault, run `cao memory vault init ROOT
 --map 'Folder:scope' --managed FOLDER`. It builds and saves the

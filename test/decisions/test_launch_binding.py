@@ -191,6 +191,7 @@ async def test_deferred_provider_error_preserves_surface_and_binds_once(
                 "the provider/model configuration and re-assign the task."
             ),
             registry=None,
+            typed=True,
             delete_on_failure=delete_on_failure,
         )
         clear_owner.assert_not_awaited()
@@ -242,6 +243,7 @@ async def test_deferred_task_refusal_surfaces_the_provider_line_and_is_not_resen
         kind="provider_error_after_delivery",
         message=f"The provider refused the first task for worker worker-fixed. {refusal}",
         registry=None,
+        typed=True,
         delete_on_failure=delete_on_failure,
     )
     assert store.list()[0]["launch_status"] == "launch_failed" and len(events) == 1

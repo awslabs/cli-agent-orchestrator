@@ -64,7 +64,11 @@ from cli_agent_orchestrator.services import (
     workflow_journal,
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
-from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
+from cli_agent_orchestrator.services.secret_gate import (
+    redact_json_leaves,
+    redact_secrets,
+    redactable_tail,
+)
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
@@ -83,6 +87,9 @@ logger = logging.getLogger(__name__)
 # The stdout sentinel prefix a script prints to return a run-level output value
 # (ADR-4, BR-7). Last-match-wins on exit 0 (A6).
 _SENTINEL_PREFIX = "CAO_WORKFLOW_OUTPUT:"
+_SENTINEL_BYTES = _SENTINEL_PREFIX.encode()
+# Every line boundary of ``str.splitlines``, which ``_scan_sentinel`` uses.
+_LINE_BREAKS = tuple(c.encode() for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 # Terminal step states — a step in one of these is NOT in-flight and its terminal
 # has already been released, so the orphan sweep skips it (A5, BR-14).
@@ -238,6 +245,12 @@ def require_live_script_run(run_id: Optional[str]) -> None:
 # ---------------------------------------------------------------------------
 # A7 — bounded ring-buffer capture (Q7=A, NFR-REL-1 intent)
 # ---------------------------------------------------------------------------
+_RING_OVERLAP = 4096  # bytes kept beyond the cap, only to choose a safe cut
+_NOTHING_KEPT = (
+    "nothing shown, because the last line is too long or a cut could expose part of a credential"
+)
+
+
 class _RingBuffer:
     """A bounded, tail-retaining byte buffer for one subprocess stream (E3).
 
@@ -246,31 +259,49 @@ class _RingBuffer:
     tail and, when truncated, prepends a one-line marker so a reader (sentinel
     scan / error field) knows the head was dropped. Bounding memory this way is
     what stops a chatty/runaway child from OOMing the single API process.
+
+    The text is redacted later, by its consumers, so the cut must not split a
+    credential: the rest of it would no longer match a pattern. The buffer holds
+    ``_RING_OVERLAP`` bytes more than ``cap`` for ``redactable_tail`` to see what
+    the cut would separate.
+
+    ``sentinel_seen`` latches when a line of the stream starts with the sentinel
+    prefix, so that a result line dropped later is still known.
     """
 
-    __slots__ = ("_buf", "_cap", "truncated")
+    __slots__ = ("_buf", "_cap", "sentinel_seen", "truncated")
 
     def __init__(self, cap: int) -> None:
         self._buf = bytearray()
         self._cap = cap
+        self.sentinel_seen = False
         self.truncated = False
 
     def append(self, chunk: bytes) -> None:
+        # Start early enough to find a prefix that began in an earlier chunk.
+        search_from = max(0, len(self._buf) - len(_SENTINEL_BYTES) + 1)
         self._buf.extend(chunk)
+        while not self.sentinel_seen:
+            at = self._buf.find(_SENTINEL_BYTES, search_from)
+            if at < 0:
+                break
+            # 0 is the start of the stream: the buffer never shrinks below the overlap.
+            self.sentinel_seen = at == 0 or self._buf.endswith(_LINE_BREAKS, 0, at)
+            search_from = at + 1
         if len(self._buf) > self._cap:
-            # Drop the oldest overflow, keep the last ``cap`` bytes (tail).
-            overflow = len(self._buf) - self._cap
-            del self._buf[:overflow]
             self.truncated = True
+            # Drop the oldest bytes, keep the last ``cap`` plus the overlap (tail).
+            del self._buf[: -(self._cap + _RING_OVERLAP)]
 
     def text(self) -> str:
-        tail = self._buf.decode("utf-8", errors="replace")
+        """The retained text. Slow once truncated: call it off the event loop."""
         if self.truncated:
-            return (
-                "[... output truncated: exceeded "
-                f"{self._cap} bytes; showing tail only ...]\n" + tail
-            )
-        return tail
+            # Once the buffer is full, bytes before it may be gone as well.
+            dropped = len(self._buf) >= self._cap + _RING_OVERLAP
+            tail = redactable_tail(bytes(self._buf), len(self._buf) - self._cap, dropped=dropped)
+            shown = "showing tail only" if tail else _NOTHING_KEPT
+            return f"[... output truncated: exceeded {self._cap} bytes; {shown} ...]\n{tail}"
+        return self._buf.decode("utf-8", errors="replace")
 
 
 async def _pump(stream: Optional[asyncio.StreamReader], ring: _RingBuffer) -> None:
@@ -318,6 +349,20 @@ def _scan_sentinel(stdout_text: str) -> Tuple[Optional[Any], List[str]]:
                 "not valid JSON — output recorded as null"
             ],
         )
+
+
+def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
+    """``_scan_sentinel`` over the captured stdout, with a warning if the cut lost the result."""
+    text = stdout_ring.text()
+    output, warnings = _scan_sentinel(text)
+    if stdout_ring.sentinel_seen and not any(
+        line.startswith(_SENTINEL_PREFIX) for line in text.splitlines()
+    ):
+        warnings.append(
+            f"the {_SENTINEL_PREFIX} line was dropped, because stdout exceeded "
+            f"{WORKFLOW_SCRIPT_LOG_CAP} bytes and only its end is kept; output recorded as null"
+        )
+    return output, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -633,7 +678,7 @@ def make_step_terminal_recorder(
     sweep, so YAML and handoff callers are wholly unaffected and reach no journal
     write and no redaction at all (BR-9/SR-9).
 
-    The returned callback takes ``(terminal_id, call_fingerprint)`` and does three
+    The returned callback takes ``(terminal_id, call_fingerprint)`` and does four
     things, in order, for the terminal this step will run on — whether
     ``run_agent_step`` made it or reused one (issue #583, unit
     ``settlement-rewire`` BR-3):
@@ -648,7 +693,9 @@ def make_step_terminal_recorder(
        ``workflow_service`` — which owns ``StepRunState`` and ``run_registry`` —
        imports ``run_agent_step``, so the reverse import would be circular. It
        therefore arrives as this callback's second argument;
-    3. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
+    3. clears the structured output that an earlier attempt at this step returned,
+       before the agent has its prompt;
+    4. writes the durable RUNNING row via ``workflow_journal.begin_step``, so a
        crash in the execution window leaves the row ``running`` rather than
        absent (FR-4 guard 1 / INV-2). The row also names ``terminal_id``, because
        the run view and the step screen and transcript routes read a step's
@@ -674,6 +721,9 @@ def make_step_terminal_recorder(
         st.terminal_id = terminal_id
         # BR-2: in-memory publication. The durable column is begin_step's to write.
         st.call_fingerprint = call_fingerprint
+        # The store is keyed by step, not attempt. Cleared here and not when a step fails,
+        # because the agent of a timed-out attempt can return its output after the failure.
+        step_output_store.delete(run_id, step_id)
 
         try:
             workflow_journal.begin_step(
@@ -1305,6 +1355,33 @@ async def _finalize(
     )
 
 
+def _begin_settling(record: ScriptRunRecord) -> None:
+    """Refuse any later cancel, because the run has ended without one (issue #1659).
+
+    A cancel, the wall-clock bound, the script's own exit and a failed spawn can each
+    end a run, and the first to fire decides its state. The drive calls this as soon as
+    one of the last three fires, before the teardown it awaits. ``finished_at`` is the
+    marker that ``cancel_script_run`` and the cancel route already refuse. Nothing is
+    awaited between the check and the stamp, so ``record.cancelled`` is final once this
+    returns: it is set only if a cancel fired first, and the run then settles CANCELLED.
+    """
+    if not record.cancelled:
+        record.finished_at = _now()
+
+
+def script_run_is_settling(record: ScriptRunRecord) -> bool:
+    """Whether the run has ended, so that a cancel comes too late (issue #1659).
+
+    The exit code counts besides ``finished_at``, because the drive can notice an exit one
+    ``_EXIT_POLL_INTERVAL`` late while a process the script started holds its pipes. After
+    a cancel it says nothing: repeating a cancel stays a no-op that succeeds (BR-19).
+    """
+    if record.finished_at is not None:
+        return True
+    process = record.process
+    return process is not None and process.returncode is not None and not record.cancelled
+
+
 def _close_pipes(process: asyncio.subprocess.Process) -> bool:
     """Close the parent's end of both pipes once their readers are cancelled.
 
@@ -1362,9 +1439,13 @@ async def _drive_process(
         # The OS/interpreter refused to spawn (e.g. the executable vanished, or a
         # bad exec argument) — this is a run failure, not an engine invariant
         # violation (module contract: only the lint gate and admission gates
-        # raise). Sweep any already-recorded in-flight terminals and settle FAILED.
+        # raise). Sweep any already-recorded in-flight terminals and settle FAILED,
+        # or CANCELLED if a cancel fired before the spawn failed.
         logger.warning("script run '%s' failed to spawn: %s", record.run_id, exc)
+        _begin_settling(record)
         await _reconcile_orphans(record.run_id)
+        if record.cancelled:
+            return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         return await _finalize(
             record,
             state=RunState.FAILED,
@@ -1384,17 +1465,22 @@ async def _drive_process(
     try:
         await _await_exit_within_bound(process, WORKFLOW_SCRIPT_TIMEOUT)
     except TimeoutBound:
-        # Timeout arm: reap -> sweep -> bump+persist generation (INV-6, the
-        # straggler fence a timeout-reaped run needs) -> FAILED,kind=timeout.
+        # Timeout arm: refuse later cancels -> reap -> sweep -> bump+persist
+        # generation (INV-6, the straggler fence a timeout-reaped run needs) ->
+        # FAILED,kind=timeout.
+        _begin_settling(record)
         await _terminate(process, WORKFLOW_SCRIPT_TERM_GRACE)
         for task in drain:
             task.cancel()
         await asyncio.gather(*drain, return_exceptions=True)
         _close_pipes(process)
         await _reconcile_orphans(record.run_id)
+        if record.cancelled:
+            # The cancel fired before the bound. It bumps the generation itself.
+            return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         record.generation = _bump(record.generation)
         await _persist_generation_best_effort(record)
-        stderr_tail = stderr_ring.text()
+        stderr_tail = await asyncio.to_thread(stderr_ring.text)
         return await _finalize(
             record,
             state=RunState.FAILED,
@@ -1402,6 +1488,8 @@ async def _drive_process(
             error=(stderr_tail + "\n[wall-clock timeout]").strip(),
             warnings=[f"run exceeded the {WORKFLOW_SCRIPT_TIMEOUT}s wall-clock bound"],
         )
+
+    _begin_settling(record)
 
     # Flush both tails. The script has exited, but a process it started in the
     # background can still hold its stdout/stderr open, so the drain gets the
@@ -1428,7 +1516,7 @@ async def _drive_process(
 
     rc = process.returncode
     if rc == 0:
-        output, warnings = _scan_sentinel(stdout_ring.text())
+        output, warnings = await asyncio.to_thread(_read_output, stdout_ring)
         return await _finalize(
             record,
             state=RunState.COMPLETED,
@@ -1443,7 +1531,7 @@ async def _drive_process(
         state=RunState.FAILED,
         kind="error",
         warnings=drain_warnings,
-        error=stderr_ring.text().strip(),
+        error=(await asyncio.to_thread(stderr_ring.text)).strip(),
     )
 
 
@@ -1647,6 +1735,9 @@ async def run_script_workflow(
             logger.warning(
                 "journal: script insert_run failed; refusing script spawn (%s)", type(e).__name__
             )
+            _begin_settling(record)
+            if record.cancelled:
+                return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
             return await _finalize(
                 record,
                 state=RunState.FAILED,
@@ -2106,12 +2197,13 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
 
     # The API route rejects this as 409. Keep the service safe for direct callers:
     # cancellation must never rewrite a retained COMPLETED/FAILED record.
-    # ``finished_at`` is set by ``_finalize`` before it awaits the journal write, so a
-    # run whose settlement has begun is terminal for cancel even while ``state`` still
-    # reads RUNNING (issue #1514 P1-1). Without this the cancel overwrote the terminal
+    # ``finished_at`` is set as soon as the run ends (``_begin_settling``), before the
+    # teardown and the journal write are awaited, so a run whose settlement has begun is
+    # terminal for cancel even while ``state`` still reads RUNNING (issues #1514 P1-1 and
+    # #1659). Without this the cancel overwrote the terminal
     # row that was being written, and a cancelled script run is resumable (BR-18), so a
     # resume ran the script a second time.
-    if record.finished_at is not None or record.state in (
+    if script_run_is_settling(record) or record.state in (
         RunState.COMPLETED,
         RunState.FAILED,
         RunState.CANCELLED,

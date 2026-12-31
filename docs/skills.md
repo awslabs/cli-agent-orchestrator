@@ -76,6 +76,8 @@ Validation checks (in order):
 4. Folder name matches the frontmatter `name`
 5. No path traversal characters in the name (`/`, `\`, `..`)
 6. Skill does not already exist (unless `--force` is passed)
+7. With `--force`, nothing is mounted on or below the installed skill
+8. With `--force` in a store that is its own mount, no sticky folder keeps you from removing a part of the installed skill
 
 After installation, all providers pick up the new skill automatically — Copilot CLI agent files are refreshed immediately, and other providers pick up changes on the next terminal creation.
 
@@ -86,6 +88,8 @@ Removes an installed skill from the skill store.
 ```bash
 cao skills remove python-testing
 ```
+
+The command refuses a skill that something is mounted on or below, because the removal would delete the mounted files. Unmount it first. It also refuses a skill if a sticky folder keeps you from removing a part of it.
 
 After removal, all providers pick up the change automatically — Copilot CLI agent files are refreshed immediately, and other providers pick up changes on the next terminal creation.
 
@@ -104,9 +108,10 @@ cao init
 
 `cao init` seeds only missing skills, so it restores the removed one with the current text and leaves every other skill as it is. Do not do this for a skill you edited: removing it deletes your edits.
 
-An install seeded before the release that added the Optional Comprehension Gate section to `cao-supervisor-protocols` keeps the old text of that skill, so its supervisor has no rules for waiting on the `cao-code-coach` gate and routing its report. To use the gate on such an install, refresh the skill the same way, if you did not edit it:
+To resume a comprehension gate with earlier decisions, both the supervisor and the coach need the updated instructions. After an upgrade, refresh both skills. Skip the removal command for any skill you edited or that `cao skills list` does not show.
 
 ```bash
+cao skills remove cao-code-coach
 cao skills remove cao-supervisor-protocols
 cao init
 ```
@@ -116,6 +121,7 @@ CAO ships with built-in skills including:
 | Skill | Description |
 |-------|-------------|
 | `cao-agent-routing` | Finds the best installed profile for specialist work before delegation |
+| `cao-ephemeral-delegation` | Decides between an ephemeral child and an installed profile, and recovers from a failed ephemeral launch |
 | `cao-supervisor-protocols` | Multi-agent orchestration patterns for supervisors: `assign`, `handoff`, idle-based message delivery |
 | `cao-worker-protocols` | Worker-side callback and completion rules for assigned and handed-off tasks |
 | `cao-code-coach` | Read-only comprehension gate: teaches the user one small reviewed code slice, one question per turn, and reports the result to the supervisor |

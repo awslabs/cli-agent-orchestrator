@@ -42,6 +42,8 @@ from cli_agent_orchestrator.constants import (
     INBOX_SUBMIT_CONFIRMATION,
     INBOX_SUBMIT_MAX_RESUBMITS,
     INBOX_SWEEP_FANOUT,
+    INBOX_TYPING_MAX_QUIET_TIMES,
+    INBOX_TYPING_QUIET_SECONDS,
 )
 from cli_agent_orchestrator.models.inbox import (
     DeliveryOutcome,
@@ -61,12 +63,19 @@ from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.event_bus import bus
 from cli_agent_orchestrator.services.plugin_dispatch import dispatch_plugin_event
 from cli_agent_orchestrator.services.status_monitor import status_monitor
-from cli_agent_orchestrator.services.terminal_service import TerminalRowMissingError
+from cli_agent_orchestrator.services.terminal_service import (
+    TerminalRowMissingError,
+    end_pane_hold_if_clear,
+    keep_pane_hold,
+    note_pane_hold_message,
+    pane_hold_retry_ended,
+)
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
 
 logger = logging.getLogger(__name__)
 
-# Pending messages exist, but the readiness gate is still closed.
+# Pending messages exist, but the readiness gate is still closed, or a person types there.
+# Also, with or without a message: the delivery lock is not free, and the caller does not wait.
 DELIVERY_DEFERRED = -1
 
 # Poll interval for the submit-confirmation wait. Short because the common case
@@ -265,6 +274,9 @@ class InboxService:
         # and is not reaped: terminal ids are bounded by session lifecycle.
         self._delivery_locks_guard = threading.Lock()
         self._delivery_locks: Dict[str, threading.Lock] = {}
+        # The last message held for a typing person, per terminal: its id, the time from which
+        # its wait counts, and whether the end of that wait is logged.
+        self._held_message: Dict[str, Tuple[int, float, bool]] = {}
         # Created on first use by deliver_pending_in_background.
         self._background_pool_guard = threading.Lock()
         self._background_pool: Optional[ThreadPoolExecutor] = None
@@ -272,6 +284,9 @@ class InboxService:
         # ends when work is seen (not when messages could not be put back).
         self._unconfirmed_guard = threading.Lock()
         self._unconfirmed: Dict[str, Tuple[datetime, bool]] = {}
+        # When each terminal was last typed into without a submit confirmation
+        # (#1495). Read and written under that terminal's delivery lock.
+        self._typed_unconfirmed_at: Dict[str, float] = {}
 
     def _delivery_lock(self, terminal_id: str) -> threading.Lock:
         with self._delivery_locks_guard:
@@ -360,6 +375,7 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        wait_for_lock: bool = True,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -367,10 +383,13 @@ class InboxService:
         Return the positive delivered count, or 0 if empty or permanently failed,
         or if the first message was no longer waiting when this call claimed it.
         In that last case other messages can stay queued for the next delivery.
-        Return DELIVERY_DEFERRED when the readiness gate blocks queued messages,
+        Return DELIVERY_DEFERRED when the readiness gate or a typing person blocks queued messages,
         or a refused send, or a failure before typing with attempts left
         (INBOX_MAX_DELIVERY_ATTEMPTS), re-queues a message to PENDING with none
         delivered. A final failure leaves nothing queued, so it returns 0.
+        With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
+        that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
+        so this result does not say that a message waits.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -382,6 +401,11 @@ class InboxService:
         ``terminal_service``'s own guards see machine-originated input (#896);
         when a plugin registry is supplied the originating sender is threaded
         too, so ``PostSendMessageEvent`` hooks fire with correct attribution.
+
+        Where no submit confirmation runs (the setting off, the herdr TUI
+        backend), a non-eager delivery is also deferred until the terminal shows
+        work on the message typed last, for up to INBOX_SUBMIT_CONFIRM_TIMEOUT
+        (#1495).
 
         ``after_dispatch`` is called exactly once, as soon as the immediate
         dispatch decision is over: right after the paste reached the pane (BEFORE
@@ -395,7 +419,7 @@ class InboxService:
         message this call handles: DELIVERED when the paste reached the pane
         (before the submit confirmation), or FAILED, UNCERTAIN or RETRYING when
         it did not. A message left alone (receiver not ready, older messages
-        ahead, an unresolved pane or a transient refusal that leaves it
+        ahead, a person typing, an unresolved pane or a transient refusal that leaves it
         PENDING) gets no call. An exception from the callback is logged and
         never changes the delivery. ``report_to_sender`` names the message
         whose outcome the caller returns to its sender (the inbox POST): that
@@ -415,8 +439,11 @@ class InboxService:
             notified = True
             after_dispatch()
 
+        lock = self._delivery_lock(terminal_id)
         try:
-            with self._delivery_lock(terminal_id):
+            if not lock.acquire(blocking=wait_for_lock):
+                return DELIVERY_DEFERRED
+            try:
                 return self._deliver_pending_locked(
                     terminal_id,
                     registry,
@@ -426,6 +453,12 @@ class InboxService:
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
                 )
+            finally:
+                # Only the attempt that got the lock may end the retry it marked.
+                try:
+                    pane_hold_retry_ended(terminal_id)
+                finally:
+                    lock.release()
         finally:
             notify()
 
@@ -443,7 +476,7 @@ class InboxService:
 
         0 can also mean that messages stay queued: the first one was no longer
         waiting when this call claimed it, so the next delivery starts over.
-        DELIVERY_DEFERRED means messages are queued but the readiness gate is
+        DELIVERY_DEFERRED means messages are queued but a person types or the readiness gate is
         still closed, or a refused send, or a failure before typing with attempts
         left, re-queues a message to PENDING with none delivered. A final
         failure (attempts used up, uncertain, a permanent refusal) leaves
@@ -464,6 +497,7 @@ class InboxService:
         messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
             return 0
+        keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
 
         status = status_monitor.get_status(terminal_id)
         eager = False
@@ -496,8 +530,33 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
+                end_pane_hold_if_clear(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
+
+        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
+        # Event-inbox backends whose service delivers off the event loop
+        # (herdr-app) run the submit confirmation too. They have no output
+        # generation, so pickup is judged by a transition from the status read
+        # just before each dispatch, as the first-task path does for them
+        # (terminal_service._wait_for_post_dispatch_start).
+        native_confirm = (
+            confirm
+            and get_backend().supports_event_inbox()
+            and get_backend().event_inbox_confirms_submit() is True
+        )
+        # The herdr TUI backend skips the confirmation (see below).
+        will_confirm = native_confirm or (confirm and not get_backend().supports_event_inbox())
+
+        if not eager and not will_confirm and self._own_input_not_started(terminal_id):
+            # The ready status above can be older than the last message: no
+            # confirmation held the lock until the receiver started on it (#1495).
+            return DELIVERY_DEFERRED
+
+        # Before the first step with an effect: a held message is left as it is.
+        waits = self._person_is_typing(terminal_id, messages[0].id)
+        if waits:
+            return DELIVERY_DEFERRED
 
         if not eager and list_open_message_edges([messages[0].id]):
             # A new question. Whoever waits for the turn before it gets that answer now,
@@ -532,14 +591,15 @@ class InboxService:
         #
         # What is typed (#1904) is chosen before the claim: a failure here must
         # not strand a claimed message. It costs only the company or the note.
-        confirm = INBOX_SUBMIT_CONFIRMATION and not eager
         now = _utc_now()
         tag = secrets.token_hex(3)
         batch = messages[:1]
         typed = combined = batch[0].message
         try:
             typed = _text_to_type(batch[0], now)
-            if confirm:
+            # None: the box can't be read, so the message goes alone. A second look could show
+            # a draft, and the message would go into it all the same.
+            if confirm and waits is not None:
                 batch = self._next_batch(terminal_id, batch[0], now, tag)
         except Exception as exc:  # noqa: BLE001 - the stored text is still deliverable
             logger.warning(f"Could not prepare what waits for {terminal_id}: {exc}")
@@ -560,17 +620,6 @@ class InboxService:
         if together:  # cannot fail: ``_next_batch`` made every label already
             combined = "\n".join(m.message for m in batch)
             typed = _batch_text(batch, now, tag)
-
-        # Event-inbox backends whose service delivers off the event loop
-        # (herdr-app) run the submit confirmation too. They have no output
-        # generation, so pickup is judged by a transition from the status read
-        # just before each dispatch, as the first-task path does for them
-        # (terminal_service._wait_for_post_dispatch_start).
-        native_confirm = (
-            confirm
-            and get_backend().supports_event_inbox()
-            and get_backend().event_inbox_confirms_submit() is True
-        )
 
         self.unconfirmed_since()  # this input replaces the one that it asks about
 
@@ -613,6 +662,8 @@ class InboxService:
                     orchestration_type=OrchestrationType.SEND_MESSAGE,
                     **extra,
                 )
+            if not eager and not will_confirm:
+                self._typed_unconfirmed_at[terminal_id] = time.monotonic()
             # Name the trigger when the caller supplied one: an event-driven
             # delivery and a reconciliation-sweep delivery are otherwise
             # indistinguishable here, which is exactly how a dead event path
@@ -644,7 +695,7 @@ class InboxService:
                 # unpicked delivery from forwarding the previous answer, and
                 # its pickup timeout tells the caller if it never starts.
                 if confirm:
-                    if get_backend().supports_event_inbox() and not native_confirm:
+                    if not will_confirm:
                         # The herdr TUI backend pushes live-event delivery
                         # inline on its single asyncio event loop thread
                         # (herdr_inbox_service.py's _event_loop -> _deliver). The
@@ -739,6 +790,8 @@ class InboxService:
                 TerminalInputBlockedReason.IDENTITY_PENDING,
             ):
                 requeued_pending = self._put_back(terminal_id, batch, report)
+                if e.dialog_unreported_by_status:
+                    note_pane_hold_message(terminal_id, batch[0].id, batch[0].created_at)
                 # WARNING, except for a pane-check hold already logged
                 # once (#896): this retry repeats while the dialog is open.
                 logger.log(
@@ -781,9 +834,24 @@ class InboxService:
             return DELIVERY_DEFERRED
         return delivered_count
 
-    @staticmethod
+    def _own_input_not_started(self, terminal_id: str) -> bool:
+        """Whether the terminal may still be about to start on what was typed here unconfirmed.
+
+        False once INBOX_SUBMIT_CONFIRM_TIMEOUT has passed: a lost paste or a
+        swallowed Enter never shows work, and must not block the inbox for good.
+        Only reads, never waits: the herdr TUI backend delivers on its event
+        loop. Caller holds the terminal's delivery lock.
+        """
+        typed_at = self._typed_unconfirmed_at.get(terminal_id)
+        if typed_at is None or status_monitor.started_on_last_input(terminal_id) is not False:
+            return False
+        sent_at = status_monitor.last_input_at(terminal_id)
+        if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
+            return False
+        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
+
     def _next_batch(
-        terminal_id: str, first: InboxMessage, now: datetime, tag: str
+        self, terminal_id: str, first: InboxMessage, now: datetime, tag: str
     ) -> List[InboxMessage]:
         """The oldest waiting messages that may share one paste; ``first`` alone if none may.
 
@@ -794,7 +862,9 @@ class InboxService:
         turn (#1936), so a question has a turn of its own.
 
         Only where captures show the input box, and only into an empty one: then
-        a lost Enter can be told from a draft that was there before.
+        a lost Enter can be told from a draft that was there before. A draft also
+        starts the time of a held message again (``_person_is_typing``), because
+        this send can still fail, and the message then waits again.
         """
         if not _can_share_a_turn(first, now) or get_backend().batches_inbox_messages() is not True:
             return [first]
@@ -812,9 +882,71 @@ class InboxService:
             if size > INBOX_BATCH_MAX_CHARS:
                 break
             batch.append(message)
-        if len(batch) < 2 or terminal_service.input_box_is_empty(terminal_id) is not True:
+        if len(batch) < 2:
             return [first]
-        return batch
+        empty = terminal_service.input_box_is_empty(terminal_id)
+        held, _, logged = self._held_message.get(terminal_id, (None, 0.0, False))
+        if empty is False and held == first.id:
+            self._held_message[terminal_id] = (first.id, time.monotonic(), logged)
+        return batch if empty is True else [first]
+
+    def _person_is_typing(self, terminal_id: str, message_id: int) -> Optional[bool]:
+        """Whether a message waits: a person used the window just now, and may have a draft there.
+
+        A paste would join that draft, and its Enter would submit both. A box that is
+        known to be empty holds no draft, if it is in the pane that gets the paste. One that
+        cannot be read may hold one: ``message_id`` then waits for a limited time, see
+        INBOX_TYPING_MAX_QUIET_TIMES. It counts from the first check that holds the message,
+        and again from each check that sees a draft, or another pane that gets the paste.
+        The log names the message once when its wait starts, and once more if the limit ends it.
+
+        None if only that limit ends the wait: the box may still hold a draft.
+        """
+        backend = get_backend()
+        # A backend with an event inbox cannot tell: spare it the read of the database.
+        if INBOX_TYPING_QUIET_SECONDS <= 0 or backend.supports_event_inbox() is True:
+            return False
+        try:
+            metadata = get_terminal_metadata(terminal_id)
+            if not metadata:
+                return False
+            window = (metadata["tmux_session"], metadata["tmux_window"])
+            if backend.has_recent_client_input(*window, INBOX_TYPING_QUIET_SECONDS) is not True:
+                return False
+        except Exception as exc:  # noqa: BLE001 - if the error lasts, the dispatch reports it
+            logger.warning(
+                "Could not check if a person types in terminal %s: %s",
+                terminal_id,
+                type(exc).__name__,
+            )
+            return False
+        empty = terminal_service.input_box_is_empty(terminal_id, input_pane=True)
+        if empty:
+            return False
+        now = time.monotonic()
+        held, since, logged = self._held_message.get(terminal_id, (None, now, False))
+        if held != message_id:
+            since, logged = now, False
+            logger.info(
+                "Message %s waits: a person used the window of terminal %s in the last %s s, "
+                "and its input box is not known to be empty",
+                message_id,
+                terminal_id,
+                INBOX_TYPING_QUIET_SECONDS,
+            )
+        elif empty is False:
+            since = now
+        over = now - since >= INBOX_TYPING_MAX_QUIET_TIMES * INBOX_TYPING_QUIET_SECONDS
+        if over and not logged:
+            logger.info(
+                "Message %s waits no longer: for %d s no check saw a draft, and CAO cannot read "
+                "the input box of terminal %s",
+                message_id,
+                now - since,
+                terminal_id,
+            )
+        self._held_message[terminal_id] = (message_id, since, logged or over)
+        return None if over else True
 
     def _put_back(
         self, terminal_id: str, messages: List[InboxMessage], report: OutcomeCallback
@@ -1224,7 +1356,7 @@ class InboxService:
         (only the Enter was swallowed), a full re-send when the provider read
         its composer and the text is NOT there and the provider is
         probe-capable, and nothing at all otherwise. Providers that opt into
-        whole-draft matching (Kimi Code) allow only a bare Enter and only
+        whole-draft matching allow only a bare Enter and only
         while the entire message is still in the box.
 
         Both gates are on on purpose. ``full_resend_requires_probe``: without a

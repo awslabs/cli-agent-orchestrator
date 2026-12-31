@@ -6,6 +6,8 @@ in the issue.
 """
 
 import json
+import logging
+import os
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -40,6 +42,19 @@ def test_memory_store_scope_feedback_round_trips_through_config_service(_isolate
     with pytest.raises(ValueError):
         ConfigService.set("memory.store_scope_feedback.enabled", "maybe")
     assert ConfigService.get("memory.store_scope_feedback.enabled") is True
+
+
+def test_memory_store_similar_round_trips_through_config_service(_isolated_settings):
+    assert ConfigService.get("memory.store_similar.enabled") is False
+    assert ConfigService.get_config().memory.store_similar == {"enabled": False}
+
+    ConfigService.set("memory.store_similar.enabled", True)
+    assert ConfigService.get("memory.store_similar.enabled") is True
+    assert ConfigService.list_all()["memory.store_similar.enabled"] is True
+    assert ConfigService.get_config().memory.store_similar == {"enabled": True}
+
+    with pytest.raises(ValueError):
+        ConfigService.set("memory.store_similar.enabled", "maybe")
 
 
 def test_memory_usage_receipt_round_trips_through_config_service(_isolated_settings):
@@ -592,6 +607,119 @@ class TestSavePrivateAndSymlinkSafe:
         assert settings.is_symlink()
 
 
+class TestSetOneRoleKeepsTheOthers:
+    """``cao config set agents.roles.<name>`` changes one role and keeps the rest,
+    whichever of the two supported formats settings.json uses."""
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param({"agents": {"roles": {"analyst": ["fs_read"]}}}, id="nested"),
+            pytest.param({"roles": {"analyst": ["fs_read"]}}, id="flat"),
+            pytest.param(
+                {"agents": {"extra_dirs": ["/x"]}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-beside-another-agents-key",
+            ),
+            pytest.param(
+                {"agents": {"roles": "broken"}, "roles": {"analyst": ["fs_read"]}},
+                id="flat-behind-a-malformed-nested",
+            ),
+        ],
+    )
+    def test_adding_a_role_keeps_the_existing_one(self, _isolated_settings, existing):
+        settings = _isolated_settings["settings"]
+        settings.write_text(json.dumps(existing))
+        expected = {"analyst": ["fs_read"], "auditor": ["fs_list"]}
+
+        assert ConfigService.set("agents.roles.auditor", ["fs_list"]) == expected
+
+        assert ConfigService.get("agents.roles") == expected
+        data = json.loads(settings.read_text())
+        assert data["agents"]["roles"] == expected
+        assert data["roles"] == expected
+        assert data["agents"].get("extra_dirs") == existing.get("agents", {}).get("extra_dirs")
+
+    def test_replacing_a_role_changes_only_that_role(self, _isolated_settings):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"agents": {"roles": {"analyst": ["fs_read"], "auditor": ["fs_list"]}}})
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_read"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_read"]}
+
+    def test_a_stale_flat_copy_does_not_replace_the_nested_roles(self, _isolated_settings):
+        """An earlier set wrote both formats, then the user edited the nested one by
+        hand. The nested one is in effect, so a role removed there stays removed."""
+        _isolated_settings["settings"].write_text(
+            json.dumps(
+                {
+                    "agents": {"roles": {"analyst": ["fs_read"]}},
+                    "roles": {"analyst": ["*"], "removed": ["*"]},
+                }
+            )
+        )
+        ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert ConfigService.get("agents.roles") == {"analyst": ["fs_read"], "auditor": ["fs_list"]}
+
+
+class TestSetOneRoleNamesTheFlatRolesItDrops:
+    """Setting one role replaces the flat ``roles`` map with the roles in effect. A
+    definition that only the flat map had is then gone from settings.json, so say which."""
+
+    def test_the_warning_shows_each_dropped_definition(self, _isolated_settings, caplog):
+        settings = _isolated_settings["settings"]
+        settings.write_text(
+            json.dumps(
+                {
+                    "agents": {"roles": {"analyst": ["fs_read"], "same": ["fs_list"]}},
+                    "roles": {"analyst": ["*"], "same": ["fs_list"], "flat_only": ["fs_write"]},
+                }
+            )
+        )
+        with caplog.at_level(logging.WARNING):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+
+        (record,) = caplog.records
+        assert '{"analyst": ["*"], "flat_only": ["fs_write"]}' in record.getMessage()
+        assert "flat_only" not in json.loads(settings.read_text())["roles"]
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param({}, id="no-roles"),
+            pytest.param({"roles": {"analyst": ["fs_read"]}}, id="flat-in-effect"),
+            pytest.param({"agents": {"roles": {"analyst": ["fs_read"]}}}, id="nested-only"),
+            pytest.param(
+                {"agents": {"roles": {"a": ["fs_read"]}}, "roles": {"a": ["fs_read"]}},
+                id="equal-copies",
+            ),
+            pytest.param(
+                {"agents": {"roles": {}}, "roles": {"auditor": ["*"]}}, id="the-role-being-set"
+            ),
+            pytest.param({"agents": {"roles": {}}, "roles": "broken"}, id="malformed-flat"),
+        ],
+    )
+    def test_no_warning_when_nothing_is_dropped(self, _isolated_settings, caplog, existing):
+        _isolated_settings["settings"].write_text(json.dumps(existing))
+        with caplog.at_level(logging.WARNING):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert caplog.records == []
+
+    def test_no_warning_when_the_write_fails(self, _isolated_settings, caplog, monkeypatch):
+        _isolated_settings["settings"].write_text(
+            json.dumps({"agents": {"roles": {}}, "roles": {"flat_only": ["fs_read"]}})
+        )
+        before = _isolated_settings["settings"].read_bytes()
+
+        def full_disk(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(os, "replace", full_disk)
+        with caplog.at_level(logging.WARNING), pytest.raises(SettingsUnreadableError):
+            ConfigService.set("agents.roles.auditor", ["fs_list"])
+        assert caplog.records == []
+        assert _isolated_settings["settings"].read_bytes() == before
+
+
 # Every ConfigService.set path that persists: the generic nested writer, the
 # agents.roles dual-format writer, and the three that delegate to
 # settings_service setters.
@@ -938,3 +1066,24 @@ def test_herdr_app_session_default_and_env(_isolated_settings, monkeypatch):
     monkeypatch.setenv("CAO_HERDR_APP_SESSION", "x")
     assert ConfigService.get("terminal.herdr_app_session") == "x"
     assert ConfigService.get_config().terminal.herdr_app_session == "x"
+
+
+@pytest.mark.parametrize(
+    ("key", "valid", "invalid"),
+    [
+        ("claude_prompt_cache_ttl", "1h", "10m"),
+        ("claude_auto_compact_tokens", 200000, 99999),
+        ("codex_auto_compact_tokens", 180000, True),
+    ],
+)
+def test_provider_context_server_setting(_isolated_settings, key, valid, invalid):
+    path = f"server.{key}"
+    assert ConfigService.list_all()[path] is None
+    ConfigService.set(path, valid)
+    assert ConfigService.get(path) == valid
+    assert getattr(ConfigService.get_config().server, key) == valid
+    with pytest.raises(ValueError, match=key):
+        ConfigService.set(path, invalid)
+    assert ConfigService.get(path) == valid
+    ConfigService.set(path, None)
+    assert ConfigService.get(path) is None

@@ -13,6 +13,8 @@ declare module '@hermes/plugin-sdk' {
   export const Input: FC<InputHTMLAttributes<HTMLInputElement>>
   export const Textarea: FC<TextareaHTMLAttributes<HTMLTextAreaElement>>
   export const StatusDot: FC<{ tone: string }>
+  /** The desktop host API; the page reads only the members typed in src/machines.ts (HermesHost). */
+  export const host: unknown
   export const ROUTES_AREA: string
   export const SIDEBAR_NAV_AREA: string
 }

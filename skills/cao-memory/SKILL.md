@@ -8,34 +8,34 @@ description: Store, recall, and forget durable facts with CAO memory — user pr
 
 # CAO Memory
 
-CAO memory is shared by every agent, session and provider, and is separate from any
-provider-native memory. This skill is technique only: each tool's description and reply say
-what it accepts and what to do next, and `docs/memory.md` in the CAO repository has the
-full contract.
+CAO memory is shared across agents, sessions and providers and is separate from
+provider-native memory. See the tool descriptions and `docs/memory.md` in the CAO
+repository for the full contract.
 The tools are `memory_store`, `memory_recall`, `memory_get`, `memory_related` and `memory_forget`.
 `memory_restore` is exposed only when `memory.supersede.auto` is on at server startup.
 `memory_map` is exposed only when `memory.entities.enabled` is on at MCP server startup.
 
 ## What to save, and when
 
-Save the moment you learn something durable, not at the end of the task:
-- **a correction** from the user ("we use DynamoDB here, not SQL");
-- **a decided convention** ("every endpoint has a pytest test before merge");
-- **a preference** of the user's: how they like work done;
-- **a constraint** you could not have read from the code.
+Save corrections, conventions, preferences and constraints you could not have read
+from the code as soon as you learn them.
+Keep one fact per note. Use a short, stable `key=` and save the conclusion in one or
+two sentences. Never save a secret.
 
-Save the conclusion, not the conversation: one fact per note, one or two sentences, with a
-short stable `key=` you would search for later. Never save a secret.
+- Use `kind="fact"` for lasting knowledge a later session will need, including lessons.
+- Use `kind="ruling"` only for decisions the user made. Keep agent opinions out of
+  rulings. The operator approves standing rules in `memory.injection.note_rulings` in settings.
+- Use `kind="state"` for current progress. State is recallable and never injected.
+  Use `project` or `session` scope and update the same key as progress changes.
 
-```
-memory_store(content="Use DynamoDB for widgets-api; never SQL.", key="widgets-database")
-```
+Omit `kind` for vault-mapped scopes. Without it, new notes have no kind and updates keep the existing kind.
+
+`memory_store(content="The user chose DynamoDB for widgets-api.", key="widgets-database", kind="ruling")`
 
 ## Cues for recall
 
-Recall before you ask the user anything they may have told you before, and at the start of a
-task. The `<cao-memory>` block at the top of your first message is already loaded; recall
-for what it doesn't cover.
+At task start and before asking the user to repeat something, recall what the
+`<cao-memory>` block in your first message leaves out.
 
 - Query with the words the note would contain: the system, the file, the decision
   (`memory_recall(query="widgets database")`), not the question you were asked.
@@ -48,12 +48,10 @@ If the `memory_recall` reply `cards` is present, each card is only a summary: op
 
 ## Chains, and when to stop
 
-A note can point to others. `memory_related(key=..., scope=...)` returns one-line hooks and
-edges, not bodies; `depth=` is capped at 2.
+`memory_related(key=..., scope=...)` returns one-line hooks and edges, with `depth=` capped at 2.
 - Follow a chain only when the note you hold is about your task but doesn't settle it.
 - Open a neighbour only when its hook names your work item; recall it by key.
-- Stop when you have the answer, when two hops added nothing, or when hooks drift
-  off-topic. Don't walk the graph to be thorough.
+- Stop when you have the answer, two hops add nothing, or the hooks drift off-topic.
 - With `memory_map` on, `memory_map(entity_id="pr:42")` lists notes that mention an
   entity; recall a returned key and use only a result whose key matches.
 
@@ -64,9 +62,10 @@ Found a note wrong or out of date while using it? Fix it then, before you move o
   updates the note; it doesn't add a second one.
 - **No longer true at all:** `memory_forget(key=..., scope=...)`. The `memory_forget` reply
   `action` says what happened (for a vault note, only CAO's index entry is removed).
-- If a `memory_store` reply lists `superseded`, an older version was replaced. Each entry
-  carries its `undo` call; run it only if the replacement was a mistake (that is
-  `memory_restore`, which is exposed only when `memory.supersede.auto` is on).
+- If a `memory_store` reply lists `similar` and one of them holds the same fact, update that
+  `key=` in the same `scope=`. Forget the new note only after that update succeeded.
+- If a `memory_store` reply lists `superseded`, run the entry's `undo` call only if
+  replacing the older version was a mistake.
 
 ## Scope
 
@@ -80,9 +79,8 @@ Pick where the fact holds, not where you are:
 | `session` | this run only |
 | `agent` | this agent profile only |
 
-Choose by who needs to see the note: anything about one repository belongs in `project`.
-When unsure, keep the default `project`, not `global`. Task state and progress belong in `project` or `session`,
-never `global`.
+Use `project` for notes about one repository and when unsure. Reserve `global` for
+notes that apply in every project.
 
 When `memory.store_scope_feedback.enabled` is on, a store also reports `reach`. For a
 `global` note that looks specific to the current repository it adds a `hint`: move it with

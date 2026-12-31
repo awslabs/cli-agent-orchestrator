@@ -188,9 +188,11 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | Method | Path | Result |
 |---|---|---|
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| GET | `/backlog/workplaces` | The registered workplaces by name, as `{"workplaces": [{"slug": ...}]}` |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
 | GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
+| GET | `WPATH/overview` | [Every open item with what it waits for](#backlog-overview), and the last 10 done |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -227,6 +229,7 @@ read routes and the claim are added. Items in the list and `show` also gain `lat
 | GET | `WPATH/wakes` | The wake ledger, newest first, with its items, an `after` cursor and `limit` (1–200) |
 | GET | `WPATH/wakes/preview` | Each ready item's wake decision and the items the next pass or claim would pick in `would_send` |
 | POST | `WPATH/wakes/claim?caller_id=` | [Ready work for the bound conductor](backlog.md#handing-work-to-the-conductor), once: `wake_id`, `items` and `text`. `{"items": []}` for any other caller or when there is none, with `"reason": "busy"`, `"reason": "error"` (the claim failed) or `"mode": "dry_run"` where that is why. Needs an `Idempotency-Key`; a repeated key gets the first answer. 400 for a bad key, 403 unless called directly from this machine |
+| POST | `WPATH/wakes/withdraw` | Only with `backlog.wake.message` on: takes back the [message](backlog.md#waking-an-idle-conductor) that waits to be typed. `{"withdrawn": true, "wake_id": ...}`, or `false` and null when none waits. 403 for a request with a `caller_id`, or one that is not from the local operator |
 | GET | `WPATH/needs-you` | [What waits for a person](backlog.md#what-needs-you) in this workplace, as `{"items": [...]}` |
 
 With attempts active, `GET /backlog/status` adds `attempts` (`effective` or
@@ -247,6 +250,57 @@ The item routes use opaque item UUIDs. Resolve display keys with the exact
 The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
 stored receipt: 202 while the request is still pending, and 200 once it is
 applied or rejected. An incompatible replay or stale refresh returns 409.
+
+#### Backlog overview
+
+`GET WPATH/overview` is for a page that shows the open items and refreshes often. One read
+transaction builds the answer, so its counts and rows agree. It writes nothing, and it takes the
+access rule of the other backlog reads: the same readers, with the same scopes, as the single item.
+
+| Field | Meaning |
+|---|---|
+| `workplace`, `computed_at`, `counts` | The name, when the last refresh ran (epoch ms, or null before the first), and the number of items per state |
+| `needs_you` | Everything that waits for the user, with no cap |
+| `open` | Up to 500 items that are not `done` or `cancelled`, highest priority first, then by key |
+| `open_truncated` | True when there are more open items than that. `counts` is always complete |
+| `done` | The last 10 done items, newest first: `item_id`, `key`, `title` and `done_at` |
+
+Each open item has `item_id`, `key`, `title`, `group`, `state`, `rule`, `ready_since` and
+`park_reason` as the single item shows them, and:
+
+| Field | Meaning |
+|---|---|
+| `since` | When the item got its current `rule` (epoch ms) |
+| `ask` | What its check asks the local operator to accept, or null |
+| `dependencies`, `dependency_count` | The first 5 prerequisites that aren't done, as `key` and `title`, and how many there are |
+| `holds`, `hold_count` | The first 5 active holds, as the single item shows them, and how many there are |
+| `pull_requests` | For `github_pending` and `ci_repo_wide`, the pull requests that its check names, as `repo` and `pr`. Otherwise empty |
+| `attempt` | The live attempt's `kind`, `status`, `opened_at` and `assigned_at` (null before a worker has the task), or null |
+| `agent` | The worker's `terminal_id` and `profile`, while the task is still assigned to the worker that CAO verified and its launch is live. Otherwise null |
+| `late` | Only while [wakes](backlog.md#late-items) are active: as in the item list |
+
+`needs_you` has the rows of [`needs-you`](backlog.md#what-needs-you), in the same order, without the
+late items: their own rows show `late`. It is there with wakes off too, without the reasons that
+only a wake pass finds. A row for an item also has its `title`, and:
+
+| Field | Meaning |
+|---|---|
+| `ask` | For `person_accept`, what the check asks |
+| `approves` | For `approval_required`, how many items the approval covers |
+| `without_check` | For `approval_required`, the title of a covered item that has no check, or null. The server refuses the approval until it has one |
+
+A row has an `action` only if the server would accept that command from this reader. The local
+operator gets every command, except an approval that `without_check` blocks. With an identity
+provider, a login gets only the `release` of a hold that it filed itself, and only with write or
+admin scope. All its other rows come without `action`: the server takes a release from the filer or
+the local operator, and the other commands from the local operator only.
+
+The caps are 500 items in `open`, 5 `dependencies` and 5 `holds` on each of them, and 10 items in
+`done`. `needs_you` has no cap, so the answer grows with what waits for the user. It can also show
+a hold on the user that the single item leaves out, because that read stops at 200 holds.
+
+Titles, asks, reasons, groups and hold texts were written by people or agents. Show them as
+plain text.
 
 ### Profiles, providers, and settings
 
@@ -607,6 +661,10 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `POST /sessions/{session_name}/label` prefix-normalize their name the same
   way `POST /sessions` does, so `demo` and `cao-demo` address one session on
   every route.
+- Session details include `pending_inbox_count` and `oldest_pending_inbox_at`
+  on each terminal. The timestamp is UTC. It is `null` for an empty queue, a missing
+  creation time, or an unparseable minimum timestamp. Clients can accept omitted keys
+  from older servers. The summary uses the session route's existing read scopes.
 - `POST /sessions/{session_name}/label` with `{"label": "..."}` sets a
   friendly display name for a session (trimmed; longer than 60 characters is
   a `422`, a control character or line break is a `400`; an empty string
@@ -649,6 +707,71 @@ security boundary on top of them.
 
 Terminal identifiers used in these routes are eight-character hexadecimal
 strings. See [Control Planes](control-planes.md) for operator-facing choices.
+
+#### Terminal lineage
+
+`GET /terminals/{terminal_id}/lineage` returns who started an agent and whom
+it started. It reads the `spawn_edges` lineage that every launch records (see
+[Data Foundation P0](design/data-foundation-p0.md)). Read scope, like
+`GET /journal`. Content-free: ids, labels and times only.
+
+| Query | Default | Meaning |
+|---|---|---|
+| `up` | `true` | Include the launch that started this one, its parent, and so on. |
+| `down` | `true` | Include the launches this one started, their children, and so on. |
+| `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
+
+The root is the terminal id's newest open launch, or its newest launch when
+none is open, so an agent that has ended still shows its team. A terminal id
+with no launch record is a `404`.
+
+The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
+`id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
+are never included. Every node has the same keys, and a key that does not
+apply to its kind is `null`:
+
+- `id` and `parent_id`. `parent_id` names a node in the same response, or is
+  `null`.
+- `level`: `0` at the root, `1` for its children and `-1` for its parent.
+- `kind`, one of:
+  - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
+    `primitive`, `parent_source`, `root_reason`, `session_name`,
+    `target_name`, `provider`, `started_at`, `ended_at`, `end_reason`,
+    `alive` and `has_edge`. `primitive` says how the launch was started, one
+    of the values in [section 4.3 of the design](design/data-foundation-p0.md#43-primitive).
+    `root_reason` says why a launch with no parent is a root (`operator`,
+    `scheduled_flow`, `remote_inbound` or `unknown`), and is `null` for a
+    launch that has a parent.
+  - `run`: the workflow run that a step hangs under when no terminal started
+    it, with `run_id`.
+  - `unresolved`: a parent terminal that the child's edge names without a
+    launch, with `terminal_id` and `reason` `unknown`. The parent had no open
+    launch when the child was created. Its terminal id can have other launches,
+    so the route on that id may still return a team. The walk up stops there.
+
+A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
+after `data_foundation.spawn_edges.retention_days`, it was recorded before
+`spawn_edges` existed, or its edge insert failed (the launch is still
+recorded). It is still a `launch` node with the same `id` from every starting
+point, but its own parent is not known, so the walk up stops at it. Retention
+keeps an ended launch's edge while a kept edge names it as the parent, so a
+walk down still reaches a live descendant of an ended launch.
+
+Nodes are keyed on the launch, never on the terminal id, because a later agent
+can reuse a terminal id. A child is matched on its parent's launch. `alive` is
+`true` only for a launch that has not ended, whose terminal row exists, and
+that is the newest open launch of its terminal id. The terminal id of an ended
+node may belong to a newer agent now.
+
+`truncated` is `true` when `depth`, or the cap of 1000 nodes, left out a node
+that exists. A client that acts on a whole branch should refuse a truncated
+result rather than act on part of it. In-process callers use
+`lineage_service.walk_lineage`, which returns the same JSON.
+
+The walk reads one level at a time, so it is not one snapshot. A launch that
+starts or ends during the call may or may not be in the result. A client that
+acts on a whole branch should walk again after it acts, to catch a launch that
+started in the meantime.
 
 #### Terminal descriptions
 
@@ -709,8 +832,9 @@ to new inputs and edits; existing rows and stored fingerprints are not migrated.
   `digest` (a hash of note identities and versions, not note bodies).
   Without an explicit pack the response omits `memory_briefing`.
 - A failed `POST /terminals/run-step` that ran on a known worker names it in a structured
-  detail `{message, kind, terminal_id}`: a crashed worker or a provider error is 502 (`kind`
-  `error` or `provider_error`), a step that ran long is 504 (`timeout`), and a step whose
+  detail `{message, kind, terminal_id}`: a crashed worker, a provider error or a
+  declared file that fails its check is 502 (`kind` `error`, `provider_error` or
+  `produces_failed`), a step that ran long is 504 (`timeout`), and a step whose
   answer could not be read from the worker is 500 with `kind: "extraction_failed"`. A bad
   terminal reference is 404, and any other unclassified failure (the catch-all) is 500 with a
   plain-string detail, no `kind` and no worker. Clients read `terminal_id` from the field.
@@ -761,6 +885,20 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   with `reuse_terminal_id` return `422` ("delegation fields cannot be combined
   with reuse_terminal_id").
 
+#### Files a step has to write
+
+`produces: string[] | null` (default `null`) is accepted by `RunStepRequest`
+(`POST /terminals/run-step`) only: 1 to 16 paths, relative to the step's working
+directory. The files are read before the terminal is created and again after the
+answer. Then the step fails with `502` and `kind: "produces_failed"` unless each file is
+a regular file of at most 64 MiB in that directory, is not empty, and is new or has
+changed content. The message quotes the end of the answer, if one was found. A refused
+path, an unknown or refused working directory, or a file that cannot be read before the
+step gives the same error with `terminal_id: null`, and no agent starts. An empty list,
+more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` returns
+`422`. See
+[Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
+
 ### Durable handoff results
 
 - `POST /terminals/run-step` runs one agent step and accepts an optional
@@ -768,7 +906,8 @@ and `RunStepRequest` (`POST /terminals/run-step`).
   caller). Supplying it opts the call into durable persistence; omitting it
   behaves exactly as before, with no persistence overhead.
 - A step-level `detail.kind` distinguishes worker failures (`error` -> 502),
-  in-band provider refusals (`provider_error` -> 502), and timeouts (`timeout` ->
+  in-band provider refusals (`provider_error` -> 502), declared files that
+  fail their check (`produces_failed` -> 502), and timeouts (`timeout` ->
   504); callers branch on `kind`, not the numeric status alone. A reused Kiro
   terminal (`reuse_terminal_id`) whose identity check is still running answers
   `identity_pending` -> 409 with `retryable: true`: nothing was typed, so retry
@@ -991,6 +1130,11 @@ The spec-route scope checks apply when authentication is enabled.
   `POST /workflows/runs/{run_id}/resume` re-drives a crashed/failed one. Resume answers `501`
   when the run's journaled spec sets a loop field, which a run journaled before that refusal
   existed can do.
+  Cancel answers `409` once the run has ended, even while the server is still cleaning up
+  after it (`… is already finishing; cannot cancel`). For a script run, the first of these
+  decides its final state: the cancel, the script's exit, a failed start or its time limit.
+  A cancel that arrives after the script process has exited gets `409`, even while the run
+  still reads as running.
 - `POST /workflows/runs/{run_id}/steps/{step_id}:replay` re-executes **one** recorded step
   live, resolving its prompt from that run's journal (spec snapshot, resolved inputs,
   predecessor outputs). Optional body `{prompt_override}` replaces the prompt *template*

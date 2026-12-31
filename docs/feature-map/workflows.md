@@ -7,6 +7,10 @@ Python [workflow](../workflows.md). During authoring it looks up installed profi
 checks each choice and writes literal `provider` and `agent` names into `step()` calls.
 The user reviews the validated script and the reasons for those choices before any run.
 
+A `step()` or `run_step()` call can name the files that it has to write, with `produces=[...]`.
+The server then completes the step only if each one is not empty and
+[new or changed](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
+
 ## How a user reaches it
 
 Ask an authoring agent to “build a workflow to implement a parser, then review the diff”.
@@ -69,7 +73,7 @@ shut down the scratch server. Even an attempt to run can execute an approved pla
 
 ## What usually lies
 
-Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator).
+Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/awslabs/cli-agent-orchestrator/tree/734fd94c34f16aa067be55e88da4328dc58d1943/src/cli_agent_orchestrator).
 
 - **Symptom:** the author still follows old instructions after an upgrade.
   **Cause:** `cao init` keeps existing skills (`cli/commands/init.py:177-190`).
@@ -100,3 +104,32 @@ Paths refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://github.com/a
   `delegateTools: [fs_read]` retains that ceiling even with no tools of its own.
   **Fix:** check `delegateTools` separately, especially for supervisors.
   To prevent delegation when the worker has no tools, also set `delegateTools: []`.
+- **Symptom:** a step with `produces` is `completed`, but the agent never wrote the file.
+  **Cause:** a `cao-server` from before this option ignores it without an error: its
+  `RunStepRequest` has no such field (`api/main.py:727-971`,
+  [authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
+  **Fix:** restart `cao-server` after an update, then rerun the step.
+- **Symptom:** a rerun fails with `unchanged since the step began`, but the file is right.
+  **Cause:** an earlier attempt already wrote the file. In `services/agent_step.py`,
+  `_snapshot_produces` records the state of each file at the start of each attempt.
+  `_failed_produces` compares the files with that snapshot after the agent answers.
+  **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
+  file, or restore it if the attempt only edited it, and rerun.
+- **Symptom:** a cancel just after a script exits returns `409` while the run still
+  reads as running. **Cause:** the script has exited, but its output and journal row
+  may still be on their way ([api.md](../api.md#workflows)).
+  **Fix:** read the final run result instead of retrying the cancel.
+- **Symptom:** a failed script's error says `output truncated: exceeded 262144 bytes; nothing
+  shown`, or a completed run has no `output` and its response warns that the
+  `CAO_WORKFLOW_OUTPUT:` line was dropped.
+  **Cause:** only the last 256 KiB of stdout and of stderr are kept, from a line start where
+  the cut does not split a match of a credential pattern (`redactable_tail` in
+  `services/secret_gate.py`). A last line longer than that is dropped whole.
+  **Fix:** print the result line last, and keep lines short. Put a large result in a file and
+  print its path.
+- **Symptom:** a step's live screen or transcript in the run view starts a line or more later
+  than the terminal does. **Cause:** what CAO reads can start inside a credential, or just
+  after a keyword such as `token:`. So it drops the first line, and more if a value may
+  follow, before it redacts (`redactable_tail`, used in `services/workflow_step_view.py`).
+  **Fix:** none needed. The full scrollback, not redacted, is in
+  `logs/terminal/<terminal-id>.scrollback` after the step's terminal ends.

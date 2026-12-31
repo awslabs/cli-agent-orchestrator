@@ -403,6 +403,7 @@ The message never names a path on the server (it may be a shared server); the se
 | `kiro_v3_workspace_config:<entry>` | the workspace's `.kiro/` (or a parent's) holds configuration v3 would load, an entry CAO does not know, a symlink, or can't be read | remove it, use a worktree without it, or `--engine v2` |
 | `kiro_v3_trust_dialog` | kiro-cli asked to trust the workspace anyway, including when that dialog was declined and Kiro exited | report it; CAO never answers that dialog |
 | `kiro_v3_startup_dialog` | kiro-cli showed a dialog or a selector at startup that CAO doesn't answer: one it has no pattern for, the approval picker, or v2's "Switch to V3" offer | report it with a screenshot |
+| `kiro_startup_fullscreen_dialog` | kiro-cli showed its "Fullscreen is here" picker at startup on v2 or v3; CAO did not answer it | run `kiro-cli settings chat.startFullscreen false` in the Kiro home the terminal uses, then relaunch |
 | `kiro_v3_tools_mismatch` | `/tools` shows a tag or MCP tool the grant does not allow, shows no tools, or shows a layout CAO can't read (a clipped list too); a list too long for the pane could not be read in full (see *How CAO reads a long tool list*); the `/tools` palette didn't appear; the launch allows every tool; or the agent file is no longer a v3 universal file, or its grant no longer fits the launch | reinstall; if it persists, report it |
 | `kiro_v3_mcp_not_ready` | `/mcp` shows an extra, failed or missing server, one still loading once `provider_init_timeout` has passed (see *How long CAO waits for MCP servers*), or a layout CAO can't read; the `/mcp` palette didn't appear; a dialog appeared after `/mcp` closed; or the prompt didn't come back after a panel | check that the server starts on its own; for a slow server, raise `provider_init_timeout`; then retry |
 | `kiro_v3_mcp_not_ready` (ungranted servers) | the agent file configures an MCP server its grant doesn't name | `cao install <name> --provider kiro_cli --engine v3` |
@@ -476,6 +477,11 @@ helper's own refusals. The [v3 table above](#when-a-v3-launch-is-refused) applie
 except that a helper is never told to use engine `v2`: the version and wrapper rows below
 replace those.
 
+An ephemeral helper refused with `kiro_startup_fullscreen_dialog` cannot retain the
+`kiro-cli settings chat.startFullscreen false` workaround: each helper gets a new temporary
+Kiro home that is removed afterwards. Use a Claude Code or Codex helper, or an installed Kiro
+agent configured with that setting.
+
 | Refusal rule | What it means | Fix |
 |---|---|---|
 | `kiro_ephemeral_engine:v2` | the request asked for engine `v2`; helpers run on v3 only | omit the engine, or pass `v3` |
@@ -534,7 +540,7 @@ The Kiro CLI provider detects terminal states by analyzing ANSI-stripped output:
 
 - **IDLE**: Agent prompt visible (legacy `[profile_name] >` or new TUI `ask a question, or describe a task`), no response content
 - **PROCESSING**: No idle prompt found in output (agent is generating response)
-- **COMPLETED**: Green arrow (`>`) response marker (legacy) or `▸ Credits:` marker (TUI) present + idle prompt after it
+- **COMPLETED**: Green arrow (`>`) response marker (legacy) or a credits marker (TUI: `▸ Credits: …` before 3.10.3, `turn N credits · session N credits · Ns` from 3.10.3) present + idle prompt after it
 - **WAITING_USER_ANSWER**: Permission prompt visible (`Allow this action? [y/n/t]:`)
 - **ERROR**: Known error indicators present: "Kiro is having trouble responding right now", and the rate-limit, usage-limit, model-unavailable, expired-login and failed-response-stream texts of Kiro CLI 3.5.0 (`ERROR_INDICATORS` in `kiro_cli.py`). The match is a substring of the whole buffer, so an answer that quotes one of these texts also reads as ERROR.
 
@@ -565,7 +571,7 @@ code_supervisor · claude-opus-4.6-1m · ◔ 1%
  ask a question, or describe a task ↵
 ```
 
-The new TUI idle state is detected by the `ask a question, or describe a task` pattern, and completion is detected by the `▸ Credits:` marker followed by an idle prompt. The provider launches in TUI mode by default and auto-detects which format is active.
+The new TUI idle state is detected by the `ask a question, or describe a task` pattern, and completion is detected by the credits marker (`▸ Credits:`, or `turn N credits · session N credits` from Kiro CLI 3.10.3) followed by an idle prompt. The provider launches in TUI mode by default and auto-detects which format is active.
 
 ### Message Extraction
 
@@ -579,7 +585,8 @@ The provider uses a dual-path extraction strategy:
 5. Extract and clean text between them
 
 **TUI mode** (separator + Credits markers):
-1. Find the last `▸ Credits:` line (response end marker)
+1. Find the last credits line (`▸ Credits:`, or a row that starts with `turn N credits · session N credits` from 3.10.3, so a reply that quotes the footer mid-row is not taken for it), the response end marker
+   - For a 2.25 footer (`▸ Credits: turn …`) or a 3.10.3 footer, the reply is the last bullet (`•`) row of the turn that is not a tool or reasoning row, up to the next bullet row or the credits line. Steps 2-4 below do not apply.
 2. Find the last separator (`────`) before Credits (response start area)
 3. Extract text between separator and Credits
 4. Skip the first paragraph (user message echo)
@@ -675,6 +682,12 @@ uv run pytest -m e2e test/e2e/test_supervisor_orchestration.py -v -k KiroCli -o 
 ## Troubleshooting
 
 ### Common Issues
+
+If Kiro CLI v2 or v3 refuses startup with `kiro_startup_fullscreen_dialog`, it showed the
+"Fullscreen is here" picker. CAO does not answer that picker. On an installed Kiro agent, run
+`kiro-cli settings chat.startFullscreen false` in the Kiro home the terminal uses, then relaunch.
+Ephemeral helpers start with a separate, temporary Kiro home, so this workaround does not persist
+for them; see [When a helper is refused](#when-a-helper-is-refused).
 
 1. **"Agent profile required" Error**:
    - Kiro CLI cannot be launched without an agent profile

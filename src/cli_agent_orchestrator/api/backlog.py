@@ -121,6 +121,16 @@ def _intent_actor(request: Request) -> Principal:
     return Principal(identity, "authenticated", "http")
 
 
+def _may_write_as(request: Request, scopes: list[str]) -> Principal | None:
+    """Who a write by this reader would be recorded as, or None if it would be refused."""
+    if auth.SCOPE_WRITE not in scopes and auth.SCOPE_ADMIN not in scopes:
+        return None
+    try:
+        return _intent_actor(request)
+    except HTTPException:
+        return None
+
+
 def _value(adapter: TypeAdapter[T], value: object) -> T:
     try:
         return adapter.validate_python(value, strict=True)
@@ -220,6 +230,11 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
         )
         return JSONResponse(result, status_code=201 if created else 200)
 
+    @router.get("/workplaces", dependencies=[READ])
+    def workplaces(request: Request):
+        _read_access(request)
+        return _call(engine.workplaces)
+
     @router.get(WPATH, dependencies=[READ])
     def workplace_info(request: Request, workplace: str):
         _read_access(request)
@@ -229,6 +244,12 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
     def github(request: Request, workplace: str):
         _read_access(request)
         return _call(engine.github, _value(SLUG_ADAPTER, workplace))
+
+    @router.get(WPATH + "/overview")
+    def overview(request: Request, workplace: str, scopes: list[str] = READ):
+        _read_access(request)
+        slug = _value(SLUG_ADAPTER, workplace)
+        return _call(engine.overview, slug, reader=_may_write_as(request, scopes))
 
     @router.get(WPATH + "/items", dependencies=[READ])
     def items(
@@ -446,6 +467,16 @@ def _router(loop: RefreshLoop | None) -> APIRouter:
             except HTTPException:
                 raise HTTPException(400, "valid Idempotency-Key required") from None
             return engine.wake_claim(slug, key, request.query_params.get("caller_id", ""))
+
+        if engine.wakes.sends:
+            # 3b. Without messages there is nothing to take back, so there is no route.
+
+            @router.post(WPATH + "/wakes/withdraw", dependencies=[WRITE])
+            def wake_withdraw(request: Request, workplace: str):
+                if "caller_id" in request.query_params:
+                    raise HTTPException(403, "advisory local operator required")
+                _operator(request)
+                return _call(engine.wake_withdraw, _value(SLUG_ADAPTER, workplace))
 
         @router.get(WPATH + "/needs-you", dependencies=[READ])
         def needs_you(request: Request, workplace: str):

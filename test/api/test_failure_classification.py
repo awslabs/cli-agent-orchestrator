@@ -49,6 +49,7 @@ def _row(state: str, run_id: str = "r1", current_step_id: str | None = None):
         ("running", None, None),
         ("failed", "timeout", "transient"),
         ("failed", "provider_error", "artifact_defect"),
+        ("failed", "produces_failed", "artifact_defect"),
         ("failed", "error", "artifact_defect"),
         ("failed", None, "artifact_defect"),
         ("failed", "cancelled", "cancelled"),
@@ -127,7 +128,7 @@ def test_an_unrecognised_kind_defaults_and_logs(caplog):
     assert "brand_new_kind" in message and "run-xyz" in message
 
 
-@pytest.mark.parametrize("error_kind", ["error", "provider_error"])
+@pytest.mark.parametrize("error_kind", ["error", "provider_error", "produces_failed"])
 def test_a_known_error_logs_nothing(caplog, error_kind):
     """The assertion that keeps REL-3's record meaningful.
 
@@ -180,7 +181,11 @@ def test_the_known_kind_sets_recognize_provider_errors_as_artifact_defects():
     set, someone has conflated a live-call condition with a run outcome.
     """
     assert api_main._TRANSIENT_ERROR_KINDS == {"timeout"}
-    assert api_main._ARTIFACT_DEFECT_ERROR_KINDS == {"error", "provider_error"}
+    assert api_main._ARTIFACT_DEFECT_ERROR_KINDS == {
+        "error",
+        "provider_error",
+        "produces_failed",
+    }
     assert "provider_error" not in api_main._TRANSIENT_ERROR_KINDS
     assert "diverged" not in api_main._TRANSIENT_ERROR_KINDS
     assert "decision_required" not in api_main._TRANSIENT_ERROR_KINDS

@@ -61,6 +61,18 @@ class TestEnvCommand:
         assert result.exit_code == 0
         assert result.output.strip() == "secret"
 
+    def test_env_get_and_list_show_the_value_that_was_set(self, tmp_path, monkeypatch):
+        """A ``${...}`` in a value is part of the value."""
+        env_file = tmp_path / ".env"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.env.CAO_ENV_FILE", env_file)
+        monkeypatch.setattr("cli_agent_orchestrator.utils.env.CAO_ENV_FILE", env_file)
+        runner = CliRunner()
+
+        assert runner.invoke(cli, ["env", "set", "API_KEY", "abc${NOPE}def"]).exit_code == 0
+
+        assert runner.invoke(cli, ["env", "get", "API_KEY"]).output == "abc${NOPE}def\n"
+        assert runner.invoke(cli, ["env", "list"]).output == "API_KEY=abc${NOPE}def\n"
+
     def test_env_get_nonexistent_key_exits_with_error(self, tmp_path, monkeypatch):
         """`cao env get` should exit with code 1 for missing keys."""
         env_file = tmp_path / ".env"
@@ -111,6 +123,32 @@ class TestEnvCommand:
 
         assert result.exit_code == 0
         assert result.output.strip() == f"No env vars set in {env_file}"
+
+    def test_env_set_refuses_a_key_value_pair_as_the_name(self, tmp_path, monkeypatch):
+        """`cao env set 'API_KEY=oops' v` must not replace API_KEY."""
+        env_file = tmp_path / ".env"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.env.CAO_ENV_FILE", env_file)
+        monkeypatch.setattr("cli_agent_orchestrator.utils.env.CAO_ENV_FILE", env_file)
+        runner = CliRunner()
+        assert runner.invoke(cli, ["env", "set", "API_KEY", "real"]).exit_code == 0
+
+        result = runner.invoke(cli, ["env", "set", "API_KEY=sk-oops", "v"])
+
+        assert result.exit_code == 2
+        assert "Invalid env var name" in result.output
+        assert "sk-oops" not in result.output
+        assert runner.invoke(cli, ["env", "get", "API_KEY"]).output == "real\n"
+
+    def test_env_set_does_not_blame_the_name_for_a_bad_value(self, tmp_path, monkeypatch):
+        """A value that cannot be encoded is not an invalid KEY."""
+        env_file = tmp_path / ".env"
+        monkeypatch.setattr("cli_agent_orchestrator.cli.commands.env.CAO_ENV_FILE", env_file)
+        monkeypatch.setattr("cli_agent_orchestrator.utils.env.CAO_ENV_FILE", env_file)
+
+        result = CliRunner().invoke(cli, ["env", "set", "TOKEN", "\udcff"])
+
+        assert isinstance(result.exception, UnicodeEncodeError)
+        assert "Invalid value for KEY" not in result.output
 
     def test_env_unset_removes_key(self, tmp_path, monkeypatch):
         """`cao env unset` should remove the requested key."""

@@ -134,6 +134,21 @@ EXCLUDE_EXCEPTIONS = {
     ),
 }
 
+# How many runners share the unit suite of each Python version (#1726). 1 = no split.
+UNIT_TEST_PARTS = {"3.11": 1, "3.12": 3}
+
+
+def unit_matrix(python_changed: bool) -> dict[str, list[dict[str, str]]]:
+    """The Unit Tests legs: 3.12 always, 3.11 only when the `python` filter selects it."""
+    legs = []
+    for version, parts in UNIT_TEST_PARTS.items():
+        if version != "3.12" and not python_changed:
+            continue
+        for part in range(1, parts + 1):
+            label = f"{version}, part {part} of {parts}" if parts > 1 else version
+            legs.append({"python-version": version, "part": f"{part}/{parts}", "label": label})
+    return {"include": legs}
+
 
 def changed_revisions(event_name: str, event: dict) -> tuple[str, str]:
     if event_name == "pull_request":
@@ -215,6 +230,7 @@ def main() -> None:
         for name, matched in results.items():
             output.write(f"{name}={str(matched).lower()}\n")
             print(f"{name}: {'run' if matched else 'skip'}")
+        output.write(f"unit_matrix={json.dumps(unit_matrix(results['python']))}\n")
 
 
 if __name__ == "__main__":

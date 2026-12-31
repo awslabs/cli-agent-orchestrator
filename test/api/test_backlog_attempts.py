@@ -37,6 +37,7 @@ SLICE1_PATHS = {
     "/backlog/workplaces",
     "/backlog/workplaces/{workplace}",
     "/backlog/workplaces/{workplace}/github",
+    "/backlog/workplaces/{workplace}/overview",
     "/backlog/workplaces/{workplace}/items",
     "/backlog/workplaces/{workplace}/items/{item_id}",
     "/backlog/workplaces/{workplace}/items/{item_id}/history",
@@ -934,11 +935,9 @@ def test_no_attempt_ddl_on_real_startup_with_attempts_off(
         engine.dispose()
 
 
-@pytest.mark.parametrize(
-    ("variant", "count"), [("absent", 155), ("false", 155), ("invalid_settings", 155), ("on", 159)]
-)
-def test_click_leaf_count_follows_the_attempts_predicate(isolated, variant, count):
-    from test.test_command_catalog_matches_click import _click_leaves
+@pytest.mark.parametrize("variant", ["absent", "false", "invalid_settings", "on"])
+def test_click_leaves_follow_the_attempts_predicate(isolated, variant):
+    from test.test_command_catalog_matches_click import _assert_click_matches_catalog
 
     _, settings = isolated
     configure(
@@ -946,4 +945,4 @@ def test_click_leaf_count_follows_the_attempts_predicate(isolated, variant, coun
         {"absent": None, "false": False}.get(variant, True),
         ttl=0 if variant == "invalid_settings" else None,
     )
-    assert len(_click_leaves()) == count
+    _assert_click_matches_catalog(attempts=variant == "on", wakes=False)

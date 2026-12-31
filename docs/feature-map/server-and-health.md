@@ -25,10 +25,18 @@ first.
 - **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
   launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
   next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
-  the same parent as an optional `parent` object. Drive: launch a team, then
+  the same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage`
+  walks these rows from one agent, up to who started it and down to whom it started.
+  Its nodes are launches, never terminal ids, because a later agent can reuse an id
+  ([api.md](../api.md#terminal-lineage); issue #1667). `truncated` is `true` when `depth`
+  or the 1000-node cap left a node out, so a caller that acts on a whole branch refuses
+  that result. Drive: launch a team, then
+  `curl -s 'localhost:9889/terminals/<terminal-id>/lineage'` and expect
+  `{"root": "launch:<n>", "nodes": […], "truncated": false}`, or
   `sqlite3 <home>/db/cli-agent-orchestrator.db "select primitive, parent_source,
   parent_terminal_id from spawn_edges order by id"`, or
-  `curl -s 'localhost:9889/journal?kind=terminal.created'`.
+  `curl -s 'localhost:9889/journal?kind=terminal.created'`. Tests:
+  `test/services/test_lineage_service.py`, `test/api/test_lineage_route.py`.
 - **`GET /journal`**: ordered, retained lifecycle metadata from `cao_events`;
   unlike `/events/history`, it works without the MCP Apps surface. A failed
   inbox delivery records each attempt (`final=false` for a retry); removing
@@ -82,6 +90,9 @@ first.
   checks and clear waits on a pull request or issue. Fix-CI items wait while
   CI is running or while failures are shared across the repository. Inspect
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
+  `GET /backlog/workplaces` lists the workplaces, and
+  [`GET /backlog/workplaces/{workplace}/overview`](../api.md#backlog-overview) shows one at a
+  glance. Tests: `test/api/test_backlog_overview.py`.
 
 ## How a user reaches it
 
