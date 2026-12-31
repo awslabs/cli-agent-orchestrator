@@ -105,11 +105,13 @@ def env():
         patch(f"{MOD}.get_pending_messages", return_value=[]),
         patch(f"{MOD}.get_terminal_metadata", return_value={"agent_profile": "developer"}),
         patch(f"{MOD}.close_delegation_edge_with_message", side_effect=claim_and_record),
-        patch(f"{MOD}.inbox_service"),
+        patch(f"{MOD}.inbox_service") as inbox,
     ):
         sm.get_status.return_value = TerminalStatus.IDLE
         sm.started_on_last_input.return_value = True
         ts.get_output.return_value = "final answer"
+        inbox.unsubmitted_text_waits.return_value = False
+        inbox.withheld_since.return_value = None
         yield sent
 
 

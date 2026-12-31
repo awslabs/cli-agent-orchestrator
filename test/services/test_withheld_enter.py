@@ -342,8 +342,8 @@ def test_a_terminal_with_nothing_left_unsubmitted_is_not_read(desk):
 
 
 @pytest.fixture(params=["tmux", "herdr"])
-def asked(request, desk, monkeypatch):
-    """A question typed under a dialog, on a real ``StatusMonitor``. The dialog is still open."""
+def watched(request, desk, monkeypatch):
+    """``desk`` on a real ``StatusMonitor``, with the callbacks that end a wait."""
     native = request.param == "herdr"
     backend = MagicMock()
     backend.supports_event_inbox.return_value = native
@@ -394,17 +394,44 @@ def asked(request, desk, monkeypatch):
 
     desk.status, desk.turn, desk.wait = status, turn, wait
     desk.check = lambda: callbacks.evaluate_completion(T)
-    database.create_terminal("sender-1", "cao-s", "asker", "claude_code")
-    message_id = desk.queue("one")
-    database.create_delegation_edge("sender-1", T, EdgeSource.SEND_MESSAGE, message_id=message_id)
-    assert desk.send() == 1
-    status(TerminalStatus.WAITING_USER_ANSWER)
-    desk.opens = False
+    monkeypatch.setattr(database, "_utcnow", lambda: desk.now)
     return desk
 
 
-def _notices():
-    return [m.message for m in database.get_inbox_messages("sender-1", limit=10)]
+def _ask(desk, text, sender):
+    database.create_terminal(sender, "cao-s", "asker", "claude_code")
+    message_id = desk.queue(text, sender=sender)
+    database.create_delegation_edge(sender, T, EdgeSource.SEND_MESSAGE, message_id=message_id)
+    assert desk.send() == 1
+
+
+@pytest.fixture
+def asked(watched):
+    """A question typed under a dialog, which is still open."""
+    _ask(watched, "one", "sender-1")
+    watched.status(TerminalStatus.WAITING_USER_ANSWER)
+    watched.opens = False
+    return watched
+
+
+@pytest.fixture
+def asked_mid_turn(watched, monkeypatch):
+    """``asked``, but typed by eager delivery while the agent works on a task of ``sender-0``."""
+    monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+    watched.opens = False
+    _ask(watched, "task", "sender-0")
+    watched.status(TerminalStatus.PROCESSING)
+    watched.now += timedelta(minutes=1)
+    watched.opens = True
+    _ask(watched, "one", "sender-1")
+    assert (watched.pane.submitted, watched.pane.composer) == (["task"], "one")
+    watched.status(TerminalStatus.WAITING_USER_ANSWER)
+    watched.opens = False
+    return watched
+
+
+def _notices(caller="sender-1"):
+    return [m.message for m in database.get_inbox_messages(caller, limit=10)]
 
 
 def _only_the_pickup_notice_comes(desk):
@@ -502,6 +529,117 @@ def test_a_question_in_a_box_that_is_never_readable_ends_with_the_pickup_notice(
     with patch.object(ts, "input_box_may_hold", return_value=None):
         asked.turn()
         _only_the_pickup_notice_comes(asked)
+
+
+def _the_turn_answers_only_the_task(desk):
+    assert desk.check() == 1
+    assert "went idle without calling send_message" in _notices("sender-0")[0]
+    assert _notices() == []
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_a_wait_from_before_the_text_gets_the_answer_of_its_turn(asked_mid_turn, sweep):
+    asked_mid_turn.turn()
+    if sweep:
+        asked_mid_turn.sweep()
+    _the_turn_answers_only_the_task(asked_mid_turn)
+    assert asked_mid_turn.check() == 0
+
+    asked_mid_turn.pane.press_enter()  # the person
+    asked_mid_turn.turn(sweep=True)
+    assert asked_mid_turn.check() == 1
+    assert "went idle without calling send_message" in _notices()[0]
+    assert len(_notices("sender-0")) == 1
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_a_wait_from_before_the_text_is_not_held_if_the_text_is_gone(asked_mid_turn, sweep):
+    asked_mid_turn.pane.composer = ""
+    asked_mid_turn.turn()
+    if sweep:
+        asked_mid_turn.sweep()
+    _the_turn_answers_only_the_task(asked_mid_turn)
+    _only_the_pickup_notice_comes(asked_mid_turn)
+
+
+def test_a_wait_from_before_the_text_is_not_held_by_a_box_that_is_never_readable(asked_mid_turn):
+    with patch.object(ts, "input_box_may_hold", return_value=None):
+        asked_mid_turn.turn()
+        _the_turn_answers_only_the_task(asked_mid_turn)
+        _only_the_pickup_notice_comes(asked_mid_turn)
+
+
+@pytest.mark.parametrize("box", ["holds the text", "is empty", "is never readable"])
+def test_a_wait_is_held_if_the_text_is_a_reply_that_its_task_needs(watched, box):
+    """The agent asked another worker. The turn before the reply ended without the result."""
+    watched.opens = False
+    _ask(watched, "task", "sender-0")
+    database.create_terminal("worker-2", "cao-s", "helper", "claude_code")
+    edge = database.create_delegation_edge(T, "worker-2", EdgeSource.ASSIGN)
+    database.mark_assign_edges_delivered("worker-2")
+    watched.turn()
+    assert watched.check() == 0
+
+    watched.now += timedelta(minutes=1)
+    reply = watched.queue("the result", sender="worker-2")
+    assert database.mark_reply_in_flight(edge.id, reply)
+    watched.opens = True
+    assert watched.send() == 1
+    assert database.list_open_edges_out_of(T) == []
+    watched.status(TerminalStatus.WAITING_USER_ANSWER)
+    watched.opens = False
+    if box == "is empty":
+        watched.pane.composer = ""
+    unreadable = {"return_value": None} if box == "is never readable" else {}
+    with patch.object(ts, "input_box_may_hold", **(unreadable or {"wraps": ts.input_box_may_hold})):
+        watched.turn()
+        assert watched.check() == 0
+    assert _notices("sender-0") == []
+
+    if box == "holds the text":
+        watched.pane.press_enter()  # the person
+        watched.turn(sweep=True)
+        assert watched.check() == 1
+        assert "went idle without calling send_message" in _notices("sender-0")[0]
+
+
+def test_an_agent_that_sent_both_messages_waits_for_the_second_answer(watched, monkeypatch):
+    monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", True)
+    watched.opens = False
+    _ask(watched, "task", "sender-0")
+    watched.status(TerminalStatus.PROCESSING)
+    watched.now += timedelta(minutes=1)
+    watched.opens = True
+    watched.queue("one", sender="sender-0")
+    assert watched.send() == 1
+    watched.status(TerminalStatus.WAITING_USER_ANSWER)
+    watched.opens = False
+    watched.turn()
+    assert watched.check() == 0
+    watched.pane.press_enter()  # the person
+    watched.turn(sweep=True)
+    assert watched.check() == 1
+    assert len(_notices("sender-0")) == 1
+
+
+def test_no_wait_ends_while_the_box_is_not_on_screen(asked_mid_turn):
+    """The dialog can still be open: herdr can report a ready agent under it."""
+    draw, asked_mid_turn.pane.draw = asked_mid_turn.pane.draw, lambda _composer: "● Working"
+    asked_mid_turn.turn()
+    assert asked_mid_turn.check() == 0
+    asked_mid_turn.pane.draw = draw
+    _the_turn_answers_only_the_task(asked_mid_turn)
+
+
+def test_the_time_of_the_text_is_forgotten_with_the_next_message(desk):
+    _leave_first_message_unsubmitted(desk)
+    desk.pane.press_enter()
+    desk.sweep()
+    service = inbox_module.inbox_service
+    assert service.withheld_since(T, False) == desk.now
+    desk.queue("two")
+    assert desk.send() == 1
+    assert service.withheld_since(T, False) is None
 
 
 def test_the_log_also_names_a_person_who_types_after_the_text_is_gone(desk, caplog):

@@ -1588,7 +1588,7 @@ class TestNextPasteWaitsWhereNothingConfirms:
 
         pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT - 0.5)
         assert service.deliver_pending("term-1") == DELIVERY_DEFERRED
-        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT)
+        pane.at(INBOX_SUBMIT_CONFIRM_TIMEOUT + 0.01)  # at the exact limit, rounding decides
         assert service.deliver_pending("term-1") == 1
         assert pane.typed == ["first", "second"]
 

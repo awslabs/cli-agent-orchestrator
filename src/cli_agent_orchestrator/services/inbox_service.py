@@ -289,6 +289,8 @@ class InboxService:
         self._unsubmitted: Dict[str, Tuple[datetime, str]] = {}
         # The item of ``_unsubmitted`` whose text was in the box of a ready terminal.
         self._seen_waiting: Dict[str, Tuple[datetime, str]] = {}
+        # When that text was typed, kept until the next message is typed (withheld_since).
+        self._withheld_since: Dict[str, datetime] = {}
         # The last message held for such a text, per terminal, to log it only once.
         self._held_by_text: Dict[str, int] = {}
         # When each terminal was last typed into without a submit confirmation
@@ -683,6 +685,8 @@ class InboxService:
                     **extra,
                 )
             self._forget_unsubmitted(terminal_id, left_there)  # gone, or submitted by this Enter
+            if terminal_id not in self._unsubmitted:
+                self._withheld_since.pop(terminal_id, None)
             if not eager and not will_confirm:
                 self._typed_unconfirmed_at[terminal_id] = time.monotonic()
             # Name the trigger when the caller supplied one: an event-driven
@@ -1013,6 +1017,7 @@ class InboxService:
         with self._unconfirmed_guard:
             since, _ = self._unsubmitted.get(terminal_id, (_utc_now(), ""))
             self._unsubmitted[terminal_id] = (since, text)
+            self._withheld_since[terminal_id] = since
 
     def _forget_unsubmitted(self, terminal_id: str, entry: Optional[Tuple[datetime, str]]) -> None:
         """Drop ``entry``, but not one that another send has made meanwhile."""
@@ -1047,6 +1052,17 @@ class InboxService:
             status_monitor.note_input_not_submitted(terminal_id)
             self._seen_waiting[terminal_id] = entry
         return held
+
+    def withheld_since(self, terminal_id: str, waits: Optional[bool]) -> Optional[datetime]:
+        """When CAO typed the text that got no Enter, also if it has left the box since (#1523).
+
+        A turn that ended later ends the waits from before that time. ``waits`` is the answer
+        of ``unsubmitted_text_waits``. ``None`` also while the text should be in the box but
+        the box is not on screen: a dialog can still be open there.
+        """
+        if waits and self._seen_waiting.get(terminal_id) is not self._unsubmitted.get(terminal_id):
+            return None
+        return self._withheld_since.get(terminal_id)
 
     def unconfirmed_since(self) -> Dict[str, datetime]:
         """Terminals whose messages may not have arrived, and since when (``GET /needs-you``).
