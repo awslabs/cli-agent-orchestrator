@@ -91,6 +91,16 @@ def _post(client, error, **params):
             {"reason": "profile_missing"},
         ),
         (
+            KiroAgentIdentityError(
+                "identity_mismatch",
+                "dev",
+                "Kiro agent identity not confirmed for 'dev': the pane stayed in plan mode",
+                reason=StartReason.PROFILE_NOT_LOADED,
+            ),
+            400,
+            {"reason": "profile_not_loaded"},
+        ),
+        (
             KiroAgentIdentityError("fallback_agent", "dev", "Kiro agent 'dev' is refused"),
             400,
             {"reason": "profile_refused"},

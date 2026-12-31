@@ -26,7 +26,8 @@ Code citations in this entry were checked against commit
 - **Why a start failed** (`utils/start_failure.py`): a `POST /sessions` that answers 400, 424
   or 500 (but not the `memory_pack` or ephemeral-policy refusal) sends an
   `X-CAO-Start-Reason` header (`name_taken`, `directory_missing`, `provider_invalid`,
-  `profile_missing`, `profile_refused`, `identity_unconfirmed`, `provider_failed`,
+  `profile_missing`, `profile_not_loaded`, `profile_refused`, `identity_unconfirmed`,
+  `provider_failed`,
   `provider_not_ready`, `shell_not_ready`, `unknown`), with
   `X-CAO-Start-Provider` and, for `provider_not_ready`,
   `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`. The body is unchanged (FastAPI's

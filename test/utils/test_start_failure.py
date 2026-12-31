@@ -121,10 +121,17 @@ def test_an_unknown_provider_is_provider_invalid():
         (KiroAgentIdentityError("fallback_agent", "a", "m"), StartReason.PROFILE_REFUSED),
         (KiroAgentIdentityError("agent_not_found", "a", "m"), StartReason.PROFILE_MISSING),
         (KiroAgentIdentityError("identity_mismatch", "a", "m"), StartReason.PROFILE_MISSING),
+        (
+            # the raise site's own reason, where one kind covers several causes (F5)
+            KiroAgentIdentityError(
+                "identity_mismatch", "a", "m", reason=StartReason.PROFILE_NOT_LOADED
+            ),
+            StartReason.PROFILE_NOT_LOADED,
+        ),
         (KiroAgentIdentityError("header_not_found", "a", "m"), StartReason.IDENTITY_UNCONFIRMED),
         (KiroAgentIdentityError("a_new_kind", "a", "m"), StartReason.UNKNOWN),
     ],
-    ids=["directory", "fallback", "not_found", "mismatch", "header", "new_kind"],
+    ids=["directory", "fallback", "not_found", "mismatch", "not_loaded", "header", "new_kind"],
 )
 def test_each_raise_site_class_declares_its_reason(exc, reason):
     assert start_failure_of(exc).reason is reason

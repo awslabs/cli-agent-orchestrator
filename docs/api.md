@@ -656,8 +656,11 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   failure raised (`utils/start_failure.py`), never read from the text:
   `name_taken` (a session with that name exists), `directory_missing` (the working directory
   is missing, not a folder, blocked or cannot be expanded), `provider_invalid`,
-  `profile_missing` (the Kiro agent is not installed, or kiro-cli started another agent),
-  `profile_refused` (a Kiro fallback agent), `identity_unconfirmed` (kiro-cli started, but its
+  `profile_missing` (the Kiro agent is not installed: CAO found no agent file, kiro-cli's
+  fallback notice says the agent was "not found", or kiro-cli started another agent and said
+  nothing else), `profile_not_loaded` (kiro-cli has the agent and did not load it: its notice
+  says the agent needs upgrading or has an invalid config, the screen shows several agents'
+  headers, or the session stayed in plan mode), `profile_refused` (a Kiro fallback agent), `identity_unconfirmed` (kiro-cli started, but its
   header did not confirm the agent), `provider_failed` (the CLI could not be started: the Kiro
   capability probe found no usable kiro-cli), `provider_not_ready` (the CLI started but did not
   become ready in time), `shell_not_ready` (the terminal's shell did not, so the CLI was not

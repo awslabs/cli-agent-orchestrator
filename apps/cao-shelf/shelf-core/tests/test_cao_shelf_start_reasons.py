@@ -150,6 +150,36 @@ def _kiro_header(observed: list) -> BaseException:  # type: ignore[type-arg]
     return _raised(require_header_identity, "analysis_supervisor", observed)
 
 
+NOT_LOADED = (
+    "kiro-cli did not load the agent profile (it may need upgrading, have an invalid config, or "
+    "be in plan mode)."
+)
+
+
+def _kiro_plan_mode() -> BaseException:
+    from cli_agent_orchestrator.providers.kiro_identity import (
+        PLAN_MODE_AGENT,
+        require_header_identity,
+    )
+
+    return _raised(
+        require_header_identity, "analysis_supervisor", [PLAN_MODE_AGENT], plan_mode=True
+    )
+
+
+def _kiro_notice(cause: str) -> BaseException:
+    """kiro-cli's fallback notice for the agent, with this cause, under the agent's own header."""
+    from cli_agent_orchestrator.providers.kiro_identity import require_header_identity
+
+    return _raised(
+        require_header_identity,
+        "analysis_supervisor",
+        ["analysis_supervisor"],
+        fallback="default",
+        fallback_cause=cause,
+    )
+
+
 def _kiro_cli_missing() -> BaseException:  # providers/kiro_capabilities.py KiroCapabilityError
     return _declared(
         "provider_failed", "Kiro engine 'v2' cannot start: kiro-cli missing.", provider="kiro_cli"
@@ -183,6 +213,16 @@ CASES = [
                  "The agent profile is not installed for the provider.", id="kiro_not_found"),
     pytest.param(lambda: _kiro_header(["kiro_default"]), 400, "profile_missing",
                  "The agent profile is not installed for the provider.", id="kiro_wrong_agent"),
+    # pr-review F5 on 24d821ff: an agent kiro-cli has and did not load is not "not installed"
+    pytest.param(lambda: _kiro_header(["analysis_supervisor", "kiro_default"]), 400,
+                 "profile_not_loaded", NOT_LOADED, id="kiro_two_headers"),
+    pytest.param(_kiro_plan_mode, 400, "profile_not_loaded", NOT_LOADED, id="kiro_plan_mode"),
+    pytest.param(lambda: _kiro_notice("needs upgrading for this agent engine"), 400,
+                 "profile_not_loaded", NOT_LOADED, id="kiro_needs_upgrading"),
+    pytest.param(lambda: _kiro_notice("has an invalid config"), 400, "profile_not_loaded",
+                 NOT_LOADED, id="kiro_invalid_config"),
+    pytest.param(lambda: _kiro_notice("not found"), 400, "profile_missing",
+                 "The agent profile is not installed for the provider.", id="kiro_notice_missing"),
     pytest.param(_kiro_fallback, 400, "profile_refused",
                  "That profile is a Kiro fallback agent, which CAO does not launch. Choose a CAO "
                  "profile that is not a Kiro fallback agent.", id="kiro_fallback"),

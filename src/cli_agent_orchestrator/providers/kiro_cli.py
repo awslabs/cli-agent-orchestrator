@@ -53,6 +53,7 @@ from cli_agent_orchestrator.providers.kiro_identity import (
     PLAN_MODE_AGENT,
     KiroAgentIdentityError,
     fallback_notice,
+    fallback_notice_cause,
     header_agents,
     header_model,
     identity_readable,
@@ -935,6 +936,7 @@ class KiroCliProvider(BaseProvider):
         observed: List[str] = []
         plan_mode = False
         fallback: Optional[str] = None
+        fallback_cause: Optional[str] = None
         for attempt in range(IDENTITY_HEADER_READS):
             if attempt:
                 await asyncio.sleep(IDENTITY_HEADER_READ_INTERVAL_S)
@@ -952,6 +954,7 @@ class KiroCliProvider(BaseProvider):
             observed = header_agents(screen) if isinstance(screen, str) else []
             if fallback is None and isinstance(screen, str):
                 fallback = fallback_notice(screen, self._agent_profile)
+                fallback_cause = fallback_notice_cause(screen, self._agent_profile)
             plan_mode = (
                 bool(observed)
                 and self._agent_profile != PLAN_MODE_AGENT
@@ -962,7 +965,11 @@ class KiroCliProvider(BaseProvider):
                 break
         try:
             require_header_identity(
-                self._agent_profile, observed, plan_mode=plan_mode, fallback=fallback
+                self._agent_profile,
+                observed,
+                plan_mode=plan_mode,
+                fallback=fallback,
+                fallback_cause=fallback_cause,
             )
         except KiroAgentIdentityError as exc:
             logger.error(

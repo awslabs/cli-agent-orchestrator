@@ -38,8 +38,12 @@ class StartReason(str, Enum):
     #: The provider is not one this CAO knows.
     PROVIDER_INVALID = "provider_invalid"
     #: The agent profile is not installed for the provider (Kiro: not found, or kiro-cli
-    #: started another agent instead).
+    #: started another agent instead and said nothing else of it).
     PROFILE_MISSING = "profile_missing"
+    #: The provider did not load an agent profile that is there (Kiro: kiro-cli said the agent
+    #: needs upgrading or has an invalid config, the screen showed several agents' headers, or
+    #: the session stayed in plan mode).
+    PROFILE_NOT_LOADED = "profile_not_loaded"
     #: The profile names an agent CAO refuses to launch (a Kiro fallback agent).
     PROFILE_REFUSED = "profile_refused"
     #: The CLI started, but CAO could not confirm which agent it runs.

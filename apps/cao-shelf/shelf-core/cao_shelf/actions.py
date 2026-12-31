@@ -267,6 +267,10 @@ _START_REASON_MESSAGES: Dict[str, str] = {
         "profile that is not a Kiro fallback agent."
     ),
     "profile_missing": "The agent profile is not installed for the provider.",
+    "profile_not_loaded": (
+        "kiro-cli did not load the agent profile (it may need upgrading, have an invalid "
+        "config, or be in plan mode)."
+    ),
     "identity_unconfirmed": (
         "The CLI started, but CAO could not confirm which agent is running. Check the "
         "agent profile, the kiro-cli version and the pane width, then retry."
