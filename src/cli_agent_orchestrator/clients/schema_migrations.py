@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 from uuid import uuid4
 
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, StatementError
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.schema_manifest import (
@@ -91,6 +91,14 @@ def schema_refusal_detail(error: SchemaError) -> str:
 
 class MigrationFailedError(SchemaError):
     """A migration failed before its version was stamped."""
+
+
+class _MigrationSQLiteError(MigrationFailedError):
+    """Preserve SQLite's numeric error code across a redacted migration failure."""
+
+    def __init__(self, message: str, error: sqlite3.Error) -> None:
+        super().__init__(message)
+        self.sqlite_errorcode = getattr(error, "sqlite_errorcode", 0)
 
 
 class LegacyMigratorError(SchemaError):
@@ -275,9 +283,10 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
         if not identity or not all(identity):
             raise MigrationFailedError("Cannot assign ownership to installation: no local identity")
         parameters = {"tenant": identity[0], "principal": identity[1]}
+        table, operation = "database", "list existing tables"
         present = {
             row[0]
-            for row in connection.execute("SELECT name FROM main.sqlite_schema WHERE type='table'")
+            for row in connection.execute("SELECT name FROM main.sqlite_master WHERE type='table'")
         }
         for table in (*_OWNER_ROOT_TABLES, *_OWNER_CHILD_TABLES):
             if table not in present:
@@ -359,8 +368,8 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
             connection.execute(f"DROP TABLE {snapshot}")
     except sqlite3.Error as error:
         error_name = getattr(error, "sqlite_errorname", "unknown")
-        raise MigrationFailedError(
-            f"Cannot assign ownership to {table}: {operation} failed ({error_name})"
+        raise _MigrationSQLiteError(
+            f"Cannot assign ownership to {table}: {operation} failed ({error_name})", error
         ) from None
 
 
@@ -551,15 +560,15 @@ def rebuild_table(
     """Rebuild an ordinary table in the caller's transaction with foreign keys off.
 
     Backfill existing columns with an UPDATE before calling, in the same transaction.
-    In particular, fill backlog workplace ownership before M4 uses it in the key.
+    The backlog workplace rebuild scopes names by tenant and owner using these values (#775).
 
     Pass the SQL table definition starting with ``(`` and one SQL expression per new column.
     Expressions may refer to the old row and use named parameters. Explicit indexes are kept
     unless supplied with replacement CREATE INDEX SQL or None in index_changes. Name any inline
     unique keys and foreign keys to change by their ordered source column names, and existing
     columns whose declared type, NOT NULL, or DEFAULT may change in change_columns.
-    The caller checks CHECK, column COLLATE, STRICT, and foreign-key deferral in the table
-    definition.
+    The caller checks CHECK, column COLLATE, ON CONFLICT, STRICT, and foreign-key deferral
+    in the table definition.
     The main and temp schemas must be free of views and triggers.
     Check foreign keys before committing and roll back the transaction if any step fails.
     """
@@ -692,8 +701,240 @@ def rebuild_table(
     except sqlite3.Error as error:
         # SQLite may include computed CHECK or UNIQUE values in its error text.
         error_name = getattr(error, "sqlite_errorname", "unknown")
-        raise MigrationFailedError(
-            f"Cannot rebuild {table}: {operation} failed ({error_name})"
+        raise _MigrationSQLiteError(
+            f"Cannot rebuild {table}: {operation} failed ({error_name})", error
+        ) from None
+
+
+_OWNER_KEY = "tenant_id, owner_principal_id"
+_OWNER_KEY_COLUMNS = """
+    tenant_id TEXT NOT NULL REFERENCES tenant(id),
+    owner_principal_id TEXT NOT NULL REFERENCES principal(id)
+"""
+# Legacy SQLite TEXT PRIMARY KEY columns can contain NULL. The copied name can too.
+BACKLOG_WORKPLACES_OWNER_DDL = """CREATE TABLE backlog_workplaces (
+    slug TEXT PRIMARY KEY, root TEXT NOT NULL, root_device INTEGER NOT NULL,
+    root_inode INTEGER NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    input_revision INTEGER NOT NULL DEFAULT 0, refresh_id TEXT, computed_at INTEGER,
+    duration_ms INTEGER, heartbeat_at INTEGER,
+    tenant_id TEXT NOT NULL REFERENCES tenant(id),
+    owner_principal_id TEXT NOT NULL REFERENCES principal(id),
+    name TEXT, UNIQUE (tenant_id, owner_principal_id, name),
+    CHECK (name IS NOT NULL OR slug IS NULL)
+)"""
+_MEMORY_LENGTH_CHECK = (
+    "CONSTRAINT ck_related_keys_length CHECK (related_keys IS NULL OR length(related_keys) < 1024)"
+)
+_OWNER_KEY_DEFINITIONS = {
+    "workflow_index": f"""(
+        name TEXT, source_path TEXT NOT NULL, mode TEXT NOT NULL, step_count INTEGER,
+        description TEXT NOT NULL DEFAULT '', indexed_at TEXT NOT NULL, format_version INTEGER,
+        {_OWNER_KEY_COLUMNS}, PRIMARY KEY ({_OWNER_KEY}, name)
+    )""",
+    "flows": f"""(
+        name VARCHAR NOT NULL, file_path VARCHAR NOT NULL, schedule VARCHAR NOT NULL,
+        agent_profile VARCHAR NOT NULL, provider VARCHAR NOT NULL, script VARCHAR, last_run DATETIME,
+        next_run DATETIME, enabled BOOLEAN, {_OWNER_KEY_COLUMNS}, PRIMARY KEY ({_OWNER_KEY}, name)
+    )""",
+    "project_aliases": f"""(
+        alias VARCHAR NOT NULL, project_id VARCHAR NOT NULL, kind VARCHAR NOT NULL,
+        created_at DATETIME, {_OWNER_KEY_COLUMNS}, PRIMARY KEY ({_OWNER_KEY}, alias)
+    )""",
+    "idempotency_keys": f"""(
+        "key" VARCHAR NOT NULL, terminal_id VARCHAR NOT NULL, request_fingerprint VARCHAR NOT NULL,
+        created_at DATETIME, {_OWNER_KEY_COLUMNS}, PRIMARY KEY ({_OWNER_KEY}, "key")
+    )""",
+    "session_incarnations": f"""(
+        session_name VARCHAR NOT NULL, incarnation_id VARCHAR NOT NULL, {_OWNER_KEY_COLUMNS},
+        physical_name TEXT NOT NULL, PRIMARY KEY ({_OWNER_KEY}, session_name)
+    )""",
+    "workflow_plan_approval": f"""(
+        plan_id TEXT, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
+        approver_principal_id TEXT REFERENCES principal(id), PRIMARY KEY ({_OWNER_KEY}, plan_id)
+    )""",
+    "workflow_plan_request": f"""(
+        plan_id TEXT, workflow_name TEXT NOT NULL, first_requested_at TEXT NOT NULL,
+        last_requested_at TEXT NOT NULL, {_OWNER_KEY_COLUMNS}, PRIMARY KEY ({_OWNER_KEY}, plan_id)
+    )""",
+    "memory_metadata": f"""(
+        id VARCHAR NOT NULL, "key" VARCHAR NOT NULL, memory_type VARCHAR NOT NULL,
+        scope VARCHAR NOT NULL, scope_id VARCHAR, source_kind VARCHAR DEFAULT 'native' NOT NULL,
+        file_path VARCHAR NOT NULL, tags VARCHAR NOT NULL, source_provider VARCHAR,
+        source_terminal_id VARCHAR, token_estimate INTEGER, created_at DATETIME, updated_at DATETIME,
+        access_count INTEGER DEFAULT '0' NOT NULL, last_accessed_at DATETIME,
+        last_compiled_at DATETIME, related_keys TEXT, {_OWNER_KEY_COLUMNS}, PRIMARY KEY (id),
+        CONSTRAINT uq_memory_key_scope UNIQUE ({_OWNER_KEY}, "key", scope, scope_id, source_kind)
+        {{length_check}}
+    )""",
+    "memory_mentions": f"""(
+        scope TEXT NOT NULL, scope_id TEXT NOT NULL, key TEXT NOT NULL, entity_id TEXT NOT NULL,
+        origin TEXT NOT NULL, status TEXT NOT NULL, {_OWNER_KEY_COLUMNS},
+        PRIMARY KEY ({_OWNER_KEY}, scope, scope_id, key, entity_id)
+    )""",
+    "memory_relationships": f"""(
+        id VARCHAR NOT NULL, scope VARCHAR NOT NULL, scope_id VARCHAR NOT NULL,
+        source_key VARCHAR NOT NULL, target_key VARCHAR NOT NULL, type VARCHAR NOT NULL,
+        origin VARCHAR NOT NULL, status VARCHAR NOT NULL, confidence FLOAT, rank INTEGER,
+        attributes_json TEXT, source_updated_at DATETIME, created_at DATETIME, updated_at DATETIME,
+        {_OWNER_KEY_COLUMNS}, PRIMARY KEY (id),
+        CONSTRAINT uq_memory_rel UNIQUE ({_OWNER_KEY}, scope, scope_id, source_key, target_key, type, origin),
+        CONSTRAINT ck_memory_rel_confidence_range CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+        CONSTRAINT ck_memory_rel_attributes_size CHECK (attributes_json IS NULL OR length(attributes_json) <= 2048)
+    )""",
+    "needs_you_record": f"""(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, subject_id TEXT NOT NULL,
+        launch_id INTEGER NULL, raised_at TEXT NOT NULL, closed_at TEXT NULL, outcome TEXT NULL,
+        closed_via TEXT NULL, closed_by TEXT NULL, {_OWNER_KEY_COLUMNS},
+        CHECK ((closed_at IS NULL) = (outcome IS NULL)),
+        CHECK (closed_at IS NOT NULL OR (closed_via IS NULL AND closed_by IS NULL))
+    )""",
+    "backlog_workplaces": BACKLOG_WORKPLACES_OWNER_DDL[BACKLOG_WORKPLACES_OWNER_DDL.index("(") :],
+}
+_OWNER_KEY_EXTRAS = {
+    "session_incarnations": {"physical_name": "session_name"},
+    "workflow_plan_approval": {"approver_principal_id": "NULL"},
+    "backlog_workplaces": {"name": "slug"},
+}
+_MEMORY_RELATIONSHIP_KEY = ("scope", "scope_id", "source_key", "target_key", "type", "origin")
+
+
+def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
+    """Scope legacy names to the local identity using the migration's transaction."""
+    if not connection.in_transaction:
+        raise MigrationFailedError("Cannot rebuild owner keys: an active transaction is required")
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise MigrationFailedError("Cannot rebuild owner keys: turn foreign keys off before BEGIN")
+
+    table, operation = "installation", "read local identity"
+    try:
+        identity = connection.execute(
+            "SELECT local_tenant_id, local_principal_id FROM main.installation"
+        ).fetchone()
+        if not identity or not all(identity):
+            raise MigrationFailedError("Cannot rebuild owner keys: no local identity")
+        parameters = {"tenant": identity[0], "principal": identity[1]}
+        definitions = dict(
+            connection.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'")
+        )
+        for table, definition in _OWNER_KEY_DEFINITIONS.items():
+            if table not in definitions:
+                continue
+            operation = "inspect columns"
+            source = "main." + _quoted_identifier(table)
+            extras = _OWNER_KEY_EXTRAS.get(table, {})
+            new_columns = {"tenant_id": ":tenant", "owner_principal_id": ":principal", **extras}
+            old_columns = {
+                row[0].lower()
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_xinfo(?, 'main')", (table,)
+                )
+            }
+            already_present = (
+                new_columns.keys() - {"tenant_id"}
+                if table == "backlog_workplaces"
+                else new_columns.keys()
+            ) & old_columns
+            if already_present:
+                names = ", ".join(sorted(already_present))
+                raise MigrationFailedError(
+                    f"Cannot rebuild {table}: new columns already exist ({names})"
+                )
+
+            change_columns: tuple[str, ...] = ()
+            change_unique: tuple[tuple[str, ...], ...] = ()
+            indexes: dict[str, str | None] = {}
+            if table == "memory_metadata":
+                check = (
+                    ", " + _MEMORY_LENGTH_CHECK
+                    if "ck_related_keys_length" in definitions[table]
+                    else ""
+                )
+                definition = definition.format(length_check=check)
+                change_columns = ("access_count",)
+                change_unique = (("key", "scope", "scope_id", "source_kind"),)
+                operation = "check NULL-scope note keys"
+                duplicates = connection.execute(
+                    """SELECT 1 FROM main.memory_metadata WHERE scope_id IS NULL
+                       GROUP BY "key", scope, source_kind HAVING count(*) > 1 LIMIT 1"""
+                ).fetchone()
+                null_index = "uq_memory_key_scope_null"
+                if duplicates:
+                    logger.warning("Missing %s; run cao memory repair --apply", null_index)
+                    if null_index in _rebuild_index_sql(connection, table):
+                        indexes[null_index] = None
+                else:
+                    indexes[null_index] = (
+                        f"CREATE UNIQUE INDEX main.{null_index} ON memory_metadata "
+                        f'({_OWNER_KEY}, "key", scope, source_kind) WHERE scope_id IS NULL'
+                    )
+            elif table == "memory_relationships":
+                change_unique = (_MEMORY_RELATIONSHIP_KEY,)
+                indexes["uq_memory_rel"] = (
+                    "CREATE UNIQUE INDEX main.uq_memory_rel ON memory_relationships "
+                    f"({_OWNER_KEY}, {', '.join(_MEMORY_RELATIONSHIP_KEY)})"
+                )
+            elif table == "session_incarnations":
+                indexes["ux_session_incarnations_physical_name"] = (
+                    "CREATE UNIQUE INDEX main.ux_session_incarnations_physical_name "
+                    "ON session_incarnations (physical_name)"
+                )
+            elif table == "needs_you_record":
+                indexes["uq_needs_you_record_open"] = (
+                    "CREATE UNIQUE INDEX main.uq_needs_you_record_open ON needs_you_record "
+                    f"({_OWNER_KEY}, kind, subject_id) WHERE closed_at IS NULL"
+                )
+            elif table == "backlog_workplaces":
+                operation = "backfill existing ownership"
+                connection.execute(
+                    f"UPDATE {source} SET tenant_id = :tenant, owner_id = :principal", parameters
+                )
+                operation = "rename owner_id"
+                connection.execute(
+                    f"ALTER TABLE {source} RENAME COLUMN owner_id TO owner_principal_id"
+                )
+                new_columns = extras
+                change_columns = ("tenant_id", "owner_principal_id")
+
+            operation = "rebuild"
+            rebuild_table(
+                connection,
+                table,
+                definition,
+                new_columns,
+                parameters=parameters,
+                change_primary_key=table
+                not in (
+                    "memory_metadata",
+                    "memory_relationships",
+                    "needs_you_record",
+                    "backlog_workplaces",
+                ),
+                change_columns=change_columns,
+                change_unique_keys=change_unique,
+                index_changes=indexes,
+            )
+            operation = "verify ownership"
+            expected = {
+                "tenant_id": ":tenant",
+                "owner_principal_id": ":principal",
+                **extras,
+            }
+            wrong = " OR ".join(f"{name} IS NOT ({value})" for name, value in expected.items())
+            if connection.execute(
+                f"SELECT 1 FROM {source} WHERE {wrong} LIMIT 1", parameters
+            ).fetchone():
+                raise MigrationFailedError(f"Cannot rebuild {table}: backfill is incomplete")
+
+        operation = "check foreign keys"
+        violation = connection.execute("PRAGMA main.foreign_key_check").fetchone()
+        if violation:
+            raise MigrationFailedError(
+                f"Cannot rebuild owner keys: foreign key check failed in {violation[0]}"
+            )
+    except sqlite3.Error as error:
+        error_name = getattr(error, "sqlite_errorname", "unknown")
+        raise _MigrationSQLiteError(
+            f"Cannot rebuild {table}: {operation} failed ({error_name})", error
         ) from None
 
 
@@ -715,6 +956,56 @@ def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
             return current.orig
         current = current.__cause__
     return None
+
+
+_RETRYABLE_UPGRADE_CODES = frozenset(
+    {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+        sqlite3.SQLITE_FULL,
+        sqlite3.SQLITE_IOERR,
+        sqlite3.SQLITE_NOMEM,
+        sqlite3.SQLITE_INTERRUPT,
+        sqlite3.SQLITE_READONLY,
+        sqlite3.SQLITE_CANTOPEN,
+        sqlite3.SQLITE_PERM,
+    }
+)
+
+
+_UPGRADE_RETRY_ADVICE = {
+    sqlite3.SQLITE_FULL: "SQLite ran out of space, free space and retry",
+    sqlite3.SQLITE_NOMEM: "free memory and retry",
+    sqlite3.SQLITE_PERM: "correct the database and directory permissions before retrying",
+    sqlite3.SQLITE_READONLY: "make the database writable before retrying",
+    sqlite3.SQLITE_CANTOPEN: "check access to the database and SQLite's temporary directory before retrying",
+}
+
+
+def _numbered_upgrade_retry(error: Exception, path: Path) -> SchemaRetryableError | None:
+    detail: str | None
+    diagnostic = error if isinstance(error, _MigrationSQLiteError) else _sqlite_cause(error)
+    if isinstance(error, MemoryError) or isinstance(error.__cause__, MemoryError):
+        # Python translates SQLite's out-of-memory error to MemoryError without a code.
+        code, detail = sqlite3.SQLITE_NOMEM, "MemoryError"
+    else:
+        code = getattr(diagnostic, "sqlite_errorcode", 0) & 0xFF
+        detail = (
+            str(error)
+            if isinstance(error, _MigrationSQLiteError)
+            else getattr(diagnostic, "sqlite_errorname", None)
+        )
+    if code not in _RETRYABLE_UPGRADE_CODES:
+        return None
+
+    advice = _UPGRADE_RETRY_ADVICE.get(code, "retry when SQLite is available")
+    diagnostic_text = f" ({detail})" if detail else ""
+    message = (
+        f"Cannot migrate CAO schema in {path}{diagnostic_text}; {advice} (see docs/updating.md)"
+    )
+    if isinstance(error, LegacyMigratorError):
+        message += f"; legacy step: {error}"
+    return SchemaRetryableError(message)
 
 
 @contextmanager
@@ -1167,20 +1458,17 @@ def migrate(*, caller: str = "cli") -> None:
                 except Exception as error:
                     if step.transactional and connection.in_transaction:
                         connection.execute("ROLLBACK")
-                    cause = _sqlite_cause(error)
-                    if cause is not None:
-                        refusal = _schema_read_error(cause, path)
-                        if isinstance(refusal, SchemaRetryableError):
-                            if isinstance(error, LegacyMigratorError):
-                                raise SchemaRetryableError(
-                                    f"{refusal}; legacy step: {error}"
-                                ) from cause
-                            raise refusal from cause
+                    retry_refusal = _numbered_upgrade_retry(error, path)
+                    if retry_refusal is not None:
+                        raise retry_refusal from error
+                    # SQLAlchemy's wrapper prints the full statement and bound parameters.
+                    failure = error.orig if isinstance(error, StatementError) else error
+                    detail = str(failure) if failure is not None else type(error).__name__
                     raise MigrationFailedError(
-                        f"Migration {step.version} ({step.name}) failed: {error}; "
+                        f"Migration {step.version} ({step.name}) failed: {detail}; "
                         f"restore {backup_path or 'a known-good backup'} "
                         f"(see docs/updating.md); database: {path}"
-                    ) from error
+                    ) from failure
             if HEAD == 1 and current == 1:
                 try:
                     _apply_baseline(connection)

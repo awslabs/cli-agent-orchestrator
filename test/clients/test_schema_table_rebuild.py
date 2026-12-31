@@ -153,6 +153,29 @@ def test_backlog_still_refuses_quotes_inside_a_different_definition(tmp_path):
         backlog_schema.migrate(path)
 
 
+@pytest.mark.parametrize(
+    ("table", "ddl", "reason"),
+    [
+        ("samples", "AS SELECT 1", "expected a parenthesized table definition"),
+        ("missing_table", "(id INTEGER)", "table does not exist in main"),
+        ("sqlite_sequence", "(name, seq)", "unsupported table object"),
+    ],
+)
+def test_refuses_invalid_definition_or_table(samples, table, ddl, reason):
+    before = catalog(samples)
+    rows = snapshot(samples, ("samples",))
+    counters = sequences(samples)
+
+    with samples:
+        samples.execute("BEGIN IMMEDIATE")
+        with pytest.raises(schema_migrations.MigrationFailedError, match=rf"{table}.*{reason}"):
+            schema_migrations.rebuild_table(samples, table, ddl, {})
+        assert samples.in_transaction
+        assert catalog(samples) == before
+        assert snapshot(samples, ("samples",)) == rows
+        assert sequences(samples) == counters
+
+
 def test_rebuild_works_without_table_list(samples):
     def authorize(action, first, second, schema, origin):
         if first in {"pragma_table_list", "table_list"}:

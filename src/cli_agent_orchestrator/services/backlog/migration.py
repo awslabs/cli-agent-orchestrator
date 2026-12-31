@@ -6,7 +6,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Literal
 
-from cli_agent_orchestrator.clients.schema_migrations import connect_checked
+from cli_agent_orchestrator.clients.schema_migrations import (
+    BACKLOG_WORKPLACES_OWNER_DDL,
+    connect_checked,
+)
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 # Match the event journal's 2,500 ms busy budget on the shared database.
@@ -181,14 +184,18 @@ def connect(
         yield connection
 
 
+def _normalise_definition(sql: str) -> str:
+    # SQLite quotes the table name after ALTER TABLE .. RENAME TO.
+    return re.sub(
+        r'^createtable"([a-z0-9_]+)"(?=\()',
+        r"createtable\1",
+        re.sub(r"\s+", "", sql).lower(),
+    )
+
+
 def _schema(connection: sqlite3.Connection) -> dict[str, str]:
     return {
-        # SQLite quotes the table name after ALTER TABLE .. RENAME TO.
-        row["name"]: re.sub(
-            r'^createtable"([a-z0-9_]+)"(?=\()',
-            r"createtable\1",
-            re.sub(r"\s+", "", row["sql"]).lower(),
-        )
+        row["name"]: _normalise_definition(row["sql"])
         for row in connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE name GLOB 'backlog_*' AND sql IS NOT NULL"
         )
@@ -206,7 +213,12 @@ def _expected(statements: tuple[str, ...]) -> dict[str, str]:
 def _compatible(connection: sqlite3.Connection, statements: tuple[str, ...], names: set) -> bool:
     actual = _schema(connection)
     expected = _expected(statements)
-    return all(actual.get(name) == expected[name] for name in names)
+    owner_workplaces = _normalise_definition(BACKLOG_WORKPLACES_OWNER_DDL)
+    return all(
+        actual.get(name) == expected[name]
+        or (name == "backlog_workplaces" and actual.get(name) == owner_workplaces)
+        for name in names
+    )
 
 
 def migrate(database: Path) -> None:

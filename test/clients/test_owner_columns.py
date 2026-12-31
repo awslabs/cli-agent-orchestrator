@@ -50,14 +50,15 @@ CHILD_PARENTS = {
     "workflow_run_seq": "workflow_run",
     "workflow_run_step": "workflow_run",
 }
+# Tables covered by other parts of the ownership migration in #775.
 EXCEPTIONS = {
-    "membership": "M1 already defines its tenant reference and has no resource owner",
-    "backlog_history": "M5 handles all backlog tables together",
-    "cao_events": "M5 handles the installation-wide journal",
-    "tasks": "M5 handles task ownership and the columns that already exist",
-    "task_assignment_acceptances": "M5 handles the task children together",
-    "task_baselines": "M5 handles the task children together",
-    "task_events": "M5 handles the task children together",
+    "membership": "Identity setup defines the tenant reference. Membership has no resource owner.",
+    "backlog_history": "Backlog child rows inherit ownership from their workplace.",
+    "cao_events": "Journal backfill preserves installation-wide events without a resource owner.",
+    "tasks": "Task backfill fills the existing tenant and owner columns.",
+    "task_assignment_acceptances": "Assignment acceptances inherit ownership from their task.",
+    "task_baselines": "Task baselines inherit ownership from their task.",
+    "task_events": "Task events inherit ownership from their task.",
 }
 RUN_NAME_INDEX = "ux_workflow_run_owner_name"
 
@@ -162,7 +163,12 @@ def test_inventory_requires_a_decision_for_new_eligible_tables():
     }
     assert roots == ROOTS
     assert children == CHILD_PARENTS.keys()
-    assert eligible - roots - children == EXCEPTIONS.keys()
+    remaining = eligible - roots - children
+    assert remaining == EXCEPTIONS.keys(), (
+        "For #775, classify tables in _OWNER_ROOT_TABLES, _OWNER_CHILD_TABLES or EXCEPTIONS. "
+        f"Unclassified tables {sorted(remaining - EXCEPTIONS.keys())}. "
+        f"Stale exceptions {sorted(EXCEPTIONS.keys() - remaining)}."
+    )
     for table in sorted(roots):
         assert inventory[table].owner == "own", table
     for table, parent in CHILD_PARENTS.items():
@@ -174,6 +180,41 @@ def test_inventory_requires_a_decision_for_new_eligible_tables():
         "workflow_run_seq",
         "workflow_run_step",
     }
+
+
+# The workplace rebuild keeps the slug as an internal ID for child keys.
+# The backlog ownership backfill covers these children together (#775).
+DEFERRED_WORKPLACE_CHILDREN = {
+    "backlog_acceptances",
+    "backlog_attempts",
+    "backlog_conductors",
+    "backlog_dependencies",
+    "backlog_github_facts",
+    "backlog_group_approvals",
+    "backlog_holds",
+    "backlog_items",
+    "backlog_projection",
+    "backlog_request_outcomes",
+    "backlog_requests",
+    "backlog_sources",
+    "backlog_wake_episodes",
+    "backlog_wake_items",
+    "backlog_wake_workplace",
+    "backlog_wakes",
+}
+
+
+def test_inventory_requires_a_migration_for_each_named_key():
+    inventory = {line.store: line for line in _read_list("Tables") if line.key_changes == "yes"}
+    rebuilt = schema_migrations._OWNER_KEY_DEFINITIONS.keys()
+    workflow_tables = {
+        table for table in ROOTS | CHILD_PARENTS.keys() if table.startswith("workflow_run")
+    }
+    assert inventory.keys() - workflow_tables - rebuilt == DEFERRED_WORKPLACE_CHILDREN
+    assert rebuilt <= inventory.keys()
+    for table in rebuilt:
+        expected = "from memory_metadata" if table == "memory_mentions" else "own"
+        assert inventory[table].owner == expected, table
 
 
 @pytest.fixture
@@ -321,6 +362,7 @@ def test_refuses_foreign_keys_on_and_requires_callers_transaction(migration_db):
     ("needle", "operation"),
     [
         ("SELECT local_tenant_id", "read local identity"),
+        ("FROM main.sqlite_master", "list existing tables"),
         ("FROM pragma_table_xinfo", "inspect columns"),
         ("CREATE TEMP TABLE", "snapshot old rows"),
         ("ADD COLUMN tenant_id", "add column tenant_id"),

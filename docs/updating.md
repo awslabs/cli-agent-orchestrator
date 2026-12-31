@@ -167,6 +167,14 @@ the release. Do not open a migrated database with an older CAO binary; it is
 unsupported. A CLI process cannot apply a post-baseline upgrade while the
 server is running: restart `cao-server` to let it complete the upgrade.
 
+If a numbered migration stops because SQLite ran out of space, free space and
+retry the upgrade. SQLite can use temporary files on a different filesystem
+from the database and its backup. For memory exhaustion, free memory before
+retrying. If SQLite cannot open or write the database, correct its access or
+permissions first. Retry messages include the SQLite error name when available.
+If the numbered migration names a backup to restore,
+use that backup.
+
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, the failed step may be partly applied, and earlier legacy steps
 of this start may already be committed. The refusal names the failing step,

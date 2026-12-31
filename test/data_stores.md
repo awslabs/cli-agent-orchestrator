@@ -2,11 +2,15 @@
 
 One line per database table, and one per file or folder in CAO's home. The list says what each
 store looks like today and what would matter if one installation served several people or
-organisations. It is a description, not a plan: nothing in CAO reads it, and it promises nothing.
+organisations. CAO's tests read this inventory to check storage and migration coverage.
 
 `test/test_data_store_list.py` compares it with the code. **If you add a table, add its line here:**
 copy the line of a similar table and change it. "Not decided" is a good answer if the reason says
 what is open. If you remove or rename a table, do the same with its line.
+
+For #775, a new table with Organisation `yes` and Key changes `no` also needs an entry in
+`_OWNER_ROOT_TABLES` or `_OWNER_CHILD_TABLES` in the schema migration, or a reason in
+`EXCEPTIONS` in `test/clients/test_owner_columns.py`.
 
 | Column | Meaning | Allowed |
 |---|---|---|
