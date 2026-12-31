@@ -408,22 +408,27 @@ def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
     return output, warnings
 
 
-def _record_gate(run_id: str, rc: int, stdout_ring: _RingBuffer) -> bool:
+def _record_gate(record: ScriptRunRecord, rc: int, stdout_ring: _RingBuffer) -> bool:
     """Store the gate the script stopped at, if any (issue #641). ``rc`` is 0 or the gate's code.
 
     The script stopped at a gate only if its exit code and ONE gate line both say so. Raises
     when they disagree, on a malformed line and on a store fault, so that the caller settles
     neither COMPLETED nor AWAITING_APPROVAL. Reads the uncut tail, because ``text()`` can drop
     the gate line to protect a credential printed before it.
+
+    A gate line names this run and generation, or neither if ``gate()`` ran in a process that the
+    script started without its environment. Any other line with the prefix is only text that the
+    script printed, for example the output of an agent.
     """
-    lines = [x for x in stdout_ring.raw_text().splitlines() if x.startswith(_GATE_PREFIX)]
+    prefixes = (f"{_GATE_PREFIX}{record.run_id}:{record.generation}:", f"{_GATE_PREFIX}::")
+    lines = [x for x in stdout_ring.raw_text().splitlines() if x.startswith(prefixes)]
     if rc == 0 and not lines:
         return False
     if not lines:
         raise ValueError(f"{rc} is the exit code of gate(), but no gate line was found")
     if rc == 0 or len(lines) > 1:
         raise ValueError("the script went on after a gate that is not approved")
-    payload = json.loads(lines[-1][len(_GATE_PREFIX) :])
+    payload = json.loads(lines[-1].split(":", 3)[3])
     name, summary, artifacts = payload["gate"], payload["summary"], payload["artifacts"]
     _validate_key_part(name, "gate name")
     if not isinstance(summary, (str, type(None))):
@@ -431,7 +436,7 @@ def _record_gate(run_id: str, rc: int, stdout_ring: _RingBuffer) -> bool:
     if not isinstance(artifacts, list) or not all(isinstance(a, str) for a in artifacts):
         raise ValueError("the gate artifacts must be a list of strings")
     gate_store.record_reached(
-        run_id,
+        record.run_id,
         name,
         redact_secrets(summary)[0] if summary else summary,
         [redact_secrets(a)[0] for a in artifacts],
@@ -1599,7 +1604,7 @@ async def _drive_process(
         # always something to approve. If that fails, the run fails and can be resumed.
         gate_error: Optional[str] = None
         try:
-            at_gate = await asyncio.to_thread(_record_gate, record.run_id, rc, stdout_ring)
+            at_gate = await asyncio.to_thread(_record_gate, record, rc, stdout_ring)
         except Exception as exc:  # noqa: BLE001 — a bad gate settles the run, never raises
             logger.warning(
                 "script run '%s' could not record its gate: %s", record.run_id, type(exc).__name__
@@ -1610,6 +1615,10 @@ async def _drive_process(
                 f"{stderr_tail}\n[gate error: {exc}]".strip(),
             )
         if at_gate:
+            # Fence the processes the script left running (INV-6), so that none of them can
+            # start a step while the run waits. Before the sweep, as in a cancel.
+            record.generation = _bump(record.generation)
+            await _persist_generation_best_effort(record)
             await _reconcile_orphans(record.run_id)
             return await _finalize(
                 record,
@@ -1663,7 +1672,7 @@ async def _drive_frozen(
 async def _persist_generation_best_effort(record: ScriptRunRecord) -> None:
     """Persist a bumped generation while settling a run (best-effort, INV-4/INV-6).
 
-    Used by timeout and admission-cancel finalization. A persist failure degrades
+    Used by timeout, gate and admission-cancel finalization. A persist failure degrades
     the generation fence, so it is logged and swallowed rather than preventing
     the run from settling.
     """

@@ -3524,7 +3524,12 @@ async def workflow_run(
 
 @mcp.tool()
 async def workflow_resume(
-    run_id: Annotated[str, Field(description="The run id to resume (a crashed/failed prior run)")],
+    run_id: Annotated[
+        str,
+        Field(
+            description="The run id to resume (a crashed/failed prior run, or one that waits at a gate)"
+        ),
+    ],
     decisions: Annotated[
         Optional[Dict[str, str]],
         Field(
@@ -3541,7 +3546,8 @@ async def workflow_resume(
         ),
     ] = None,
 ) -> Dict[str, Any]:
-    """Resume a crashed or failed workflow run from its durable journal (issue #312, N6).
+    """Resume a crashed or failed workflow run, or one that waits at a gate, from its durable
+    journal (issue #312, N6).
 
     A thin HTTP client over ``POST /workflows/runs/{run_id}/resume`` (single seam):
     the server re-drives the snapshotted spec in-process and this tool blocks until
@@ -3626,7 +3632,7 @@ async def workflow_resume(
 async def workflow_cancel(
     run_id: Annotated[str, Field(description="The run id to cancel (from a prior workflow_run)")],
 ) -> Dict[str, Any]:
-    """Cooperatively cancel a running workflow (issue #312, N5).
+    """Cooperatively cancel a running workflow, or a run that waits at a gate (issue #312, N5).
 
     A thin HTTP client over ``POST /workflows/runs/{run_id}/cancel``. Returns a
     structured envelope on every path — never raises into the agent loop. The

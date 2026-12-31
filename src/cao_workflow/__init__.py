@@ -341,19 +341,27 @@ def gate(
     an approval is for the name. The server does not refuse later steps: a bare
     ``except`` that swallows the ``SystemExit`` runs past the gate, and the run fails when the
     script ends.
+
+    Misuse raises ``RuntimeError``, not ``ShimError``: scripts catch ``ShimError`` to survive a
+    failed step, and that must not skip a gate.
     """
     if threading.current_thread() is not threading.main_thread():
         # SystemExit would end only this thread, and the script would go on.
-        raise ShimError("gate() must be called from the main thread")
+        raise RuntimeError("gate() must be called from the main thread")
     if name in _passed_gates:
-        raise ShimError(f"gate '{name}' was already passed; give each gate its own name")
+        raise RuntimeError(f"gate '{name}' was already passed; give each gate its own name")
     if name in json.loads(os.environ.get(_APPROVED_GATES_VAR, "[]")):
         _passed_gates.add(name)
         return
     payload = {"gate": name, "summary": summary, "artifacts": artifacts or []}
-    line = f"{_GATE_PREFIX}{json.dumps(payload)}"
+    # The run id and generation tell the server that this is not text the script only printed.
+    # A process started without them leaves both empty, which the server takes for a gate too.
+    run_id = os.environ.get("CAO_WORKFLOW_RUN_ID")
+    generation = os.environ.get("CAO_WORKFLOW_GENERATION")
+    owner = f"{run_id}:{generation}" if run_id and generation else ":"
+    line = f"{_GATE_PREFIX}{owner}:{json.dumps(payload)}"
     if len(line) > _GATE_LINE_MAX:
-        raise ShimError(f"gate '{name}' is too large: its line exceeds {_GATE_LINE_MAX} bytes")
+        raise RuntimeError(f"gate '{name}' is too large: its line exceeds {_GATE_LINE_MAX} bytes")
     # The newline first: output without one before it would hide the line from the server.
     print(f"\n{line}", flush=True)
     raise SystemExit(_GATE_EXIT_CODE)

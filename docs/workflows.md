@@ -872,8 +872,8 @@ every path and never raises into the agent loop.
 | `workflow_result` | The complete retained result for a run; answerable for a detached or post-restart run. |
 | `workflow_list` | List recorded **runs** from the durable journal (not specs). |
 | `workflow_events` | Read live per-run ordered progress. Needs the events route from issue #504. |
-| `workflow_resume` | Resume a crashed/failed run from its journal. Each step is replayed, executed, or halted; a `decisions` map (`{step_id: "rerun"\|"skip"}`) resolves a halted step and authorises **exactly one attempt**. |
-| `workflow_cancel` | Cooperatively cancel a running workflow. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
+| `workflow_resume` | Resume a crashed/failed run, or one that waits at a gate, from its journal. Each step is replayed, executed, or halted; a `decisions` map (`{step_id: "rerun"\|"skip"}`) resolves a halted step and authorises **exactly one attempt**. |
+| `workflow_cancel` | Cooperatively cancel a running workflow, or a run that waits at a gate. A script run cancelled while waiting for background-drive capacity (reported as `running`) never starts its process; it can still be resumed. |
 | `workflow_return` | Called by a worker to hand its structured step output back to the run. |
 | `workflow_plan_approval` | **Read-only.** Report a run's plan identifier and whether that plan is approved. There is deliberately **no MCP tool that grants an approval** — see the asymmetry note below. |
 

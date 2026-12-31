@@ -242,7 +242,9 @@ been running, and a hint says Live or Reconnecting. A finished run says
 "Completed in 1 min 12 s", Failed or Cancelled, and a run that waits at a gate says
 Awaiting approval. On the right are Cancel while the run is live or waits at a gate,
 Resume for a failed, cancelled or waiting run, and More, with Export
-diagnostics, Compare runs and Delete run. When Resume needs a new approval,
+diagnostics, Compare runs and Delete run. Resume goes past a gate only after someone
+has [approved it](workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate),
+which this page cannot do. When Resume needs a new approval,
 because the workflow changed since its plan was approved, a prompt under the bar
 offers Approve & resume. A failed run shows its failure detail there too: the last
 step, the failing attempt, the error kind and the terminal.

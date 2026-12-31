@@ -1710,7 +1710,7 @@ def step_cmd(run_id, step_id, prompt_file, prompt_override, as_json):
 def cancel_cmd(run_id):
     """Cooperatively cancel a running workflow.
 
-    Requires a running cao-server.
+    Also cancels a run that waits at a gate. Requires a running cao-server.
     """
     try:
         response = api_http.post(
