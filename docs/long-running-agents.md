@@ -1,5 +1,8 @@
 # Lower the cost of long-running agents
 
+Ask your agent to do this for you: "Run `cao setup show lower-cost` and follow it."
+The [setup guide](setup/lower-cost.md) recommends settings, asks before each change and checks the result.
+
 Supervisors and watchers can cost the most when they take many turns in the
 same growing conversation. Each turn can add earlier messages and tool
 results to the input bill again. A routine check that wakes the agent starts
@@ -9,9 +12,12 @@ shows what these steps did for one team, and what they have not proven.
 ## Keep context ready for an hour
 
 With a Claude subscription, Claude Code already requests an hour for the
-main conversation within your plan's included usage. Each model has its own
-cache, so switching models makes the next request read the conversation again.
-[Claude Code prompt caching](https://code.claude.com/docs/en/prompt-caching)
+main conversation within your plan's included usage.
+[Which cache time each request gets](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
+
+Each model has its own cache. After a model switch, the next request finds nothing in
+the new model's cache, so it processes the whole conversation again and writes it to that cache.
+[Switching models](https://code.claude.com/docs/en/prompt-caching#switching-models)
 
 On usage-based billing, a longer cache write costs more. Choose `1h` when the
 same conversation often resumes after five minutes and before an hour. Choose
@@ -27,8 +33,11 @@ claudeConfig:
 ```
 
 For a server default, run `cao config set server.claude_prompt_cache_ttl 1h`.
-A profile value takes precedence. The server default is `null`, so Claude Code
-chooses the lifetime when the profile also leaves it unset. [Server settings](configuration.md#server-server)
+It reaches every new Claude agent whose profile has no value of its own.
+[Server settings](configuration.md#server-server)
+
+A Claude Code settings file can win over CAO's value, and a running agent keeps its old value.
+The [setup guide](setup/lower-cost.md#7-the-user-reads-the-values-in-use) shows how to read the value in use.
 
 ## Wake an agent only when there is news
 
@@ -44,7 +53,7 @@ Check for changes before each scheduled launch or input to an existing terminal.
 
    ```bash
    session='cao-example'
-   terminal_id='abcdef12'
+   terminal_id='<terminal-id>'
    ```
 
    For a worker's terminal ID, run `cao session status "$session" --workers --json`.
@@ -63,6 +72,7 @@ Check for changes before each scheduled launch or input to an existing terminal.
 3. Ask for a handover through CAO, then read the file yourself. CAO can prepend
    memory notes to its first send to a terminal, including after a restart.
    Send the handover request before any slash command so the notes go with the request.
+   The fresh conversation doesn't get them again, so ask for any it needs in the handover.
    Replace `/absolute/path/handover.md` with your own absolute path.
 
    ```bash
@@ -101,8 +111,8 @@ claudeConfig:
 ```
 
 Use `server.claude_auto_compact_tokens` or `server.codex_auto_compact_tokens`
-for a server default. Both default to `null`. If the profile and server leave
-the limit unset, the provider uses its own settings.
+for a server default. If the profile and server leave the limit unset, the
+provider uses its own.
 
 The provider summarizes older context to reduce the input on later turns.
 Compaction can use tokens itself. The summary can omit details such as old tool

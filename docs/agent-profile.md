@@ -152,7 +152,12 @@ than required, or a conflicting switch is active.
 `DISABLE_COMPACT` conflict with an explicit compaction window. Model-specific
 cache-disable switches log a warning.
 
-See [Lower the cost of long-running agents](long-running-agents.md).
+CAO checks the shell only. The same variables in the `env` block of a Claude Code
+settings file [win over CAO's values](configuration.md#server-server), and CAO doesn't check
+that file.
+
+See [Lower the cost of long-running agents](long-running-agents.md), or let an agent
+follow the [setup guide](setup/lower-cost.md).
 
 ## Tool restrictions
 

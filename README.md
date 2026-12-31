@@ -140,8 +140,9 @@ provider override while keeping the same sequence.
 - [Flows](docs/flows.md) and [workflows](docs/workflows.md): scheduled runs and
   multi-step pipelines.
 - [Lower the cost of long-running agents](docs/long-running-agents.md) with
-  prompt caching, change checks, and shorter conversations, and a
-  [field report](docs/long-running-agents-report.md) with results and gaps.
+  prompt caching, change checks, and shorter conversations. Your agent can follow
+  the [setup guide](docs/setup/lower-cost.md), and a
+  [field report](docs/long-running-agents-report.md) has results and gaps.
 - [Outward actions](docs/act.md): see what a push or a pull request would make public.
 - [Launch decisions](docs/decisions.md): local routing settings and content-free records.
 - [Skills](docs/skills.md): install, scope, and author reusable agent guidance.
