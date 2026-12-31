@@ -2074,6 +2074,8 @@ def test_a_pin_failure_names_the_key_that_differs_in_a_step_of_the_same_name(cha
 SCRIPTS = REPO_ROOT / "scripts"
 CODEOWNERS = REPO_ROOT / ".github" / "CODEOWNERS"
 GATE_OWNER = "@awslabs/multiq"
+# The word python as a command, not inside a name such as scripts/python_tool.py.
+PYTHON_WORD = re.compile(r"(?<![\w./-])python\d*(?![\w.-])")
 STEP_SCRIPT = re.compile(r"\bpython3 scripts/(\w+)\.py(?= |$)")
 IMPORTABLE_SUFFIXES = tuple(importlib.machinery.all_suffixes())
 COMPILED_SUFFIXES = (
@@ -2081,12 +2083,16 @@ COMPILED_SUFFIXES = (
     *importlib.machinery.EXTENSION_SUFFIXES,
 )
 # The key jobs run the runner's own python3, which can be newer than the Python running these
-# tests. So also ban the modules that 3.13 and 3.14 added, and the hooks that Ubuntu's
-# sitecustomize may import (apport's excepthook imports `apport` on an uncaught error).
+# tests. So also ban modules that 3.13 and 3.14 added, ``_wmi`` (``platform`` tries it, and
+# 3.12 does not list it), and what Ubuntu's sitecustomize may import: apport's excepthook
+# imports apport, problem_report and apt on an uncaught error.
 LATER_OR_RUNNER_NAMES = {
     *("annotationlib", "compression", "_colorize", "_pyrepl", "_py_warnings", "_zstd"),
     *("_interpreters", "_interpqueues", "_interpchannels", "_opcode_metadata", "_suggestions"),
-    *("_sysconfig", "apport", "apport_python_hook", "sitecustomize", "usercustomize"),
+    *("_android_support", "_apple_support", "_ast_unparse", "_hmac", "_ios_support"),
+    *("_remote_debugging", "_types", "_sysconfig", "_wmi"),
+    *("sitecustomize", "usercustomize", "apport", "apport_python_hook", "problem_report"),
+    *("apt", "apt_pkg", "aptsources"),
 }
 # Imports that a static walk cannot follow.
 DYNAMIC_IMPORT_MODULES = {"importlib", "runpy", "pkgutil", "zipimport", "builtins"}
@@ -2131,8 +2137,12 @@ def _imported_names(source: Path) -> Tuple[Set[str], List[str]]:
         where = f"{source.name}:{getattr(node, 'lineno', '?')}"
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
+            if any(alias.name == "sys" and alias.asname for alias in node.names):
+                dynamic.append(f"{where}: import sys as another name")
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             names.add(node.module.split(".")[0])
+            if node.module == "sys" and {alias.name for alias in node.names} & IMPORT_STATE:
+                dynamic.append(f"{where}: from sys import its import state")
         elif isinstance(node, ast.Name) and node.id in DYNAMIC_IMPORT_CALLS:
             dynamic.append(f"{where}: {node.id}")
         elif isinstance(node, ast.Attribute) and node.attr == "__import__":
@@ -2223,7 +2233,7 @@ def _compiled_in(tracked: List[str]) -> List[str]:
 
 def test_the_key_steps_run_three_scripts():
     for run in KEY_COMMANDS | CHECK_COMMANDS:
-        assert run.count("python") == len(STEP_SCRIPT.findall(run)), (
+        assert len(PYTHON_WORD.findall(run)) == len(STEP_SCRIPT.findall(run)), (
             f"{run!r} runs Python in a form STEP_SCRIPT does not read; "
             "write it as `python3 scripts/<name>.py ...` or widen STEP_SCRIPT"
         )
@@ -2369,7 +2379,17 @@ def test_tracked_bytecode_in_scripts_is_caught(path):
     assert _compiled_in(["scripts/release_commit.py", path, ""]) == [path]
 
 
-@pytest.mark.parametrize("decoy", ["annotationlib.py", "compression", "_colorize.py", "apport.py"])
+@pytest.mark.parametrize(
+    "decoy",
+    [
+        "annotationlib.py",
+        "compression",
+        "_colorize.py",
+        "apport.py",
+        "problem_report.py",
+        "_wmi.py",
+    ],
+)
 def test_a_name_from_a_newer_python_or_the_runner_is_caught(tmp_path, decoy):
     scripts = _copy_step_scripts(tmp_path)
     if decoy.endswith(".py"):
@@ -2397,8 +2417,10 @@ def test_a_file_python_cannot_import_is_not_flagged(tmp_path, harmless):
         "import builtins\nbuiltins.__import__('helper')\n",
         "sys.modules['importlib'].import_module('helper')\n",
         "sys.path.insert(0, '/elsewhere')\n",
+        "from sys import path\n",
+        "import sys as s\n",
     ],
-    ids=["exec", "eval", "builtins", "sys-modules", "sys-path"],
+    ids=["exec", "eval", "builtins", "sys-modules", "sys-path", "from-sys", "sys-as"],
 )
 def test_another_import_the_walk_cannot_follow_is_caught(tmp_path, line):
     scripts = _copy_step_scripts(tmp_path)
@@ -2434,8 +2456,13 @@ def test_a_second_owner_or_line_is_caught(tmp_path, extra):
     ],
 )
 def test_a_python_command_step_script_cannot_read_is_noticed(run):
-    assert run.count("python") != len(STEP_SCRIPT.findall(run))
+    assert len(PYTHON_WORD.findall(run)) != len(STEP_SCRIPT.findall(run))
 
 
 def test_a_bare_python_command_is_read():
     assert STEP_SCRIPT.findall("python3 scripts/new_tool.py") == ["new_tool"]
+
+
+def test_python_inside_a_script_name_is_not_a_second_command():
+    run = "python3 scripts/python_tool.py --x"
+    assert len(PYTHON_WORD.findall(run)) == len(STEP_SCRIPT.findall(run)) == 1

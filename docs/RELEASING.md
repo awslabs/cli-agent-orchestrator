@@ -285,14 +285,16 @@ The design behind the `release-deploy` environment and the three jobs that decla
       no bytecode or extension module (a `.pyc` in `__pycache__` can run in place of the
       `.py` beside it), and no importable file or folder in it may have the name of a
       standard-library module. The names are those of the Python running the tests, the
-      runner's `/usr/bin/python3` when the tests run on Linux, a list of modules that
-      Python 3.13 and 3.14 added, and Ubuntu's `apport` and `sitecustomize` hooks;
+      runner's `/usr/bin/python3` when the tests run on Linux, some modules that
+      Python 3.13 and 3.14 added, and what Ubuntu's `sitecustomize` and its `apport`
+      crash hook import;
     - every module that the key jobs' scripts import from `scripts/`, at any depth, has
       exactly one CODEOWNERS line, naming only `@awslabs/multiq`. The imports are read
       statically, so those scripts may not use `importlib`, `runpy`, `pkgutil`,
-      `zipimport`, `builtins`, `__import__`, `exec`, `eval`, `compile`, or `sys.path` and
-      the other import state in `sys`. Every Python command in `KEY_COMMANDS` and
-      `CHECK_COMMANDS` must be written `python3 scripts/<name>.py`.
+      `zipimport`, `builtins`, `__import__`, `exec`, `eval`, `compile`, `sys.path` or the
+      other import state in `sys`. The check reads plain spellings such as `sys.path` and
+      `from sys import path`, not every way to reach them. Every command in `KEY_COMMANDS` and `CHECK_COMMANDS`
+      that names `python` must be written `python3 scripts/<name>.py`.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package
