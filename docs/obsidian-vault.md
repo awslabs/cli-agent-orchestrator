@@ -255,7 +255,7 @@ A value can itself end in a key word, as in a list of names that each end in
 lines, but the scan prints a fingerprint for each match, and two matches share the key
 word between them. To serve the lines, accept every fingerprint that is printed for
 them. A fingerprint that you accepted before stays valid, but it can now need others
-beside it.
+beside it. Until those are accepted too, it is reported as `secret_acceptance_unmatched`.
 
 Pattern matching is deliberately conservative. A note about credential
 handling can legitimately match a credential-shaped pattern, for example a

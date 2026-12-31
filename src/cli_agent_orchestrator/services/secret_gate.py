@@ -734,7 +734,7 @@ class SecretMatch:
     prints. ``accepted`` is True when the caller's allowlist named this exact
     ``(pattern, sha256)`` pair. ``passed`` is True when the span actually
     reached the output as the operator fingerprinted it: the pair is accepted
-    and so is every enclosing match. ``enclosed_by`` names the nearest match
+    and so is every match that encloses or overlaps it. ``enclosed_by`` names the nearest match
     that contains this one (``None`` at top level); ``blocked_by`` names the
     match that kept an accepted span out of the output, so a report can tell
     the operator which second fingerprint to accept.
