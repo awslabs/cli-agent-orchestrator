@@ -403,10 +403,60 @@ class TestExtractLastMessage:
             (load_ansi_fixture, "opencode_cli_completed.ansi.txt"),
         ],
     )
-    def test_captured_answer_starts_its_own_line(self, load, name):
-        # Real capture: the row above the answer holds sidebar text ("13% used").
+    def test_captured_answer_has_no_sidebar_text(self, load, name):
+        # Real capture. The sidebar puts "13% used" on the row above the answer
+        # and "$0.00 spent" on the answer's own row.
         result = make_provider().extract_last_message_from_script(load(name))
-        assert any(line.startswith("Hello there, friend!") for line in result.splitlines())
+        assert result == "Hello there, friend!"
+
+    @pytest.mark.parametrize("sidebar", [True, False])
+    @pytest.mark.parametrize(
+        "row, columns",
+        [
+            ("size  12  spent", 15),
+            ("x" * 133, 133),  # up to the last column an answer can use
+            ("x" * 130 + "  y", 133),  # a gap just before that column
+            ("日本語" * 22, 132),  # each character takes two columns
+            ("👨‍👩‍👧" * 60, 120),  # each emoji is five characters in two columns
+            ("👨‍👩‍👧" * 25 + "  done", 56),
+            ("⚠️" * 10 + "  done", 26),  # two characters that count one column alone
+        ],
+        ids=[
+            "gaps",
+            "full-width",
+            "edge-gap",
+            "cjk",
+            "emoji",
+            "gap-after-emoji",
+            "emoji-variation",
+        ],
+    )
+    def test_answer_beside_the_sidebar_is_kept_whole(self, row, columns, sidebar):
+        # The real capture with another answer put in. Its answer column ends at
+        # 138, where the bar under the input box ends; sidebar text starts at 142.
+        screen = load_fixture("opencode_cli_completed.txt").split("\n")
+        used, spent = " " * 142 + "13% used", " " * (142 - 5 - columns) + "$0.00 spent"
+        if not sidebar:
+            screen = [line[:138].rstrip() for line in screen]
+            used = spent = ""
+        screen[8:9] = ["     Result:", used, "     " + row + spent]
+        result = make_provider().extract_last_message_from_script("\n".join(screen))
+        assert result == f"Result:\n\n{row}"
+
+    @pytest.mark.parametrize(
+        "row, answer",
+        [
+            ("size\x07  12", "size  12"),  # a control character has no width
+            ("  ╹▀▀▀  a small bar  of its own", "╹▀▀▀  a small bar  of its own"),
+        ],
+        ids=["control-character", "bar-in-the-answer"],
+    )
+    def test_sidebar_is_cut_beside_unusual_rows(self, row, answer):
+        # Only the bar under the input box says where the answer column ends.
+        screen = load_fixture("opencode_cli_completed.txt").split("\n")
+        screen[8] = ("     " + row).ljust(142 + row.count("\x07")) + "$0.00 spent"
+        result = make_provider().extract_last_message_from_script("\n".join(screen))
+        assert result == answer
 
     def test_keeps_the_layout_of_a_code_answer(self):
         # Synthetic pane. Line breaks, blank lines, indentation and tabs are part

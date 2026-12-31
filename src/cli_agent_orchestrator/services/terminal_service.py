@@ -66,6 +66,7 @@ from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
     SpawnEdgeInput,
+    TerminalRecordCorruptError,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -115,6 +116,8 @@ from cli_agent_orchestrator.constants import (
     CALLBACK_TERMINAL_ID_ENV,
     CALLBACK_URL_ENV,
     FIFO_DIR,
+    INBOX_HOLD_WARNING_MINUTES,
+    INBOX_RECONCILE_INTERVAL,
     PIPE_LIVENESS_TAIL_LINES,
     SESSION_PREFIX,
     TERMINAL_LOG_DIR,
@@ -129,6 +132,7 @@ from cli_agent_orchestrator.models.kiro_engine import (
     resolve_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.provider_context import validate_profile_context
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     Terminal,
@@ -300,16 +304,41 @@ def _dialog_blocks_orchestrated_input(
 class _PaneDialogCheck(NamedTuple):
     """What :func:`_check_pane_for_unreported_dialog` found.
 
-    ``held``: a dialog is on screen and the input must not be sent.
-    ``repeat``: this hold continues an episode whose start was already logged,
+    ``held``: the input must not be sent: a dialog is on screen or, with
+    ``unreadable``, was on the last screen that could be read.
+    ``repeat``: this refusal falls in an episode whose start was already logged,
     so the caller logs its own refusal at DEBUG too. Never True without ``held``.
     """
 
     held: bool
     repeat: bool = False
+    unreadable: bool = False
 
 
 _NO_PANE_HOLD = _PaneDialogCheck(held=False)
+
+
+@dataclass
+class _PaneHold:
+    """One hold episode. Times are ``_monotonic()`` readings."""
+
+    started_at: float
+    refreshed_at: float
+    warned: bool = False
+    # Counts every check that saw a dialog since this hold began. Only
+    # ``note_dialog_sighting`` adds to it; ``_release_pane_hold`` compares it.
+    sightings: int = 0
+    # The queued message this hold keeps back, once the inbox has put it back: its
+    # id and creation time. SQLite gives an id out again once the inbox table has
+    # been emptied, so the id alone could name a later message.
+    message: Optional[Tuple[int, datetime]] = None
+    # The inbox is retrying that message now. Slow status and pane reads can make
+    # one retry longer than the stale window.
+    retrying: bool = False
+
+    def expired(self, now: float) -> bool:
+        return not self.retrying and now - self.refreshed_at > _PANE_HOLD_STALE_SECONDS
+
 
 # Terminals the native-status pane check is currently holding (#896). Delivery
 # is re-attempted on every herdr event while a dialog stays open, as often as
@@ -317,13 +346,28 @@ _NO_PANE_HOLD = _PaneDialogCheck(held=False)
 # One hold episode is logged when it starts and when it ends; the attempts in
 # between are refused the same way and logged at DEBUG.
 #
-# An episode starts when the check finds a dialog for a terminal not in this
-# set, and ends when a later check for that terminal reads the pane and finds
-# none. A check that could not read the pane, or that did not apply (operator
-# input, another backend), leaves the set alone. Checks run on delivery worker
-# threads, hence the lock. ``dismantle_terminal_runtime`` drops the entry.
-_pane_check_holding: set[str] = set()
+# An episode starts when the check refuses an inbox delivery to a terminal with
+# no entry here, and ends when a later check for that terminal, or
+# ``end_pane_hold_if_clear``, reads the pane and finds no dialog. A check that
+# could not read the pane refuses the input too while an episode is on, and
+# starts or ends none. One that did not apply (operator input, another backend)
+# leaves the entry alone. So does a refusal that nothing retries (an
+# assign, a handoff, the re-send of a typed message): no later check would end
+# an episode it started (#2126). Checks run on delivery worker threads, hence
+# the lock. ``dismantle_terminal_runtime`` drops the entry.
+_pane_check_holding: Dict[str, _PaneHold] = {}
 _pane_check_holding_lock = threading.Lock()
+
+# An entry that nothing refreshed for this many seconds has expired. Usually its
+# message is no longer waiting (read with ``read_inbox``, for example), and the next
+# hold is a new episode. The window is only for a hold that nobody retries. The
+# inbox's own retry of the message in the hold continues it by message, however long
+# ago the last retry was (a sweep waits for every receiver) and however long this
+# one takes: see ``keep_pane_hold``. Between two retries that are further apart than
+# this, the entry counts as expired: a refused direct ``send_message`` input then
+# starts a new episode, which the message joins, and a read that finds no dialog
+# ends the entry without a "released" line.
+_PANE_HOLD_STALE_SECONDS = 4 * INBOX_RECONCILE_INTERVAL
 
 # Why a pane-check refusal does not point at answer_user_prompt, in the words
 # every message about one repeats. The tool reads the terminal's reported
@@ -333,6 +377,233 @@ _PANE_CHECK_ANSWER_USER_PROMPT_NOTE = (
     "answer_user_prompt cannot answer it: that tool acts only on a terminal whose "
     "reported status is waiting_user_answer."
 )
+
+
+def _monotonic() -> float:
+    """The clock that times a hold; a seam for tests."""
+    return time.monotonic()
+
+
+def _hold_warning_due(hold: _PaneHold, now: float) -> Optional[float]:
+    """How long the hold has lasted, given once, when its WARNING is due. Needs the lock."""
+    lasted = now - hold.started_at
+    if hold.warned or lasted < INBOX_HOLD_WARNING_MINUTES * 60:
+        return None
+    hold.warned = True
+    return lasted
+
+
+def _note_pane_hold(
+    terminal_id: str,
+    retried: bool,
+    read_at: float,
+    *,
+    unreadable: bool,
+) -> Tuple[_PaneDialogCheck, Optional[float]]:
+    """Record one pane check that must not send; return ``(check, warn_after)``.
+
+    ``unreadable``: the read failed, so it says nothing about a dialog. The input
+    is held only if an episode is on. ``read_at`` is when the read began: a read
+    can hang for longer than the stale window, and an episode that was on then is
+    still on. The dialog itself is already counted (``note_dialog_sighting``).
+
+    ``check.repeat`` is whether an episode was already on. ``warn_after`` is how
+    many seconds the episode has lasted, given once per episode, on the first retry
+    past INBOX_HOLD_WARNING_MINUTES, and None otherwise.
+    """
+    with _pane_check_holding_lock:
+        now = _monotonic()
+        hold = _pane_check_holding.get(terminal_id)
+        if hold is not None and hold.expired(read_at):
+            hold = None
+        if hold is None and unreadable:
+            return _NO_PANE_HOLD, None
+        check = _PaneDialogCheck(held=True, repeat=hold is not None, unreadable=unreadable)
+        if not retried:
+            # Leaves even an expired entry: its message may still be waiting for a retry.
+            return check, None
+        if hold is None:
+            _pane_check_holding[terminal_id] = _PaneHold(started_at=now, refreshed_at=now)
+            return check, None
+        hold.refreshed_at = now
+        return check, _hold_warning_due(hold, now)
+
+
+def note_pane_hold_message(terminal_id: str, message_id: int, created_at: datetime) -> None:
+    """Record that the terminal's hold keeps back this queued message."""
+    with _pane_check_holding_lock:
+        hold = _pane_check_holding.get(terminal_id)
+        if hold is not None:
+            hold.message = (message_id, created_at)
+
+
+def keep_pane_hold(terminal_id: str, message_id: int, created_at: datetime) -> None:
+    """Continue the terminal's hold if this message, which the inbox retries now, is in it.
+
+    The hold cannot expire until ``pane_hold_retry_ended``, so the caller must call
+    that when the attempt is over. The delivery lock allows one attempt at a time.
+    """
+    with _pane_check_holding_lock:
+        hold = _pane_check_holding.get(terminal_id)
+        if hold is not None and hold.message == (message_id, created_at):
+            hold.retrying = True
+
+
+def pane_hold_retry_ended(terminal_id: str) -> None:
+    """Start the stale window of the hold that ``keep_pane_hold`` continued, if it is still on."""
+    with _pane_check_holding_lock:
+        hold = _pane_check_holding.get(terminal_id)
+        if hold is not None and hold.retrying:
+            hold.retrying = False
+            hold.refreshed_at = _monotonic()
+
+
+def _current_pane_hold(terminal_id: str) -> Optional[Tuple[_PaneHold, int]]:
+    """The terminal's hold and its ``sightings`` now, for ``_release_pane_hold`` after a read."""
+    with _pane_check_holding_lock:
+        hold = _pane_check_holding.get(terminal_id)
+        return None if hold is None else (hold, hold.sightings)
+
+
+def note_dialog_sighting(terminal_id: str) -> None:
+    """Record that a check saw a user-answer dialog in this terminal, if a hold is on.
+
+    The one place that counts a sighting. Everything that can see a dialog calls it,
+    whatever it then does with the answer (#2126): ``StatusMonitor.get_status``, so
+    every status reader; ``_screen_shows_dialog``, so every pane read that asks the
+    provider; the direct status probe; and the herdr event services. A new reader
+    that goes around those must call it too.
+
+    A slower read that began before the sighting can still return the clear screen from
+    before that dialog; the count tells ``_release_pane_hold`` not to trust it.
+
+    Not called for the tmux output pipeline (``StatusMonitor``'s own detection), because
+    a hold needs a backend with native status, nor by a provider's ``initialize``, because
+    no input has been held yet. A status row read back from the database is not a new
+    sighting: the herdr event that wrote it was counted.
+
+    Takes only the hold lock, briefly; safe from any thread and the event loop.
+    """
+    with _pane_check_holding_lock:
+        hold = _pane_check_holding.get(terminal_id)
+        if hold is not None:
+            hold.sightings += 1
+
+
+def _screen_shows_dialog(terminal_id: str, provider: Any, pane_text: str) -> Any:
+    """The provider's ``shows_user_answer_dialog`` for a pane just read, counted if True."""
+    shows_dialog = provider.shows_user_answer_dialog(pane_text)
+    if shows_dialog is True:
+        note_dialog_sighting(terminal_id)
+    return shows_dialog
+
+
+def _release_pane_hold(terminal_id: str, before: Optional[Tuple[_PaneHold, int]]) -> bool:
+    """End the hold that was on before a screen without a dialog was read (``before``).
+
+    Not if a dialog was counted (``_PaneHold.sightings``) or started a new hold during
+    the read: the clear screen can be older than that dialog. Then this returns True,
+    and a caller that would type must treat the pane as held. The next check decides.
+    A dialog seen while no hold is on, by a check that starts none (a status read, a
+    refused assign or handoff), leaves nothing to compare, so it is not noticed here.
+    An expired hold was over before this read, so it gets no line.
+    """
+    with _pane_check_holding_lock:
+        current = _pane_check_holding.get(terminal_id)
+        if current is None:
+            return False
+        if before is None:
+            return True
+        hold, sightings = before
+        if current is not hold or hold.sightings != sightings:
+            return True
+        del _pane_check_holding[terminal_id]
+        released = not hold.expired(_monotonic())
+    if released:
+        logger.info(
+            "Native-status pane check released %s: no dialog on screen any more", terminal_id
+        )
+    return False
+
+
+def _read_visible_pane(metadata: Dict[str, Any]) -> Any:
+    """The current screen, escapes stripped. A dialog is drawn at the bottom of it.
+
+    The same bounded read the composer check uses.
+    """
+    return get_backend().get_history(
+        metadata["tmux_session"],
+        metadata["tmux_window"],
+        strip_escapes=True,
+        visible_only=True,
+    )
+
+
+def _warn_pane_hold_lasts(terminal_id: str, lasted: float, failure: Optional[str]) -> None:
+    """Write the one WARNING of a hold; ``failure`` is why its pane cannot be read now."""
+    # Once per hold, as far as this server process knows: the record is in
+    # memory, so a restart times a hold again from zero and can warn again.
+    logger.warning(
+        "Native-status pane check has held input to %s for %s: its screen %s. "
+        "Messages for it wait until CAO reads a screen there without a dialog. %s",
+        terminal_id,
+        (f"{int(lasted)} seconds" if lasted < 60 else f"{round(lasted / 60, 1):g} minutes"),
+        (
+            "still reads as an open user-answer dialog"
+            if failure is None
+            else f"read as an open user-answer dialog and now cannot be read ({failure})"
+        ),
+        (
+            "Look at the pane and type into it to clear the dialog. If no dialog is open, "
+            "type there too: the hold ends when the screen no longer reads as one"
+            if failure is None
+            else "Look at the pane: if a dialog is open, type into it to clear it. If not, "
+            "find out why herdr cannot read the pane: the hold ends after a good read"
+        ),
+    )
+
+
+def end_pane_hold_if_clear(terminal_id: str) -> None:
+    """End a hold whose dialog is gone, for a terminal that cannot take input now.
+
+    While the agent works, no delivery gets as far as the pane check, so a
+    dialog that was answered would share its hold with the next one (#2126). The
+    screen decides, not the status: herdr's ``done`` reads as PROCESSING during
+    the flush wait, with the dialog still open. A dialog that it finds is counted, so
+    that a slower read of an older, clear screen does not end the hold. Reads nothing
+    unless a hold is on. A read that fails leaves the hold alone. Blocking; never raises.
+
+    A hold that goes on gets its one WARNING here too, but only while the inbox
+    retries its message: no other hold is known to keep a message waiting.
+    """
+    hold = _current_pane_hold(terminal_id)
+    if hold is None:
+        return
+    failure: Optional[str] = None
+    try:
+        metadata = get_terminal_metadata(terminal_id)
+        provider = provider_manager.get_provider(terminal_id)
+        if not metadata or provider is None:
+            return
+        pane_text = _read_visible_pane(metadata)
+        if not isinstance(pane_text, str) or not pane_text.strip():
+            failure = "empty read"
+        else:
+            shows_dialog = _screen_shows_dialog(terminal_id, provider, pane_text)
+            if shows_dialog is False:
+                _release_pane_hold(terminal_id, hold)
+            if shows_dialog is not True:
+                return
+    except Exception as exc:  # noqa: BLE001 - whatever failed, the hold stays on
+        logger.debug("Could not re-check the held pane of %s: %s", terminal_id, exc)
+        failure = str(exc) or type(exc).__name__
+    with _pane_check_holding_lock:
+        current = _pane_check_holding.get(terminal_id)
+        if current is None or not current.retrying:
+            return
+        lasted = _hold_warning_due(current, _monotonic())
+    if lasted is not None:
+        _warn_pane_hold_lasts(terminal_id, lasted, failure)
 
 
 def _pane_shows_dialog_native_status_missed(
@@ -367,6 +638,8 @@ def _check_pane_for_unreported_dialog(
     provider: Any,
     orchestration_type: "Optional[OrchestrationType]",
     metadata: Optional[Dict[str, Any]] = None,
+    *,
+    retried: bool = False,
 ) -> _PaneDialogCheck:
     """Whether the pane shows a user-answer dialog the backend's status did not report.
 
@@ -384,16 +657,25 @@ def _check_pane_for_unreported_dialog(
     (``_provider_can_see_dialogs``). The ``is True`` tests keep a stand-in
     object's truthy non-answer out.
 
-    Fails open on purpose: a pane read that raises or comes back empty returns
-    False and the send proceeds as it did before this check existed. This is a
-    backstop for a wrong status, and a herdr CLI hiccup must not become an inbox
-    that never drains.
+    With no hold on, fails open on purpose: a pane read that raises or comes back
+    empty returns False and the send proceeds as it did before this check existed.
+    This is a backstop for a wrong status, and a herdr CLI hiccup must not become an
+    inbox that never drains. While a hold is on that has not expired, the last
+    screen that could be read showed a dialog, so an unreadable pane counts as
+    still held: a long dialog meets a failed read sooner or later, and the text
+    would go into it. A clear screen is refused too if another check found a dialog
+    in a hold while it was being read: the clear screen can be the older of the two.
+
+    ``retried``: the caller sends this input again after a refusal, as the inbox
+    does. Only such a refusal starts or continues a hold episode.
 
     Logging: the first hold of an episode is one INFO line, the holds that
     follow while the dialog stays open are the same line at DEBUG and come back
     with ``repeat=True``, and the first successful read that finds no dialog is
-    one INFO line saying the hold was released. See ``_pane_check_holding``. A
-    read that fails neither starts nor ends an episode.
+    one INFO line saying the hold was released. An episode that lasts
+    INBOX_HOLD_WARNING_MINUTES gets one WARNING. A refusal that is not retried
+    is logged at INFO unless an episode is on. See ``_pane_check_holding``. A
+    read that fails neither starts nor ends an episode; a held one continues it.
     """
     # Same provider and input condition as the status guard, by construction.
     if not _dialog_blocks_orchestrated_input(
@@ -402,6 +684,9 @@ def _check_pane_for_unreported_dialog(
         return _NO_PANE_HOLD
     if not _provider_can_see_dialogs(provider):
         return _NO_PANE_HOLD
+    read_at = _monotonic()
+    failure: Optional[str] = None
+    newer_dialog = False
     try:
         backend = get_backend()
         if backend.supports_event_inbox() is not True:
@@ -410,51 +695,50 @@ def _check_pane_for_unreported_dialog(
             metadata = get_terminal_metadata(terminal_id)
         if not metadata:
             return _NO_PANE_HOLD
-        # The same bounded read the composer check uses: the current screen,
-        # escapes stripped. The dialog is drawn at the bottom of it.
-        pane_text = backend.get_history(
-            metadata["tmux_session"],
-            metadata["tmux_window"],
-            strip_escapes=True,
-            visible_only=True,
-        )
+        hold = _current_pane_hold(terminal_id)
+        pane_text = _read_visible_pane(metadata)
         if not isinstance(pane_text, str) or not pane_text.strip():
-            logger.warning(
-                "Could not read the pane of %s to check for an open dialog (empty read); "
-                "sending on the backend's status alone",
-                terminal_id,
-            )
-            return _NO_PANE_HOLD
-        if provider.shows_user_answer_dialog(pane_text) is not True:
-            with _pane_check_holding_lock:
-                released = terminal_id in _pane_check_holding
-                _pane_check_holding.discard(terminal_id)
-            if released:
-                logger.info(
-                    "Native-status pane check released %s: no dialog on screen any more",
-                    terminal_id,
-                )
-            return _NO_PANE_HOLD
-        with _pane_check_holding_lock:
-            repeat = terminal_id in _pane_check_holding
-            _pane_check_holding.add(terminal_id)
-        # One line that only this check writes, so a hold by it can be told
-        # apart from a hold by the status guard. The pane itself is not logged.
-        logger.log(
-            logging.DEBUG if repeat else logging.INFO,
-            "Native-status pane check held input to %s: a user-answer dialog is open "
-            "on screen that the backend's status did not report",
-            terminal_id,
-        )
-        return _PaneDialogCheck(held=True, repeat=repeat)
-    except Exception as exc:
+            failure = "empty read"
+        elif _screen_shows_dialog(terminal_id, provider, pane_text) is not True:
+            newer_dialog = _release_pane_hold(terminal_id, hold)
+            if not newer_dialog:
+                return _NO_PANE_HOLD
+    except Exception as exc:  # noqa: BLE001 - whatever failed, the screen is unknown
+        failure = str(exc) or type(exc).__name__
+    check, lasted = _note_pane_hold(
+        terminal_id,
+        retried,
+        read_at,
+        unreadable=failure is not None,
+    )
+    if not check.held:
         logger.warning(
             "Could not read the pane of %s to check for an open dialog (%s); "
             "sending on the backend's status alone",
             terminal_id,
-            exc,
+            failure,
         )
-        return _NO_PANE_HOLD
+        return check
+    # One line that only this check writes, so a hold by it can be told
+    # apart from a hold by the status guard. The pane itself is not logged.
+    logger.log(
+        logging.DEBUG if check.repeat else logging.INFO,
+        "Native-status pane check held input to %s: %s",
+        terminal_id,
+        (
+            "another check found a user-answer dialog on screen while this one read the pane"
+            if newer_dialog
+            else (
+                "a user-answer dialog is open on screen that the backend's status did not report"
+                if failure is None
+                else f"its pane could not be read ({failure}), and the last screen that could be "
+                "read showed a user-answer dialog"
+            )
+        ),
+    )
+    if lasted is not None:
+        _warn_pane_hold_lasts(terminal_id, lasted, failure)
+    return check
 
 
 _DEFERRED_INIT_FAILURE_MESSAGE_MAX = 4096
@@ -519,25 +803,18 @@ def _failed_replay_error(
         get_terminal(terminal_id)
     except ValueError:
         return IdempotentCreateFailed(message)
+    except TerminalRecordCorruptError as exc:
+        # The row exists, so it was retained, but a DELETE reads it and fails too.
+        return IdempotentCreateFailed(
+            f"{message}; its terminal record was retained but cannot be deleted until it "
+            f"is repaired: {exc}",
+            terminal_id=terminal_id,
+        )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
-
-
-class TerminalRecordCorruptError(Exception):
-    """A stored terminal row exists but does not satisfy the ``Terminal`` model.
-
-    Review on PR #634. Raised in place of the bare pydantic
-    ``ValidationError`` so the failure cannot be mistaken for a client error:
-    ``ValidationError`` subclasses ``ValueError``, so letting it escape would
-    surface as 400 from ``create_session`` and 404 from
-    ``create_terminal_in_session`` -- both of which blame the caller for a
-    corrupt server-side row. As a plain ``Exception`` it reaches each
-    endpoint's catch-all and is reported as a 500, which is what a
-    server-data fault is, and needs no new ``except`` arm to do it.
-    """
 
 
 # Upper bound (bytes) on a single offset-ranged read of a terminal log
@@ -2873,9 +3150,9 @@ async def _create_terminal_unguarded(
             _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError as exc:
-                # A row that is there but cannot be read raises a ValueError too
-                # (a JSONDecodeError is one). Only a missing row is absent: for
+            except (ValueError, TerminalRecordCorruptError) as exc:
+                # A row that is there but cannot be read raises
+                # TerminalRecordCorruptError. Only a missing row is absent: for
                 # the other one the worker may be live, and a second one would
                 # run the same task.
                 if existing_terminal_id in list_terminal_ids():
@@ -3051,6 +3328,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
+        validate_profile_context(provider, profile, warn_ignored=True)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)
@@ -5496,6 +5774,7 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
 
     Raises:
         ValueError: No terminal row has this id.
+        TerminalRecordCorruptError: The row exists but cannot be read.
         TerminalReattachError: The backend has no pipe-pane, the row is not
             eligible, or the window cannot be proven to be this terminal's.
     """
@@ -5505,9 +5784,12 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
             "this backend delivers output through its own events; there is no pipe to re-attach"
         )
 
-    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    # This terminal's row only: another terminal's damaged row must not fail it.
+    row = get_terminal_metadata(terminal_id)
     if row is None:
         raise ValueError(f"Terminal '{terminal_id}' not found")
+    kept = get_kept_terminal(terminal_id)
+    row["kept_until"] = kept["kept_until"] if kept is not None else None
     session_name = str(row.get("tmux_session") or "")
     window_name = str(row.get("tmux_window") or "")
     if not session_name or not window_name:
@@ -6028,6 +6310,8 @@ def _worker_is_started_direct(
             return status_monitor.get_status(terminal_id) == TerminalStatus.ERROR
         output = get_backend().get_history(session_name, window_name, tail_lines=200)
         status = provider.get_status(output)
+        if status == TerminalStatus.WAITING_USER_ANSWER:
+            note_dialog_sighting(terminal_id)  # not read through StatusMonitor.get_status
     except Exception:
         logger.debug(
             "Direct status probe for %s failed (falling through to cached path)",
@@ -6051,7 +6335,7 @@ def _capture_current_composer_region(
 ) -> Optional[str]:
     """The text in the CLI's input box, or None if it cannot be read.
 
-    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    With ``input_pane``, another pane that would get the next paste counts as a box with text.
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -6068,18 +6352,25 @@ def _capture_current_composer_region(
             visible_only=True,
             input_pane=input_pane,
         )
+        if input_pane and not viewport:
+            return "(another pane)"
+        if _current_pane_hold(terminal_id) is not None:
+            # A provider can find a dialog while it looks for its input box, and then
+            # reports only that there is no box.
+            _screen_shows_dialog(terminal_id, provider, viewport)
         return provider.extract_current_composer(viewport)
     except Exception:
         logger.debug("Failed to capture current composer for %s", terminal_id, exc_info=True)
         return None
 
 
-def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing.
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> Optional[bool]:
+    """True only when the CLI's input box is on screen and holds nothing; None if CAO can't read it.
 
-    With ``input_pane``, also only when the next paste reaches that box.
+    With ``input_pane``, False also when the next paste reaches another pane.
     """
-    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
+    box = _capture_current_composer_region(terminal_id, input_pane=input_pane)
+    return None if box is None else box == ""
 
 
 def _normalized_box_text(text: str) -> str:
@@ -6153,7 +6444,7 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     """
     try:
         provider = provider_manager.get_provider(terminal_id)
-    except ValueError:
+    except (ValueError, TerminalRecordCorruptError):
         return False
     if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
         return False
@@ -6306,7 +6597,9 @@ def redeliver_dropped_message_with_boundary(
     into. The bare Enter does NOT go through ``dispatch_input``, so it checks
     ``_dialog_blocks_orchestrated_input`` itself and sends nothing when a dialog
     is open (#896) -- otherwise the one recovery that submits without pasting
-    would be the one recovery that can answer a human's question.
+    would be the one recovery that can answer a human's question. It is sent on
+    status ERROR, but ``send_special_key`` raises ``ProviderExitedInputBlockedError``
+    when the pane is back at its launch shell (#2166).
 
     Returns ``(started, boundary)``. ``started`` is True when the worker was
     found already running and nothing was sent; False when a redelivery was
@@ -7534,7 +7827,12 @@ def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def get_terminal(terminal_id: str) -> Dict:
-    """Get terminal data."""
+    """Get terminal data.
+
+    Raises:
+        ValueError: the terminal has no stored row.
+        TerminalRecordCorruptError: the row exists but cannot be read.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -7797,7 +8095,8 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     providers that do not record a baseline keep the status-only guard. A
     failed lookup is also None -- it is not evidence of an exit, and the
     status guard still applies -- but it is logged, because silently skipping a
-    safety check is how #1018 happened in the first place.
+    safety check is how #1018 happened in the first place. Special keys have no
+    status guard to fall back on (see ``send_special_key``).
     """
     baseline = getattr(provider, "shell_baseline", None) if provider is not None else None
     if not isinstance(baseline, str) or not baseline:
@@ -7811,7 +8110,7 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     except Exception as exc:  # noqa: BLE001 - a failed probe must not block delivery
         logger.warning(
             "Could not read the pane's foreground process before delivering input (%r); "
-            "relying on the status guard alone",
+            "skipping the bare-shell check",
             exc,
         )
         return None
@@ -7841,6 +8140,17 @@ def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str
             f"Terminal {terminal_id} provider is in ERROR state "
             "(provider process may have exited). Refusing to deliver input."
         )
+    _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+
+
+def _refuse_if_pane_back_at_shell(
+    terminal_id: str, provider: Any, metadata: Dict[str, Any]
+) -> None:
+    """Raise ``ProviderExitedInputBlockedError`` when the pane is the pre-launch shell again.
+
+    Check 2 of ``_refuse_if_provider_gone``, on its own for ``send_special_key``,
+    which does not refuse on status ERROR (#2166).
+    """
     shell = _pane_back_at_shell(provider, metadata)
     if shell is not None:
         logger.error(
@@ -8054,7 +8364,16 @@ def dispatch_input(
                 _NO_PANE_HOLD
                 if blocked_by_status
                 else _check_pane_for_unreported_dialog(
-                    terminal_id, provider, orchestration_type, metadata
+                    terminal_id,
+                    provider,
+                    orchestration_type,
+                    metadata,
+                    # The inbox puts a refused message back to PENDING and tries it
+                    # again. The re-send of a message it already typed is not retried.
+                    # A direct POST /terminals/{id}/input of this type looks the same
+                    # here, so its refusal leaves a hold that expires.
+                    retried=orchestration_value == OrchestrationType.SEND_MESSAGE.value
+                    and not redelivery,
                 )
             )
             if blocked_by_status:
@@ -8066,9 +8385,15 @@ def dispatch_input(
                 )
             if pane_check.held:
                 reported = getattr(current_status, "value", current_status)
+                on_screen = (
+                    "a dialog was open on the last screen CAO could read, and it cannot "
+                    "read the pane now"
+                    if pane_check.unreadable
+                    else "a dialog is open on screen"
+                )
                 raise TerminalInputBlockedError(
                     f"Terminal {terminal_id} is waiting for a user answer: its reported "
-                    f"status was {reported}, but a dialog is open on screen "
+                    f"status was {reported}, but {on_screen} "
                     "(native-status pane check). Answer the dialog in the terminal "
                     f"itself before sending {orchestration_value} input. "
                     f"{_PANE_CHECK_ANSWER_USER_PROMPT_NOTE}",
@@ -8303,6 +8628,8 @@ def send_special_key(terminal_id: str, key: str) -> bool:
 
     Raises:
         ValueError: If terminal not found
+        ProviderExitedInputBlockedError: If the pane is back at the shell that
+            was running before the provider launched
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -8315,6 +8642,15 @@ def send_special_key(terminal_id: str, key: str) -> bool:
         refusal = terminal_input_refusal(terminal_id, metadata)
         if refusal is not None:
             raise refusal
+
+        # A key can run what is on a bare shell's line (#2166). Unlike in
+        # dispatch_input, status ERROR does not refuse: a live CLI can read ERROR
+        # after a swallowed Enter, and still needs the recovery Enter and C-c.
+        try:
+            provider = provider_manager.get_provider(terminal_id)
+        except Exception:
+            provider = None
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
 
         # Arm StatusMonitor stickiness: special keys (Enter on a permission
         # prompt, C-c interrupting work, C-d sending EOF) all initiate a new
@@ -9012,7 +9348,7 @@ def dismantle_terminal_runtime(
     with _memory_injected_lock:
         _memory_injected_terminals.discard(terminal_id)
     with _pane_check_holding_lock:
-        _pane_check_holding.discard(terminal_id)
+        _pane_check_holding.pop(terminal_id, None)
     # Drop any per-curator dispatch lock so the registry doesn't grow
     # forever as memory_manager terminals come and go.
     from cli_agent_orchestrator.services.memory_service import _curator_locks

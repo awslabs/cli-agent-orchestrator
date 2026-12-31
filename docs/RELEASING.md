@@ -98,8 +98,35 @@ In GitHub: **Settings → Environments**.
     `release-key-proof.yml`. That job must stay outside it, because it tests whether the
     key is also visible there. It learns only yes or no, never the value.
 
-  A new job that needs the key has to be added on purpose to that test and to `READERS` in
-  `test/scripts/test_release_key_proof.py`.
+  A new job that reads the key has to be added on purpose in three places: that test,
+  `READERS` in `test/scripts/test_release_key_proof.py`, and
+  `test/_support/release_key_pins.py`, which holds a reviewed pin of each job that names
+  the key (`JOB_PINS`) and of everything outside `jobs:` in its workflow file
+  (`WORKFLOW_PINS`). A change to a pinned part fails until its pin is updated, so review a
+  pin update as a change to what can use the key.
+  - **The pins cover** the whole job (every step, `env`, `container`, `services`, `runs-on`
+    and any other key) and everything outside `jobs:` in its file, such as the triggers,
+    `env` and `concurrency`.
+  - **The pins do not cover** the following. A change to one of them can affect what the
+    key does without failing the pins:
+    - the contents of the scripts the jobs run, the packages installed at run time, and the
+      code inside pinned actions;
+    - the other jobs in the same files: `preflight` in `release.yml` and `published` in
+      `repin-agent-plugin.yml`. They decide whether the key job runs and with what inputs.
+      (Both jobs in `release-key-proof.yml` are pinned.)
+    - any cache a pinned job restores, which another job or workflow may have written;
+    - anything else a pinned job takes from another job, such as its outputs. `release`
+      takes the version bump from `preflight` this way.
+  - **Updating a pin does not lift these rules.** They are separate named tests in
+    `test/scripts/test_release_key_proof.py`, which read the workflows and not the pins:
+    - in every job that names the key, no step sets `if`, `continue-on-error` or `shell`, and
+      neither the job nor its workflow sets `defaults`. The job itself sets no
+      `continue-on-error` or `strategy`;
+    - `release-key-proof.yml` starts only by hand and holds no write permission;
+    - both jobs in `release-key-proof.yml` run in this repository and only there. Neither may
+      have another `if`, because a skipped job does not make the run red;
+    - `proof` fails on an empty key before its checkout, and on a remote that is not SSH
+      before it reads or pushes with the key. The scripts of both checks are compared whole.
 - **Deployment branches and tags:** must be set to selected branches and tags, with the
   branch `main` and nothing else. A job that declares the environment on any other ref is
   then refused, and so never gets the key. Do **not** add a `v*` tag rule. A run from a tag
@@ -160,8 +187,12 @@ The wheel artifact includes this per `[tool.hatch.build].artifacts` in
 ### 5. Check the release deploy key
 
 `release.yml` and the repin job in `repin-agent-plugin.yml` push to `main` with the
-deploy key in `RELEASE_DEPLOY_KEY`. The repin job first uses it after the PyPI
-upload, so a wrong key would be found only once a release is out.
+deploy key in `RELEASE_DEPLOY_KEY`. `release.yml` checks out with the key, then pushes
+the version bump and tag with it before the GitHub Release exists. The repin job first
+uses the key after the PyPI upload. The repin job can be the first to use a key that
+does not work: when the release's tag was not cut by `release.yml`, or when the key or
+its deploy key entry changed between the release and repin runs. In those cases, the
+problem shows only after the release is out.
 
 To check the key with nothing at stake, run **Release key proof**
 (`release-key-proof.yml`) from `main`, with its strict input:
@@ -178,16 +209,16 @@ first (section 2).
 A green strict run means that the environment holds a key that can read and write this
 repository. A red one says which job failed:
 
-- **The first job:** a repository or organization secret named `RELEASE_DEPLOY_KEY`
+- **Is the key visible outside the environment** (`source`): a repository or organization secret named `RELEASE_DEPLOY_KEY`
   exists. Delete it, and run the proof again. If it held a deploy key that still works,
   treat that key as leaked and rotate it ("Rotating the key", section 2).
-- **The proof job:** check first that the environment admits `main` ("Deployment branches
+- **Check out with the release key** (`proof`): check first that the environment admits `main` ("Deployment branches
   and tags", section 2). If it does, the environment secret is missing or does not work, so
   put in a new key ("Rotating the key", section 2).
 
-The first job is there because a job in an environment gets the repository or
+The `source` job is there because a job in an environment gets the repository or
 organization secret of the same name when the environment has none, and cannot tell which
-it got. So the first job runs outside the environment and reports whether such a secret is
+it got. So the `source` job runs outside the environment and reports whether such a secret is
 visible. Without the strict input it only warns, and a green run then shows that a key
 works, not that the environment holds it.
 

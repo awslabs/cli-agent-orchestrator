@@ -36,8 +36,10 @@ import hashlib
 import json
 import logging
 import os
+import random
 import signal
 import sqlite3
+import string
 import sys
 import threading
 from contextlib import contextmanager
@@ -55,7 +57,7 @@ from cli_agent_orchestrator.clients.database import (
 )
 from cli_agent_orchestrator.models.workflow import StepState
 from cli_agent_orchestrator.models.workflow_runtime import RunState, WorkflowRunResult
-from cli_agent_orchestrator.services import script_runner, workflow_journal
+from cli_agent_orchestrator.services import script_runner, secret_gate, workflow_journal
 from cli_agent_orchestrator.services.script_runner import (
     ScriptLintError,
     ScriptRunRecord,
@@ -71,6 +73,7 @@ from cli_agent_orchestrator.services.script_runner import (
     run_script_workflow,
     run_script_workflow_prepared,
 )
+from cli_agent_orchestrator.services.secret_gate import redact_secrets
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.workflow_service import (
     ResumeCorruptError,
@@ -565,8 +568,8 @@ def test_scan_sentinel_malformed_payload_warns_output_null():
 
 def test_ring_buffer_truncation_marker():
     ring = _RingBuffer(cap=16)
-    ring.append(b"0123456789")
-    ring.append(b"abcdefghij")  # total 20 > 16 -> drop oldest 4
+    ring.append(b"012\n456789")
+    ring.append(b"abcdefghij")  # total 20 > 16 -> drop oldest 4, a whole line
     text = ring.text()
     assert ring.truncated is True
     assert "output truncated" in text
@@ -578,6 +581,365 @@ def test_ring_buffer_no_truncation_under_cap():
     ring.append(b"hello")
     assert ring.truncated is False
     assert ring.text() == "hello"
+
+
+# ---------------------------------------------------------------------------
+# A7: the ring's cut never leaves part of a credential that redaction then misses
+# ---------------------------------------------------------------------------
+_CHUNK = 65536  # what ``_pump`` reads
+_ALNUM = string.ascii_letters + string.digits
+_FILLER_LINE = "step ok 0123456789 abcdefghij\n"
+
+
+def _random_text(length: int, alphabet: str = _ALNUM) -> str:
+    rnd = random.Random(length)
+    return "".join(rnd.choice(alphabet) for _ in range(length))
+
+
+def _filler(size: int) -> str:
+    """``size`` characters of short lines, the last one ended."""
+    return (_FILLER_LINE * (size // len(_FILLER_LINE) + 1))[: size - 1] + "\n"
+
+
+def _credential(kind: str) -> Tuple[str, str]:
+    """``(keyword, secret)``, built at run time so that no token shape is in this file."""
+    return {
+        "aws": ("", "AK" + "IA" + _random_text(16, string.ascii_uppercase + string.digits)),
+        "github": ("", "gh" + "p_" + _random_text(36)),
+        "jwt": (
+            "",
+            ".".join(("ey" + "J" + _random_text(40), "ey" + "J" + _random_text(50), "Zq9" * 9)),
+        ),
+        "bearer": ("Authorization: Bearer ", _random_text(40)),
+        "assignment": ("password=", _random_text(24)),
+        "next-line": ("token:\n", _random_text(40)),
+        "aws-pair": (
+            "AK" + "IA" + _random_text(16, string.ascii_uppercase) + "\n",
+            _random_text(40),
+        ),
+    }[kind]
+
+
+def _ring_cut_at(
+    before: str,
+    after: str,
+    cap: int = script_runner.WORKFLOW_SCRIPT_LOG_CAP,
+    *,
+    overlap: int = 0,
+):
+    """A ring fed ``before + after``, with the cap between the two.
+
+    ``after`` is padded with filler lines to ``cap + overlap`` bytes. With the ring's own
+    overlap, the start of the whole buffer falls between the two instead.
+    """
+    tail = after.encode()
+    tail += _filler(cap + overlap - len(tail)).encode()
+    assert len(tail) == cap + overlap
+    data = (_filler(10_000) + before).encode() + tail
+    ring = _RingBuffer(cap)
+    for i in range(0, len(data), _CHUNK):
+        ring.append(data[i : i + _CHUNK])
+    assert ring.truncated is True
+    return ring
+
+
+def _assert_no_part_of(secret: str, text: Optional[str]) -> None:
+    assert text is not None
+    left = [secret[i : i + 4] for i in range(len(secret) - 3) if secret[i : i + 4] in text]
+    assert left == []
+
+
+@pytest.mark.parametrize(
+    "kind", ["aws", "github", "jwt", "bearer", "assignment", "next-line", "aws-pair"]
+)
+def test_ring_cut_anywhere_in_a_credential_leaves_no_part_of_it(kind: str):
+    """Every offset: inside the keyword, between keyword and value, inside the value."""
+    keyword, secret = _credential(kind)
+    whole = keyword + secret
+    _assert_no_part_of(secret, redact_secrets(f"failed: {whole}\n")[0])
+    for cut in range(1, len(whole)):
+        ring = _ring_cut_at("failed: " + whole[:cut], whole[cut:] + "\n", cap=12_000)
+        text = ring.text()
+        _assert_no_part_of(secret, redact_secrets(text)[0])
+        # The output after the credential is still there.
+        assert text.endswith(_filler(12_000 - len(whole[cut:] + "\n"))[-7_000:])
+
+
+@pytest.mark.parametrize(
+    "kind,cut",
+    [
+        pytest.param("github", 10, id="inside-token-body"),
+        pytest.param("bearer", len("Authorization: Bea"), id="inside-keyword"),
+        pytest.param(
+            "bearer", len("Authorization: Bearer "), id="at-the-boundary-of-keyword-and-value"
+        ),
+        pytest.param("next-line", len("token:\n"), id="at-a-line-end-before-the-value"),
+    ],
+)
+def test_ring_cut_in_a_credential_at_the_real_cap(kind: str, cut: int):
+    keyword, secret = _credential(kind)
+    whole = keyword + secret
+    ring = _ring_cut_at("failed: " + whole[:cut], whole[cut:] + "\n")
+    _assert_no_part_of(secret, redact_secrets(ring.text())[0])
+
+
+def test_ring_cut_in_a_credential_split_across_two_reads():
+    """The end of one read and the ring's cut both fall inside the same token."""
+    _, token = _credential("github")
+    cap = script_runner.WORKFLOW_SCRIPT_LOG_CAP
+    data = _filler(_CHUNK - 10) + token + "\n"  # the first read ends 10 characters into it
+    data += _filler(cap + _CHUNK + 5 - len(data))  # the cut falls 15 characters into it
+    ring = _RingBuffer(cap)
+    for i in range(0, len(data), _CHUNK):
+        ring.append(data[i : i + _CHUNK].encode())
+    text = ring.text()
+    _assert_no_part_of(token, redact_secrets(text)[0])
+    assert len(text) > cap - 200
+
+
+def test_ring_drops_the_rest_of_a_cut_line_whatever_its_length():
+    """A value longer than the overlap is dropped to the end of its line, and only that far."""
+    value = _random_text(9_000)
+    text = _ring_cut_at("password=" + value[:5_000], value[5_000:] + "\n", cap=12_000).text()
+    _assert_no_part_of(value, redact_secrets(text)[0])
+    assert text.endswith(_filler(12_000 - 4_001))
+
+
+@pytest.mark.parametrize("newline", ["", "\n"])
+def test_ring_keeps_only_the_marker_for_one_line_longer_than_the_cap(newline: str):
+    _, token = _credential("github")
+    ring = _RingBuffer(2_000)
+    ring.append(("x" * 9_000 + token + " " + "y" * 1_970 + newline).encode())
+    text = ring.text()
+    assert text.startswith("[... output truncated") and text.count("\n") == 1
+    assert text.endswith("...]\n")
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r", "\r\n"])
+def test_ring_keeps_every_whole_line_within_the_cap(line_end: str):
+    """The cut costs no line that fits, also for a progress bar that only writes ``\\r``."""
+    line = "x" * 50 + line_end
+    ring = _RingBuffer(len(line) * 10)
+    ring.append((line * 500).encode())
+    assert ring.text().split("...]\n", 1)[1] == line * 10
+
+
+def test_ring_memory_and_redaction_passes_stay_bounded(monkeypatch: pytest.MonkeyPatch):
+    passes = []
+
+    def counting(text: str):
+        passes.append(len(text))
+        # The sum is the bound: it limits the time, because later passes are over less and
+        # less text. The count holds for this input only. Other input can need more passes.
+        assert len(passes) <= 40 and sum(passes) <= 12 * (cap + 8_192)
+        return redact_secrets(text)
+
+    monkeypatch.setattr(secret_gate, "redact_secrets", counting)
+    cap = script_runner.WORKFLOW_SCRIPT_LOG_CAP
+    ring = _RingBuffer(cap)
+    # One match that spans thousands of line ends, so no cut before its value is safe.
+    data = b"x" * cap + b"token" + b"=\n" * ((cap - 100) // 2) + b"v" * 90 + b"\n"
+    for i in range(0, len(data), _CHUNK):
+        ring.append(data[i : i + _CHUNK])
+        assert len(ring._buf) <= cap + 8_192
+    assert "vvvv" not in redact_secrets(ring.text())[0]
+    assert passes
+
+
+@pytest.mark.parametrize(
+    "keyword,separator",
+    [
+        *((keyword, "\n") for keyword in ("token", "password:", '"Secret' + 'AccessKey" :')),
+        *(("token", gap) for gap in (" \n", "\t\r\n", "\r", "=\n", "\u00a0\n", "\u200b\n")),
+    ],
+    ids=ascii,
+)
+def test_ring_drops_a_value_whose_keyword_left_the_buffer(keyword: str, separator: str):
+    """Any number of separators can stand between the two, so the keyword can be long gone."""
+    value = _random_text(40)
+    unit = len(separator.encode())
+    for size in (4_000, 4_090, 4_096, 4_100, 9_000):
+        gap = separator * (size // unit)
+        assert value not in redact_secrets(f"{keyword}{gap}{value}\n")[0]
+        # One stream with the cut after the gap, one with the cut in the middle of it.
+        for before, after in ((gap, ""), (gap, gap[: 1_000 * len(separator)])):
+            ring = _ring_cut_at(f"x\n{keyword}{before}", f"{after}{value}\n", cap=20_000)
+            text = ring.text()
+            _assert_no_part_of(value, redact_secrets(text)[0])
+            assert len(text) > 5_000  # the output after it is still there
+
+
+@pytest.mark.parametrize("kind", ["github", "jwt", "bearer", "assignment", "next-line", "aws-pair"])
+def test_ring_buffer_start_anywhere_in_a_credential_leaves_no_part_of_it(kind: str):
+    keyword, secret = _credential(kind)
+    whole = keyword + secret
+    for cut in range(1, len(whole)):
+        ring = _ring_cut_at(
+            "failed: " + whole[:cut],
+            whole[cut:] + "\n",
+            cap=12_000,
+            overlap=script_runner._RING_OVERLAP,
+        )
+        text = ring.text()
+        _assert_no_part_of(secret, redact_secrets(text)[0])
+        assert len(text) > 11_900
+
+
+@pytest.mark.parametrize("line_end", ["\r", "\r\n"], ids=ascii)
+@pytest.mark.parametrize("kind", ["github", "bearer", "next-line"])
+def test_ring_cut_in_a_credential_with_other_line_ends(kind: str, line_end: str):
+    keyword, secret = _credential(kind)
+    whole = keyword.replace("\n", line_end) + secret
+    for cut in range(1, len(whole)):
+        ring = _ring_cut_at("failed: " + whole[:cut], whole[cut:] + line_end, cap=12_000)
+        text = ring.text()
+        _assert_no_part_of(secret, redact_secrets(text)[0])
+        assert len(text) > 7_000
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        pytest.param("\u6f22".encode()[:1], "\u6f22".encode()[1:], id="multi-byte-character"),
+        pytest.param(b"\xff\xfe", b"\xc3\x28\x80", id="invalid-utf-8"),
+    ],
+)
+def test_ring_cut_in_bytes_that_do_not_decode(before: bytes, after: bytes):
+    _, token = _credential("github")
+    kept = b"kept \xff line\n" + b"ok\n" * 1_000
+    tail = after + token[5:].encode() + b"\n" + kept
+    ring = _RingBuffer(len(tail))
+    ring.append(b"start\n" * 2_000 + token[:5].encode() + before + tail)
+    assert ring.text().split("...]\n", 1)[1] == kept.decode("utf-8", errors="replace")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after", ["", "bye\n"], ids=["last-line", "not-last-line"])
+@pytest.mark.parametrize("previous,lost", [("done\n", False), ("refreshing token\n", True)])
+async def test_result_line_dropped_with_the_cut_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, previous: str, lost: bool, after: str
+):
+    """A keyword before a result line of almost the cap makes every cut before it unsafe."""
+    prefix = script_runner._SENTINEL_PREFIX
+    size = script_runner.WORKFLOW_SCRIPT_LOG_CAP - len(prefix) - len(after) - 5
+    result_line = f'{prefix}"{"x" * size}"\n'
+    stdout = _filler(300_000) + previous + result_line + after
+    _install_fake_spawn(monkeypatch, _FakeProcess(exit_rc=0, stdout=stdout.encode()))
+
+    run_id = f"run-near-cap-{lost}-{bool(after)}"
+    result = await run_script_workflow(_FakeScriptSpec(), {}, run_id)
+
+    assert result.state == RunState.COMPLETED
+    if lost:
+        assert result.output is None
+        assert len(result.warnings) == 1 and prefix in result.warnings[0]
+    else:
+        assert result.output == "x" * size and result.warnings == []
+
+
+_RESULT_LINE = script_runner._SENTINEL_PREFIX + '{"n": 1}\n'
+
+
+@pytest.mark.parametrize(
+    "stdout,output,warned",
+    [
+        pytest.param(_RESULT_LINE + _filler(300_000), None, True, id="result-then-log"),
+        pytest.param("a\n" + _RESULT_LINE + _filler(900_000), None, True, id="long-gone"),
+        pytest.param("a\r" + _RESULT_LINE + _filler(300_000), None, True, id="after-cr"),
+        pytest.param("a\u2028" + _RESULT_LINE + _filler(300_000), None, True, id="after-u2028"),
+        pytest.param(
+            _RESULT_LINE + _filler(300_000) + "saw " + _RESULT_LINE, None, True, id="then-mentioned"
+        ),
+        pytest.param(
+            script_runner._SENTINEL_PREFIX + '"' + "x" * 300_000 + '"\n', None, True, id="too-long"
+        ),
+        pytest.param(_filler(300_000) + _RESULT_LINE, {"n": 1}, False, id="log-then-result"),
+        pytest.param(
+            _RESULT_LINE + _filler(300_000) + _RESULT_LINE, {"n": 1}, False, id="first-of-two"
+        ),
+        pytest.param(
+            _filler(300_000) + script_runner._SENTINEL_PREFIX + "null\n", None, False, id="null"
+        ),
+        pytest.param(_filler(300_000), None, False, id="no-result"),
+        pytest.param("x" * 300_000 + "\n", None, False, id="no-result-one-long-line"),
+        pytest.param("saw " + _RESULT_LINE + _filler(300_000), None, False, id="only-mentioned"),
+    ],
+)
+def test_only_a_dropped_result_line_is_a_warning(stdout: str, output, warned: bool):
+    ring = _RingBuffer(script_runner.WORKFLOW_SCRIPT_LOG_CAP)
+    data = stdout.encode()
+    for i in range(0, len(data), _CHUNK):
+        ring.append(data[i : i + _CHUNK])
+    got, warnings = script_runner._read_output(ring)
+    assert got == output
+    assert [script_runner._SENTINEL_PREFIX in w for w in warnings] == [True] * warned
+
+
+@pytest.mark.parametrize("start,warned", [("", True), ("log\n", True), ("saw ", False)])
+def test_dropped_result_line_split_across_reads(start: str, warned: bool):
+    head = (start + _RESULT_LINE).encode()
+    for split in range(1, len(head)):
+        ring = _RingBuffer(1_000)
+        for chunk in (head[:split], head[split:], _filler(9_000).encode()):
+            ring.append(chunk)
+        assert bool(script_runner._read_output(ring)[1]) is warned
+    ring = _RingBuffer(1_000)
+    for byte in head + _filler(9_000).encode():
+        ring.append(bytes([byte]))
+    assert bool(script_runner._read_output(ring)[1]) is warned
+
+
+def test_ring_marker_says_why_nothing_is_shown():
+    ring = _RingBuffer(100)
+    ring.append(b"x" * 500 + b"\n")
+    assert "nothing shown, because the last line is too long" in ring.text()
+    ring.append(b"short\n")
+    assert "showing tail only" in ring.text()
+
+
+def test_ring_cut_does_not_make_a_sentinel_out_of_the_middle_of_a_stdout_line():
+    _, token = _credential("github")
+    ring = _ring_cut_at("sending ", f'CAO_WORKFLOW_OUTPUT:"{token}"\n')
+    assert _scan_sentinel(ring.text()) == (None, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hang", [False, True], ids=["nonzero-exit", "timeout"])
+async def test_failed_run_stores_and_returns_no_part_of_a_cut_credential(
+    monkeypatch: pytest.MonkeyPatch, hang: bool
+):
+    """Through the drive: the journal row, and the response once it is redacted.
+
+    One long redacted value follows the token, so the redacted text is shorter than the
+    journal's own 32 KiB bound and that bound does not drop the token by accident.
+    """
+    monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
+    monkeypatch.setattr(script_runner, "WORKFLOW_SCRIPT_TIMEOUT", 0.5)
+    read_on = []
+    read_text = _RingBuffer.text
+    monkeypatch.setattr(
+        _RingBuffer,
+        "text",
+        lambda ring: (read_on.append(threading.get_ident()), read_text(ring))[1],
+    )
+    _, token = _credential("github")
+    after = token[2:] + "\n" + "pass" + "word="
+    after += "A" * (script_runner.WORKFLOW_SCRIPT_LOG_CAP - len(after) - 6) + "\nboom\n"
+    stderr = _filler(10_000) + "clone failed for " + token[:2] + after
+    proc = _FakeProcess(exit_rc=1, stderr=stderr.encode(), hang=hang)
+    _install_fake_spawn(monkeypatch, proc)
+
+    run_id = f"run-cut-credential-{hang}"
+    result = await run_script_workflow(_FakeScriptSpec(), {}, run_id)
+
+    assert result.kind == ("timeout" if hang else "error")
+    assert read_on and threading.get_ident() not in read_on  # it can take seconds
+    stored = workflow_journal.get_run(run_id).error
+    assert "boom" in stored
+    _assert_no_part_of(token[4:], stored)
+    returned = result.warnings[-1]
+    assert "boom" in returned
+    _assert_no_part_of(token[4:], redact_secrets(returned)[0])
 
 
 def test_bump_increments_integer_generation():
@@ -1212,10 +1574,14 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
     ``record.cancelled`` BEFORE interpreting ``rc`` and defer to the CANCELLED
     result cancel_script_run already journaled — never overwrite it with
     FAILED.
+
+    The cancel lands while the script is running: after the spawn, before the
+    exit is read. A record that is already cancelled when the drive starts never
+    spawns at all and does not reach that check.
     """
     monkeypatch.setattr(script_runner, "_reconcile_orphans", _noop_sweep)
     proc = _FakeProcess(exit_rc=1)  # would-be FAILED if cancel had not already fired
-    _install_fake_spawn(monkeypatch, proc)
+    captured = _install_fake_spawn(monkeypatch, proc)
 
     _seed_script_run("run-race", generation="1")
     record = _make_record("run-race", process=None, generation="1")
@@ -1237,9 +1603,18 @@ async def test_cancel_drive_race_drive_yields_to_cancelled(monkeypatch: pytest.M
             record.finished_at,
         )
 
-    await _cancel_mid_flight()
+    process_wait = proc.wait
+
+    async def _wait_while_cancel_lands() -> int:
+        if not record.cancelled:
+            await _cancel_mid_flight()
+        return await process_wait()
+
+    monkeypatch.setattr(proc, "wait", _wait_while_cancel_lands)
     result = await script_runner._drive_process(record, "/tmp/wf.py", env)
 
+    assert "args" in captured, "the script must have been spawned before the cancel landed"
+    assert proc.returncode == 1
     assert result.state == RunState.CANCELLED
     assert result.kind == "cancelled"
     row = workflow_journal.get_run("run-race")

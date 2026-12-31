@@ -85,6 +85,10 @@ _SAMPLES: dict[str, tuple[str, str]] = {
     ),
     "github_pat": ("ghp_" + "a" * 36, "ghp_" + "a" * 36),
     "gitlab_pat": ("glpat-" + "x" * 20, "glpat-" + "x" * 20),
+    "cao_run_token": (
+        "left in a log: cao-run-" + "aB3_" * 10 + "x-9",
+        "cao-run-" + "aB3_" * 10 + "x-9",
+    ),
     "slack_token": (
         "xox" + "b-1234567890-1234567890-AbCdEfGhIjKlMnOp",
         "AbCdEfGhIjKlMnOp",
@@ -285,7 +289,7 @@ def _note_status(session_factory) -> str:
 def test_sample_table_covers_every_pattern():
     """A new pattern in secret_gate must get a redaction sample here."""
     assert set(_SAMPLES) == set(pattern_names())
-    assert len(pattern_names()) == 12
+    assert len(pattern_names()) == 13
 
 
 @pytest.mark.parametrize("pattern", sorted(_SAMPLES))

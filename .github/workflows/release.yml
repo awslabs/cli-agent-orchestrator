@@ -82,6 +82,8 @@ jobs:
           --requested-bump "$REQUESTED_BUMP"
 
   release:
+    # test/scripts/test_release_key_proof.py compares this whole job, and everything outside
+    # `jobs:` here, with test/_support/release_key_pins.py; not the scripts the steps run.
     needs: preflight
     if: >-
       github.repository == 'awslabs/cli-agent-orchestrator' &&

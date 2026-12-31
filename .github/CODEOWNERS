@@ -56,6 +56,16 @@
 /test/api/test_workflow_authoring_client_auth.py @awslabs/multiq
 # The shared parse the census and launch guards read ``src/`` through: a change here can blind both.
 /test/_support/src_ast.py @awslabs/multiq
+# The release-key guards: the helper that parses every workflow strictly and finds the secrets it
+# reads, by name or wholesale, for the checks that the release-key workflows read no secret but
+# RELEASE_DEPLOY_KEY and that no workflow reads secrets wholesale; and the tests that pin which
+# jobs hold that key. A change here can blind those checks.
+/test/_support/workflow_secrets.py @awslabs/multiq
+/test/scripts/test_release_key_proof.py @awslabs/multiq
+/test/scripts/test_publish_chain.py @awslabs/multiq
+# The reviewed copy of every job that holds the release deploy key: a change here can wave a
+# new one through.
+/test/_support/release_key_pins.py @awslabs/multiq
 # CAO Shelf page gates that the cao-shelf-apps CI job enforces: the coverage floors, the lint
 # safety rules, the type-check settings, the bundle and type guards, and the scripts that run them.
 /apps/cao-shelf/kiro-crew/ui/vitest.config.ts @awslabs/multiq

@@ -107,6 +107,10 @@ REGISTRY: dict[str, tuple[str, int]] = {
     "kiro_cli._V3_UPSELL_OPTIONS[0]": ("match", 0),
     "kiro_cli._V3_UPSELL_OPTIONS[1]": ("match", 0),
     "kiro_cli._V3_UPSELL_OPTIONS[2]": ("match", 0),
+    # The fullscreen picker on v2 and v3 (#2143), read by the same _options_follow.
+    "kiro_cli._FULLSCREEN_INTRO_OPTIONS[0]": ("match", 0),
+    "kiro_cli._FULLSCREEN_INTRO_OPTIONS[1]": ("match", 0),
+    "kiro_cli._FULLSCREEN_INTRO_OPTIONS[2]": ("match", 0),
     # vibe_cli
     "vibe_cli._PROGRAM_STATUS_PATTERN": ("finditer", 0),
     "vibe_cli._OSC_TERMINATOR_RE": ("search", 0),
@@ -330,6 +334,9 @@ def test_discovery_opens_module_level_tuples():
         "kiro_cli._V3_UPSELL_OPTIONS[0]",
         "kiro_cli._V3_UPSELL_OPTIONS[1]",
         "kiro_cli._V3_UPSELL_OPTIONS[2]",
+        "kiro_cli._FULLSCREEN_INTRO_OPTIONS[0]",
+        "kiro_cli._FULLSCREEN_INTRO_OPTIONS[1]",
+        "kiro_cli._FULLSCREEN_INTRO_OPTIONS[2]",
     )
     for name in names:
         assert name in DISCOVERED, f"{name} not discovered"

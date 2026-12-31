@@ -72,7 +72,7 @@ noise. `test/test_cao_contributing_skill_accuracy.py` fails if this table drifts
 
 | Job | Runs | Blocking? |
 |-----|------|-----------|
-| **Unit Tests** (3.11 / 3.12; 3.12 only when the `python` filter below is false; coverage on 3.12 only, 3.11 runs with `--no-cov`). `UNIT_TEST_PARTS` in `scripts/ci_changed_paths.py` says how many runners share each version; `CAO_TEST_PART=k/n` in front of the command runs one part | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-report= -n logical --dist worksteal` | **Yes** |
+| **Unit Tests** (3.11 / 3.12; 3.12 only when the `python` filter below is false; coverage on 3.12 only, 3.11 runs with `--no-cov`). 3.12 is split over three runners, `Unit Tests (3.12, part 1 of 3)` and so on (`UNIT_TEST_PARTS` in `scripts/ci_changed_paths.py`); `CAO_TEST_PART=k/n` in front of the command runs one part | `uv run pytest test/ examples/basics/workflow/tests/ examples/basics/skills/tests/ examples/deploy/ec2/tests/ --ignore=test/providers/test_kiro_cli_integration.py --ignore=test/e2e -m "not e2e" --cov=src/cli_agent_orchestrator --cov-branch --cov-report= -n logical --dist worksteal` | **Yes** |
 | **E2E (mock_cli)** | keyless API handoff, assigned worker replies, bidirectional inbox delivery, and headless runner with real tmux; mock_cli cannot call MCP tools. Then the real Claude Code CLI (pinned and SHA-256 checked by `.github/actions/install-claude-code`) against a scripted fake Anthropic endpoint on 127.0.0.1: a handoff round trip and an assigned worker that reports back through the CAO MCP server (`test/e2e/test_claude_code_fake_llm.py`, gate `e2e-claude-fake`); the CAO Shelf backend (`test/e2e/test_cao_shelf_claude_code.py`, same gate): Start with a model, the no-model default, Ask, `model_honored`, Stop | **Yes** |
 | **Code Quality** | black `--check`, isort `--check-only`, `uv run ruff check --config pyproject.toml --no-respect-gitignore src/ test/ examples/ apps/ .github/pr-review/`, then `uv run python scripts/mypy_ratchet.py` | **Yes** (all four; the mypy step's `continue-on-error` was removed in issue #1005) |
 | ↳ step: **Validate Markdown links** | `uv run python scripts/validate_markdown_links.py` — every relative link in every tracked `.md`, including `skills/` | **Yes** |
@@ -174,8 +174,8 @@ two checks can share a name, is in
 
 - **The full `uv run pytest test/` is flaky locally** — it needs a running server, tmux,
   and real CLI binaries, and can hit a flaky OTel/gRPC abort. Run **targeted test files**
-  while iterating and lean on CI (the Unit Tests job) for breadth; get authoritative
-  missing-coverage lines from that job's `term-missing` output ∩ your diff. **CI is not the
+  while iterating and lean on CI (the Unit Tests jobs) for breadth; get authoritative
+  missing-coverage lines from the table in the Coverage ratchet job's log ∩ your diff. **CI is not the
   full suite, though** — it excludes `test/e2e` and the Kiro provider integration test by
   path (see the callout above); E2E (mock_cli) runs the keyless orchestration tests and the
   real-Claude-CLI tests against a fake model, while other e2e tests and the Kiro provider test need a deliberate local run.

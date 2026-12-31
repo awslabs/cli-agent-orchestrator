@@ -119,6 +119,7 @@ GATE_CASE_DATA = [
         for result in ("success", "failure", "cancelled", "timed_out", "skipped")
         for event_name, repository in (
             ("push", UPSTREAM_REPOSITORY),
+            ("merge_group", UPSTREAM_REPOSITORY),
             ("pull_request", UPSTREAM_REPOSITORY),
             ("pull_request", "fork-owner/cli-agent-orchestrator"),
         )
@@ -418,6 +419,14 @@ def test_ci_gate_must_run_with_minimal_permissions_and_no_checkout():
         assert "${{" not in gate["steps"][0]["run"]
 
 
+def test_dependency_review_job_matches_the_gate_skip_rule():
+    """The job must run exactly when ci-gate requires its result."""
+    job = _ci_jobs()["dependency-review"]
+    assert job["if"] == (
+        "github.event_name == 'pull_request' && " f"github.repository == '{UPSTREAM_REPOSITORY}'"
+    )
+
+
 @pytest.mark.parametrize(("needs", "event_name", "repository"), GATE_CASE_DATA)
 def test_ci_gate_exit_code_matches_the_documented_rule(
     needs: dict[str, str], event_name: str, repository: str
@@ -579,8 +588,10 @@ def test_the_limits_are_checked_only_after_every_part_is_combined():
     ratchet = jobs["coverage-ratchet"]
     assert ratchet["needs"] == ["test", "cao-mcp-apps"]
     assert 10 <= ratchet["timeout-minutes"] <= 30, "a hang must not hold the gate for 360 min"
-    # No `if`: it is skipped when a part fails, and ci-gate counts both as failed.
-    assert "if" not in ratchet and "continue-on-error" not in ratchet
+    # A failed 3.11 leg or MCP Apps job must not cost the Codecov upload. A failed part
+    # still fails this job: its artifact is missing. ci-gate fails on every other result.
+    assert ratchet["if"] == "${{ !cancelled() }}"
+    assert "continue-on-error" not in ratchet
     assert not any("if" in s or "continue-on-error" in s for s in ratchet["steps"])
     download = next(
         s for s in ratchet["steps"] if s.get("with", {}).get("pattern") == "unit-part-*"
@@ -602,6 +613,9 @@ def test_the_limits_are_checked_only_after_every_part_is_combined():
     assert positions == sorted(positions)
     assert names.index(combine["name"]) < names.index("Upload coverage to Codecov")
     assert names.index(combine["name"]) < names.index("Coverage ratchet")
+    # The frontend summary is missing when MCP Apps fails, so the upload comes first.
+    frontend = names.index("Download frontend coverage summary")
+    assert names.index("Upload coverage to Codecov") < frontend
 
 
 def test_a_part_can_be_re_run_days_later():

@@ -1,0 +1,17 @@
+  Cursor Agent
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  Reply with only the word PONG. Do not use any tools.
+
+
+ ⠠⠜ Working
+    Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  → Add a follow-up                                                                           ctrl+c to stop
+
+
+  Auto                                                                                        Run Everything
+  /work/sample

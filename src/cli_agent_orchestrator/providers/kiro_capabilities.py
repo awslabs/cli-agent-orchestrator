@@ -134,12 +134,16 @@ def missing_flag_message(
 class KiroV3LaunchError(KiroV3Refusal):
     """A Kiro v3 launch refused by one of CAO's own checks (#1167); nothing was typed.
 
+    Also raised on Kiro v2 when startup shows the fullscreen picker.
+
     ``code`` is provisional: ``kiro_v3_bad_effort``, ``kiro_v3_unrestricted``,
     ``kiro_v3_home_unsupported``, ``kiro_v3_not_installed``,
     ``kiro_v3_agent_unreadable`` and ``kiro_v3_bad_cwd`` refuse before allocation
     (``kiro_v3_bad_cwd`` also at the workspace re-check after the header);
     ``kiro_v3_trust_dialog`` and ``kiro_v3_startup_dialog`` after kiro-cli started,
     with no key sent to the dialog.
+    ``kiro_startup_fullscreen_dialog`` is raised on both v2 and v3 when kiro-cli shows the
+    "Fullscreen is here" picker at startup, with no key sent.
     """
 
     def __init__(self, code: str, message: str) -> None:
