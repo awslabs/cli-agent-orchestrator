@@ -2,16 +2,16 @@
 
 import asyncio
 import logging
-from typing import Dict, Optional, Set
+from typing import Callable, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
 
 
-def _end_pane_hold_if_clear(terminal_id: str) -> None:
+def _end_pane_hold_if_clear(terminal_id: str) -> bool:
     # Imported here to avoid a cycle: terminal_service uses both inbox services.
     from cli_agent_orchestrator.services.terminal_service import end_pane_hold_if_clear
 
-    end_pane_hold_if_clear(terminal_id)
+    return end_pane_hold_if_clear(terminal_id)
 
 
 class PaneHoldChecks:
@@ -20,9 +20,13 @@ class PaneHoldChecks:
     One reader serves the events of every terminal, and a hung pane read lasts
     until the backend's timeout, so the reader must not wait for it. Task state is
     touched only on the event loop; ``forget`` alone may be called from any thread.
+
+    ``on_released(terminal_id)`` runs on a worker thread after a check that left the
+    terminal without a hold. The herdr TUI service delivers there what the hold kept back.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, on_released: Optional[Callable[[str], None]] = None) -> None:
+        self._on_released = on_released
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running: Dict[str, "asyncio.Task[None]"] = {}
         self._again: Set[str] = set()
@@ -41,7 +45,9 @@ class PaneHoldChecks:
             while True:
                 self._again.discard(terminal_id)
                 try:
-                    await asyncio.to_thread(_end_pane_hold_if_clear, terminal_id)
+                    released = await asyncio.to_thread(_end_pane_hold_if_clear, terminal_id)
+                    if released and self._on_released is not None:
+                        await asyncio.to_thread(self._on_released, terminal_id)
                 except Exception as exc:  # noqa: BLE001 - only the hold's end depends on it
                     logger.warning("Clear-pane check failed for %s: %s", terminal_id, exc)
                 if terminal_id not in self._again:

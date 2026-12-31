@@ -281,7 +281,7 @@ class HerdrInboxService:
 
         # Clear-pane checks, off the event stream. A reconnect leaves them running:
         # nothing would start them again.
-        self._hold_checks = PaneHoldChecks()
+        self._hold_checks = PaneHoldChecks(on_released=self._deliver_after_hold)
 
     @staticmethod
     def _default_socket_path(session_name: str = "cao") -> str:
@@ -349,6 +349,14 @@ class HerdrInboxService:
                 loop.call_soon_threadsafe(self._hold_checks.schedule, terminal_id)
             except RuntimeError:  # loop closed since the check above: nothing to schedule on
                 pass
+
+    def _deliver_after_hold(self, terminal_id: str) -> None:
+        """Deliver what a hold kept back, now that it has ended. Runs on a worker thread.
+
+        No hold is on, so this delivery checks the pane again itself before it types.
+        """
+        if terminal_id in self._terminal_to_pane:  # not torn down during the read
+            self._deliver(terminal_id, source="herdr-hold-released")
 
     def unregister_terminal(self, terminal_id: str) -> None:
         """Remove a terminal from managed set.
@@ -1849,7 +1857,7 @@ class HerdrInboxService:
         """Deliver pending messages; pass through the three-state delivery result.
 
         ``source`` names the trigger (herdr-event, herdr-settle, settled-sweep,
-        kiro-supplement) so a delivery in the logs can be told apart from the
+        herdr-hold-released, kiro-supplement) so a delivery in the logs can be told apart from the
         reconciliation sweep's — the event path dying silently is exactly how
         this backend degraded unnoticed on herdr 0.9.x. The count lets the
         settle-retry loop stop once a message lands.

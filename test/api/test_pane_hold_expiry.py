@@ -368,12 +368,14 @@ class _HungRead:
     def __init__(self, herdr) -> None:
         self.started, self.end = threading.Event(), threading.Event()
         self.reads = 0
+        self.timed_out = False
         herdr.backend.get_history.side_effect = self._read
 
     def _read(self, *_args, **_kwargs) -> str:
         self.reads += 1
         self.started.set()
-        assert self.end.wait(30)
+        if not self.end.wait(10):
+            self.timed_out = True
         return DIALOG
 
     async def __aenter__(self) -> "_HungRead":
@@ -465,7 +467,7 @@ class TestAHungReadInTheEventReader:
 
 
 class TestADeferredDeliveryCheckInTheHerdrEventReader:
-    """A busy-terminal retry must not read its held pane on herdr's event loop."""
+    """A delivery must not read a held pane on herdr's event loop, whatever the status."""
 
     @staticmethod
     def _start_hold() -> None:
@@ -486,12 +488,31 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
             )
 
         service = HerdrInboxService(socket_path="/nonexistent", delivery_callback=deliver)
-        service.register_terminal(WORKER, f"pane-{WORKER}")
+        for terminal_id in (WORKER, SENDER):
+            service.register_terminal(terminal_id, f"pane-{terminal_id}")
         return service
 
-    def test_blocking_read_runs_later_off_the_calling_thread(self, herdr):
+    @staticmethod
+    async def _idle(service: HerdrInboxService, terminal_id: str) -> None:
+        data = {"pane_id": f"pane-{terminal_id}", "agent_status": "idle"}
+        await service._dispatch_event({"event": "pane.agent_status_changed", "data": data})
+
+    @pytest.mark.parametrize(
+        "status, eager",
+        [
+            (TerminalStatus.PROCESSING, False),
+            (TerminalStatus.PROCESSING, True),
+            (TerminalStatus.IDLE, False),
+            (TerminalStatus.COMPLETED, False),
+            (None, False),  # herdr does not know the agent: the status itself is read off the pane
+        ],
+    )
+    def test_blocking_read_runs_later_off_the_calling_thread(
+        self, herdr, monkeypatch, status, eager
+    ):
         self._start_hold()
-        herdr.reports(TerminalStatus.PROCESSING)
+        monkeypatch.setattr(inbox_module, "EAGER_INBOX_DELIVERY", eager)
+        herdr.reports(status)
         started, release = threading.Event(), threading.Event()
         read_threads = []
         ended_reads = []
@@ -513,12 +534,201 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
                 assert result == inbox_module.DELIVERY_DEFERRED
                 assert ended_reads == [], "the delivery waited for the pane read"
                 assert await asyncio.to_thread(started.wait, 10)
-                assert read_threads != [calling_thread]
+                assert calling_thread not in read_threads
             finally:
                 release.set()
                 await service._hold_checks.drain()
 
         asyncio.run(go())
+        assert herdr.typed == []
+
+    @pytest.mark.parametrize("status", [TerminalStatus.IDLE, TerminalStatus.COMPLETED])
+    def test_another_terminal_is_served_while_the_read_hangs(self, herdr, status):
+        self._start_hold()
+        db.create_inbox_message(WORKER, SENDER, "for the other one")
+        herdr.reports(status)
+        started, release = threading.Event(), threading.Event()
+        ended_reads = []
+
+        def read(_session, window, **_kwargs):
+            if window != f"developer-{WORKER}":
+                return READY
+            started.set()
+            ended_reads.append(release.wait(10))
+            return DIALOG
+
+        herdr.backend.get_history.side_effect = read
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            try:
+                await self._idle(service, WORKER)
+                assert await asyncio.to_thread(started.wait, 10)
+                await self._idle(service, SENDER)
+                assert ended_reads == [], "the other terminal's event waited for the hung read"
+                (typed,) = herdr.typed
+                assert "for the other one" in typed
+            finally:
+                release.set()
+                service._cancel_settle_retries()
+                await service._hold_checks.drain()
+
+        asyncio.run(go())
+        assert _statuses() == [MessageStatus.PENDING]
+
+    @pytest.mark.parametrize("status", [TerminalStatus.IDLE, TerminalStatus.COMPLETED])
+    @pytest.mark.parametrize("caller", ["event loop", "worker thread"])
+    def test_a_clear_read_releases_the_hold_and_delivers_once(self, herdr, caplog, status, caller):
+        self._start_hold()
+        herdr.reports(status)
+        read_threads = []
+
+        def read(*_args, **_kwargs):
+            read_threads.append(threading.get_ident())
+            return READY
+
+        herdr.backend.get_history.side_effect = read
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            if caller == "event loop":
+                result = service._deliver(WORKER, "herdr-event")
+            else:
+                result = await asyncio.to_thread(service._deliver, WORKER, "herdr-settle")
+            assert result == inbox_module.DELIVERY_DEFERRED
+            assert herdr.typed == []
+            await service._hold_checks.drain()
+            assert _statuses() == [MessageStatus.DELIVERED]
+            # The delivery reads the pane again before it types: off the loop too.
+            assert len(read_threads) > 1 and threading.get_ident() not in read_threads
+            # Nothing is left for a later event to send.
+            assert service._deliver(WORKER, "herdr-event") == 0
+            await service._hold_checks.drain()
+
+        asyncio.run(go())
+        (typed,) = herdr.typed
+        assert "first" in typed
+        assert WORKER not in ts._pane_check_holding
+        assert _levels(caplog, RELEASED) == ["INFO"]
+        assert _levels(caplog, "(trigger: herdr-hold-released)") == ["INFO"]
+
+    @pytest.mark.parametrize("screen", [DIALOG, "", RuntimeError("socket closed")])
+    def test_a_read_that_is_not_clear_keeps_the_hold(self, herdr, caplog, screen):
+        self._start_hold()
+        hold = ts._pane_check_holding[WORKER]
+        if screen != DIALOG:
+            _unreadable(herdr, screen)
+        herdr.backend.get_history.reset_mock()
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            assert service._deliver(WORKER, "herdr-event") == inbox_module.DELIVERY_DEFERRED
+            await service._hold_checks.drain()
+
+        asyncio.run(go())
+        assert herdr.backend.get_history.call_count == 1
+        assert herdr.typed == []
+        assert _statuses() == [MessageStatus.PENDING]
+        assert ts._pane_check_holding[WORKER] is hold
+        assert _levels(caplog, RELEASED) == []
+
+    def test_a_burst_during_a_hung_read_gives_one_more_read(self, herdr):
+        self._start_hold()
+        hung = _HungRead(herdr)
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            async with hung:
+                await self._idle(service, WORKER)
+                assert not hung.timed_out, "the event waited for the hung read"
+                assert await asyncio.to_thread(hung.started.wait, 10)
+                for _ in range(5):
+                    await self._idle(service, WORKER)
+                    await asyncio.to_thread(service._deliver, WORKER, "herdr-settle")
+                assert hung.reads == 1
+            service._cancel_settle_retries()
+            await service._hold_checks.drain()
+            assert hung.reads == 2
+            assert service._hold_checks._running == {}
+
+        asyncio.run(go())
+        assert herdr.typed == []
+
+    @pytest.mark.parametrize("cancelled_in_time", [True, False])
+    def test_a_terminal_deleted_during_the_read_gets_nothing(
+        self, herdr, monkeypatch, cancelled_in_time
+    ):
+        self._start_hold()
+        started, release = threading.Event(), threading.Event()
+
+        def read(*_args, **_kwargs):
+            started.set()
+            assert release.wait(10)
+            return READY
+
+        herdr.backend.get_history.side_effect = read
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            monkeypatch.setattr(ts, "get_herdr_inbox_service", lambda: service)
+            if not cancelled_in_time:  # the read ends before the loop gets to the cancellation
+                monkeypatch.setattr(service._hold_checks, "forget", lambda _terminal_id: None)
+            try:
+                assert service._deliver(WORKER, "herdr-event") == inbox_module.DELIVERY_DEFERRED
+                assert await asyncio.to_thread(started.wait, 10)
+                (check,) = service._hold_checks._running.values()
+                metadata = db.get_terminal_metadata(WORKER)
+                assert await asyncio.to_thread(ts.dismantle_terminal_runtime, WORKER, metadata)
+            finally:
+                release.set()
+            await asyncio.wait([check], timeout=5)
+            assert check.cancelled() == cancelled_in_time
+
+        asyncio.run(go())
+        assert herdr.typed == []
+        assert WORKER not in ts._pane_check_holding
+        assert _statuses() == [MessageStatus.PENDING]
+
+    def test_a_hold_replaced_during_the_read_stays_on(self, herdr, caplog):
+        self._start_hold()
+        newer = ts._PaneHold(started_at=herdr.now, refreshed_at=herdr.now)
+
+        def read(*_args, **_kwargs):
+            ts._pane_check_holding[WORKER] = newer
+            return READY
+
+        herdr.backend.get_history.side_effect = read
+
+        async def go() -> None:
+            service = self._service()
+            service._loop = asyncio.get_running_loop()
+            assert service._deliver(WORKER, "herdr-event") == inbox_module.DELIVERY_DEFERRED
+            await service._hold_checks.drain()
+
+        asyncio.run(go())
+        assert herdr.typed == []
+        assert ts._pane_check_holding == {WORKER: newer}
+        assert _statuses() == [MessageStatus.PENDING]
+        assert _levels(caplog, RELEASED) == []
+
+    def test_other_backends_read_inline_and_deliver_in_the_same_call(self, herdr):
+        """tmux, herdr-app and the sweep pass no deferred check: they are off the loop already."""
+        self._start_hold()
+        read_threads = []
+
+        def read(*_args, **_kwargs):
+            read_threads.append(threading.get_ident())
+            return READY
+
+        herdr.backend.get_history.side_effect = read
+        assert inbox_service.deliver_pending(WORKER) == 1
+        assert set(read_threads) == {threading.get_ident()}
+        assert len(herdr.typed) == 1
 
     @pytest.mark.parametrize("caller", ["event loop", "worker thread"])
     def test_scheduled_clear_read_ends_the_hold(self, herdr, caplog, caller):
@@ -540,11 +750,12 @@ class TestADeferredDeliveryCheckInTheHerdrEventReader:
         assert WORKER not in ts._pane_check_holding
         assert _levels(caplog, RELEASED) == ["INFO"]
 
+    @pytest.mark.parametrize("status", [TerminalStatus.PROCESSING, TerminalStatus.IDLE])
     def test_a_loop_that_closes_after_the_check_leaves_the_delivery_deferred(
-        self, herdr, monkeypatch, caplog
+        self, herdr, monkeypatch, caplog, status
     ):
         self._start_hold()
-        herdr.reports(TerminalStatus.PROCESSING)
+        herdr.reports(status)
         herdr.backend.get_history.reset_mock()
         service = self._service()
         loop = asyncio.new_event_loop()
@@ -806,13 +1017,16 @@ class TestTwoDialogsWithWorkBetweenThem:
         _send(client, "first")
         herdr.sweeps(12)
         _works(herdr)
+        deliver = MagicMock(return_value=0)
 
         async def read_one_event() -> None:
-            service, event = _event_reader(backend, MagicMock(return_value=0))
+            service, event = _event_reader(backend, deliver)
             await event(WORKER, "working")
             await service._hold_checks.drain()
 
         asyncio.run(read_one_event())
+        # herdr-app delivers from its own events only.
+        assert deliver.call_count == (1 if backend == "herdr" else 0)
         assert _levels(caplog, RELEASED) == ["INFO"]
         _asks(herdr)
         caplog.clear()

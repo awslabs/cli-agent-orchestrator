@@ -68,6 +68,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     end_pane_hold_if_clear,
     keep_pane_hold,
     note_pane_hold_message,
+    pane_hold_is_on,
     pane_hold_retry_ended,
 )
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
@@ -392,13 +393,15 @@ class InboxService:
         that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
         so this result does not say that a message waits.
 
-        ``deferred_pane_hold_check`` replaces the blocking clear-pane check when the
-        readiness gate is closed. The herdr TUI event reader uses it to schedule that
-        read off its asyncio loop; the tmux and herdr-app paths keep the synchronous
-        check because their deliveries already run on worker threads.
+        ``deferred_pane_hold_check`` is called instead of reading the pane of a terminal
+        with a hold on, whatever its status, and this attempt returns DELIVERY_DEFERRED.
+        The herdr TUI service uses it to schedule that read off its asyncio loop, and
+        delivers again if the screen is clear. The tmux and herdr-app paths keep the
+        synchronous check because their deliveries already run on worker threads.
+        With no hold on, the check before typing still reads the pane in this call.
         The scheduled read normally runs after this attempt has ended its retry mark, so
-        while the terminal stays busy a herdr TUI event does not write the 10-minute
-        warning of a hold. A delivery that reads inline does: in practice the next sweep.
+        a herdr TUI event does not write the 10-minute warning of a hold. A delivery that
+        reads inline does: in practice the next sweep.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -488,8 +491,8 @@ class InboxService:
         0 can also mean that messages stay queued: the first one was no longer
         waiting when this call claimed it, so the next delivery starts over.
         DELIVERY_DEFERRED means messages are queued but a person types or the readiness gate is
-        still closed, or a refused send, or a failure before typing with attempts
-        left, re-queues a message to PENDING with none delivered. A final
+        still closed, or the read of a held pane was scheduled, or a refused send, or a
+        failure before typing with attempts left, re-queues a message to PENDING with none delivered. A final
         failure (attempts used up, uncertain, a permanent refusal) leaves
         nothing queued to retry and returns the delivered count. A positive
         count records messages handed to the pane.
@@ -509,6 +512,10 @@ class InboxService:
         if not messages:
             return 0
         keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
+        if deferred_pane_hold_check is not None and pane_hold_is_on(terminal_id):
+            # Before the status: it is read off the pane when herdr does not know the agent.
+            deferred_pane_hold_check(terminal_id)
+            return DELIVERY_DEFERRED
 
         status = status_monitor.get_status(terminal_id)
         eager = False
@@ -543,8 +550,6 @@ class InboxService:
             if not eager_eligible:
                 if deferred_pane_hold_check is None:
                     end_pane_hold_if_clear(terminal_id)
-                else:
-                    deferred_pane_hold_check(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 
