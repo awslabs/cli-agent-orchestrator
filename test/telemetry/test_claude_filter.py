@@ -106,6 +106,17 @@ def test_trace_span_and_severity_are_kept():
     assert record["severityNumber"] == 9
 
 
+@pytest.mark.parametrize("trace_size,span_size", [(15, 8), (17, 8), (16, 7), (16, 9)])
+def test_ids_with_wrong_lengths_are_dropped(trace_size, span_size):
+    request = export([0])
+    raw = request.resource_logs[0].scope_logs[0].log_records[0]
+    raw.trace_id = bytes(range(trace_size))
+    raw.span_id = bytes(range(span_size))
+    _, record, _ = parts(request)
+    assert "traceId" not in record
+    assert "spanId" not in record
+
+
 @pytest.mark.parametrize(
     "model",
     "claude-sonnet-5 claude-3-5-haiku-20241022 global.anthropic.claude-opus-5-6[1m] "

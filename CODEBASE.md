@@ -19,7 +19,7 @@ CAO is a local client-server application with several entry points:
   the conductor, in `src/cli_agent_orchestrator/hooks/`. It uses the standard
   library only.
 - `cao-telemetry-receiver` collects Claude Code log metadata locally. It runs from
-  `src/cli_agent_orchestrator/telemetry/receiver.py`.
+  `src/cli_agent_orchestrator/telemetry/receiver.py`. See [telemetry](docs/telemetry.md).
 - The bundled browser client is built from `web/`; MCP App views are built
   from `cao_mcp_apps/` and served through `ext_apps/` and the built-in plugin.
 
