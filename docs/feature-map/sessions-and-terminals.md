@@ -24,9 +24,10 @@ Code citations in this entry were checked against commit
   `POST /terminals/{terminal_id}/input`, `POST /terminals/{terminal_id}/exit`, and
   `DELETE /terminals/{terminal_id}`.
 - **Why a start failed** (`utils/start_failure.py`): a `POST /sessions` that answers 400, 424
-  or 500 sends an `X-CAO-Start-Reason` header (`name_taken`, `directory_missing`,
-  `provider_invalid`, `profile_missing`, `profile_refused`, `identity_unconfirmed`,
-  `provider_failed`, `provider_not_ready`, `shell_not_ready`, `unknown`), with
+  or 500 (but not the `memory_pack` or ephemeral-policy refusal) sends an
+  `X-CAO-Start-Reason` header (`name_taken`, `directory_missing`, `provider_invalid`,
+  `profile_missing`, `profile_refused`, `identity_unconfirmed`, `provider_failed`,
+  `provider_not_ready`, `shell_not_ready`, `unknown`), with
   `X-CAO-Start-Provider` and, for `provider_not_ready`,
   `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`. The body is unchanged (FastAPI's
   `HTTPException` `{"detail": ...}`; the 424 keeps `terminal_id`). The raise site's exception
@@ -209,7 +210,8 @@ follow up
   **Cause:** The reason is the `X-CAO-Start-Reason` response header, never a body field (the
   body is exactly the older one, so CodeQL's py/stack-trace-exposure sees no new sink). Only a
   400, 424 or 500 sends it, and only CAO releases after 2.8.0. A 403 (delegation ceiling), a 404
-  (`lookup_only`), a 429 (terminal cap) or a 422 from request validation sends none
+  (`lookup_only`), a 429 (terminal cap) or a 422 from request validation sends none, and
+  neither do two 400/500 answers: a `memory_pack` in the body and an ephemeral-policy refusal
   (`api/main.py` `create_session`, `_idempotent_create_failed_response`). A browser on another
   origin cannot read it: it is not in CORS `expose_headers`.
   **Fix:** Read the header (case-insensitive); treat a missing or unknown one as `unknown`;

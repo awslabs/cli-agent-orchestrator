@@ -649,7 +649,10 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   `caller_id`.
 - A failed `POST /sessions` that answers `400`, `424` or `500` says why in response headers;
   the body is unchanged (`{"detail": "..."}`, and the `424` keeps its `terminal_id`).
-  `X-CAO-Start-Reason: <code>` is always sent. The code is declared by the exception the
+  `X-CAO-Start-Reason: <code>` is sent on each of those except two, which send no
+  `X-CAO-Start-*` header: the `400` for a `memory_pack` in the body (refused before any start
+  is tried) and an ephemeral-policy refusal (its own `400` or `500` whose `detail` names the
+  rule). The code is declared by the exception the
   failure raised (`utils/start_failure.py`), never read from the text:
   `name_taken` (a session with that name exists), `directory_missing` (the working directory
   is missing, not a folder, blocked or cannot be expanded), `provider_invalid`,

@@ -5623,8 +5623,8 @@ async def create_session(
         # authorization refusal, not a bad request or a missing resource.
         raise HTTPException(status_code=e.status_code, detail=str(e)) from None
     except ValueError as e:
-        # A 400, 424 or 500 says why in X-CAO-Start-Reason; the body is unchanged
-        # (docs/api.md).
+        # A 400, 424 or 500 says why in X-CAO-Start-Reason (but not the memory_pack 400
+        # or an EphemeralPolicyError); the body is unchanged (docs/api.md).
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e),

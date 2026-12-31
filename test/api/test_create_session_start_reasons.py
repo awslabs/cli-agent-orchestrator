@@ -213,6 +213,30 @@ def test_a_keyed_replay_of_a_failed_create_says_the_first_tries_reason(client):
     }
 
 
+@pytest.mark.parametrize("status", [400, 500])
+def test_an_ephemeral_policy_refusal_sends_no_reason(client, status):
+    """``docs/api.md`` names it as a 400 or 500 without ``X-CAO-Start-Reason``."""
+    from cli_agent_orchestrator.services.ephemeral_service import EphemeralPolicyError
+
+    response = _post(client, EphemeralPolicyError("unexpected_failure", status_code=status))
+    assert response.status_code == status, response.text
+    assert "x-cao-start-reason" not in response.headers
+
+
+def test_a_memory_pack_refusal_sends_no_reason(client):
+    """Refused before any start is tried, so ``docs/api.md`` names it as a 400 without one."""
+    with patch(_CREATE, new=AsyncMock()) as create:
+        response = client.post(
+            "/sessions",
+            params={"provider": "kiro_cli", "agent_profile": "dev"},
+            json={"memory_pack": {}},
+        )
+    assert response.status_code == 400, response.text
+    assert "memory_pack" in response.json()["detail"]
+    assert "x-cao-start-reason" not in response.headers
+    create.assert_not_called()
+
+
 def test_a_refusal_with_its_own_status_is_unchanged(client):
     """429 (the terminal cap) keeps its plain body: ``reason`` is on a 400, 424 or 500."""
     from cli_agent_orchestrator.models.terminal import TerminalLimitError
