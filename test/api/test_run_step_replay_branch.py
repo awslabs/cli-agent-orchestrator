@@ -2101,6 +2101,54 @@ class TestProducesInAScript:
             assert call("edit").json()["replayed"]
         created.assert_not_awaited()
 
+    @pytest.mark.parametrize("rewritten", [False, True])
+    def test_skipping_a_failed_draft_cannot_hide_an_earlier_rewrite(
+        self, client, tmp_path, run, rewritten
+    ):
+        plan, notes = tmp_path / "plan.md", tmp_path / "notes.md"
+
+        def call(name):
+            files = ["plan.md", "notes.md"] if name == "draft" else ["plan.md"]
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE, json=_body(env_vars=_env(run, name), produces=files)
+            )
+
+        def decide(action):
+            workflow_service.run_registry[run].step_states.clear()
+            workflow_journal.apply_decisions(run, {"draft": action})
+
+        with self._agent(writes=lambda: (plan.write_text("one"), notes.write_text("note"))):
+            assert call("draft").status_code == 200
+        with self._agent(writes=lambda: plan.write_text("two")):
+            assert call("edit").status_code == 200
+
+        if rewritten:
+            # The draft writes exactly the bytes the edit had produced.
+            plan.unlink()
+            decide("rerun")
+            with self._agent(writes=lambda: (plan.write_text("two"), notes.write_text("new"))):
+                assert call("draft").json()["replayed"] is False
+            assert call("edit").status_code == 409
+
+        notes.unlink()
+        notes.mkdir()
+        with self._agent() as created:
+            for _ in range(2):
+                decide("rerun")
+                assert call("draft").status_code == 502
+            notes.rmdir()
+            notes.write_text("restored")
+            decide("skip")
+            assert call("draft").json()["status"] == "failed"
+            edit = call("edit")
+            if rewritten:
+                assert edit.status_code == 409
+                detail = edit.json()["detail"]
+                assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+            else:
+                assert edit.json()["replayed"] is True
+        created.assert_not_awaited()
+
     @pytest.mark.parametrize("existing_link", [False, True])
     def test_changed_target_during_a_step_fails_even_inside_the_directory(
         self, client, tmp_path, run, existing_link

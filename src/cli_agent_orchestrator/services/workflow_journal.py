@@ -1272,8 +1272,9 @@ def begin_step(
                 "SELECT state, effects_json FROM workflow_run_step WHERE run_id=? AND step_id=?",
                 (run_id, step_id),
             ).fetchone()
-            prior = effects.parse(old[1]) if old else None
-            effects.first = prior.first if prior else position
+            effects.first = position
+            if old:
+                effects.retain_writer(old[1])
             effects.started = None if old and old[0] == "running" else position
         conn.execute(
             "INSERT INTO workflow_run_step "
@@ -1410,6 +1411,7 @@ def settle_step(
             # A preflight or launch failure settles without begin_step. Preserve
             # the writer's original position for its next authorized attempt.
             if effects.failed and terminal_id is None and current:
+                effects.started = None
                 effects.retain_writer(current[3])
             if (
                 current

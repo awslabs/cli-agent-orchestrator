@@ -328,7 +328,9 @@ one on every attempt.
   A `skip` accepts the stored result once and leaves the files in place. It cannot
   waive another writer's checks or establish write order. Even a successful retry can
   leave the order unknown if the previous attempt was still marked `running` when
-  the retry began.
+  the retry began. Skipping a failed attempt does not undo a previous write. If
+  `draft` rewrote the plan after `edit` finished, rerun `edit` even if the latest
+  attempt at `draft` failed before it started.
 - **Runs saved without file evidence** keep their previous replay behavior. CAO
   cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it

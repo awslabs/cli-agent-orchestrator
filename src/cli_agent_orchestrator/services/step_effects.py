@@ -52,6 +52,8 @@ class StepEffects(BaseModel):
     # A skip replaces the journal state. An absent settlement position alone
     # cannot distinguish a failure from a late successful terminal.
     failed: bool = False
+    # A later failed attempt can be skipped, but it cannot undo a write.
+    last_success: int | None = Field(default=None, ge=1)
 
     def declare(self, directory: str, snapshot: list[tuple[dict, dict]]) -> None:
         for check, baseline in snapshot:
@@ -77,12 +79,12 @@ class StepEffects(BaseModel):
             return None
 
     def retain_writer(self, previous: str | None) -> None:
-        """Carry the binding across a failed launch, never the prior result."""
+        """Carry the writer's history across attempts without reusing its output."""
         prior = self.parse(previous)
         if prior is None:
             return
         self.first = prior.first
-        self.started = None
+        self.last_success = prior.settled or prior.last_success
         if not self.files:
             # A refused preflight never took a snapshot. Keep the declarations
             # so the journal records this as a failed attempt of the same writer.
@@ -207,6 +209,20 @@ def verify_replay(
         keys[key] = index, check
 
     writers = _writers(run_id, step_id, set(keys), expected)
+    # A failed step can replay its failure after a skip. Its previous successful
+    # write still invalidates a downstream result that predates that write.
+    current = writers[step_id][1]
+    if not current.failed and current.started is not None:
+        for state, other in writers.values():
+            if (
+                state == "replay_authorized"
+                and other.failed
+                and other.first <= current.first
+                and other.last_success is not None
+                and other.last_success > current.started
+            ):
+                _halt(step_id, "an earlier step rewrote a shared file. Restore inputs and rerun")
+
     for key, (index, check) in keys.items():
         label = f"step '{step_id}' produces[{index}]"
         if writers[step_id][1].files[key].names.keys() != bindings[key]:
