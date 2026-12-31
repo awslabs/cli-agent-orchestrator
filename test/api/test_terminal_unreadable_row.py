@@ -18,13 +18,19 @@ from sqlalchemy.orm import sessionmaker
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
-from cli_agent_orchestrator.api.main import app
+from cli_agent_orchestrator.api.main import _idempotent_create_failed_response, app
 from cli_agent_orchestrator.backends.base import InputNotSentError
 from cli_agent_orchestrator.clients import database as db
 from cli_agent_orchestrator.plugins import PluginRegistry
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.utils import orchestration
 from cli_agent_orchestrator.utils import terminal as terminal_utils
+from cli_agent_orchestrator.utils.start_failure import (
+    StartFailure,
+    StartReason,
+    provider_not_ready_error,
+    start_failure_of,
+)
 
 _SESSION = "cao-damaged"
 _ID = "aaaa0001"
@@ -220,6 +226,25 @@ def test_failed_replay_of_a_damaged_row_says_to_repair_it_not_to_delete_it(clien
     assert "delete it using this terminal_id" not in error.detail
     # The advice it replaces does not work.
     assert client.delete(f"/terminals/{_ID}").status_code == 500
+
+
+def test_failed_replay_of_a_damaged_row_keeps_the_first_tries_start_reason(engine):
+    """The 424 for a damaged retained row still says why the original start failed."""
+    _store(engine, "metadata", "{not json")
+    cause = provider_not_ready_error(
+        "Codex initialization timed out after 60s", provider="codex", follows_init_timeout=True
+    )
+    error = terminal_service._failed_replay_error(_ID, "job-1", cause)
+    assert "cannot be deleted until it is repaired" in error.detail
+    expected = StartFailure(
+        StartReason.PROVIDER_NOT_READY, provider="codex", init_timeout_follows_setting=True
+    )
+    assert start_failure_of(error) == expected
+    response = _idempotent_create_failed_response(error)
+    assert response.status_code == 424
+    for name, value in expected.as_headers().items():
+        assert response.headers[name] == value
+    assert response.headers["X-CAO-Start-Reason"] == "provider_not_ready"
 
 
 def test_failed_replay_of_a_readable_retained_row_still_says_to_delete_it(engine):
