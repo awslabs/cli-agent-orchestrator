@@ -115,6 +115,21 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `_failed_produces` compares the files with that snapshot after the agent answers.
   **Fix:** if the terminal of the earlier attempt is still open, close it. Then delete the
   file, or restore it if the attempt only edited it, and rerun.
+- **Symptom:** with API authentication on, a script's step call gets `401` with
+  `run token is not valid`. **Cause:** the run token in `CAO_WORKFLOW_RUN_TOKEN` is
+  revoked when the script exits or reaches its time limit, when the run is cancelled
+  or resumed, and it is lost when `cao-server` restarts (`security/run_tokens.py`,
+  `services/script_runner.py`). The caller is the script after a restart, or a process
+  that an earlier script of the run left behind.
+  **Fix:** after a restart, or for a failed or cancelled run, `cao workflow resume`
+  starts the script again with a new token. A completed run cannot be resumed
+  (`409`): stop the process it left behind. See
+  [Servers with API authentication](../workflow-scripts-authoring-guide.md#servers-with-api-authentication).
+- **Symptom:** with API authentication on, a script that calls run-step without the
+  `cao_workflow` package gets `401 missing bearer token`. **Cause:** the package sends
+  the run token; raw HTTP has to send it itself. **Fix:** send
+  `CAO_WORKFLOW_RUN_TOKEN` as the bearer, as
+  [`loop_raw_http_example.py`](../examples/loop_raw_http_example.py) does.
 - **Symptom:** a cancel just after a script exits returns `409` while the run still
   reads as running. **Cause:** the script has exited, but its output and journal row
   may still be on their way ([api.md](../api.md#workflows)).

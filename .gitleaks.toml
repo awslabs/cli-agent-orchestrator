@@ -1,7 +1,7 @@
 # gitleaks configuration for cli-agent-orchestrator (issue #457).
 #
 # Extends gitleaks' built-in rule set via `useDefault` so we stay current with
-# upstream credential detections rather than maintaining our own copy, adds two
+# upstream credential detections rather than maintaining our own copy, adds three
 # custom rules for shapes still missing from the defaults, and allowlists one
 # well-known documentation placeholder.
 #
@@ -55,6 +55,19 @@ description = "GitHub fine-grained personal access token (github_pat_...)"
 regex = '''github_pat_[0-9a-zA-Z]{22}_[0-9a-zA-Z]{59,}'''
 entropy = 3.0
 keywords = ["github_pat_"]
+
+[[rules]]
+id = "cao-run-token"
+description = "CAO workflow run token (cao-run-...)"
+# The credential a script-tier workflow run holds (security/run_tokens.py):
+# `cao-run-` + 32 random bytes as base64url (43 chars). It is revoked when the
+# script exits, so a committed one is almost always dead, but a token captured
+# from a live run into a fixture or a log would be usable until then. Same
+# shape as the `cao_run_token` pattern in secret_gate.py. `entropy` keeps a
+# placeholder such as `cao-run-xxxx...` out, as for the rule above.
+regex = '''cao-run-[A-Za-z0-9_-]{43}'''
+entropy = 3.0
+keywords = ["cao-run-"]
 
 # Array-table form ([[allowlists]], plural) rather than the singular [allowlist],
 # which gitleaks has deprecated for removal in v9.
