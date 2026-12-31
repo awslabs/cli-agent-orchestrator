@@ -70,6 +70,16 @@ def _herdr(shape: str) -> str:
     return _fixture(f"claude_code_896_herdr_{shape}")
 
 
+def _cut_chat_dialog(shape: str, height: int) -> list[str]:
+    """Cut existing captures to phone height. No capture shows these exact screens."""
+    rows = _herdr(shape).rstrip("\n").split("\n")[-height:]
+    if shape != "named_session_focus_chat":
+        # The preview captures have the cursor on choice 1, above the cut.
+        chat = rows.index("  Chat about this")
+        rows[chat] = "❯ Chat about this"
+    return rows
+
+
 # Every dialog page captured through herdr. "named_session" frames have the
 # session-name rule under the dialog, which moves the footer off the last row.
 HERDR_DIALOG_SHAPES = [
@@ -325,6 +335,32 @@ class TestProviderDialogCheck:
     )
     def test_prose_quoting_the_footer_in_the_last_six_rows(self):
         assert _claude().shows_user_answer_dialog(PROSE_IN_FOOTER_WINDOW) is False
+
+
+@pytest.mark.parametrize("height", [12, 9, 5])
+@pytest.mark.parametrize("shape", ["named_session_focus_chat", "preview", "named_session_preview"])
+def test_cut_dialog_is_certain_with_the_cursor_on_chat(shape, height):
+    rows = _cut_chat_dialog(shape, height)
+    if shape == "named_session_focus_chat" and height == 12:
+        assert any(row.startswith("  1. ") for row in rows)
+    else:
+        assert not any(row.startswith("  1. ") for row in rows)
+    assert _claude().user_answer_dialog_is_certain("\n".join(rows)) is True
+
+
+@pytest.mark.parametrize("missing_row", ["rail", "footer"])
+def test_cut_dialog_needs_its_rail_and_footer_even_with_other_choices_visible(missing_row):
+    rows = _cut_chat_dialog("named_session_focus_chat", 9)
+    assert any(row.startswith("  2. ") for row in rows)
+    chat = rows.index("❯ 4. Chat about this")
+    del rows[chat - 1 if missing_row == "rail" else chat + 2]
+    assert _claude().user_answer_dialog_is_certain("\n".join(rows)) is False
+
+
+@pytest.mark.parametrize("later_row", ["❯ draft", "● An answer", "✻ Thinking…", _RAIL])
+def test_cut_chat_dialog_is_uncertain_if_the_screen_moved_on(later_row):
+    rows = _cut_chat_dialog("preview", 12)
+    assert _claude().user_answer_dialog_is_certain("\n".join([*rows, later_row])) is False
 
 
 def _last_reply_above_idle_prompt(reply: List[str]) -> str:
@@ -947,6 +983,13 @@ class TestDispatchRefusesIntoUnreportedDialog:
             with _terminal(_claude(), backend):
                 _assert_refused(backend, refuse_if_waiting=True)
                 assert ts.question_on_screen("term-1") is True
+
+    def test_guarded_web_text_is_refused_at_a_cut_preview_with_the_cursor_on_chat(self):
+        pane = "\n".join(_cut_chat_dialog("preview", 12))
+        backend = _backend(pane, native=TerminalStatus.IDLE)
+        with _terminal(_claude(), backend):
+            _assert_refused(backend, refuse_if_waiting=True)
+            assert ts.question_on_screen("term-1") is True
 
     @pytest.mark.parametrize("name", sorted(LOOKALIKE_PANES))
     def test_guarded_web_text_goes_out_when_only_the_words_are_there(self, name):

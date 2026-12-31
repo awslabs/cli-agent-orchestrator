@@ -87,21 +87,11 @@ Then open the same URLs (localhost:5173 or localhost:9889) in your local browser
 
 Manage sessions, spawn agents, browse, install (by name, https:// URL, or from local `.md` files) and author agent profiles (create from templates or from scratch, edit, clone, delete — with server-side validation before every write), create scheduled flows, configure agent directories, and interact with live terminals — all from the browser. Includes live status badges, an inbox for agent-to-agent messaging, output viewer, and provider auto-detection.
 
-### Type in the live terminal on a phone
+### Send a message to an agent
 
-On a touch screen the live terminal stays above the phone's keyboard and has a
-typing bar. Write in its text field as in any other app: the phone corrects and
-suggests words, dictation works, and you can tap into a word to fix it. Return
-makes a new line; Send types the text into the terminal and presses Enter.
-Pasted lines arrive as one text. An unsent draft is kept for the browser
-session, and the agent page's message bar shows the same draft. That bar keeps
-line breaks too: there Enter sends and Shift+Enter makes a new line.
-
-| Phone | Phone on its side |
-|---|---|
-| ![The live terminal on a phone: the agent's last lines, a row of keys and a text field, all above the keyboard](media/web-phone-terminal.png) | ![The same on a phone on its side, with the keys, the text field and Close in one row](media/web-phone-terminal-sideways.png) |
-
-The agent in these pictures is made up, and the keyboard is drawn.
+The agent page has a message bar. Press Enter to send or Shift+Enter for a new
+line. The message bar and the phone's [live terminal typing bar](#type-in-the-live-terminal-on-a-phone)
+share the same unsent draft for the browser session.
 
 A text leaves the field when you send it. From these two fields, only one text
 at a time is on its way to an agent. If it takes longer than a second, a line
@@ -119,6 +109,20 @@ reply arrived, the page says so: look at the terminal before you tap again.
 
 A duplicated browser tab starts with a copy of the draft and doesn't know what
 the first tab sends, so the same text can go out from both.
+
+### Type in the live terminal on a phone
+
+On a touch screen the live terminal stays above the phone's keyboard and has a
+typing bar. Write in its text field as in any other app: the phone corrects and
+suggests words, dictation works, and you can tap into a word to fix it. Return
+makes a new line; Send types the text into the terminal and presses Enter.
+Pasted lines arrive as one text.
+
+| Phone | Phone on its side |
+|---|---|
+| ![The live terminal on a phone: the agent's last lines, a row of keys and a text field, all above the keyboard](media/web-phone-terminal.png) | ![The same on a phone on its side, with the keys, the text field and Close in one row](media/web-phone-terminal-sideways.png) |
+
+The agent in these pictures is made up, and the keyboard is drawn.
 
 The row above the field has Esc, Ctrl C, Tab, the arrows and Enter. The keys go
 to the terminal and never change your draft. They are sent one at a time, in the
@@ -155,7 +159,8 @@ This guard has limits:
   late. For Claude Code CAO then also looks at the screen, and refuses only if it
   surely shows a dialog with choices. For other agents, for a dialog it doesn't
   recognize and for a screen it can't read, the status alone decides, so a
-  message can still go out.
+  message can still go out. If CAO can't read the screen while it is already
+  holding a message from another agent there, it refuses the text too.
 - CAO checks once, before it types. On herdr-app, a text that is held can still
   meet a question that opens later.
 

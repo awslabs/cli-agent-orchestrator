@@ -590,8 +590,8 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   terminal's status is `waiting_user_answer`. On a herdr backend that status can be
   late, so for Claude Code CAO then also looks at the screen: `true` if it surely
   shows a question, `null` if CAO can't read it. Otherwise it is `false`. Unless the
-  status is `waiting_user_answer`, `answers` is `[]` and nothing else is returned.
-  With that status it returns `answers`, a `prompt_digest` (a hash of
+  status is `waiting_user_answer`, the response contains only `answers` (`[]`) and
+  `asking`. With that status it also returns a `prompt_digest` (a hash of
   the provider, the terminal's output generation and the last lines of its
   output) and a `server_run_id` (new on every server start). `answers` is `["o"]`
   for a Hermes once-approval prompt, `["y", "n"]` for Codex's approval modal

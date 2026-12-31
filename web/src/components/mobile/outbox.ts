@@ -174,7 +174,7 @@ export function useOutbox(terminalId: string) {
   useEffect(() => { setArmed(false) }, [terminalId, mark, sending])
   return {
     draft, sending, unsure: isUnsure(mark), armed, arm: () => setArmed(true),
-    asking: asking && mark !== answeredMark, answered: () => setAnsweredMark(mark),
+    asking: asking && mark !== answeredMark, answered: () => setAnsweredMark(read(terminalId, 'mark')),
   }
 }
 

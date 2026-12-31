@@ -281,6 +281,31 @@ describe('MessageBar', () => {
       expect(notice()).toBeNull()
     })
 
+    it('clears the notice after an accepted typed answer whose draft may have arrived before', async () => {
+      vi.spyOn(api, 'sendInput')
+        .mockRejectedValueOnce(new DOMException('Timed out', 'AbortError'))
+        .mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+      const answer = vi.spyOn(api, 'answerPrompt').mockResolvedValue({ success: true })
+      const { rerender } = render(<MessageBar terminalId="review01" waiting={false} statusGeneration={6} />)
+      const send = (name = 'Send') => fireEvent.click(screen.getByRole('button', { name }))
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'o' } })
+      send()
+      await settle()
+      send()
+      send('Send again')
+      await settle()
+      rerender(<MessageBar terminalId="review01" waiting statusGeneration={7} />)
+      await settle()
+      expect(screen.getByText(/This may have arrived already/)).toBeInTheDocument()
+      expect(notice()).toBeInTheDocument()
+      send()
+      send('Send again')
+      await settle()
+      expect(answer).toHaveBeenCalledWith('review01', { answer: 'o', prompt_digest: 'ready', server_run_id: 'run' }, 7)
+      expect(screen.getByText('Answer sent; waiting for the agent.')).toBeInTheDocument()
+      expect(notice()).toBeNull()
+    })
+
     it.each([
       [409, 'The visible prompt has changed', undefined, /The visible prompt has changed; check/],
       [422, 'Unsupported', 'unsupported_prompt_answer', /That answer is not available/],

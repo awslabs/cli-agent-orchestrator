@@ -58,9 +58,11 @@
   backends the status can be late, so for a provider that recognizes its dialogs
   (Claude Code) it also reads the screen once, as for an agent's message. Nobody
   retries a person's text, so the words of a dialog are not enough here: the screen
-  must show the cursor on one of at least two choices and nothing under them that
-  shows it moved on (`user_answer_dialog_is_certain`). A screen that cannot be read
-  does not refuse, unless a message is already held there.
+  must show the cursor on one of at least two choices. If the cursor is clipped or
+  is on **Chat about this** and choice 1 is clipped, a rail above **Chat about this**
+  and the selection footer below it also count. In both cases, the rows below must
+  show no sign that the screen moved on (`user_answer_dialog_is_certain`). A screen
+  that cannot be read does not refuse, unless a message is already held there.
 - In the live terminal's key row nothing queues behind a text, Esc, Ctrl C or
   Enter, and those three never queue behind another key. Another key that waited
   is dropped if the agent's `status` or `status_generation` changed; two questions

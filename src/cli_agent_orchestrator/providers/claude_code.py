@@ -3081,25 +3081,27 @@ class ClaudeCodeProvider(BaseProvider):
         box's rail right above its first row, where a dialog has its question; only
         "Chat about this" has a rail above it in a dialog.
 
-        A low screen can cut off the choices above a long preview, with the cursor.
-        Then the dialog's end counts: a rail, "Chat about this" and the footer.
+        A low screen can cut off the choices above "Chat about this", with the cursor
+        or leaving it on that row. Then the dialog's end counts: a rail, "Chat about
+        this" and the footer.
         """
         clean = strip_terminal_escapes(pane_text).rstrip()
         rows = [r for r in self._without_session_name_rule(clean.split("\n")) if r.strip()]
         cursor = next(
             (i for i in range(len(rows) - 1, -1, -1) if _DIALOG_CURSOR_ROW.match(rows[i])), -1
         )
-        cut_off = cursor < 0
-        if cut_off:
+        first = next((i for i in range(cursor, -1, -1) if _FIRST_CHOICE_ROW.match(rows[i])), None)
+        cut_off = cursor < 0 or (first is None and _CHAT_CHOICE_ROW.match(rows[cursor]) is not None)
+        if cursor < 0:
             cursor = next(
                 (i for i in range(len(rows) - 1, 0, -1) if _CHAT_CHOICE_ROW.match(rows[i])), 0
             )
-            if not (
-                cursor
-                and _RAIL_ROW.match(rows[cursor - 1])
-                and _SELECT_FOOTER_ROW.match("".join(rows[cursor + 1 : cursor + 2]))
-            ):
-                return False
+        if cut_off and not (
+            cursor
+            and _RAIL_ROW.match(rows[cursor - 1])
+            and _SELECT_FOOTER_ROW.match("".join(rows[cursor + 1 : cursor + 2]))
+        ):
+            return False
         if any(
             _PROMPT_ROW_PATTERN.match(r)
             or EXTRACTION_RESPONSE_PATTERN.match(r)
@@ -3109,7 +3111,6 @@ class ClaudeCodeProvider(BaseProvider):
             return False
         if cut_off:
             return not any(_RAIL_ROW.match(r) for r in rows[cursor + 1 :])
-        first = next((i for i in range(cursor, -1, -1) if _FIRST_CHOICE_ROW.match(rows[i])), None)
         if first and _RAIL_ROW.match(rows[first - 1]):
             return False
         if (
