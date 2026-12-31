@@ -254,13 +254,15 @@ def test_on_advertises_cards_first(on_server):
 
     detail = tool["parameters"]["properties"].pop("detail")
     assert (detail["default"], detail["enum"]) == ("card", ["card", "full", "snippet"])
-    old = before["parameters"]["properties"].pop("detail")["description"]
-    assert detail["description"].startswith(old)
-    assert '"card"' in detail["description"].removeprefix(old)
+    before["parameters"]["properties"].pop("detail")
+    assert 'detail="card" (default) to skim' in detail["description"]
+    assert 'detail="snippet" for a short excerpt near a query match' in detail["description"]
+    assert 'detail="full" to read complete recalled content in one call' in detail["description"]
     assert tool["parameters"] == before["parameters"]
     assert tool["description"].startswith(before["description"])
     added = tool["description"].removeprefix(before["description"])
-    assert "`cards`" in added and "memory_get" in added and 'detail="full"' in added
+    assert detail["description"] in added
+    assert "`cards`" in added and "memory_get" in added
 
 
 @pytest.mark.parametrize(
@@ -374,10 +376,47 @@ def test_on_a_card_never_leads_to_a_newer_note_that_recall_did_not_return(
 
     assert opened["memory"]["content"] == "Unrelated iron pulley correction."
     [card] = newer["cards"]
+    assert (card["key"], card["scope"]) == (opened["memory"]["key"], opened["memory"]["scope"])
     assert card["gist"] == opened["memory"]["content"] and "content" not in card
     [card] = older["cards"]
     assert card["content"] == "Unique brass valve procedure."
     assert "gist" not in card and "open_with" not in card
+
+
+def test_on_a_hand_made_file_gets_a_card_under_its_exact_key(
+    on_server, monkeypatch, tmp_path, isolated_memory_db
+):
+    service = MemoryService(base_dir=tmp_path / "memory", db_engine=isolated_memory_db)
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: "append")
+    monkeypatch.setattr(memory_gateway, "remote_memory_url", lambda: None)
+    monkeypatch.setattr(memory_service, "MemoryService", lambda: service)
+    monkeypatch.setattr(on_server, "_get_terminal_context_from_env", lambda: None)
+
+    async def run() -> tuple[dict, dict]:
+        await service.store("Stored procedure.", scope="global", key="oldnote")
+        source = service.get_wiki_path("global", None, "oldnote")
+        source.with_name("Old_Note.md").write_text(
+            source.read_text(encoding="utf-8").replace(
+                "Stored procedure.", "Handwritten valve procedure."
+            ),
+            encoding="utf-8",
+        )
+        async with Client(on_server.mcp) as client:
+            recalled = await client.call_tool(
+                "memory_recall",
+                {"scope": "global", "query": "handwritten valve", "search_mode": "metadata"},
+            )
+            [card] = json.loads(recalled.content[0].text)["cards"]
+            opened = await client.call_tool(
+                "memory_get", {"key": card["key"], "scope": card["scope"]}
+            )
+            return card, json.loads(opened.content[0].text)["memory"]
+
+    card, opened = asyncio.run(run())
+
+    assert card["key"] == opened["key"] == "Old_Note"
+    assert card["gist"] == opened["content"] == "Handwritten valve procedure."
+    assert "content" not in card
 
 
 def test_on_the_terminal_is_looked_up_outside_the_event_loop(recall, on_server, monkeypatch):
@@ -460,7 +499,7 @@ def test_no_text_tells_an_agent_to_open_a_note_whose_text_is_on_the_card(recall,
             for part in re.split(r"\. |\n", text)
             if advice in part and (name == "next" or "card" in part)
         ]
-        assert re.search(r"unless .*\bcontent\b", sentence), name
+        assert re.search(r"unless .*\bwhole\b.*\bcontent\b", sentence), name
 
 
 def test_on_an_empty_reply_has_no_next_line(recall, on_server, monkeypatch):

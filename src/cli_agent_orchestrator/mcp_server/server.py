@@ -2574,8 +2574,10 @@ _RECALL_DETAIL_HELP = (
     '"snippet" returns a matched-term window and memory_get hint.'
 )
 if _RECALL_CARDS:
-    _RECALL_DETAIL_HELP += (
-        ' "card" returns a one-line summary per note; open a note with memory_get to read it.'
+    _RECALL_DETAIL_HELP = (
+        'Use detail="card" (default) to skim one short summary per note. '
+        'Use detail="snippet" for a short excerpt near a query match. '
+        'Use detail="full" to read complete recalled content in one call.'
     )
 
 
@@ -2583,10 +2585,9 @@ def _register_memory_recall(function):
     description = None
     if _RECALL_CARDS:
         description = (
-            f"{inspect.getdoc(function)}\n\nA reply with `cards` holds summaries: open the note "
-            "you need with memory_get(key=..., scope=...) before you rely on it, unless its "
-            "card has `content`. "
-            'detail="full" returns whole notes.'
+            f"{inspect.getdoc(function)}\n\n{_RECALL_DETAIL_HELP}\n\n"
+            "For a reply with `cards`, open the note you need with memory_get(key=..., scope=...) "
+            "before you rely on it, unless `whole` is true or the card has `content`."
         )
     return mcp.tool(description=description)(function)
 

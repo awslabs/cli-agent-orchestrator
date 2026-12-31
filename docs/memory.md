@@ -494,9 +494,11 @@ memory_recall(
 )
 ```
 
-Use `detail="snippet"` for a compact matched-term window plus a `memory_get`
-hint. The result order is unchanged. Fetch a note's latest entry on demand
-with:
+Use `detail="full"` to read complete recalled content in one call. Use
+`detail="snippet"` for a short excerpt near a query match and a `memory_get`
+hint. When [cards are enabled](#recall-cards-opt-in), use `detail="card"` to
+skim one short summary per note. The format keeps the existing result order.
+Use `memory_get` to fetch a note's latest entry on demand.
 
 ```
 memory_get(
@@ -594,18 +596,18 @@ order, and a `next` line that says how to open a note. An empty reply has no `ne
   only when they apply. `whole: true` means there is nothing more to open.
 - A reply of up to 10 notes aims for 2,400 bytes. Lessons and the first three
   notes keep their `gist` even past that, and no note is left out.
-- `detail="full"` and `detail="snippet"` work as before. The HTTP routes, the
-  CLI, the web UI and startup injection don't change.
+- With cards enabled, explicitly request `detail="full"` for complete recalled
+  content or `detail="snippet"` for a short excerpt near a query match. Cards
+  are available through the MCP tool.
 - Restart an agent after changing the setting: its MCP server reads it at startup.
   Restart it after changing its profile too. CAO reads the profile at each recall,
   but a running agent keeps the tools it started with.
 - Set it in `settings.json`. `CAO_MEMORY_RECALL_DEFAULT_DETAIL` doesn't reach every
   agent: Codex, for one, starts its MCP server with a fixed list of variables.
-- If `memory_get` can't open a note by its key, or would open another note, the card
-  has the note's full text in `content`. That happens when two notes share a key, or
-  when a native note's file name has characters `memory_get` cleans away, such as
-  `Old_Note.md`.
-  Don't open such a note by its key: `memory_get` may return another one.
+- If `memory_get` would open another note or find no note, the card carries
+  the recalled text in `content`. For example, two project folders can hold a
+  note with the same key. Read the card's `content` in that case. A valid
+  hand-made note file such as `Old_Note.md` can be opened with its exact key.
 
 These callers keep full text, because a card would hide the note from them:
 
@@ -1864,8 +1866,11 @@ When you discover something worth remembering — user preferences, project conv
 important decisions, recurring corrections — store it immediately using the `memory_store`
 CAO tool. Keep each memory to 1–2 sentences. Store decisions and conclusions, not conversation.
 Use `memory_recall` to check if you already know something before asking the user.
-Use `detail="snippet"` for compact search results and `memory_get` when you need
-one result's latest entry (or available history when requested).
+Use cards to skim summaries when the tool offers them, `detail="snippet"` for
+wording near a query match, or `detail="full"` for complete recalled content.
+For a reply with `cards`, open the note you need with `memory_get` unless
+`whole` is true or the card has `content`. Use `include_history=True` to read
+the note's available history.
 
 Note: `memory_store`, `memory_recall`, and `memory_get` are CAO's cross-provider
 memory tools, distinct from any provider-native memory system.
