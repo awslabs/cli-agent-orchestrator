@@ -254,6 +254,9 @@ class StatusMonitor:
         # through _process_chunk, so they have no generations to compare.
         self._input_sent_at: Dict[str, float] = {}
         self._native_activity_at: Dict[str, float] = {}
+        # Per-terminal capture and screen generation from which work counts for an
+        # input that got no Enter (note_input_not_submitted).
+        self._not_submitted_at: Dict[str, Tuple[int, int]] = {}
         # Per-terminal monotonic timestamp of the last stale-PROCESSING capture-pane
         # attempt — the STALE_PROCESSING_CAPTURE_INTERVAL_S rate limit. Absence is None,
         # deliberately NOT 0.0: time.monotonic()'s reference point is arbitrary, so a 0.0
@@ -1617,6 +1620,9 @@ class StatusMonitor:
                     return True
                 active_at = self._native_activity_at.get(terminal_id)
                 return active_at is not None and active_at > sent_at
+            not_submitted_at = self._not_submitted_at.get(terminal_id)
+            if not_submitted_at is not None:
+                return self._work_seen_since_locked(terminal_id, *not_submitted_at)
             return self._turn_credited_locked(terminal_id)
 
     def _turn_credited_locked(self, terminal_id: str) -> bool:
@@ -1624,16 +1630,23 @@ class StatusMonitor:
         dispatched = self._dispatch_generation.get(terminal_id)
         if dispatched is None:
             return True
-        if self._processing_generation.get(terminal_id, dispatched) > dispatched:
+        return self._work_seen_since_locked(
+            terminal_id, dispatched, self._dispatch_output_generation.get(terminal_id, 0)
+        )
+
+    def _work_seen_since_locked(self, terminal_id: str, capture: int, screen: int) -> bool:
+        """Whether output after these two generations showed work. Caller holds ``self._lock``."""
+        if self._processing_generation.get(terminal_id, capture) > capture:
             return True
-        if self._waiting_generation.get(terminal_id, dispatched) > dispatched:
+        if self._waiting_generation.get(terminal_id, capture) > capture:
             return True
         completed = self._last_status.get(terminal_id) == TerminalStatus.COMPLETED
-        earned_at = self._status_generation.get(terminal_id, 0)
-        return completed and earned_at > self._dispatch_output_generation.get(terminal_id, 0)
+        return completed and self._status_generation.get(terminal_id, 0) > screen
 
     def last_input_at(self, terminal_id: str) -> Optional[float]:
         """``time.monotonic()`` at the last ``notify_input_sent``, or None if none was seen.
+
+        Later if ``note_input_not_submitted`` has seen that input unsubmitted since.
 
         Lets a caller bound how long it waits for ``started_on_last_input``:
         an input that is never picked up (a lost paste, a swallowed Enter)
@@ -1644,6 +1657,26 @@ class StatusMonitor:
         """
         with self._lock:
             return self._input_sent_at.get(terminal_id)
+
+    def note_input_not_submitted(self, terminal_id: str) -> None:
+        """Record that the work seen until now was not on the last input (#1523).
+
+        For a ready terminal whose last input got no Enter. ``started_on_last_input`` and
+        ``last_input_at`` count from here. A person can submit the text in the window, which
+        no ``notify_input_sent`` announces, so PROCESSING is let through again.
+
+        Thread Safety:
+            Lock-guarded; safe from any thread.
+        """
+        with self._lock:
+            if terminal_id not in self._input_sent_at:  # deleted
+                return
+            self._allow_processing_revert[terminal_id] = True
+            self._not_submitted_at[terminal_id] = (
+                self._capture_generation.get(terminal_id, 0),
+                self._screen_generation_locked(terminal_id),
+            )
+            self._input_sent_at[terminal_id] = time.monotonic()
 
     def note_native_activity(self, terminal_id: str) -> None:
         """Record that an event-inbox backend reported the terminal working or blocked.
@@ -1691,6 +1724,7 @@ class StatusMonitor:
             )
             self._dispatch_raw_generation[terminal_id] = self._output_generation.get(terminal_id, 0)
             self._input_sent_at[terminal_id] = time.monotonic()
+            self._not_submitted_at.pop(terminal_id, None)
             self._dispatch_latch.discard(terminal_id)
             # ``_idle_from_completed`` is deliberately NOT cleared here. The marker
             # says the current IDLE is a previous COMPLETED with its box scrolled
@@ -1803,6 +1837,7 @@ class StatusMonitor:
             self._dispatch_raw_generation.pop(terminal_id, None)
             self._input_sent_at.pop(terminal_id, None)
             self._native_activity_at.pop(terminal_id, None)
+            self._not_submitted_at.pop(terminal_id, None)
             self._screens.pop(terminal_id, None)
             self._screen_displays.pop(terminal_id, None)
             self._screen_rows.pop(terminal_id, None)
@@ -1854,6 +1889,7 @@ class StatusMonitor:
                 self._dispatch_raw_generation.pop(terminal_id, None)
                 self._input_sent_at.pop(terminal_id, None)
                 self._native_activity_at.pop(terminal_id, None)
+                self._not_submitted_at.pop(terminal_id, None)
             # Drop the rendered screen too so the relaunched CLI mode is
             # detected against a fresh viewport, not the failed attempt's.
             self._screens.pop(terminal_id, None)

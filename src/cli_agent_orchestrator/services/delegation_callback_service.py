@@ -672,7 +672,12 @@ def evaluate_completion(
         # Not started on its last input: pickup may still be on its way, so
         # wait, but only for so long. A lost paste or swallowed Enter never
         # shows work, and the caller must hear about it rather than nothing.
-        started = status_monitor.started_on_last_input(terminal_id)
+        # A text without its Enter (#1523) is no input yet: the turn that ended is the one
+        # before it. If CAO can never read that input box, the pickup timeout applies.
+        unsubmitted = inbox_service.unsubmitted_text_waits(terminal_id)
+        if unsubmitted is True or status_monitor.get_status(terminal_id) not in _DONE_STATES:
+            return 0  # still in the box, or a person submitted it during the look
+        started = unsubmitted is not None and status_monitor.started_on_last_input(terminal_id)
         waited = None if started else _seconds_since_last_input(terminal_id)
         if not started and (waited is None or waited < DELEGATION_PICKUP_TIMEOUT_SECONDS):
             return 0

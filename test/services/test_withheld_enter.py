@@ -5,13 +5,16 @@ list run on the pane, clock and status monitor of ``test_late_message_time``.
 The Claude Code provider reads the input box.
 """
 
+from datetime import timedelta
 from test.services.test_late_message_time import FIXTURES, _make_provider, rig  # noqa: F401
 from test.services.test_native_status_dialog_backstop import ASK_USER_QUESTION, DIALOG_PANES
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends import registry
 from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.models.delegation import EdgeSource
 from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.models.terminal import (
     TerminalInputBlockedError,
@@ -19,11 +22,13 @@ from cli_agent_orchestrator.models.terminal import (
     TerminalStatus,
 )
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
+from cli_agent_orchestrator.services import delegation_callback_service as callbacks
 from cli_agent_orchestrator.services import inbox_service as inbox_module
 from cli_agent_orchestrator.services import needs_you
+from cli_agent_orchestrator.services import status_monitor as monitor_module
 from cli_agent_orchestrator.services import terminal_service as ts
 from cli_agent_orchestrator.services.inbox_service import DELIVERY_DEFERRED, InboxService
-from cli_agent_orchestrator.services.status_monitor import StatusObservation
+from cli_agent_orchestrator.services.status_monitor import StatusMonitor, StatusObservation
 from cli_agent_orchestrator.utils.text import strip_terminal_escapes
 
 T = "term-1"
@@ -45,11 +50,11 @@ def desk(rig, monkeypatch):  # noqa: F811
     monitor, pane = ts.status_monitor, rig.pane
 
     def status(value):
-        monitor.get_status.return_value = value
+        rig.screen = monitor.get_status.return_value = value
         monitor.status_observation.side_effect = lambda _tid: StatusObservation(value, 100)
 
     def draw(composer):
-        if monitor.get_status.return_value == TerminalStatus.WAITING_USER_ANSWER:
+        if rig.screen == TerminalStatus.WAITING_USER_ANSWER:
             return DIALOG_PANES[ASK_USER_QUESTION]
         return f"● Done.\n\n{RAIL}\n❯\xa0{composer}\n{RAIL}\n"
 
@@ -68,7 +73,7 @@ def desk(rig, monkeypatch):  # noqa: F811
     rig.provider.extract_current_composer = _make_provider("claude_code").extract_current_composer
     pane.batches_inbox_messages = lambda: True
     pane.draw, pane.send_keys = draw, send_keys
-    rig.opens, rig.status = True, status
+    rig.opens, rig.status, rig.screen = True, status, None
     rig.send = lambda: service.deliver_pending(T, registry=None)
     rig.sweep = service.reconcile_orphaned_messages
     return rig
@@ -258,6 +263,8 @@ def test_saved_screens_of_every_cli_whose_box_can_be_read(desk, provider, screen
 def test_a_deleted_terminal_is_forgotten(desk, monkeypatch):
     _leave_first_message_unsubmitted(desk)
     monkeypatch.setattr(ts, "get_terminal_metadata", lambda _id: None)
+    monkeypatch.setattr(inbox_module, "get_terminal_metadata", lambda _id: None)
+    desk.status(TerminalStatus.UNKNOWN)
     desk.sweep()
     assert inbox_module.inbox_service.unconfirmed_since() == {}
 
@@ -312,3 +319,188 @@ def test_a_terminal_with_nothing_left_unsubmitted_is_not_read(desk):
         desk.sweep()
     read.assert_not_called()
     assert desk.pane.submitted == ["one"]
+
+
+@pytest.fixture(params=["tmux", "herdr"])
+def asked(request, desk, monkeypatch):
+    """A question typed under a dialog, on a real ``StatusMonitor``. The dialog is still open."""
+    native = request.param == "herdr"
+    backend = MagicMock()
+    backend.supports_event_inbox.return_value = native
+    monkeypatch.setattr(registry, "get_backend", lambda: backend)
+    monkeypatch.setattr(monitor_module, "provider_manager", MagicMock())
+    monkeypatch.setattr(monitor_module, "_queue_status_transition", MagicMock())
+    monkeypatch.setattr(monitor_module, "bus", MagicMock())
+    monkeypatch.setattr(callbacks, "inbox_service", inbox_module.inbox_service)
+    monkeypatch.setattr(callbacks, "status_monitor", ts.status_monitor)
+    monkeypatch.setattr(callbacks, "_last_response", lambda _id: "the last answer")
+    monkeypatch.setattr(callbacks, "_deliver", lambda *_args: None)
+    clock = [1000.0]
+    monkeypatch.setattr(monitor_module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(callbacks, "_monotonic", lambda: clock[0])
+    real = StatusMonitor()
+    for name in (
+        "notify_input_sent",
+        "started_on_last_input",
+        "last_input_at",
+        "note_input_not_submitted",
+    ):
+        getattr(ts.status_monitor, name).side_effect = getattr(real, name)
+    set_status = desk.status
+
+    def status(value):
+        clock[0] += 1
+        set_status(value)
+        if not native:
+            with real._lock:
+                real._capture_generation[T] = real._capture_generation.get(T, 0) + 1
+                real._output_generation[T] = real._output_generation.get(T, 0) + 1
+            real._apply_detection(T, value)
+            set_status(real._last_status[T])  # can lag behind the screen
+            desk.screen = value
+        elif value in (TerminalStatus.PROCESSING, TerminalStatus.WAITING_USER_ANSWER):
+            real.note_native_activity(T)
+        clock[0] += 1
+
+    def turn(*, sweep=False):
+        status(TerminalStatus.PROCESSING)
+        if sweep:
+            desk.sweep()
+            assert desk.check() == 0, "the turn is not over"
+        status(TerminalStatus.COMPLETED)
+
+    def wait(seconds):
+        clock[0] += seconds
+
+    desk.status, desk.turn, desk.wait = status, turn, wait
+    desk.check = lambda: callbacks.evaluate_completion(T)
+    database.create_terminal("sender-1", "cao-s", "asker", "claude_code")
+    message_id = desk.queue("one")
+    database.create_delegation_edge("sender-1", T, EdgeSource.SEND_MESSAGE, message_id=message_id)
+    assert desk.send() == 1
+    status(TerminalStatus.WAITING_USER_ANSWER)
+    desk.opens = False
+    return desk
+
+
+def _notices():
+    return [m.message for m in database.get_inbox_messages("sender-1", limit=10)]
+
+
+def _only_the_pickup_notice_comes(desk):
+    assert desk.check() == 0
+    assert _notices() == []
+    desk.wait(callbacks.DELEGATION_PICKUP_TIMEOUT_SECONDS)
+    assert desk.check() == 1
+    assert "showed no sign of work" in _notices()[0]
+
+
+def test_only_the_answer_to_the_question_is_forwarded(asked):
+    asked.turn(sweep=True)
+    assert asked.check() == 0
+    asked.wait(3600)
+    assert asked.check() == 0
+    assert _notices() == []
+
+    asked.pane.press_enter()  # the person
+    asked.turn(sweep=True)
+    assert asked.check() == 1
+    assert "went idle without calling send_message" in _notices()[0]
+
+
+def test_the_answer_is_forwarded_if_the_box_is_not_on_screen_during_the_turn(asked):
+    asked.turn()
+    assert asked.check() == 0
+    asked.pane.press_enter()
+    draw = asked.pane.draw
+    asked.pane.draw = lambda _composer: "● Working"
+    asked.status(TerminalStatus.PROCESSING)
+    asked.sweep()
+    asked.status(TerminalStatus.COMPLETED)
+    assert asked.check() == 0, "the box can come back late"
+    asked.pane.draw = draw
+    assert asked.check() == 1
+    assert "went idle without calling send_message" in _notices()[0]
+
+
+@pytest.mark.parametrize("typed", ["", "go on"])
+def test_the_answer_is_forwarded_if_the_text_is_submitted_through_cao(asked, typed):
+    """An Enter from the key route, or direct input that is typed onto the text."""
+    asked.turn()
+    assert asked.check() == 0
+    ts.status_monitor.notify_input_sent(T)
+    asked.pane.composer += typed
+    asked.pane.press_enter()
+    asked.turn(sweep=True)
+    assert asked.check() == 1
+    assert "went idle without calling send_message" in _notices()[0]
+
+
+@pytest.mark.parametrize("seen", [False, True])
+def test_nothing_is_forwarded_if_the_agent_starts_while_the_box_is_read(asked, seen):
+    asked.turn()
+    if seen:
+        assert asked.check() == 0
+    asked.pane.press_enter()
+    draw = asked.pane.draw
+
+    def draw_and_start(composer):
+        asked.pane.draw = draw
+        asked.status(TerminalStatus.PROCESSING)
+        return draw(composer)
+
+    asked.pane.draw = draw_and_start
+    assert asked.check() == 0
+    assert _notices() == []
+
+
+def test_a_question_removed_after_the_turn_ends_with_the_pickup_notice(asked):
+    asked.turn()
+    assert asked.check() == 0
+    asked.pane.composer = ""
+    _only_the_pickup_notice_comes(asked)
+
+
+@pytest.mark.parametrize("sweep", [False, True])
+def test_a_question_gone_before_the_turn_ends_is_not_answered_by_that_turn(asked, sweep):
+    """The dialog took it, or a person deleted or submitted it: nothing tells which."""
+    asked.pane.composer = ""
+    asked.turn(sweep=sweep)
+    _only_the_pickup_notice_comes(asked)
+
+
+def test_a_question_submitted_during_the_turn_gets_the_answer_of_the_next_one(asked):
+    asked.pane.press_enter()
+    asked.turn(sweep=True)
+    assert asked.check() == 0
+    asked.turn(sweep=True)
+    assert asked.check() == 1
+    assert "went idle without calling send_message" in _notices()[0]
+
+
+def test_a_question_in_a_box_that_is_never_readable_ends_with_the_pickup_notice(asked):
+    with patch.object(ts, "input_box_may_hold", return_value=None):
+        asked.turn()
+        _only_the_pickup_notice_comes(asked)
+
+
+def test_the_log_also_names_a_person_who_types_after_the_text_is_gone(desk, caplog):
+    _leave_first_message_unsubmitted(desk)
+    desk.queue("two")
+    with caplog.at_level("INFO"):
+        assert desk.send() == DELIVERY_DEFERRED
+        desk.pane.press_enter()
+        desk.pane.composer = "a draft"
+        desk.pane.has_recent_client_input = lambda *_args: True
+        assert desk.send() == DELIVERY_DEFERRED
+    assert "a person used the window" in caplog.text
+
+
+def test_a_second_text_keeps_the_start_time_and_its_own_item(desk):
+    service = inbox_module.inbox_service
+    service.note_enter_withheld(T, "one")
+    first, since = service._unsubmitted[T], desk.now
+    desk.now += timedelta(minutes=5)
+    service.note_enter_withheld(T, "two")
+    service._forget_unsubmitted(T, first)
+    assert service._unsubmitted[T] == (since, "two")

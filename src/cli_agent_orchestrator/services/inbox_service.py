@@ -287,6 +287,8 @@ class InboxService:
         # Terminals whose input box may still hold text that got no Enter (#1523): since
         # when, and the text. Not in _unconfirmed: the dialog itself counts as work there.
         self._unsubmitted: Dict[str, Tuple[datetime, str]] = {}
+        # The item of ``_unsubmitted`` whose text was in the box of a ready terminal.
+        self._seen_waiting: Dict[str, Tuple[datetime, str]] = {}
         # The last message held for such a text, per terminal, to log it only once.
         self._held_by_text: Dict[str, int] = {}
         # When each terminal was last typed into without a submit confirmation
@@ -502,7 +504,7 @@ class InboxService:
         messages = get_pending_messages(terminal_id, limit=1)
         if not messages:
             # A ready event or the sweep, after a person submitted the text: ends its item.
-            self._unsubmitted_text_waits(terminal_id)
+            self.unsubmitted_text_waits(terminal_id)
             return 0
         keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
 
@@ -561,7 +563,7 @@ class InboxService:
             return DELIVERY_DEFERRED
 
         # Before the first step with an effect: a held message is left as it is.
-        if self._unsubmitted_text_waits(terminal_id):
+        if self.unsubmitted_text_waits(terminal_id):
             if self._held_by_text.get(terminal_id) != messages[0].id:
                 self._held_by_text[terminal_id] = messages[0].id
                 logger.info(
@@ -1017,27 +1019,40 @@ class InboxService:
         with self._unconfirmed_guard:
             if entry is not None and self._unsubmitted.get(terminal_id) is entry:
                 del self._unsubmitted[terminal_id]
+                self._seen_waiting.pop(terminal_id, None)
 
-    def _unsubmitted_text_waits(self, terminal_id: str) -> bool:
+    def unsubmitted_text_waits(self, terminal_id: str) -> Optional[bool]:
         """Whether the next message would join a text that got no Enter (#1523).
 
         Reads the pane only for a terminal that ``note_enter_withheld`` listed. A box
-        without the text ends its item. For a CLI whose box CAO can never read,
-        waiting would block the inbox for good.
+        without the text ends its item once the agent is ready. ``None``: the text may be
+        there, but CAO can never read this CLI's box, and waiting would block the inbox for good.
         """
         entry = self._unsubmitted.get(terminal_id)
         if entry is None:
             return False
         held = terminal_service.input_box_may_hold(terminal_id, entry[1])
+        # subset-ok: only IDLE/COMPLETED end the turn that the dialog was in
+        ready = (TerminalStatus.IDLE, TerminalStatus.COMPLETED)
+        if status_monitor.get_status(terminal_id) not in ready and get_terminal_metadata(
+            terminal_id
+        ):
+            return held
         if held is False:
+            # If the text was never seen after that turn, nothing tells what became of it.
+            if self._seen_waiting.get(terminal_id) is not entry:
+                status_monitor.note_input_not_submitted(terminal_id)
             self._forget_unsubmitted(terminal_id, entry)
-        return held is True
+        elif held and terminal_service.input_box_is_empty(terminal_id, input_pane=True) is False:
+            status_monitor.note_input_not_submitted(terminal_id)
+            self._seen_waiting[terminal_id] = entry
+        return held
 
     def unconfirmed_since(self) -> Dict[str, datetime]:
         """Terminals whose messages may not have arrived, and since when (``GET /needs-you``).
 
         One that has shown work since is forgotten here, unless its messages
-        could not be put back or its text got no Enter (``_unsubmitted_text_waits``
+        could not be put back or its text got no Enter (``unsubmitted_text_waits``
         ends that one). Safe from any thread.
         """
         with self._unconfirmed_guard:

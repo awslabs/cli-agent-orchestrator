@@ -127,7 +127,8 @@ unaffected.
     (the terminal id) and `waiting_since` (the time of the attempt). The list is kept in memory,
     so it is empty after a restart.
     [Messages Typed Together](inbox-delivery.md#messages-typed-together) says when a terminal
-    leaves the list.
+    leaves the list. For a text that was not submitted, see
+    [A Dialog That Opens After the Paste](inbox-delivery.md#a-dialog-that-opens-after-the-paste).
   - `backlog_item` and `backlog_workplace`: what waits for a person in the
     [backlog](backlog.md#what-needs-you), for every workplace. They are listed only while wakes
     are active and `backlog.wake.needs_you_feed` is `true`; otherwise the backlog isn't read.
