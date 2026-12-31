@@ -18,7 +18,7 @@ cache time and a context limit, or no change, and checks the values that are rea
 
 - an old Claude Code, or a switch such as `DISABLE_PROMPT_CACHING` in the shell: the **next launch fails**;
 - a Claude Code settings file whose `env` block sets the same thing: it wins, and CAO doesn't check it;
-- an agent that is already running: it keeps the old value until it is started again;
+- an agent that is already running: it keeps the old value until it is started again.
 
 ## Before you start
 
@@ -85,8 +85,8 @@ keeps what matters in files, offer a lower one, for example `200000`. Claude Cod
 **Where it goes.** A **profile** value reaches only the agents with that profile. A **server default** reaches every
 agent of that CLI without its own value, short workers included. With an old Claude Code it stops every Claude launch.
 
-**Check:** the user has chosen a value, or "leave it", for each agent. If it is "leave it" for all of them,
-[report](#report-to-the-user) and stop here. Go on only if somebody set one of these values in CAO before: step 3 shows it.
+**Check:** the user has chosen a value, or "leave it", for each agent. If the user chose a change, go to step 3. If it is
+"leave it" for all agents, [report](#report-to-the-user) and stop, unless one of these values was set in CAO before.
 
 ## 3. Preflight
 
@@ -196,9 +196,9 @@ back. Then run the last script of step 3 again: it must show your value, with `p
 This leaves the running agents alone. Ask for one OK that covers the launch and the cleanup, and say this first:
 
 - The test sends one paid request: the profile, the folder's instructions and perhaps CAO's memory notes.
-- The test agent has the same rights as the real one, in the real folder. For Codex this can be full access.
-- As at every launch that skips Claude Code's permission prompts, CAO may add `skipDangerousModePermissionPrompt` to
-  `~/.claude/settings.json`.
+- The test agent has the rights that its profile gives, in the real folder. For Codex this can be full access. If the user
+  starts the real agent with narrower rights (`--allowed-tools`), launch the test the same way, or tell the user before the OK.
+- For Claude Code, CAO may add `skipDangerousModePermissionPrompt` to `~/.claude/settings.json`, as at every launch that skips permission prompts.
 
 Make the name once. Use the same profile, provider (`codex` for Codex) and folder as the real agent:
 
@@ -218,23 +218,24 @@ ps -ww -t "${TTY#/dev/}" -o args= | grep -owF -- '--autocompact <number>'
 ```
 
 **What you should see:** a reply and, if you set a context limit, the flag with your number. If the flag is missing,
-stop and ask the operator. If the launch fails, look in the table below.
+stop and ask the operator. If CAO doesn't use tmux, or tmux can't find the session, the context limit is **not checked**
+here, for Codex too: the rule at the end of step 6 counts. If the launch fails, look in the table below.
 
 **Clean up** after step 6, or now if the launch failed or you stop here: `cao shutdown --session '<session>'`, with the
-name that this launch printed after `Session created:`. Without that line it created nothing, so shut down nothing.
+name that this launch printed after `Session created:`. If it ended without that line, look for the exact generated name
+in `cao session list`. If it is there, ask the user before you shut it down. If it isn't, shut down nothing.
 
 ## 6. The user reads the values in use
 
 > **User step.** Ask the user to open the test session (web UI, or `tmux attach -t '=<session>'`):
 >
-> - Claude Code, cache time: type `/usage`. The [`Prompt cache (main)` line](https://code.claude.com/docs/en/costs#prompt-cache-statistics)
->   names the time in use, such as `1h TTL`. Press Esc.
+> - Claude Code, cache time: type `/usage`. The [`Prompt cache (main)` line](https://code.claude.com/docs/en/costs#prompt-cache-statistics) names it, such as `1h TTL`. Press Esc.
 > - Claude Code, context limit: type `/autocompact` with no value.
-> - Codex: there is nothing to read here. Step 5 is the check.
+> - Codex: there is nothing to read here. Step 5 is the only check.
 
 **What you should see:** the values from step 4. Another value means that something wins over CAO: go back to the
-settings files in step 3, and ask about settings from the user's organization. Clean up the test session. If the
-user can't read a value, report it as **not checked** and stop before step 7, unless the user decides to go on.
+settings files in step 3, and ask about settings from the user's organization. If the user can't read a value, or step 5
+couldn't check it for Codex, report it as **not checked** and stop before step 7, unless the user decides to go on.
 
 ## 7. Start the real agents again
 
