@@ -76,6 +76,34 @@ the session open and follow the [terminal restore guide](../terminal-lifecycle.m
   8-character hex `TerminalId` (`models/terminal.py:11`).
   **Fix:** Read `id` from `cao session list --json`, `cao session status <session> --json`,
   or `GET /sessions/{session}/terminals`.
+- **Symptom:** `GET /terminals/{terminal_id}` answers 500 `Failed to get terminal: Terminal
+  '<id>' exists but its stored row cannot be read: <column> …`, and `cao launch` keeps polling until its timeout.
+  **Cause:** A column of the terminal's row is damaged: its JSON or timestamp does not decode,
+  or the `Terminal` model refuses it. The worker may well be alive; on this route only a missing
+  row is a 404. Some other routes still answer 404 for a damaged row. Not every damaged value
+  gives this error: a BLOB in `delegate_tools`, `deferred_init_failure` or
+  `memory_briefing`, an empty string or empty BLOB in `allowed_tools`, `group` or `metadata`, and
+  JSON that is not an object in `deferred_init_failure` read as unset, with a 200. A few extreme
+  values give a 500 that does not name both. [api.md](../api.md), "Sessions and terminals", has
+  the table per column and the exceptions.
+  **Fix:** Look at the worker in its pane, and correct the named column of the `terminals`
+  row in CAO's database. `cao launch` continues once the row reads again. A damaged
+  `initial_delivery` needs no edit: a restart of `cao-server` replaces it.
+- **Symptom:** The MCP tools `delete_terminal`, `send_message` with an explicit receiver and
+  `report_outcome` with a `terminal_id`, and `cao agent cancel` run inside a CAO terminal, refuse
+  a caller's own worker with `Could not verify that terminal <caller> may act on terminal <target>
+  (500 …); refusing.`
+  **Cause:** The target's row cannot be read (the entry above), so CAO cannot check who created
+  it, and the ownership check fails closed. A worker's `send_message` to its own supervisor is
+  not refused: the worker's own row names the supervisor. The message is stored when the damage
+  is in a JSON column of the supervisor's row. It is not stored when the supervisor's
+  `last_active` is damaged, or when any of its columns holds text that is not valid UTF-8:
+  `POST /terminals/{terminal_id}/inbox/messages` then fails (404 for a malformed `last_active`),
+  and the tool returns `Failed to deliver to terminal <supervisor>: …`.
+  **Fix:** Repair the row as above. If the row decodes but the model refuses it, an operator's
+  `DELETE /terminals/{terminal_id}` still works, except when the damaged column is `tmux_session`
+  or `tmux_window`: it then answers 200 and drops the row, but leaves the agent's window running.
+  Repair those two columns first.
 - **Symptom:** `cao session status --json` scripts break when `--terminal <id>` is added.
   **Cause:** Without `--terminal`, the JSON payload nests the target under `"conductor"`;
   with `--terminal`, it nests it under `"terminal"` (`cli/commands/session.py:181-190`).

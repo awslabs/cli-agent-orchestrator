@@ -66,6 +66,7 @@ from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
     SpawnEdgeInput,
+    TerminalRecordCorruptError,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -131,6 +132,7 @@ from cli_agent_orchestrator.models.kiro_engine import (
     resolve_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.provider_context import validate_profile_context
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     Terminal,
@@ -801,25 +803,18 @@ def _failed_replay_error(
         get_terminal(terminal_id)
     except ValueError:
         return IdempotentCreateFailed(message)
+    except TerminalRecordCorruptError as exc:
+        # The row exists, so it was retained, but a DELETE reads it and fails too.
+        return IdempotentCreateFailed(
+            f"{message}; its terminal record was retained but cannot be deleted until it "
+            f"is repaired: {exc}",
+            terminal_id=terminal_id,
+        )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
-
-
-class TerminalRecordCorruptError(Exception):
-    """A stored terminal row exists but does not satisfy the ``Terminal`` model.
-
-    Review on PR #634. Raised in place of the bare pydantic
-    ``ValidationError`` so the failure cannot be mistaken for a client error:
-    ``ValidationError`` subclasses ``ValueError``, so letting it escape would
-    surface as 400 from ``create_session`` and 404 from
-    ``create_terminal_in_session`` -- both of which blame the caller for a
-    corrupt server-side row. As a plain ``Exception`` it reaches each
-    endpoint's catch-all and is reported as a 500, which is what a
-    server-data fault is, and needs no new ``except`` arm to do it.
-    """
 
 
 # Upper bound (bytes) on a single offset-ranged read of a terminal log
@@ -3155,9 +3150,9 @@ async def _create_terminal_unguarded(
             _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError as exc:
-                # A row that is there but cannot be read raises a ValueError too
-                # (a JSONDecodeError is one). Only a missing row is absent: for
+            except (ValueError, TerminalRecordCorruptError) as exc:
+                # A row that is there but cannot be read raises
+                # TerminalRecordCorruptError. Only a missing row is absent: for
                 # the other one the worker may be live, and a second one would
                 # run the same task.
                 if existing_terminal_id in list_terminal_ids():
@@ -3333,6 +3328,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
+        validate_profile_context(provider, profile, warn_ignored=True)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)
@@ -5778,6 +5774,7 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
 
     Raises:
         ValueError: No terminal row has this id.
+        TerminalRecordCorruptError: The row exists but cannot be read.
         TerminalReattachError: The backend has no pipe-pane, the row is not
             eligible, or the window cannot be proven to be this terminal's.
     """
@@ -5787,9 +5784,12 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
             "this backend delivers output through its own events; there is no pipe to re-attach"
         )
 
-    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    # This terminal's row only: another terminal's damaged row must not fail it.
+    row = get_terminal_metadata(terminal_id)
     if row is None:
         raise ValueError(f"Terminal '{terminal_id}' not found")
+    kept = get_kept_terminal(terminal_id)
+    row["kept_until"] = kept["kept_until"] if kept is not None else None
     session_name = str(row.get("tmux_session") or "")
     window_name = str(row.get("tmux_window") or "")
     if not session_name or not window_name:
@@ -6444,7 +6444,7 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     """
     try:
         provider = provider_manager.get_provider(terminal_id)
-    except ValueError:
+    except (ValueError, TerminalRecordCorruptError):
         return False
     if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
         return False
@@ -7827,7 +7827,12 @@ def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def get_terminal(terminal_id: str) -> Dict:
-    """Get terminal data."""
+    """Get terminal data.
+
+    Raises:
+        ValueError: the terminal has no stored row.
+        TerminalRecordCorruptError: the row exists but cannot be read.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:

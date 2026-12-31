@@ -165,7 +165,7 @@ ENUM_SUBSET_ALLOWLIST = {
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",
         "CANCELLED, COMPLETED, FAILED",
-    ): "every terminal RunState (the complement of RUNNING)",
+    ): (2, "every terminal RunState (the complement of RUNNING)"),
     (
         "cli_agent_orchestrator/services/workflow_service.py",
         "RunState",

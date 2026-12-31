@@ -43,6 +43,11 @@ in; tracked files can appear changed in `git status`.
 
 Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
 
+Claude Code supports per-profile and server-default cache lifetime and
+compaction settings. Codex supports a compaction threshold. With neither a
+profile override nor a CAO default, the provider uses its own settings.
+[Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+
 ## How a user reaches it
 
 - `cao launch --agents <profile> --provider <name>`. Without `--provider`, CAO uses the profile's
@@ -117,6 +122,11 @@ status, while `GET /sessions/{session_name}/terminals` reads cached status.
   [tool-restrictions.md](../tool-restrictions.md#claude-code-built-ins-cao-always-removes)).
   An agent with `"*"`, or one running on a CAO older than that change, still has it. Read
   the pane with `GET /terminals/<terminal-id>/output?mode=full`.
+- **A 409 "bare shell" means that Claude Code has exited, but not always.** CAO refuses input
+  when the pane's foreground process has the shell's name again. A `claude` started again by
+  hand through a bash script without `exec` shows that name too, and is refused while it runs.
+  If the first launch used such a script, the terminal has no check, and input after an exit
+  still goes into the shell ([claude-code.md](../claude-code.md#after-claude-code-exits)).
 - **Ephemeral Claude Code helpers are cut down further.** `Agent`, `Task`, `Monitor`,
   `Skill`, `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` are removed whatever the
   grant (`utils/tool_mapping.py:208-218`). A helper that "can't use skills" is expected:
@@ -261,6 +271,20 @@ status, while `GET /sessions/{session_name}/terminals` reads cached status.
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
 
+## cursor_cli
+
+- **Inbox recovery can press Enter again for a message left in Cursor's input box.**
+  CAO never pastes the message a second time. An empty box, a running turn, a
+  picker or an unfamiliar layout leaves Cursor untouched. See
+  [Cursor inbox recovery](../cursor-cli.md#recovering-an-unsubmitted-inbox-message).
+- **The box can hide part of a draft.** Cursor shows only the last six rows and does
+  not mark the cut. A bare `→` without the placeholder is a draft that ends in blank
+  lines, not an empty box.
+- **`ctrl+c to stop` disappears when there is a draft in the box.** During a turn, only
+  the spinner row above the box then shows that Cursor is working.
+- Replay the captures with
+  `uv run pytest test/providers/test_cursor_cli_unit.py -k current_composer`.
+
 ## vibe
 
 - CAO reads status from Vibe's OSC reports and the latest answer from Vibe's
@@ -287,6 +311,11 @@ No in-depth entries yet. Facts checked so far:
   or "command not found: opencode"); another program's "command not found" does
   not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
+  On the herdr backend none of these shell checks run, during init or later. Error text in
+  the pane still fails the launch at once; otherwise it ends with the init timeout.
+- `codex`: a shell in front ends the start, but not on the herdr backend, where a slow
+  shell hook looks the same. If Codex exits during its start there, the start ends with
+  the init timeout, or the first message is refused if the screen looked ready.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `copilot_cli`, `antigravity_cli`, `grok_cli`

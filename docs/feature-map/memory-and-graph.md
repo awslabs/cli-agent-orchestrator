@@ -17,6 +17,12 @@ yet available.
 
 Scoped wiki notes are stored by `MemoryService.store` in
 `src/cli_agent_orchestrator/services/memory_service.py`.
+At startup, `cleanup_expired_memories` skips busy notes and checks each
+expired note's index entry again under its write lock. This preserves saves
+that completed after the initial scan. A missing session directory can be
+recreated with just a lock file to serialize metadata cleanup with writers.
+The sweep and the expiry report use the same project and session IDs
+(`src/cli_agent_orchestrator/services/cleanup_service.py`).
 With entity indexing enabled, host aliases mention a canonical host when the
 alias name appears in note body text, not just its header tags or title;
 `memory_map` exposes the caller-visible entity mentions.
@@ -89,6 +95,12 @@ Expect `Stored global/release-check` and `Kind:    ruling`.
 For startup injection, prepare notes in the same scratch home as the fresh
 terminal. Follow [approving ruling notes](../memory.md#approving-ruling-notes)
 for the ruling and state-note checks.
+
+Run `uv run pytest test/services/test_memory_service.py -k TestCleanupConcurrency`.
+Check that cleanup preserves a concurrent save, skips a locked note and removes
+an unchanged expired note after the writer releases the lock.
+Run `uv run pytest test/cli/commands/test_memory_doctor_checks.py -k expiry`
+to check that the report identifies the same notes as the sweep.
 
 In an isolated test home, set `memory.store_scope_feedback.enabled=true` and
 store a synthetic new global note naming the current repository with `memory_store`.

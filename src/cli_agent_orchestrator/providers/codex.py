@@ -24,6 +24,10 @@ from cli_agent_orchestrator.constants import (
     ELASTIC_WORKER_ID_ENV,
 )
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.provider_context import (
+    CODEX_COMPACT_TOKENS,
+    validate_profile_context,
+)
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import (
     BaseProvider,
@@ -2009,6 +2013,7 @@ class CodexProvider(BaseProvider):
             except Exception as e:
                 raise ProviderError(f"Failed to load agent profile '{self._agent_profile}': {e}")
 
+        validate_profile_context("codex", profile)
         self._launched_codex_profile = None
         if profile and profile.codexProfile and not yolo:
             self._launched_codex_profile = profile.codexProfile
@@ -2278,6 +2283,11 @@ class CodexProvider(BaseProvider):
         # giving exactly one model_reasoning_effort override. Never written back to the profile.
         if self._effort:
             codex_config["model_reasoning_effort"] = self._effort
+        limit = codex_config.pop(CODEX_COMPACT_TOKENS, None)
+        if limit is None:
+            limit = get_server_settings().get("codex_auto_compact_tokens")
+        if limit is not None:
+            codex_config[CODEX_COMPACT_TOKENS] = limit
         for key, value in codex_config.items():
             command_parts.extend(["-c", _toml_override(key, value)])
 
@@ -2622,7 +2632,7 @@ class CodexProvider(BaseProvider):
         self.shell_baseline = await asyncio.to_thread(
             get_backend().get_pane_current_command, self.session_name, self.window_name
         )
-        if not self.shell_baseline:
+        if not self._shell_baseline:
             # Said once, here, rather than on every readiness poll: without a
             # baseline the exit-to-shell checks below and in get_status() have
             # nothing to compare against and silently stand down (#1018).

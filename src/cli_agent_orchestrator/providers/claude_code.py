@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
+from uuid import uuid4
 
 if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
@@ -23,6 +24,11 @@ from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as
 from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
+from cli_agent_orchestrator.models.provider_context import (
+    CLAUDE_CACHE_TTL,
+    CLAUDE_COMPACT_TOKENS,
+    validate_profile_context,
+)
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import BaseProvider, ComposerPasteToken
 from cli_agent_orchestrator.services.settings_service import get_server_settings
@@ -945,10 +951,11 @@ class ClaudeCodeProvider(BaseProvider):
         # evidence of real work (#1277). Set at the top of initialize().
         self._init_started_at: Optional[datetime] = None
         # The pane's foreground process before ``claude`` was typed (the shell),
-        # read in initialize(). Private on purpose: it only lets the busy-start
-        # check below tell a live agent from a pane that is back at its shell,
-        # and does not turn on the input-delivery shell guard that the public
-        # ``shell_baseline`` drives for other providers.
+        # read in initialize(). The busy-start check below uses it to tell a live
+        # agent from a pane that is back at its shell. It is not ``shell_baseline``
+        # yet: that turns on the input guard, so initialize() sets it only after
+        # it has seen that a running Claude shows another name (see
+        # _share_launch_shell_with_input_guard).
         self._launch_shell: Optional[str] = None
         # Issue #1082 (provisional): a CAO-generated id for a FRESH launch
         # (never set together with ``resume_session_id`` -- the caller only
@@ -1059,6 +1066,8 @@ class ClaudeCodeProvider(BaseProvider):
 
         if profile is _UNSET:
             profile = self._load_profile()
+
+        validate_profile_context("claude_code", profile)
 
         # Determine permission mode for the base command.
         # Priority: explicit permissionMode > yolo/root detection > default yolo.
@@ -1251,8 +1260,15 @@ class ClaudeCodeProvider(BaseProvider):
         for tool in disallowed:
             command_parts.extend(["--disallowedTools", tool])
 
-        # Use shlex.join() for proper shell escaping of all arguments
-        # This correctly handles multiline strings, quotes, and special characters
+        settings = get_server_settings()
+        claude_config = getattr(profile, "claudeConfig", None)
+        config = claude_config if isinstance(claude_config, dict) else {}
+        ttl = config.get(CLAUDE_CACHE_TTL) or settings.get("claude_prompt_cache_ttl")
+        window = config.get(CLAUDE_COMPACT_TOKENS) or settings.get("claude_auto_compact_tokens")
+        if window is not None:
+            command_parts[1:1] = ["--autocompact", str(window)]
+        if ttl is not None:
+            command_parts.insert(0, f"CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}")
         claude_cmd = shlex.join(command_parts)
 
         # When cao-server runs inside a Claude Code session, CLAUDE* env vars
@@ -1269,6 +1285,97 @@ class ClaudeCodeProvider(BaseProvider):
             ") 2>/dev/null"
         )
         return f"{unset_cmd}; {claude_cmd}"
+
+    async def _check_context_launch(self, command: str, timeout: float) -> None:
+        """Check the CLI in the pane, which may differ from the server's CLI."""
+        _, _, launch = command.partition("; ")
+        match = re.match(
+            r"(?:CLAUDE_CODE_PROMPT_CACHE_TTL=(5m|1h) )?claude(?: --autocompact ([0-9]+))?",
+            launch,
+        )
+        if not match or not any(match.groups()):
+            return
+        ttl, window = match.groups()
+        required = {}
+        if ttl:
+            required[CLAUDE_CACHE_TTL] = (2, 1, 242)
+        if window:
+            required[CLAUDE_COMPACT_TOKENS] = (2, 1, 221)
+
+        overrides = {}
+        if ttl:
+            overrides["c"] = ("DISABLE_PROMPT_CACHING", CLAUDE_CACHE_TTL)
+        if ttl == "1h":
+            overrides["t"] = ("FORCE_PROMPT_CACHING_5M", CLAUDE_CACHE_TTL)
+        if window:
+            overrides["a"] = ("DISABLE_AUTO_COMPACT", CLAUDE_COMPACT_TOKENS)
+            overrides["d"] = ("DISABLE_COMPACT", CLAUDE_COMPACT_TOKENS)
+
+        model_switches = {}
+        if ttl:
+            model_switches = {
+                "f": "DISABLE_PROMPT_CACHING_FABLE",
+                "h": "DISABLE_PROMPT_CACHING_HAIKU",
+                "o": "DISABLE_PROMPT_CACHING_OPUS",
+                "s": "DISABLE_PROMPT_CACHING_SONNET",
+            }
+        switches = {flag: name for flag, (name, _) in overrides.items()} | model_switches
+        flags = "; ".join(f'enabled "${{{name}:-}}" {flag}' for flag, name in switches.items())
+
+        nonce = uuid4().hex[:8]
+        marker = f"CAO_CONTEXT_{nonce}"
+        # Keep one POSIX script argument quoted the same way in fish and sh.
+        # The echoed command splits the marker, and the result keeps flags short.
+        script = (
+            'enabled() { case "$1" in 1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) '
+            'printf "%s" "$2";; esac; }; '
+            "version=$1; "
+            "version=${version%%[[:space:]]*}; "
+            f'printf "\\n%s%s %s %s\\n" CAO_CONTEXT_ {nonce} "$version" "$({flags})"'
+        )
+        # Resolve claude in the pane shell so its aliases and functions are visible.
+        probe = shlex.join(["sh", "-c", script, "sh"]) + ' "$(claude --version 2>/dev/null)"'
+        unreadable = (
+            f"Could not read the Claude Code version in the launch pane for {', '.join(required)}. "
+            "Check that claude --version works there."
+        )
+        backend = get_backend()
+        await asyncio.to_thread(backend.send_keys, self.session_name, self.window_name, probe)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            output = await asyncio.to_thread(
+                backend.get_history,
+                self.session_name,
+                self.window_name,
+                tail_lines=10,
+                strip_escapes=True,
+                join_wrapped=True,
+                input_pane=True,
+            )
+            for line in output.splitlines():
+                prefix, _, result = line.partition(" ")
+                if prefix != marker:
+                    continue
+                version_text, _, active = result.partition(" ")
+                version = re.match(r"(\d+)\.(\d+)\.(\d+)\b", version_text)
+                if not version:
+                    raise ProviderError(unreadable)
+                for flag, (name, setting) in overrides.items():
+                    if flag in active:
+                        raise ProviderError(f"{setting} is overridden by {name} in the launch pane")
+                for setting, minimum in required.items():
+                    if tuple(map(int, version.groups())) < minimum:
+                        floor = ".".join(map(str, minimum))
+                        raise ProviderError(f"{setting} requires Claude Code {floor} or later")
+                for flag, name in model_switches.items():
+                    if flag in active:
+                        logger.warning(
+                            "%s in the launch pane disables prompt caching for its model family",
+                            name,
+                        )
+                return
+            await asyncio.sleep(0.1)
+        raise ProviderError(unreadable)
 
     @staticmethod
     def _command_args(command: Optional[str]) -> List[str]:
@@ -1923,10 +2030,12 @@ class ClaudeCodeProvider(BaseProvider):
         # told apart from a pane whose ``claude`` exited (see
         # _busy_with_evidence_of_real_work). Best-effort: no reading only means
         # a busy start is never accepted, the pre-#1277 behaviour.
-        self._launch_shell = await asyncio.to_thread(self._read_pane_command)
+        if get_backend().foreground_shows_start:
+            self._launch_shell = await asyncio.to_thread(self._read_pane_command)
 
         # Build properly escaped command string
         command = self._build_claude_command(profile)
+        await self._check_context_launch(command, init_timeout)
 
         # Prevent the bypass permissions dialog from appearing (settings-based
         # fix), but only when this command can show it, and never by replacing a
@@ -2012,8 +2121,38 @@ class ClaudeCodeProvider(BaseProvider):
         # proceeds anyway rather than failing init).
         await self.wait_until_input_ready()
 
+        await asyncio.to_thread(self._share_launch_shell_with_input_guard)
+
         self._initialized = True
         return True
+
+    def _share_launch_shell_with_input_guard(self) -> None:
+        """Let CAO refuse input once this pane is back at its shell.
+
+        The guard in ``terminal_service`` refuses input while the pane's
+        foreground process has the name in ``shell_baseline``. That is only
+        right if a running Claude shows another name, and it does not always: a
+        ``claude`` that is a bash script which does not ``exec`` the real program
+        shows ``bash`` for its whole life. So this runs once Claude is ready and
+        compares the two names. If they are equal, or one could not be read, the
+        guard stays off and input is delivered as before.
+
+        The name stays the one of this launch. If a person later starts Claude
+        again in the pane through such a script, its input is refused, as for
+        Codex.
+        """
+        current = self._read_pane_command()
+        if self._launch_shell and current and current != self._launch_shell:
+            self.shell_baseline = self._launch_shell
+            return
+        logger.info(
+            "Terminal %s: the pane's foreground process is %s with Claude Code running and was "
+            "%s before the launch; CAO cannot tell from it when Claude Code exits, so input "
+            "is not checked for that",
+            self.terminal_id,
+            current,
+            self._launch_shell,
+        )
 
     def _busy_with_evidence_of_real_work(self) -> bool:
         """At the readiness deadline: is this a working supervisor, not a failed start?

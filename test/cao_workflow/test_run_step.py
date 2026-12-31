@@ -204,7 +204,7 @@ class TestSuccessPath:
     def test_returns_step_handle_from_response(self, full_env, monkeypatch):
         captured_body = {}
 
-        def fake_post(url, body, timeout=None):
+        def fake_post(url, body, timeout=None, bearer=None):
             captured_body.update(body)
             return _success_response(terminal_id="term-42", last_message="done", status="COMPLETED")
 
