@@ -6,8 +6,8 @@ import type { BacklogHold, BacklogNeed, BacklogOpenItem, BacklogOverview } from 
 export interface TaskRow {
   id: string
   title: string
-  /** What the user is asked, as its author wrote it. */
-  ask?: string
+  /** What the user is asked, as its author wrote it. One command answers all of it. */
+  asks?: string[]
   text: string
   /** Since when, in epoch ms; the page shows it as a duration. */
   since?: number | null
@@ -105,27 +105,36 @@ function waitingText(item: BacklogOpenItem, titles: Map<string, string>): string
   }
 }
 
-function approvalText({ group, approves = 1, without_check, invalid_check }: BacklogNeed): string {
+function approvalText(need: BacklogNeed): string {
+  const { group, approves = 1, without_check, invalid_check } = need
+  const many = approves > 1
   // The server refuses to approve a task that has no valid check, and with it the whole group.
-  if (without_check) return `New, but “${without_check}” has no check that says when it is done. Add one with cao backlog set-check, then you can say yes`
-  if (invalid_check) return `New, but the check of “${invalid_check}” is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
+  if (without_check) return `New, but “${without_check}” (${need.without_check_key}) has no check that says when it is done. Add one with cao backlog set-check, then you can say yes`
+  if (invalid_check) return `New, but the check of “${invalid_check}” (${need.invalid_check_key}) is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
+  if (need.unprintable_group) return `New${many ? `, and ${approves - 1} more` : ''}. The name of ${many ? 'their' : 'its'} group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key`
+  if (need.not_checked) return `New${many ? `, and ${approves - 1} more` : ''}. CAO has not looked at ${many ? 'their checks' : 'its check'} here, because too many tasks wait for a yes. In a terminal, cao backlog approve looks at ${many ? 'them' : 'it'}`
   if (group == null) return 'New. It can start after your yes'
-  return `New${approves > 1 ? `, and ${approves - 1} more` : ''} in the group “${group}”. ${approves > 1 ? 'They' : 'It'} can start after your yes`
+  return `New${many ? `, and ${approves - 1} more` : ''} in the group “${group}”. ${many ? 'They' : 'It'} can start after your yes`
 }
 
 function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
   const known = NEEDS[need.reason]
-  const delivered = open.some(item => item.item_id === need.item_id && item.rule === 'attempt_delivered')
+  const item = need.item_id ? open.find(entry => entry.item_id === need.item_id) : undefined
+  const asks = need.asks ?? (need.ask ? [need.ask] : [])
+  const all = asks.length > 1 ? `all ${asks.length} questions` : ''
+  const text = need.reason === 'approval_required' ? approvalText(need)
+    : need.reason === 'person_accept' ? `${item?.rule === 'attempt_delivered' ? 'The work is delivered. ' : ''}It needs your OK${all && `, one for ${all}`}`
+    : known?.text ?? 'It waits for you'
   return {
     id: need.id,
     title: known?.title ?? need.title ?? 'Something needs you',
-    ask: need.ask,
-    text: need.reason === 'approval_required' ? approvalText(need)
-      : need.reason === 'person_accept' ? `${delivered ? 'The work is delivered. ' : ''}It needs your OK`
-      : known?.text ?? 'It waits for you',
+    asks,
+    text: item?.late ? `${text}. It is late` : text,
+    late: Boolean(item?.late),
     since: Date.parse(need.waiting_since),
-    action: need.without_check || need.invalid_check ? undefined : need.action,
-    how: need.reason === 'approval_required' && need.group != null ? 'Run this to say yes to the whole group.' : known?.how,
+    action: need.action,
+    how: all ? `This answers ${all}. If all of it is good, run this to say so. If not, tell your agent what to change.`
+      : need.reason === 'approval_required' && need.group != null ? 'Run this to say yes to the whole group.' : known?.how,
   }
 }
 

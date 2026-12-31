@@ -91,14 +91,37 @@ describe('the five parts', () => {
   })
 
   it.each([
-    ['a task with no check', 'without_check', '“Tag the release” has no check that says when it is done. Add one with cao backlog set-check'],
-    ['a check that is no longer valid', 'invalid_check', 'the check of “Tag the release” is no longer valid. Set a new one with cao backlog set-check'],
-  ])('offers no approval that the server would refuse: %s', async (_name, field, why) => {
-    const needs_you = backlog.overview.needs_you.map(need => need.reason === 'approval_required' ? { ...need, [field]: 'Tag the release' } : need)
+    ['a task with no check', { without_check: 'Tag it', without_check_key: 'release:tag' }, '“Tag it” (release:tag) has no check that says when it is done. Add one with cao backlog set-check'],
+    ['a check that is no longer valid', { invalid_check: 'Tag it', invalid_check_key: 'release:tag' }, 'the check of “Tag it” (release:tag) is no longer valid. Set a new one with cao backlog set-check'],
+    ['checks it did not look at', { not_checked: true }, 'CAO has not looked at their checks here, because too many tasks wait for a yes. In a terminal, cao backlog approve looks at them'],
+    ['a name that can’t be pasted', { unprintable_group: true, group: 'a\u0003b' }, 'The name of their group has hidden characters, so there is no command to copy. In a terminal, approve each task by its key'],
+  ])('offers no approval command, and says why: %s', async (_name, changes, why) => {
+    const needs_you = backlog.overview.needs_you.map(({ action, ...need }) => need.reason === 'approval_required' ? { ...need, ...changes } : { ...need, action })
     await open({ [OVERVIEW]: overview({ needs_you }) })
     const text = row('Waits for you', 'Write the release notes')
     expect(text).toContain(why)
-    expect(text).not.toContain('cao backlog approve')
+    expect(text).not.toContain('Run this')
+    expect(rows('Waits for you')).toHaveLength(3)
+  })
+
+  it('shows every question that one command answers, and says so', async () => {
+    const asks = ['Is the text right?', 'Is it easy to read?']
+    const needs_you = backlog.overview.needs_you.map(need => need.reason === 'person_accept' ? { ...need, ask: asks[0], asks } : need)
+    await open({ [OVERVIEW]: overview({ needs_you }) })
+    const text = row('Waits for you', 'Check the new start page')
+    for (const ask of asks) expect(text).toContain(ask)
+    expect(text).toContain('It needs your OK, one for all 2 questions')
+    expect(text).toContain('This answers all 2 questions. If all of it is good, run this to say so.')
+  })
+
+  it('says that a task which waits for the user is late too', async () => {
+    const late = { reason: 'ready_too_long', simulated: true }
+    const open_ = backlog.overview.open.map(item => item.item_id === 'i-page' ? { ...item, state: 'ready', rule: 'eligible', late } : item)
+    await open({ [OVERVIEW]: overview({ open: open_ }) })
+    expect(row('Waits for you', 'Check the new start page')).toContain('It needs your OK. It is late')
+    expect(row('Waits for you', 'Choose the text')).not.toContain('late')
+    expect(screen.getByText(/^3 things wait for you \(1 is late\)\. 4 tasks are being worked on, 2 can start \(1 is late\)/)).toBeInTheDocument()
+    expect(rows('Can start now')).toHaveLength(2)
   })
 
   it('shows what waits for the user even if its task is not in the capped list', async () => {
@@ -187,7 +210,7 @@ describe('the five parts', () => {
 
   it('says when the list is cut', async () => {
     await open({ '/backlog/workplaces/demo/overview': overview({ open_truncated: true }) })
-    expect(screen.getByText(/more open tasks than this page shows/)).toBeInTheDocument()
+    expect(screen.getByText(/more open tasks than this page shows/)).toHaveTextContent('In a terminal, cao backlog list --workplace demo lists all tasks, 100 at a time. For the next 100, add --after= and the “Next cursor” that it prints.')
   })
 
   it('has a friendly line when nothing waits', async () => {
@@ -241,12 +264,6 @@ describe('copy', () => {
     fireEvent.click(part('Waits for you').getAllByRole('button', { name: /^Copy the command/ })[0])
     await flush()
     expect(screen.getByText('Not copied')).toBeInTheDocument()
-  })
-
-  it('names the part of a command that the user must fill in', async () => {
-    const unbound = { kind: 'backlog_workplace', id: 'n', waiting_since: '2026-12-28T22:10:00+00:00', workplace: 'demo', reason: 'conductor_unbound', who: 'user', action: 'cao conductor backlog set --workplace demo <session>' }
-    await open({ [OVERVIEW]: overview({ needs_you: [unbound] }) })
-    expect(rows('Waits for you')[0]).toContain('Put the right name in place of <session>.')
   })
 })
 

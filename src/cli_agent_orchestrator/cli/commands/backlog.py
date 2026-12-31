@@ -558,9 +558,12 @@ def needs_you(workplace, as_json):
         return
     for row in value["items"]:
         mark = "  (simulated)" if row.get("simulated") else ""
+        action = row.get(
+            "action", "no command: approve its items by key, the group name can't be pasted"
+        )
         click.echo(
             f"{row['reason']}  {row.get('key', row['workplace'])}  since {row['waiting_since']}"
-            f"  {row['action']}{mark}"
+            f"  {action}{mark}"
         )
         for name in ("group", "ask"):
             if name in row:

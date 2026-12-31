@@ -1184,10 +1184,18 @@ export interface BacklogNeed {
   title?: string
   group?: string
   ask?: string
-  /** For an approval: how many items it covers, and the titles of one that has no check and one whose check is no longer valid. */
+  /** Every question that one acceptance answers. */
+  asks?: string[]
+  /** For an approval: how many items it covers, and one that has no check and one whose check is no longer valid. */
   approves?: number
   without_check?: string | null
+  without_check_key?: string | null
   invalid_check?: string | null
+  invalid_check_key?: string | null
+  /** The server did not look at the checks, because the list is long. */
+  not_checked?: boolean
+  /** The group's name has characters that can't be pasted. */
+  unprintable_group?: boolean
   action?: string
 }
 

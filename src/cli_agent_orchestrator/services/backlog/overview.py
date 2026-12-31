@@ -15,6 +15,8 @@ OPEN_LIMIT = 500
 DONE_LIMIT = 10
 # Dependencies and holds shown per item. The counts beside them are complete.
 BLOCKER_LIMIT = 5
+# Conditions of unapproved checks that one answer looks at. Each can read links on a slow disk.
+CONDITION_LIMIT = 200
 
 # `state_changed` is recorded whenever the rule changes, so the latest one dates the current rule.
 # A late item is there at any place in the order: only its own row says that it is late.
@@ -94,47 +96,70 @@ def _needs_you(
     ids = tuple(row["item_id"] for row in found if "item_id" in row)
     items = store.blocker_rows(connection, slug, "backlog_items", "item_id", ids)
     root = store.workplace(connection, slug).root
+    left = CONDITION_LIMIT
     for row in found:
         if "item_id" in row:
             row["title"] = items[row["item_id"]]["title"]
         if row["reason"] == "person_accept":
-            row["ask"] = _ask(json.loads(items[row["item_id"]]["check_spec"]))
+            # One acceptance answers all of them.
+            row["asks"] = _asks(json.loads(items[row["item_id"]]["check_spec"]))
+            row["ask"] = row["asks"][0]
         if row["reason"] == "approval_required":
-            row |= _approval(connection, slug, root, row["item_id"], row.get("group"))
-            if row["without_check"] is not None or row["invalid_check"] is not None:
+            fields, looked_at = _approval(
+                connection, slug, root, row["item_id"], row.get("group"), left
+            )
+            left -= looked_at
+            row |= fields
+            if row["without_check"] or row["invalid_check"] or row["not_checked"]:
                 row.pop("action", None)
     return found
 
 
 def _approval(
-    connection: sqlite3.Connection, slug: str, root: str, item_id: str, group: str | None
-) -> dict[str, Any]:
-    """How many items the approval covers, and the ones that make the server refuse it.
+    connection: sqlite3.Connection,
+    slug: str,
+    root: str,
+    item_id: str,
+    group: str | None,
+    left: int,
+) -> tuple[dict[str, Any], int]:
+    """What the approval covers and what makes the server refuse it, and the conditions looked at.
 
-    Those are an item with no check, and one whose check was valid once but isn't any more. The
-    server validates each check again when it approves, so this does the same.
+    It refuses an item with no check, and one whose check was valid once but isn't any more. The
+    server validates each check again when it approves, so this does the same. With more than
+    ``left`` conditions it looks at none, so a big group leaves the limit to the rows after it.
     """
     which, value = ("i.item_id", item_id) if group is None else ("i.group_name", group)
     covered = [
-        (row["title"], json.loads(row["check_spec"]) if row["check_spec"] is not None else None)
+        (row, json.loads(row["check_spec"]) if row["check_spec"] is not None else None)
         for row in connection.execute(
-            f"""SELECT i.title, i.check_spec FROM backlog_items i
+            f"""SELECT i.title, i.item_key, i.check_spec FROM backlog_items i
                 JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
                 WHERE i.workplace=? AND {which}=? AND i.approved_at IS NULL
-                  AND p.state NOT IN ('done','cancelled') ORDER BY i.title""",
+                  AND p.state NOT IN ('done','cancelled') ORDER BY i.title, i.item_key""",
             (slug, value),
         )
     ]
-    invalid = (
-        title
-        for title, check in covered
-        if check is not None and facts.validated_hash(check, root) is None
+    conditions = sum(len(list(facts.leaves(check))) for _, check in covered if check is not None)
+    looks = conditions <= left
+    bare = next((row for row, check in covered if check is None), None)
+    invalid = next(
+        (
+            row
+            for row, check in covered
+            if looks and check is not None and facts.validated_hash(check, root) is None
+        ),
+        None,
     )
     return {
         "approves": len(covered),
-        "without_check": next((title for title, check in covered if check is None), None),
-        "invalid_check": next(invalid, None),
-    }
+        "without_check": bare["title"] if bare else None,
+        "without_check_key": bare["item_key"] if bare else None,
+        "invalid_check": invalid["title"] if invalid else None,
+        "invalid_check_key": invalid["item_key"] if invalid else None,
+        "not_checked": not looks,
+        "unprintable_group": group is not None and not group.isprintable(),
+    }, (conditions if looks else 0)
 
 
 def _open_items(
@@ -165,7 +190,7 @@ def _open_items(
             "since": row["entered_at"],
             "ready_since": projection.ready_since,
             "park_reason": item.park_reason,
-            "ask": _ask(item.check),
+            "ask": next(iter(_asks(item.check)), None),
             "dependency_count": len(projection.dependency_ids),
             "dependencies": [
                 {"key": entry["item_key"], "title": entry["title"]} for entry in dependencies
@@ -191,11 +216,12 @@ def _open_items(
     return [render(*entry) for entry in entries]
 
 
-def _ask(check: Any) -> str | None:
-    """What the check asks the operator, or None when it has no person leaf for them."""
+def _asks(check: Any) -> list[str]:
+    """What the check asks the operator, each question once. Empty when no leaf is for them."""
     if not isinstance(check, dict):
-        return None
-    return next((leaf["ask"] for leaf in facts.leaves(check) if person_rows.own_leaf(leaf)), None)
+        return []
+    own = (leaf["ask"] for leaf in facts.leaves(check) if person_rows.own_leaf(leaf))
+    return list(dict.fromkeys(own))
 
 
 def _pull_requests(item: Item, projection: Projection) -> list[dict[str, Any]]:

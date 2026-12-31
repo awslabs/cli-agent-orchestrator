@@ -162,7 +162,10 @@ function Tasks({ overview, error, onOpenAgent }: { overview: BacklogOverview; er
   const parts = taskParts(overview, now)
   const { you, working, ready, waiting } = parts
   const done: TaskRow[] = overview.done.map(item => ({ id: item.item_id, title: item.title, text: `${duration(now - item.done_at)} ago` }))
-  const late = ready.filter(row => row.late).length
+  const late = (rows: TaskRow[]) => {
+    const count = rows.filter(row => row.late).length
+    return count ? ` (${count} ${count === 1 ? 'is' : 'are'} late)` : ''
+  }
   const at = overview.computed_at
   const age = at === null ? 0 : now - at
   const clock = at === null ? '' : new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -195,11 +198,11 @@ function Tasks({ overview, error, onOpenAgent }: { overview: BacklogOverview; er
       {banner}
       <div>
         <p className="text-lg text-white">
-          {you.length ? `${things(you.length, 'thing waits', 'things wait')} for you.` : 'Nothing waits for you.'}
-          {` ${things(working.length, 'task is', 'tasks are')} being worked on, ${ready.length} can start${late ? ` (${late} ${late === 1 ? 'is' : 'are'} late)` : ''}, ${things(waiting.length, 'waits', 'wait')} for something else.`}
+          {you.length ? `${things(you.length, 'thing waits', 'things wait')} for you${late(you)}.` : 'Nothing waits for you.'}
+          {` ${things(working.length, 'task is', 'tasks are')} being worked on, ${ready.length} can start${late(ready)}, ${things(waiting.length, 'waits', 'wait')} for something else.`}
         </p>
         {at !== null && <p className="text-sm text-gray-400">{`List from ${clock}, ${duration(age)} ago`}</p>}
-        {overview.open_truncated && <p className="text-sm text-amber-200">There are more open tasks than this page shows. See them all with cao backlog list.</p>}
+        {overview.open_truncated && <p className="text-sm text-amber-200">There are more open tasks than this page shows. In a terminal, <code>cao backlog list --workplace {overview.workplace}</code> lists all tasks, 100 at a time. For the next 100, add <code>--after=</code> and the “Next cursor” that it prints.</p>}
       </div>
       <Part name="Waits for you" rows={you} empty="Nothing waits for you. Enjoy your coffee." highlight onOpenAgent={onOpenAgent} />
       <div className="grid gap-5 lg:grid-cols-2">
@@ -252,13 +255,12 @@ function Part({ name, rows, empty, total = rows.length, highlight, onOpenAgent }
 }
 
 function Row({ row, onOpenAgent }: { row: TaskRow; onOpenAgent: (id: string) => void }) {
-  const blank = row.action?.match(/<\w+>/)?.[0]
   const age = row.since ? `for ${duration(Date.now() - row.since)}` : ''
   return (
     <li className={`px-4 py-3 ${row.action ? 'gap-5 lg:grid lg:grid-cols-2 lg:items-center' : ''}`}>
       <div className="min-w-0 wrap-anywhere">
         <p className="text-base font-medium text-gray-100">{row.title}</p>
-        {row.ask && <p className="text-base text-gray-200">{row.ask}</p>}
+        {row.asks?.map(ask => <p key={ask} className="text-base text-gray-200">{ask}</p>)}
         <p className={`text-sm ${row.late ? 'text-amber-300' : 'text-gray-400'}`}>
           {row.agent ? <AgentLink agent={row.agent} onOpenAgent={onOpenAgent} /> : row.text}
           {age && ` · ${age}`}
@@ -268,7 +270,6 @@ function Row({ row, onOpenAgent }: { row: TaskRow; onOpenAgent: (id: string) => 
         <div className="mt-2 min-w-0 lg:mt-0">
           {row.how && <p className="mb-1 text-sm text-gray-300">{row.how}</p>}
           <Command text={row.action} label={row.title} />
-          {blank && <p className="mt-1 text-sm text-gray-400">Put the right name in place of {blank}.</p>}
         </div>
       )}
     </li>

@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import sqlite3
+import subprocess
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -702,13 +703,13 @@ def test_every_reason_is_listed_in_order_with_its_action(cao, tmp_path, clock):
             "workplace": "demo",
             "reason": "conductor_unbound",
             "who": "user",
-            "action": "cao conductor backlog set --workplace demo <session>",
+            "action": "cao conductor backlog set --workplace demo",
         },
         item(
             "g-1",
             "approval_required",
             first,
-            cao_backlog("approve", "--group g1"),
+            cao_backlog("approve", "--group=g1"),
             ":g1",
             group="g1",
         ),
@@ -788,17 +789,25 @@ def test_one_approval_row_per_group_from_its_oldest_item(cao, tmp_path, clock):
         ("other", iso(T0 + 60 * SECOND)),
     ]
     assert found[0]["id"].endswith(":approval_required:my group")
-    # A name with a space is text, so it goes in its own field and never in the command.
-    assert found[0]["action"] == "cao backlog approve --workplace demo --group <group>"
+    assert found[0]["action"] == "cao backlog approve --workplace demo '--group=my group'"
     assert [row["group"] for row in found] == ["my group", "g2"]
-    assert found[1]["action"] == "cao backlog approve --workplace demo --group g2"
+    assert found[1]["action"] == "cao backlog approve --workplace demo --group=g2"
 
 
 @pytest.mark.parametrize(
-    "text", ["touch PWNED #", "echo hi\ntouch PWNED #", "$(touch PWNED)", "'; touch PWNED; '", "-x"]
+    "text",
+    [
+        "touch PWNED #",
+        "<group>",
+        "$(touch PWNED)",
+        "`touch PWNED`",
+        "'; touch PWNED; '",
+        "-x",
+        "é!",
+    ],
 )
-def test_no_action_carries_text_an_agent_can_write(cao, tmp_path, clock, text):
-    """People paste `action` into a shell, so a hold's ask and a group stay in their own fields."""
+def test_a_pasted_command_names_the_real_group_and_runs_nothing_else(cao, tmp_path, clock, text):
+    """People paste `action` into a shell. A hold's ask stays in its own field."""
     _, settings, _ = cao
     configure(settings, DRY)
     with client() as api:
@@ -808,8 +817,25 @@ def test_no_action_carries_text_an_agent_can_write(cao, tmp_path, clock, text):
         refresh(api)
         approve, release = needs(api)
     assert (approve["group"], release["ask"]) == (text, text)
-    assert approve["action"] == "cao backlog approve --workplace demo --group <group>"
     assert release["action"] == (f"cao backlog release --workplace demo a-1 {hold['request_id']}")
+    script = "cao() { printf '%s\\0' \"$@\"; }\n" + approve["action"]
+    shell = subprocess.run(["sh", "-c", script], cwd=tmp_path, capture_output=True, check=True)
+    words = shell.stdout.decode().split("\0")[:-1]
+    assert words == ["backlog", "approve", "--workplace", "demo", f"--group={text}"]
+    assert not (tmp_path / "PWNED").exists()
+
+
+@pytest.mark.parametrize("text", ["echo hi\ntouch PWNED #", "a\x03b", "a\x1b[31mb", "a\u202eb"])
+def test_a_group_name_with_hidden_characters_gets_no_command(cao, tmp_path, clock, text):
+    """A terminal can act on a control character before the shell sees the quotes."""
+    _, settings, _ = cao
+    configure(settings, DRY)
+    with client() as api:
+        start(api, tmp_path, clock)
+        add(api, "draft", group=text)
+        refresh(api)
+        (row,) = needs(api)
+    assert (row["reason"], row["group"], "action" in row) == ("approval_required", text, False)
 
 
 def test_an_approval_row_dates_from_when_the_item_entered_the_rule(cao, tmp_path, clock):
@@ -1177,9 +1203,11 @@ def test_the_needs_you_leaf_prints_rows_and_json(cao, tmp_path, clock, monkeypat
             ["user_hold", "held"],
             ["late", "a-1"],
         ]
-        assert "cao conductor backlog set --workplace demo <session>" in lines[0]
+        assert lines[0].endswith("  cao conductor backlog set --workplace demo")
         # Text someone wrote has its own line, apart from the command, with no control character.
-        assert lines[1].endswith("  cao backlog approve --workplace demo --group <group>")
+        assert lines[1].endswith(
+            "  no command: approve its items by key, the group name can't be pasted"
+        )
         assert lines[2] == "    group: g?[31m??1??2"
         assert "cao backlog release --workplace demo held " in lines[3]
         assert lines[4] == "    ask: Pick?$(touch x)??"
