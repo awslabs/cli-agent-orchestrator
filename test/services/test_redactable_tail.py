@@ -104,9 +104,9 @@ class TestRedactableTail:
 
         It relies on three facts: no value holds a line end, only blanks, ``:`` and ``=``
         can fill a gap that has no bound, and no keyword part is longer than
-        ``_KEYWORD_MAX_CHARS``. ``_LOST_MATCH`` relies on the first two as well. Check them for the new pattern, add its keyword to
-        ``_MATCH_STARTS`` in ``secret_gate`` and to ``CONTEXTS``, ``LOST`` and ``KEYWORDS``
-        here, then update this list.
+        ``_KEYWORD_MAX_CHARS``. ``_LOST_MATCH`` relies on the first two as well. Check them
+        for the new pattern, add its keyword to ``_MATCH_STARTS`` in ``secret_gate`` and to
+        ``CONTEXTS``, ``LOST`` and ``KEYWORDS`` here, then update this list.
         """
         found = {
             name: pattern.pattern

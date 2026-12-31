@@ -588,8 +588,9 @@ _MATCH_STARTS = (
     *("awssecret", "awsaccess", "AKIA" + "0" * 16),
 )
 _MISSING_TEXTS = tuple(sorted({text[:n] for text in _MATCH_STARTS for n in range(len(text) + 1)}))
-# The most that a match which starts in the missing text can hide of the text after it: the rest
-# of a keyword or of a value, separators, and a value.
+# What a match that starts in the missing text can hide of the text after it: the rest of a
+# keyword or of a value, separators, and a value. Known limit: the words around an AWS secret can
+# take a match further than this.
 _LOST_MATCH = re.compile(r"\s*\S*[\s:=]*\S*")
 
 
@@ -611,10 +612,10 @@ def redactable_tail(data: bytes, start: int = 0, *, dropped: bool) -> str:
     The cut is after a line end, so the rest of a cut line is dropped whatever its
     length. A keyword and its value can stand on two lines (``token:`` and then the
     value), so two more things must hold: the tail redacts to the same text alone as it
-    does after the context, and the missing text cannot have ended in the keyword of the
-    tail's first value. If not, the cut moves on: to the next line, then in growing
-    steps, but never over more than half of what is left. So the number of tries stays
-    small, and a short text keeps its end. Returns ``""`` when no cut that was tried is safe.
+    does after the context, and no match that starts in the missing text can make the
+    tail's first value one to redact. If not, the cut moves on: to the next line, then in
+    growing steps, but never over more than half of what is left. So the number of tries
+    stays small, and a short text keeps its end. Returns ``""`` when no cut that was tried is safe.
     """
     if start <= 0 and not dropped:
         return data.decode("utf-8", errors="replace")
