@@ -179,6 +179,8 @@ class OmpProvider(BaseProvider):
         self._own_error_reported = False
         # When a message was sent after a failed turn; see _program_status_verdict.
         self._retry_since: Optional[float] = None
+        # Whether OMP reported ``idle`` since that message; see record_status_chunk.
+        self._retry_idle_seen = False
         self._osc_carry = ""
 
     @property
@@ -606,9 +608,10 @@ class OmpProvider(BaseProvider):
     def _end_retry(self) -> None:
         """End the wait that :meth:`mark_failed_turn_retry` starts.
 
-        A turn report, a ready report after the timeout and cleanup end it. The timeout alone
-        does not: ERROR stays the verdict, and a caller that drops it must not stop the
-        re-check. The next message starts it again, as the last report is still the old one.
+        A turn report, a ready report after the timeout (but not a first ``idle``) and cleanup
+        end it. The timeout alone does not: ERROR stays the verdict, and a caller that drops it
+        must not stop the re-check. The next message starts it again, as the last report is
+        still the old one.
         """
         self._retry_since = None
         self.status_recheck_on_empty_buffer = False
@@ -631,6 +634,7 @@ class OmpProvider(BaseProvider):
         super().mark_input_received()
         if self._retry_since is not None:
             self._retry_since = time.monotonic()
+        self._retry_idle_seen = False
         self._own_error_reported = False
         self._turns += 1
         self._awaiting_turn = True
@@ -656,14 +660,20 @@ class OmpProvider(BaseProvider):
         if self._retry_since is not None:
             # Only a report shows the retried turn: a drawn spinner can come before it, while
             # the last report is still the failed turn's. The turn can fail or ask at once.
-            # OMP reports ``idle`` as it accepts a paste, so ``idle`` and ``done`` count only
-            # once the wait has run out: then they lift ERROR, as after any failed turn.
+            # ``idle`` and ``done`` count only once the wait has run out: then they lift ERROR,
+            # as after any failed turn. But OMP reports ``idle`` as it accepts a paste, also
+            # late, just before the turn runs. So the first ``idle`` after the message never
+            # counts: ERROR stays until the turn ends or a later ``idle``.
             ends = {"working", "error", "blocked"}
             if self._retry_overdue():
-                ends |= {"idle", "done"}
+                ends.add("done")
+                if self._retry_idle_seen:
+                    ends.add("idle")
             if ends.intersection(states):
                 self._end_retry()
                 self._turn_activity_seen = True
+            elif "idle" in states:
+                self._retry_idle_seen = True
         elif self._awaiting_turn and not self._turn_activity_seen:
             self._turn_activity_seen = "working" in states or bool(
                 _ACTIVITY_CANDIDATE.search(data)

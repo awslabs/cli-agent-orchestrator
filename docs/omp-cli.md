@@ -119,6 +119,9 @@ row). OMP reports `idle` once more as it accepts the paste, the tail of the
 previous screen can still look ready, and an earlier turn's `done` or `error`
 is no verdict for the new one.
 
+A retry from the web dashboard after a failed turn needs OMP 18.8.7 or later with
+`terminal.programStatus` on (the default), because CAO relies on OMP's own reports.
+
 After a failed turn, OMP reports `error` and still runs. CAO then types a
 message from the web dashboard if all of the conditions below hold. The dashboard
 asks for this with `allow_failed_turn=true` on `POST /terminals/<terminal-id>/input`,
@@ -141,9 +144,11 @@ message (a slash command, a swallowed paste, a slow start), the next status read
 gives `ERROR`. Another message sent within those 15 seconds restarts the wait.
 After that `ERROR`:
 
-- The next `idle` or `done` report lifts the `ERROR`. If OMP sent that `idle`
-  because it accepted the message late, the status reads `COMPLETED` while the turn
-  runs, as for a turn started by hand in the pane.
+- The next `done` report lifts the `ERROR`. An `idle` report lifts it only if OMP
+  already sent an `idle` since the message. OMP sends the first one as it accepts the
+  message, and the turn can start right after it.
+- A turn that you then start by hand in the pane can read `COMPLETED` while it runs,
+  because its first `idle` lifts the `ERROR`. The same happens after any failed turn.
 - A `working` report does not lift the `ERROR`. The status stays `ERROR` until the
   turn ends or asks something.
 - CAO types nothing more until OMP sends a new `error` report or leaves `ERROR`.

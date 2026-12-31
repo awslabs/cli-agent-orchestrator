@@ -826,6 +826,43 @@ def test_omp_ready_report_after_the_timeout_lifts_error(make_world, omp_retry, s
     assert after_retry == plain.monitor.get_status(TID) == TerminalStatus.COMPLETED
 
 
+@pytest.mark.parametrize("read_error", [True, False])
+def test_omp_late_accept_does_not_read_completed_while_the_turn_runs(omp_retry, read_error):
+    """OMP reports ``idle`` as it accepts a message, also after the timeout, then ``working``."""
+    world, clock = omp_retry
+    clock[0] += 16.0
+    if read_error:
+        assert world.monitor.get_status(TID) == ERROR
+    for state in ("idle", "working"):
+        reports(world, state)
+        # The inbox holds messages in ERROR, so it types nothing into the running turn.
+        assert world.monitor.get_status(TID) == ERROR
+    reports(world, "done")
+    assert world.monitor.get_status(TID) == TerminalStatus.COMPLETED
+
+
+def test_omp_late_idle_without_a_turn_is_still_bounded(omp_retry):
+    """No status read came first: the ``idle`` must not bring back an endless PROCESSING."""
+    world, clock = omp_retry
+    clock[0] += 16.0
+    reports(world, "idle")
+    assert world.monitor.get_status(TID) == ERROR
+    reports(world, "idle")
+    assert world.monitor.get_status(TID) == TerminalStatus.COMPLETED
+
+
+def test_omp_second_send_waits_for_its_own_idle(omp_retry):
+    """The first message's ``idle`` does not count as the second message's."""
+    world, clock = omp_retry
+    reports(world, "idle")
+    terminal_service.dispatch_input(TID, "second")
+    clock[0] += 16.0
+    reports(world, "idle", "working")
+    assert world.monitor.get_status(TID) == ERROR
+    reports(world, "done")
+    assert world.monitor.get_status(TID) == TerminalStatus.COMPLETED
+
+
 @pytest.mark.parametrize("state", ["idle", "done"])
 def test_omp_ready_report_inside_the_window_does_not_end_the_wait(omp_retry, state):
     """OMP reports ``idle`` as it accepts a paste, so early it says nothing of the new turn."""
