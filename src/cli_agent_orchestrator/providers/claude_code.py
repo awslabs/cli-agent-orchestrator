@@ -1289,8 +1289,6 @@ class ClaudeCodeProvider(BaseProvider):
             "|CLAUDE_CODE_EFFORT_LEVEL'"
             ") 2>/dev/null"
         )
-        if self._telemetry_settings:
-            claude_cmd = telemetry_launch.check_line(self.terminal_id) + claude_cmd
         return f"{unset_cmd}; {claude_cmd}"
 
     async def _check_context_launch(self, command: str, timeout: float) -> None:
@@ -2075,9 +2073,15 @@ class ClaudeCodeProvider(BaseProvider):
         # thread (see _handle_startup_prompts' own docstring, #451) so this
         # single subprocess exec can't add to the same event-loop-blocking
         # pileup under concurrent session creation.
+        # Keep the telemetry shell step out of the context and permission checks.
+        launch_command = command
+        if self._telemetry_settings:
+            unset, separator, invocation = command.partition("; ")
+            telemetry_check = telemetry_launch.check_line(self.terminal_id)
+            launch_command = f"{unset}{separator}{telemetry_check}{invocation}"
         status_monitor.notify_input_sent(self.terminal_id)
         await asyncio.to_thread(
-            get_backend().send_keys, self.session_name, self.window_name, command
+            get_backend().send_keys, self.session_name, self.window_name, launch_command
         )
 
         # Handle startup prompts (bypass permissions + workspace trust).
