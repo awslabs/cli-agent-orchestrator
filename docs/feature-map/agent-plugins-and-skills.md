@@ -140,11 +140,22 @@ for collision and ownership rules.
   symlink at `SKILLS_DIR/<name>` unless `--force` is passed
   (`cli/commands/skills.py:146-148`). **Fix:** pass `--force` if you intend to replace
   the installed skill (and take ownership if a plugin previously projected it).
+- **A mount blocks skill removal or replacement.** `cao skills remove <name>` and
+  `cao skills add <folder> --force` stop before deleting files when a mount is at or below
+  the installed skill (`_require_no_mount()` in `cli/commands/skills.py`). If CAO says
+  `Cannot remove a skill with a mount in it`, unmount the path in the message and retry.
+- **A sticky folder can block skill removal.** `cao skills remove <name>`, or
+  `cao skills add <folder> --force` when the store is its own mount, checks for entries
+  protected by the sticky bit before removing files (`_require_not_sticky()` in
+  `cli/commands/skills.py`). If CAO says `Cannot remove what another user owns in a sticky
+  folder`, ask the owner of the entry or folder to remove or replace the skill.
 - **A projected skill refuses direct removal.** Uninstall its plugin, or use
   `cao skills add <folder> --force` to replace the projection with your own
   copy. See [projection and collisions](../agent-plugins.md#how-plugin-skills-reach-your-agents).
-- **A skill replacement may ask you to retry.** The operation waits up to 60 s
-  for a concurrent plugin lifecycle operation (`cli/commands/skills.py`).
+- **A skill replacement may ask you to retry.** Adding, replacing or removing a skill
+  waits up to 60 s for a concurrent plugin or skill operation (`_lifecycle_guard()`
+  in `cli/commands/skills.py`). If CAO says `Refusing to change the skill store`,
+  nothing changed. Retry after the concurrent operation finishes.
 - **Symptom:** `cao skills add` / `remove` succeeds, or prints
   `Warning: failed to refresh installed agent prompts: ...`, yet an existing Copilot
   agent still has an old skill catalog. **Cause:** `_refresh_installed_agents()` is
