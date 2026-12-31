@@ -1054,6 +1054,43 @@ def test_first_replacement_archives_all_legacy_entries(service):
     ]
 
 
+def test_first_replacement_archives_each_entry_of_a_windows_file(service):
+    settings_service.set_memory_setting("state.replace", False)
+    store(service, "First é\nline", kind="state", _background_compile=False)
+    saved = store(service, "Second 雪\n\nline", _background_compile=False)
+    path = Path(saved.file_path)
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    settings_service.set_memory_setting("state.replace", True)
+    update = store(service, "Current.")
+    assert [entry["content"] for entry in history(service)["history"]] == [
+        "Current.",
+        "Second 雪\r\n\r\nline",
+        "First é\r\nline",
+    ]
+    asyncio.run(service.restore("status", scope="global", version=version_from(update)))
+    assert history(service)["history"][0]["content"] == "Second 雪\r\n\r\nline"
+
+
+@pytest.mark.parametrize("form", ["version", "compiled"])
+def test_first_replacement_of_a_windows_file_archives_no_header(service, form):
+    settings_service.set_memory_setting("state.replace", False)
+    path = Path(store(service, "First.", kind="state", _background_compile=False).file_path)
+    header, _, entry = path.read_text(encoding="utf-8").partition("\n## ")
+    line = {
+        "version": '<!-- memory-version: {"version":"v","type":"reference","tags":""} -->',
+        "compiled": f"<!-- cao-compiled: {entry[:20]} entries=1 -->",
+    }[form]
+    text = f"{header.rstrip()}\n{line}\n\n## {entry}\n## 2026-01-02T00:00:00Z\nSecond.\n"
+    path.write_bytes(text.replace("\n", "\r\n").encode())
+    settings_service.set_memory_setting("state.replace", True)
+    store(service, "Current.")
+    archived = [entry["content"] for entry in history(service)["history"][1:]]
+    if form == "version":
+        assert archived == ["Second.", "First."]
+    else:  # one compiled text, as in a file with LF
+        assert archived == ["First.\r\n\r\n## 2026-01-02T00:00:00Z\r\nSecond."]
+
+
 def test_failed_publication_leaves_the_old_topic_readable(service, monkeypatch):
     import os
 

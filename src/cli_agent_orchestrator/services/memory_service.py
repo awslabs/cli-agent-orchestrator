@@ -101,6 +101,10 @@ VALID_SEARCH_MODES = ("metadata", "bm25", "hybrid")
 _CANONICAL_ENTRY_HEADING_RE = re.compile(
     r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$", re.MULTILINE
 )
+# The same line in a file that an editor saved with Windows line ends.
+_ENTRY_HEADING_ANY_LINE_END_RE = re.compile(
+    r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)(\r?)$", re.MULTILINE
+)
 _COMPILED_ENTRY_HEADING_RE = re.compile(
     r"^### Entry (?P<timestamp>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z)$",
     re.MULTILINE,
@@ -126,7 +130,7 @@ _LEGACY_ENTRY_HEADING_RE = re.compile(r"^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}
 _COMPILED_MARKER_RE = re.compile(
     r"^<!-- cao-compiled: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z entries=\d+ -->$"
 )
-_VERSION_METADATA_RE = re.compile(r"^<!-- memory-version: (\{[^\n]*\}) -->\n?", re.MULTILINE)
+_VERSION_METADATA_RE = re.compile(r"^<!-- memory-version: (\{[^\n]*\}) -->\r?\n?", re.MULTILINE)
 
 
 def _version_header_end(lines: list[str]) -> int:
@@ -2074,15 +2078,20 @@ class MemoryService:
         if preserve is not None:
             lines = _strip_version_preamble(text).splitlines(keepends=True)
             text = "".join(lines[_version_header_end(lines) :])
-            compiled = bool(_COMPILED_MARKER_RE.fullmatch(text.partition("\n")[0]))
+            first_line, _, below = text.partition("\n")
+            compiled = bool(_COMPILED_MARKER_RE.fullmatch(first_line.removesuffix("\r")))
             if compiled:
-                text = text.partition("\n")[2].removeprefix("\n")
-        matches = list(_CANONICAL_ENTRY_HEADING_RE.finditer(text))
+                text = below.removeprefix("\r\n").removeprefix("\n")
+        heading = (
+            _CANONICAL_ENTRY_HEADING_RE if preserve is None else _ENTRY_HEADING_ANY_LINE_END_RE
+        )
+        matches = list(heading.finditer(text))
         if preserve is not None and (compiled or not matches):
             stamp = matches[0][1] if matches else preserve.strftime("%Y-%m-%dT%H:%M:%SZ")
             if compiled and matches and matches[0].start() == 0:
                 text = text[matches[0].end() :].removeprefix("\n")
-            return [(stamp, text.removesuffix("\n"))] if text else []
+            line_end = f"{matches[0][2]}\n" if matches else "\n"
+            return [(stamp, text.removesuffix(line_end))] if text else []
         if not matches and is_memory_parser_lenient():
             matches = list(_VERSION_SECTION_HEADING_RE.finditer(text))
         sections = []
@@ -2093,7 +2102,8 @@ class MemoryService:
             if preserve is None:
                 body = body.strip()
             else:
-                body = body.removeprefix("\n").removesuffix("\n\n" if has_next else "\n")
+                line_end = f"{match[2]}\n"
+                body = body.removeprefix("\n").removesuffix(line_end * (2 if has_next else 1))
                 if index == 0:
                     body = text[: match.start()] + body
             sections.append((match.group(1), body))
