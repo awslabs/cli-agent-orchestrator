@@ -110,7 +110,8 @@ A question is a hold on you, and `cao backlog release` only ends that wait: neit
 the list has a place for your answer. So tell the answer to your agent first, usually the
 conductor, in its terminal or with a message.
 
-A new item with no check can't be approved, so its row names what is missing and has no command.
+A new item with no check, or with a check that is no longer valid, can't be approved. So its row
+says what is wrong and has no command.
 
 Each part shows 5 items until you choose to see all of them. The page reads the list again every
 30 seconds while its browser tab is visible, and shows what the server's last refresh found. All
@@ -125,8 +126,9 @@ at the top; the browser remembers it.
   refuses, the page says so instead of showing a list.
 - A row has a command only if the server would accept it from you. With an identity provider, that is
   only `release`, for a hold that your login filed itself, and only with write or admin scope.
-- What waits for you has no cap. The other parts hold up to 500 open items together. With more, the
-  page says so, and its first sentence counts only the items it shows.
+- What waits for you and what is late has no cap. The other parts hold the first 500 open items
+  together. If one is missing, the page says so, and its first sentence counts only the items it
+  shows.
 
 ## Enable and run it by hand
 

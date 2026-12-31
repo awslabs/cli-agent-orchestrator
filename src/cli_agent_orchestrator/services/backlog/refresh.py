@@ -356,7 +356,7 @@ class RefreshCoordinator:
     def overview(self, slug: str, *, reader: Principal | None = LOCAL_OPERATOR) -> dict:
         """Every open item and the last ones done, from one read transaction. Writes nothing."""
         with connect(self.database, "read") as connection:
-            body = overview.read(
+            return overview.read(
                 connection,
                 slug,
                 now_ms(),
@@ -364,11 +364,6 @@ class RefreshCoordinator:
                 settings=self.wakes,
                 reader=reader,
             )
-            if self.wakes is not None:
-                late = wakes.late_items(connection, slug, self.wakes)
-                for item in body["open"]:
-                    item["late"] = late.get(item["item_id"])
-            return body
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:

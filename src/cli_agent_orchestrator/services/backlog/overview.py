@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 
 from . import conductor, facts, person_rows, store, tasks, wakes
-from .models import LOCAL_OPERATOR, Attempt, Item, Principal, Projection
+from .models import ITEM_FINAL, LOCAL_OPERATOR, Attempt, Item, Principal, Projection
 
 OPEN_LIMIT = 500
 DONE_LIMIT = 10
@@ -17,14 +17,16 @@ DONE_LIMIT = 10
 BLOCKER_LIMIT = 5
 
 # `state_changed` is recorded whenever the rule changes, so the latest one dates the current rule.
+# A late item is there at any place in the order: only its own row says that it is late.
 _OPEN = f"""
     SELECT v.*, COALESCE((SELECT h.created_at FROM backlog_history h
                           WHERE h.workplace=v.workplace AND h.item_id=v.item_id
                             AND h.kind='backlog.state_changed'
                           ORDER BY h.sequence DESC LIMIT 1), v.computed_at) AS entered_at
-    FROM ({store._ITEM_VIEW} AND p.state NOT IN ('done','cancelled')
-          ORDER BY i.priority DESC, i.item_key LIMIT ?) v
-    ORDER BY v.priority DESC, v.item_key
+    FROM (SELECT o.*, ROW_NUMBER() OVER (ORDER BY o.priority DESC, o.item_key) AS place
+          FROM ({store._ITEM_VIEW} AND p.state NOT IN ('done','cancelled')) o) v
+    WHERE v.place<=? OR v.item_id IN (SELECT value FROM json_each(?))
+    ORDER BY v.place
 """
 
 
@@ -42,7 +44,13 @@ def read(
     ``settings`` are the active wakes'. ``reader`` is who asks, or None if they may change nothing.
     """
     status = store.workplace_status(connection, slug, now)
-    rows = connection.execute(_OPEN, (slug, OPEN_LIMIT + 1)).fetchall()
+    late = wakes.late_items(connection, slug, settings) if settings is not None else None
+    rows = connection.execute(_OPEN, (slug, OPEN_LIMIT, json.dumps(list(late or ())))).fetchall()
+    open_items = _open_items(connection, slug, rows, now, attempts)
+    if late is not None:
+        for item in open_items:
+            item["late"] = late.get(item["item_id"])
+    total = sum(n for state, n in status["counts"].items() if state not in ITEM_FINAL)
     done = connection.execute(
         store._ITEM_VIEW + " AND p.state='done' ORDER BY p.done_at DESC, i.item_key LIMIT ?",
         (slug, DONE_LIMIT),
@@ -52,8 +60,8 @@ def read(
         "computed_at": status["computed_at"],
         "counts": status["counts"],
         "needs_you": _needs_you(connection, slug, settings, attempts, reader),
-        "open": _open_items(connection, slug, rows[:OPEN_LIMIT], now, attempts),
-        "open_truncated": len(rows) > OPEN_LIMIT,
+        "open": open_items,
+        "open_truncated": len(rows) < total,
         "done": [
             {
                 "item_id": row["item_id"],
@@ -85,32 +93,48 @@ def _needs_you(
     ]
     ids = tuple(row["item_id"] for row in found if "item_id" in row)
     items = store.blocker_rows(connection, slug, "backlog_items", "item_id", ids)
+    root = store.workplace(connection, slug).root
     for row in found:
         if "item_id" in row:
             row["title"] = items[row["item_id"]]["title"]
         if row["reason"] == "person_accept":
             row["ask"] = _ask(json.loads(items[row["item_id"]]["check_spec"]))
         if row["reason"] == "approval_required":
-            row |= _approval(connection, slug, row["item_id"], row.get("group"))
-            if row["without_check"] is not None:
+            row |= _approval(connection, slug, root, row["item_id"], row.get("group"))
+            if row["without_check"] is not None or row["invalid_check"] is not None:
                 row.pop("action", None)
     return found
 
 
 def _approval(
-    connection: sqlite3.Connection, slug: str, item_id: str, group: str | None
+    connection: sqlite3.Connection, slug: str, root: str, item_id: str, group: str | None
 ) -> dict[str, Any]:
-    """How many items the approval covers, and one with no check: the server then refuses it."""
+    """How many items the approval covers, and the ones that make the server refuse it.
+
+    Those are an item with no check, and one whose check was valid once but isn't any more. The
+    server validates each check again when it approves, so this does the same.
+    """
     which, value = ("i.item_id", item_id) if group is None else ("i.group_name", group)
-    count, bare = connection.execute(
-        f"""SELECT COUNT(*), MIN(CASE WHEN i.check_spec IS NULL THEN i.title END)
-            FROM backlog_items i
-            JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
-            WHERE i.workplace=? AND {which}=? AND i.approved_at IS NULL
-              AND p.state NOT IN ('done','cancelled')""",
-        (slug, value),
-    ).fetchone()
-    return {"approves": count, "without_check": bare}
+    covered = [
+        (row["title"], json.loads(row["check_spec"]) if row["check_spec"] is not None else None)
+        for row in connection.execute(
+            f"""SELECT i.title, i.check_spec FROM backlog_items i
+                JOIN backlog_projection p ON p.workplace=i.workplace AND p.item_id=i.item_id
+                WHERE i.workplace=? AND {which}=? AND i.approved_at IS NULL
+                  AND p.state NOT IN ('done','cancelled') ORDER BY i.title""",
+            (slug, value),
+        )
+    ]
+    invalid = (
+        title
+        for title, check in covered
+        if check is not None and facts.validated_hash(check, root) is None
+    )
+    return {
+        "approves": len(covered),
+        "without_check": next((title for title, check in covered if check is None), None),
+        "invalid_check": next(invalid, None),
+    }
 
 
 def _open_items(

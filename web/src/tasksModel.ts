@@ -105,9 +105,10 @@ function waitingText(item: BacklogOpenItem, titles: Map<string, string>): string
   }
 }
 
-function approvalText({ group, approves = 1, without_check }: BacklogNeed): string {
-  // The server refuses to approve a task that has no check, and with it the whole group.
+function approvalText({ group, approves = 1, without_check, invalid_check }: BacklogNeed): string {
+  // The server refuses to approve a task that has no valid check, and with it the whole group.
   if (without_check) return `New, but “${without_check}” has no check that says when it is done. Add one with cao backlog set-check, then you can say yes`
+  if (invalid_check) return `New, but the check of “${invalid_check}” is no longer valid. Set a new one with cao backlog set-check, then you can say yes`
   if (group == null) return 'New. It can start after your yes'
   return `New${approves > 1 ? `, and ${approves - 1} more` : ''} in the group “${group}”. ${approves > 1 ? 'They' : 'It'} can start after your yes`
 }
@@ -123,7 +124,7 @@ function needRow(need: BacklogNeed, open: BacklogOpenItem[]): TaskRow {
       : need.reason === 'person_accept' ? `${delivered ? 'The work is delivered. ' : ''}It needs your OK`
       : known?.text ?? 'It waits for you',
     since: Date.parse(need.waiting_since),
-    action: need.without_check ? undefined : need.action,
+    action: need.without_check || need.invalid_check ? undefined : need.action,
     how: need.reason === 'approval_required' && need.group != null ? 'Run this to say yes to the whole group.' : known?.how,
   }
 }

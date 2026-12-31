@@ -90,11 +90,14 @@ describe('the five parts', () => {
     expect(rows('Waits for you')[0]).toContain(text)
   })
 
-  it('offers no approval that the server would refuse: a task with no check', async () => {
-    const needs_you = backlog.overview.needs_you.map(need => need.reason === 'approval_required' ? { ...need, without_check: 'Tag the release' } : need)
+  it.each([
+    ['a task with no check', 'without_check', '“Tag the release” has no check that says when it is done. Add one with cao backlog set-check'],
+    ['a check that is no longer valid', 'invalid_check', 'the check of “Tag the release” is no longer valid. Set a new one with cao backlog set-check'],
+  ])('offers no approval that the server would refuse: %s', async (_name, field, why) => {
+    const needs_you = backlog.overview.needs_you.map(need => need.reason === 'approval_required' ? { ...need, [field]: 'Tag the release' } : need)
     await open({ [OVERVIEW]: overview({ needs_you }) })
     const text = row('Waits for you', 'Write the release notes')
-    expect(text).toContain('“Tag the release” has no check that says when it is done. Add one with cao backlog set-check')
+    expect(text).toContain(why)
     expect(text).not.toContain('cao backlog approve')
   })
 

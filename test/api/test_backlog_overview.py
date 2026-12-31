@@ -378,6 +378,32 @@ def test_late_is_shown_only_while_wakes_are_active(cao, tmp_path, clock, wake):
             assert row["late"]["reason"] == "ready_too_long"
 
 
+def test_a_late_task_is_shown_past_the_cap(cao, tmp_path, clock, monkeypatch):
+    """Nothing else on the page names it, so the cap must not hide it."""
+    monkeypatch.setattr(overview_service, "OPEN_LIMIT", 1)
+    _, settings, _ = cao
+    configure_wakes(settings, DRY)
+    with client() as api:
+        small(api, tmp_path, clock, "old", "slow", bound=False)
+        tick(api, clock, 7 * 3_600)
+        for key in ("new", "top"):
+            add(api, key, priority=5)
+            approval(api, key)
+        refresh(api)
+        found = overview(api)
+        assert [(row["key"], bool(row["late"])) for row in found["open"]] == [
+            ("new", False),
+            ("old", True),
+            ("slow", True),
+        ]
+        assert found["counts"] == {"ready": 4}
+        assert found["open_truncated"] is True
+        monkeypatch.setattr(overview_service, "OPEN_LIMIT", 2)
+        found = overview(api)
+    assert [row["key"] for row in found["open"]] == ["new", "top", "old", "slow"]
+    assert found["open_truncated"] is False
+
+
 def test_what_needs_the_user_is_never_cut_by_a_cap(isolated, tmp_path, clock, monkeypatch):
     """With wakes off and attempts never on: older holds and a full list leave the question in."""
     monkeypatch.setattr(overview_service, "OPEN_LIMIT", 1)
@@ -462,6 +488,7 @@ def test_an_approval_says_how_many_and_names_the_one_that_blocks_it(isolated, tm
         refresh(api)
         (row,) = overview(api)["needs_you"]
         assert (row["approves"], row["without_check"]) == (3, "Bare")
+        assert row["invalid_check"] is None
         assert "action" not in row
         refused = submit(api, "approve", group="release")
         refresh(api)
@@ -475,6 +502,40 @@ def test_an_approval_says_how_many_and_names_the_one_that_blocks_it(isolated, tm
         approval(api, "checked")
         refresh(api)
         assert needs(api)["approval_required"]["approves"] == 2
+
+
+@pytest.mark.parametrize("group", [None, "release"])
+def test_an_approval_has_no_command_once_a_check_no_longer_validates(isolated, tmp_path, group):
+    """A check was valid when it was set, but its path now leads out of the workplace."""
+    _, settings = isolated
+    configure(settings)
+    grouped = {} if group is None else {"group": group}
+    root = tmp_path / "project"
+    root.mkdir()
+    with client() as api:
+        register(api, root)
+        add(api, "moved", **grouped)
+        if group is not None:
+            add(api, "fine", {"kind": "artifact_present@1", "path": "other"}, **grouped)
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+        assert (row["without_check"], row["invalid_check"]) == (None, None)
+        assert row["action"].startswith("cao backlog approve ")
+
+        (root / "artifact").symlink_to(tmp_path / "elsewhere")
+        (row,) = overview(api)["needs_you"]
+        assert (row["without_check"], row["invalid_check"]) == (None, "Item moved")
+        assert "action" not in row
+        refused = submit(api, "approve", **(grouped or {"key": "moved"}))
+        refresh(api)
+        receipt = api.get(f"{WORKPLACE}/requests/{refused['request_id']}").json()
+        assert (receipt["status"], receipt["reason"]) == ("rejected", "invalid_check")
+
+        submit(api, "set_check", key="moved", check={"kind": "artifact_present@1", "path": "new"})
+        refresh(api)
+        (row,) = overview(api)["needs_you"]
+        assert row["invalid_check"] is None
+        assert row["action"].startswith("cao backlog approve ")
 
 
 def login(monkeypatch, subject, scope="cao:write"):

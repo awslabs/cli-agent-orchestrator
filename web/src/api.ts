@@ -1184,9 +1184,10 @@ export interface BacklogNeed {
   title?: string
   group?: string
   ask?: string
-  /** For an approval: how many items it covers, and the title of one that has no check. */
+  /** For an approval: how many items it covers, and the titles of one that has no check and one whose check is no longer valid. */
   approves?: number
   without_check?: string | null
+  invalid_check?: string | null
   action?: string
 }
 
