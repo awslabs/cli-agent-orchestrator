@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { api } from '../api'
-import { MessageBar, draftKey } from '../components/mobile/MessageBar'
+import { MessageBar } from '../components/mobile/MessageBar'
+import { draftKey } from '../components/mobile/outbox'
 
 async function settle() {
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
@@ -172,7 +173,7 @@ describe('MessageBar', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(screen.getByRole('alert')).toHaveTextContent('Delivery uncertain; check the terminal before retrying')
+    expect(screen.getByRole('alert')).toHaveTextContent('This may have arrived already. Look at the terminal before you send it again.')
   })
 
   it.each([
@@ -184,7 +185,7 @@ describe('MessageBar', () => {
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await settle()
-    expect(screen.getByRole('alert')).toHaveTextContent('Delivery uncertain; check the terminal before retrying')
+    expect(screen.getByRole('alert')).toHaveTextContent('This may have arrived already. Look at the terminal before you send it again.')
   })
 
   it('offers no quick replies while the agent is not waiting', () => {

@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR, RETENTION_DAYS
+from cli_agent_orchestrator.models.provider_context import (
+    SERVER_CONTEXT_DEFAULTS,
+    validate_context_value,
+)
 from cli_agent_orchestrator.utils.atomic_file import locked_atomic_rewrite, locked_atomic_write
 from cli_agent_orchestrator.utils.paths import normalized_path
 
@@ -711,6 +715,8 @@ def get_server_settings() -> Dict[str, Any]:
         keeps per terminal for raw-path status detection and
         GET /terminals/{id}/output (mode=full)
 
+    Provider context defaults are returned only when set in the server block.
+
     Values can be set via CAO_* environment variables or in
     ~/.aws/cli-agent-orchestrator/settings.json under the "server" key:
 
@@ -738,7 +744,7 @@ def get_server_settings() -> Dict[str, Any]:
     if not isinstance(saved, dict):
         logger.warning("Invalid settings.server=%r (expected object); using defaults", saved)
         saved = {}
-    result = dict(_SERVER_DEFAULTS)
+    result: Dict[str, Any] = dict(_SERVER_DEFAULTS)
     result.update({k: v for k, v in saved.items() if k in _SERVER_DEFAULTS})
 
     # Env-var overlay: CAO_* env var beats settings.json value.
@@ -771,6 +777,15 @@ def get_server_settings() -> Dict[str, Any]:
     # generic isinstance(val, (int, float)) check above (e.g. a settings.json
     # value of 32768.0), and a float slice bound raises TypeError.
     result["state_buffer_max"] = int(result["state_buffer_max"])
+    for key in SERVER_CONTEXT_DEFAULTS:
+        value = saved.get(key)
+        if value is not None:
+            try:
+                validate_context_value(key, value, f"server.{key}")
+            except ValueError as exc:
+                logger.warning("%s; using the provider default", exc)
+            else:
+                result[key] = value
     _server_settings_cache = result
     _server_settings_mtime_ns = mtime_ns
     return dict(result)

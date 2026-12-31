@@ -3960,47 +3960,100 @@ _INITIAL_DELIVERY_BYTES = sql_cast(TerminalModel.initial_delivery_json, LargeBin
 _INITIAL_DELIVERY_TYPE = func.typeof(TerminalModel.initial_delivery_json)
 
 
-def _is_damaged_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
-    """Whether a record selected as bytes and type is what ``_decode_initial_delivery`` calls damaged."""
-    if raw is None:
-        return False
-    if stored_as != "text":
-        return True
+def _decode_selected_initial_delivery(raw: Optional[bytes], stored_as: str) -> Any:
+    """``_decode_initial_delivery`` for a record selected as bytes and type."""
+    if raw is None or stored_as != "text":
+        return _decode_initial_delivery(raw)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return True
-    return bool(_decode_initial_delivery(text) == DAMAGED_INITIAL_DELIVERY)
+        return DAMAGED_INITIAL_DELIVERY
+    return _decode_initial_delivery(text)
+
+
+def _is_damaged_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
+    """Whether a record selected as bytes and type is what ``_decode_initial_delivery`` calls damaged."""
+    return bool(_decode_selected_initial_delivery(raw, stored_as) == DAMAGED_INITIAL_DELIVERY)
+
+
+def _is_pending_initial_delivery(raw: Optional[bytes], stored_as: str) -> bool:
+    """Whether a record selected as bytes and type is what ``_decode_initial_delivery`` reads as pending."""
+    delivery = _decode_selected_initial_delivery(raw, stored_as)
+    return isinstance(delivery, dict) and delivery.get("state") == "pending"
+
+
+class TerminalRecordCorruptError(Exception):
+    """A stored terminal row exists but cannot be read.
+
+    A column does not decode, or the row does not satisfy the ``Terminal``
+    model. ``JSONDecodeError`` and pydantic's ``ValidationError`` both subclass
+    ``ValueError``, which callers and routes read as "no such terminal" (404) or
+    as a bad request (400), so either one would blame the caller for a corrupt
+    server-side row (review on PR #634). As a plain ``Exception`` this reaches
+    each endpoint's catch-all and is reported as a 500.
+    """
+
+
+def unreadable_terminal_row(terminal_id: str, reason: str) -> TerminalRecordCorruptError:
+    """The error for a row that exists but cannot be read, naming the terminal."""
+    return TerminalRecordCorruptError(
+        f"Terminal '{terminal_id}' exists but its stored row cannot be read: {reason}"
+    )
 
 
 def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
-    """Get terminal metadata by ID."""
+    """Get terminal metadata by ID, or ``None`` when the terminal has no row.
+
+    Raises:
+        TerminalRecordCorruptError: the row exists but a column does not decode.
+    """
     import json as _json
 
+    def decode(column: str, raw: Any) -> Any:
+        try:
+            return _json.loads(raw)
+        except (ValueError, RecursionError) as exc:  # RecursionError: nested too deep
+            raise unreadable_terminal_row(terminal_id, f"{column} is not valid JSON") from exc
+
     with SessionLocal() as db:
-        terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
+        try:
+            terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
+        except (ValueError, TypeError) as exc:
+            # ``last_active`` is the one column decoded while the row is fetched;
+            # a number in it is a TypeError.
+            raise unreadable_terminal_row(
+                terminal_id, "last_active is not a valid timestamp"
+            ) from exc
         if not terminal:
             logger.warning(f"Terminal metadata not found for terminal_id: {terminal_id}")
             return None
         logger.debug(
             f"Retrieved terminal metadata for {terminal_id}: provider={terminal.provider}, session={terminal.tmux_session}"
         )
-        allowed_tools = _json.loads(terminal.allowed_tools) if terminal.allowed_tools else None
+        allowed_tools = (
+            decode("allowed_tools", terminal.allowed_tools) if terminal.allowed_tools else None
+        )
         raw_delegate_tools = getattr(terminal, "delegate_tools", None)
         delegate_tools = (
-            _json.loads(raw_delegate_tools) if isinstance(raw_delegate_tools, str) else None
+            decode("delegate_tools", raw_delegate_tools)
+            if isinstance(raw_delegate_tools, str)
+            else None
         )
-        group = _json.loads(terminal.group) if terminal.group else None
-        metadata = _json.loads(terminal.metadata_json) if terminal.metadata_json else None
+        group = decode("group", terminal.group) if terminal.group else None
+        metadata = decode("metadata", terminal.metadata_json) if terminal.metadata_json else None
         raw_deferred_failure = getattr(terminal, "deferred_init_failure_json", None)
         deferred_init_failure = (
-            _json.loads(raw_deferred_failure) if isinstance(raw_deferred_failure, str) else None
+            decode("deferred_init_failure", raw_deferred_failure)
+            if isinstance(raw_deferred_failure, str)
+            else None
         )
         initial_delivery = _decode_initial_delivery(
             getattr(terminal, "initial_delivery_json", None)
         )
         raw_briefing = getattr(terminal, "memory_briefing_json", None)
-        memory_briefing = _json.loads(raw_briefing) if isinstance(raw_briefing, str) else None
+        memory_briefing = (
+            decode("memory_briefing", raw_briefing) if isinstance(raw_briefing, str) else None
+        )
         return {
             "id": terminal.id,
             "tmux_session": terminal.tmux_session,
@@ -4091,6 +4144,37 @@ def update_terminal_deferred_init_failure(
         return True
 
 
+def _select_initial_delivery(db: Session, terminal_id: str) -> Any:
+    """The stored initial delivery as a (bytes, type) row, or None when the terminal is gone."""
+    return (
+        db.query(_INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
+        .filter(TerminalModel.id == terminal_id)
+        .first()
+    )
+
+
+def _replace_unchanged_initial_delivery(
+    db: Session, terminal_id: str, raw: bytes, stored_as: str, value: Optional[str]
+) -> bool:
+    """Store ``value`` in one UPDATE, only while the record is still the one that was read."""
+    replaced = (
+        db.query(TerminalModel)
+        .filter(
+            TerminalModel.id == terminal_id,
+            _INITIAL_DELIVERY_BYTES == raw,
+            _INITIAL_DELIVERY_TYPE == stored_as,
+        )
+        .update({TerminalModel.initial_delivery_json: value}, synchronize_session=False)
+    )
+    db.commit()
+    return bool(replaced)
+
+
+# How often ``update_terminal_initial_delivery`` tries to settle a record that other
+# writers keep changing. One repair of a damaged record costs one extra attempt.
+_SETTLE_INITIAL_DELIVERY_ATTEMPTS = 5
+
+
 def update_terminal_initial_delivery(
     terminal_id: str,
     delivery: Optional[Dict[str, Any]],
@@ -4104,25 +4188,56 @@ def update_terminal_initial_delivery(
     delivered must not rewrite history, and a terminal created without an
     initial message has nothing to settle. A damaged record counts as ``pending``:
     it holds no outcome to keep, and if the delivery that runs could not settle it,
-    a repair after that would leave the row ``pending`` for good. Returns False when
-    the row is gone or the condition did not hold.
+    a repair after that would leave the row ``pending`` for good.
+    ``_decode_initial_delivery`` decides which of these the record is, and the
+    write is one UPDATE that matches only while the record is still the one that
+    was read, so of two writers that settle the same row only the first succeeds.
+    When another writer changed the record after the read, it is read and decided
+    again: a settled record is kept, and one that is still pending or damaged (a
+    repair made it ``pending`` again, for example) gets another such UPDATE, up to
+    ``_SETTLE_INITIAL_DELIVERY_ATTEMPTS`` in all.
+    Returns False when the row is gone, the condition did not hold, or the record
+    changed during every attempt. That last case, and a damaged record that is
+    replaced, are logged without the stored text.
     """
 
     import json as _json
 
     with SessionLocal() as db:
-        terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).first()
-        if not terminal:
-            return False
-        if only_if_pending:
-            current = _decode_initial_delivery(getattr(terminal, "initial_delivery_json", None))
-            if current != DAMAGED_INITIAL_DELIVERY and (
-                not isinstance(current, dict) or current.get("state") != "pending"
-            ):
+        if not only_if_pending:
+            terminal = db.query(TerminalModel).filter(TerminalModel.id == terminal_id)
+            # Do not serialize a value that nobody will store.
+            if terminal.with_entities(TerminalModel.id).first() is None:
                 return False
-        terminal.initial_delivery_json = _json.dumps(delivery) if delivery else None
-        db.commit()
-        return True
+            changed = terminal.update(
+                {TerminalModel.initial_delivery_json: _json.dumps(delivery) if delivery else None},
+                synchronize_session=False,
+            )
+            db.commit()
+            return changed > 0
+
+        for _ in range(_SETTLE_INITIAL_DELIVERY_ATTEMPTS):
+            row = _select_initial_delivery(db, terminal_id)
+            if row is None:
+                return False
+            damaged = _is_damaged_initial_delivery(row[0], row[1])
+            if not damaged and not _is_pending_initial_delivery(row[0], row[1]):
+                return False
+            value = _json.dumps(delivery) if delivery else None
+            if _replace_unchanged_initial_delivery(db, terminal_id, row[0], row[1], value):
+                if damaged:
+                    logger.warning(
+                        "Initial delivery of terminal %s replaced: its stored record was unreadable",
+                        terminal_id,
+                    )
+                return True
+        logger.warning(
+            "Initial delivery of terminal %s not updated: its stored record changed during "
+            "each of %d attempts",
+            terminal_id,
+            _SETTLE_INITIAL_DELIVERY_ATTEMPTS,
+        )
+        return False
 
 
 def repair_damaged_initial_delivery(terminal_id: str, delivery: Dict[str, Any]) -> bool:
@@ -4137,27 +4252,12 @@ def repair_damaged_initial_delivery(terminal_id: str, delivery: Dict[str, Any]) 
     import json as _json
 
     with SessionLocal() as db:
-        row = (
-            db.query(_INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
-            .filter(TerminalModel.id == terminal_id)
-            .first()
-        )
+        row = _select_initial_delivery(db, terminal_id)
         if row is None or not _is_damaged_initial_delivery(row[0], row[1]):
             return False
-        replaced = (
-            db.query(TerminalModel)
-            .filter(
-                TerminalModel.id == terminal_id,
-                _INITIAL_DELIVERY_BYTES == row[0],
-                _INITIAL_DELIVERY_TYPE == row[1],
-            )
-            .update(
-                {TerminalModel.initial_delivery_json: _json.dumps(delivery)},
-                synchronize_session=False,
-            )
+        return _replace_unchanged_initial_delivery(
+            db, terminal_id, row[0], row[1], _json.dumps(delivery)
         )
-        db.commit()
-        return bool(replaced)
 
 
 def list_damaged_initial_delivery_terminal_ids() -> List[str]:
@@ -4180,26 +4280,23 @@ def list_pending_initial_delivery_terminal_ids() -> List[str]:
     """Terminals whose initial message was accepted but never settled.
 
     After a cao-server restart the deferred task that owned the delivery is
-    gone, so these rows can only be settled by the restart sweep.
+    gone, so these rows can only be settled by the restart sweep. A row is listed
+    when ``_decode_initial_delivery`` reads its record as pending, which is also how
+    ``update_terminal_initial_delivery`` decides. A damaged record is not listed
+    here but by ``list_damaged_initial_delivery_terminal_ids``.
     """
-
-    import json as _json
 
     with SessionLocal() as db:
         rows = (
-            db.query(TerminalModel.id, TerminalModel.initial_delivery_json)
+            db.query(TerminalModel.id, _INITIAL_DELIVERY_BYTES, _INITIAL_DELIVERY_TYPE)
             .filter(TerminalModel.initial_delivery_json.isnot(None))
             .all()
         )
-    pending: List[str] = []
-    for terminal_id, raw in rows:
-        try:
-            delivery = _json.loads(raw) if isinstance(raw, str) else None
-        except ValueError:
-            continue
-        if isinstance(delivery, dict) and delivery.get("state") == "pending":
-            pending.append(str(terminal_id))
-    return pending
+    return [
+        str(terminal_id)
+        for terminal_id, raw, stored_as in rows
+        if _is_pending_initial_delivery(raw, stored_as)
+    ]
 
 
 def update_terminal_deferred_init_external_owner(terminal_id: str, owned: bool) -> bool:
@@ -5723,10 +5820,17 @@ def create_delegation_edge(
     source: EdgeSource,
     reason: EdgeReason = EdgeReason.NO_CALLBACK,
     message_id: Optional[int] = None,
+    *,
+    once: bool = False,
 ) -> DelegationEdge:
     """Insert an edge caller -> worker: OPEN and unarmed, unless its task was faster.
 
     What is already stored about the task or message counts (``_take_over``).
+    With ``once``, the pair's oldest edge of this source, open or closed, is returned if there
+    is one, and nothing is stored: creates repeated at the same time all get the same edge,
+    and only the one that closes it sends a notice. A retry after a refused commit relies on
+    the engine's ``RollbackOnFailedCommitConnection``: without it, the retry can find the
+    refused row and return an edge that is not stored.
     """
     with SessionLocal() as db:
         row = DelegationEdgeModel(
@@ -5768,6 +5872,26 @@ def create_delegation_edge(
                     db.add(row)
                     db.flush()
                     row.receipt_after_id = -1
+        if once:
+            # The insert above holds the write lock, so no other create can add one in between.
+            # Not a unique index: older databases can already hold duplicates. Those stay.
+            # ``handle_task_never_delivered`` closes the unarmed ones with one notice, except
+            # one with a reply in flight, which its reply settles. Armed ones stay for the forward.
+            first = (
+                db.query(DelegationEdgeModel)
+                .filter(
+                    DelegationEdgeModel.caller_id == caller_id,
+                    DelegationEdgeModel.worker_id == worker_id,
+                    DelegationEdgeModel.source == source.value,
+                    DelegationEdgeModel.id != row.id,
+                )
+                .order_by(DelegationEdgeModel.id)
+                .first()
+            )
+            if first is not None:
+                existing = _edge_from_row(first)
+                db.rollback()
+                return existing
         _take_over(db, row)
         edge = _edge_from_row(row)
         db.commit()

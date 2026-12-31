@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
+import string
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -276,6 +278,40 @@ def test_screen_drops_its_first_captured_line(client, monkeypatch):
     assert body["text"] == "$ next\n❯"
 
 
+# What the reads can cut off: the text above their first line. The keyword and the value
+# are on two lines, so dropping the first line alone leaves the value.
+_ABOVE_THE_VALUE = [
+    pytest.param("token:\n", id="keyword-on-the-first-line"),
+    pytest.param("n:\n", id="first-line-starts-inside-the-keyword"),
+    pytest.param("\n", id="keyword-above-the-first-line"),
+    pytest.param("\n \n\n", id="blank-lines-after-the-keyword"),
+]
+
+
+def _bare_value() -> str:
+    """A value that only its keyword gives away, built at run time."""
+    rnd = random.Random(7)
+    return "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(32))
+
+
+@pytest.mark.parametrize("first", _ABOVE_THE_VALUE)
+def test_screen_drops_a_value_whose_keyword_is_cut_off(client, monkeypatch, first):
+    """The capture's edge falls between a keyword and its value on the next line."""
+    _seed()
+    value = _bare_value()
+    _live_terminal(monkeypatch, _ReadOnlyBackend(f"{first}{value}\n$ next\nlast line\n❯ "))
+    body = _screen(client).json()
+    assert not [value[i : i + 6] for i in range(27) if value[i : i + 6] in body["text"]]
+    assert body["text"].endswith("last line\n❯")
+
+
+def test_screen_keeps_short_output_below_a_blank_first_line(client, monkeypatch):
+    """A blank first line can hide a keyword above it, so one more line goes, not all."""
+    _seed()
+    _live_terminal(monkeypatch, _ReadOnlyBackend("\nMockCli ready.\n> MOCK: working\n"))
+    assert _screen(client).json()["text"] == "> MOCK: working"
+
+
 def test_screen_keeps_the_last_200_lines(client, monkeypatch):
     _seed()
     lines = [f"line {i}" for i in range(300)]
@@ -449,6 +485,28 @@ def test_a_secret_cut_by_the_read_window_start_is_not_returned(client, log_dir):
     assert body["text"].startswith("[REDACTED:jwt]\n")
     for fragment in (_TOKEN[20:], _TOKEN[-12:]):
         assert fragment not in body["text"]
+    assert body["truncated"] is True
+
+
+@pytest.mark.parametrize("first", _ABOVE_THE_VALUE)
+def test_transcript_drops_a_value_whose_keyword_is_cut_off(client, log_dir, first):
+    """The read window starts between a keyword and its value on the next line.
+
+    As above, long redacted lines keep the text under 256 KiB, so nothing else trims it.
+    """
+    _seed()
+    window = WORKFLOW_STEP_TRANSCRIPT_MAX_BYTES + WORKFLOW_STEP_TRANSCRIPT_MARGIN_BYTES
+    value = _bare_value()
+    jwt_line = "eyJ" + "a" * 60 + ".eyJ" + "b" * 60 + "." + "c" * 60 + "\n"
+    head = f"{first}{value}\n"
+    count, rest = divmod(window - len(head), len(jwt_line))
+    tail = head + "." * (rest - 1) + "\n" * (rest > 0) + jwt_line * count
+    assert len(tail) == window
+    (log_dir / f"{_TERMINAL}.scrollback").write_text("toke" + tail, encoding="utf-8")
+
+    body = _transcript(client).json()
+    assert not [value[i : i + 6] for i in range(27) if value[i : i + 6] in body["text"]]
+    assert body["text"].endswith("[REDACTED:jwt]\n" * (count - 20))
     assert body["truncated"] is True
 
 

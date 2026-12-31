@@ -110,6 +110,33 @@ than a reliable rendered transcript and is not the extraction input.
 Synchronous `cao session send` reports an answer-fetch failure and exits **1**
 instead of silently succeeding. Ctrl-C while waiting still exits **130**.
 
+### Recovering an Unsubmitted Inbox Message
+
+CAO delivers an inbox message as a paste, a short delay and Enter. If Cursor
+swallows the Enter, the message stays in the input box. When inbox submit
+confirmation runs, CAO reads that box and presses Enter again if the message is
+still there. It never pastes the message a second time.
+
+CAO reads only the live box at the foot of the pane: the `→` row, its
+continuation rows and the `Run Everything` footer. An earlier copy of the message
+in the transcript does not count. CAO leaves the terminal alone when:
+
+- the box is empty or its layout is unfamiliar;
+- a turn is running;
+- a picker, the workspace trust dialog or a recognized approval prompt is open.
+
+Limits:
+
+- Cursor shows only the last six rows of a longer draft. CAO matches the end of
+  the message, so a long message can still be recovered. A draft that ends in so
+  many blank lines that no text is visible is not.
+- Cursor shows a large paste as `[Pasted text #1 +35 lines]`. CAO cannot see the
+  text, so it retries only in the case that
+  [inbox delivery](inbox-delivery.md#submit-confirmation) describes for a
+  collapsed paste.
+- The layout was measured on Cursor 2026.12.23. If a later release changes it,
+  CAO logs the unsubmitted message and does not retry.
+
 ### Permission Bypass
 
 By default, CAO launches Cursor CLI with the following flags to skip the interactive dialogs that would otherwise block headless orchestration:

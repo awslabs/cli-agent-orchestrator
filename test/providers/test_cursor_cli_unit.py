@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
+from cli_agent_orchestrator.providers.base import ComposerPasteToken
 from cli_agent_orchestrator.providers.cursor_cli import (
     ANSI_CODE_PATTERN,
     IDLE_PROMPT_PATTERN,
@@ -1547,3 +1548,115 @@ class TestWorkspaceAccess:
         )
 
         assert "cursor_cli" in PROVIDERS_REQUIRING_WORKSPACE_ACCESS
+
+
+# =============================================================================
+# Composer reader (issue #1494), on real captures: see COMPOSER_FIXTURES.md
+# =============================================================================
+
+COMPOSER_MSG1 = "MSG1: refactor module A so the retry policy lives in one place"
+
+
+@pytest.mark.parametrize(
+    ("fixture", "expected"),
+    [
+        ("empty", ""),
+        ("draft", COMPOSER_MSG1),
+        (
+            "multiline",
+            "Run the migration once.\n  Then report the row counts.\n\nDo not retry on failure.",
+        ),
+        (
+            "wrapped",
+            "MSG2: write tests for module B covering the retry policy, the backoff schedule, "
+            "the jitter bounds, the\nmax-attempts ceiling, the circuit breaker reset, and the "
+            "metrics emitted on every attempt so the\ndashboard can show failures per minute",
+        ),
+        ("narrow", "draft in a very narrow pane"),
+        ("transcript_only", ""),
+        ("transcript_and_draft", "Reply with only the word PONG. Do not use any tools."),
+        ("collapsed_with_text", "[Pasted text #1 +35 lines] and then more text"),
+        # Twelve lines were pasted. Cursor shows the last six.
+        ("clipped", "\n".join(f"Step {i} of the migration." for i in range(7, 13))),
+        # The text is hidden above eight blank lines, so this box is not empty.
+        ("blank_tail", None),
+        ("working", None),
+        ("working_with_draft", None),
+        ("slash_picker", None),
+        ("model_picker", None),
+        ("trust_dialog", None),
+    ],
+)
+def test_current_composer_reads_only_the_live_cursor_box(fixture, expected):
+    pane = load_fixture(f"cursor_cli_composer_{fixture}.txt")
+    assert make_provider().extract_current_composer(pane) == expected
+
+
+def test_current_composer_reports_the_size_of_a_collapsed_paste():
+    pane = load_fixture("cursor_cli_composer_collapsed.txt")
+    composer = make_provider().extract_current_composer(pane)
+    assert isinstance(composer, ComposerPasteToken)
+    message = "\n".join(f"line {i} of a long paste" for i in range(1, 36))
+    assert composer.covers(message, exactly=True)
+    assert not composer.covers(message + "\none more line")
+
+
+def test_current_composer_reads_an_older_2026_capture():
+    pane = load_fixture("cursor_cli_v2026_post_turn_idle_output.txt")
+    assert make_provider().extract_current_composer(pane) == ""
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param("  → MSG1", "  ❯ MSG1", id="other-glyph"),
+        pytest.param("  → MSG1", "→ MSG1", id="other-indent"),
+        pytest.param("Run Everything", "Ask Every Time", id="other-mode"),
+        pytest.param("  /work/sample", "", id="no-folder"),
+        pytest.param("  /work/sample", "  1. Yes", id="menu-below"),
+        pytest.param("one place\n\n\n", "one place\n\n", id="gap-below"),
+        pytest.param("\n\n\n\n\n  →", "\n\n  →", id="gap-above"),
+        pytest.param("one place\n", "one place\n  not indented\n", id="continuation"),
+    ],
+)
+def test_current_composer_rejects_an_unfamiliar_box(old, new):
+    pane = load_fixture("cursor_cli_composer_draft.txt")
+    assert pane.count(old) == 1
+    assert make_provider().extract_current_composer(pane.replace(old, new)) is None
+
+
+def test_current_composer_never_drops_the_last_row_of_a_draft():
+    pane = load_fixture("cursor_cli_composer_multiline.txt")
+    short_gap = pane.replace("on failure.\n\n\n", "on failure.\n\n")
+    assert short_gap != pane
+    assert make_provider().extract_current_composer(short_gap) is None
+
+
+def test_current_composer_needs_the_top_of_the_box():
+    pane = load_fixture("cursor_cli_composer_draft.txt")
+    box = pane[pane.index("  → ") :]
+    assert make_provider().extract_current_composer(box) is None
+    assert make_provider().extract_current_composer("") is None
+
+
+@pytest.mark.parametrize("hint", ["  ctrl+c to stop", "\n    ctrl+c to stop"])
+def test_current_composer_stop_hint_alone_means_a_running_turn(hint):
+    pane = load_fixture("cursor_cli_composer_transcript_only.txt")
+    busy = pane.replace("Add a follow-up", "Add a follow-up" + hint)
+    assert make_provider().extract_current_composer(busy) is None
+
+
+def test_current_composer_keeps_a_draft_that_quotes_cursor():
+    pane = load_fixture("cursor_cli_composer_draft.txt")
+    draft = "Say ctrl+c to stop, then do you want to run it? [y/n]"
+    provider = make_provider()
+    assert provider.extract_current_composer(pane.replace(COMPOSER_MSG1, draft)) == draft
+
+
+@pytest.mark.parametrize("dialog", ["Approve this action", "↑/↓ to navigate"])
+def test_current_composer_is_hidden_by_a_dialog_above_the_box(dialog):
+    # Not captured: CAO passes --force, so Cursor showed no approval dialog.
+    pane = load_fixture("cursor_cli_composer_transcript_and_draft.txt")
+    assert pane.count("  PONG\n") == 1
+    blocked = pane.replace("  PONG\n", f"  {dialog}\n")
+    assert make_provider().extract_current_composer(blocked) is None

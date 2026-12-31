@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.utils.sqlite_connection import RollbackOnFailedCommitConnection
 
 PROBE = """
@@ -188,6 +189,12 @@ def test_refused_commit_is_rolled_back(tmp_path, scenario, error, rows):
         "other_process_wrote": True,
         "rows": rows,
     }
+
+
+def test_the_production_engine_uses_the_connection_class():
+    """``create_delegation_edge(once=True)`` relies on it when a commit is refused."""
+    with closing(database.engine.raw_connection()) as connection:
+        assert isinstance(connection.driver_connection, RollbackOnFailedCommitConnection)
 
 
 def test_refused_commit_leaves_no_transaction_on_the_connection(tmp_path):

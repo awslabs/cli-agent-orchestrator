@@ -76,6 +76,8 @@ Validation checks (in order):
 4. Folder name matches the frontmatter `name`
 5. No path traversal characters in the name (`/`, `\`, `..`)
 6. Skill does not already exist (unless `--force` is passed)
+7. With `--force`, nothing is mounted on or below the installed skill
+8. With `--force` in a store that is its own mount, no sticky folder keeps you from removing a part of the installed skill
 
 After installation, all providers pick up the new skill automatically — Copilot CLI agent files are refreshed immediately, and other providers pick up changes on the next terminal creation.
 
@@ -86,6 +88,8 @@ Removes an installed skill from the skill store.
 ```bash
 cao skills remove python-testing
 ```
+
+The command refuses a skill that something is mounted on or below, because the removal would delete the mounted files. Unmount it first. It also refuses a skill if a sticky folder keeps you from removing a part of it.
 
 After removal, all providers pick up the change automatically — Copilot CLI agent files are refreshed immediately, and other providers pick up changes on the next terminal creation.
 
@@ -122,7 +126,7 @@ CAO ships with built-in skills including:
 | `cao-worker-protocols` | Worker-side callback and completion rules for assigned and handed-off tasks |
 | `cao-code-coach` | Read-only comprehension gate: teaches the user one small reviewed code slice, one question per turn, and reports the result to the supervisor |
 | `cao-agent-plugin-creator` | Authors a new Agent Plugins 1.0.0 package from an empty directory: the `plugin.json` manifest, `skills/`, and an optional `mcp.json` |
-| `cao-agent-plugin-audit` | Audits an existing Agent Plugins 1.0.0 package against the vendored schemas and the Agent Skills limits that `cao plugin validate` only warns about, using a bundled validator that needs no CAO install |
+| `cao-agent-plugin-audit` | Audits an existing Agent Plugins 1.0.0 or 1.1.0 package against the vendored schemas and the Agent Skills limits that `cao plugin validate` only warns about, using a bundled validator that needs no CAO install |
 
 ## Extra Skill Directories
 

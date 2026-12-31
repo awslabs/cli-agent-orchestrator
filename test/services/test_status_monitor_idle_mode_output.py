@@ -18,9 +18,12 @@ import json
 import types
 from pathlib import Path
 from typing import Callable, List, Tuple
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
+import pyte
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.antigravity_cli import AntigravityCliProvider
@@ -190,6 +193,62 @@ def test_real_output_at_the_same_cadence_still_holds_the_gate_shut():
     assert _first_ready(polls) is None
     assert backend.get_history.call_count == 0
     assert all(status == TerminalStatus.PROCESSING for _, status in polls)
+
+
+def test_idle_mode_blocks_reuse_the_display_but_recheck_the_provider():
+    with _patched_monitor_deps(_tmux_backend()), patch.object(sm_module, "provider_manager") as pm:
+        provider = pm.get_provider.return_value = _agy()
+        monitor = StatusMonitor()
+        idle = "\x1b[>4;2m\x1b[?2004h"
+        with patch.object(pyte.Screen, "display", new_callable=PropertyMock) as render:
+            monitor._process_chunk("t1", idle)
+            render.assert_not_called()
+
+        monitor._process_chunk("t1", "? for shortcuts")
+        assert monitor.cached_status("t1") == TerminalStatus.IDLE
+        monitor.notify_input_sent("t1")
+        provider.mark_input_received()
+
+        with patch.object(pyte.Screen, "display", new_callable=PropertyMock) as render:
+            for chunk in [idle, MODE_BLOCK, idle]:
+                monitor._process_chunk("t1", chunk)
+                monitor._on_screen_quiescent("t1", provider)
+            render.assert_not_called()
+        assert monitor.cached_status("t1") == TerminalStatus.COMPLETED
+
+        monitor._process_chunk("t1", "\r\x1b[2Kesc to cancel")
+        assert monitor.cached_status("t1") == TerminalStatus.PROCESSING
+
+
+@given(
+    st.lists(
+        st.sampled_from(
+            [MODE_BLOCK, "abc", "界", "\r", "\n", "\x1b[2J", "\x1bc", "\x1b[?3h", "\x1b[?3l"]
+        ),
+        min_size=1,
+        max_size=12,
+    )
+)
+@example(["界", "界", "\r", "abc", "\x1b[2J", "ok"])
+def test_screen_reads_match_a_fresh_render(chunks):
+    """After each feed, every reader sees the current screen, even if a prior reader edited its list."""
+    with (
+        _patched_monitor_deps(_tmux_backend()),
+        patch.object(sm_module, "PYTE_SCREEN_COLS", 16),
+        patch.object(sm_module, "PYTE_SCREEN_ROWS", 4),
+    ):
+        monitor = StatusMonitor()
+        for chunk in chunks:
+            with monitor._lock:
+                monitor._feed_screen_locked("t1", chunk)
+            lines, _ = monitor._screen_lines("t1")
+            try:
+                expected = monitor._screens["t1"][0].display
+            except IndexError:  # A partially overwritten wide cell can leave an empty stub.
+                assert lines is None
+            else:
+                assert lines == expected
+                lines.clear()
 
 
 def test_a_mode_block_is_buffered_but_is_not_activity():
@@ -377,6 +436,7 @@ def test_forgetting_a_terminal_drops_the_screen_change_state():
         pm.get_provider.return_value = _agy()
         monitor = _seeded_monitor()
         monitor.clear_terminal("t1")
+    assert "t1" not in monitor._screen_displays
     assert "t1" not in monitor._screen_rows
     assert "t1" not in monitor._unchanged_chunk_run
 
@@ -386,6 +446,7 @@ def test_a_buffer_reset_drops_the_screen_change_state_with_the_generations():
         pm.get_provider.return_value = _agy()
         monitor = _seeded_monitor()
         monitor.reset_buffer("t1")
+    assert "t1" not in monitor._screen_displays
     assert "t1" not in monitor._screen_rows
     assert "t1" not in monitor._unchanged_chunk_run
     assert "t1" not in monitor._output_generation
@@ -398,6 +459,7 @@ def test_a_re_attach_reset_keeps_the_stamp_in_step_with_the_generation():
         monitor = _seeded_monitor()
         before = _earned(monitor)
         monitor.reset_buffer("t1", keep_turn_tracking=True)
+        assert "t1" not in monitor._screen_displays
         assert "t1" not in monitor._screen_rows, "the screen itself is dropped"
         assert monitor._output_generation["t1"] == 2
         assert _earned(monitor) == before == 1
@@ -451,6 +513,30 @@ def test_a_failed_comparison_is_followed_by_a_full_comparison():
 
         monitor._process_chunk("t1", "\x1b[3;1Hz")  # the same text again is no change
         assert monitor._capture_generation["t1"] == generation + 1
+
+
+def test_a_partial_write_before_a_feed_error_invalidates_the_cached_display():
+    with _patched_monitor_deps(_tmux_backend()):
+        monitor = StatusMonitor()
+        with monitor._lock:
+            monitor._feed_screen_locked("t1", "x")
+        lines, _ = monitor._screen_lines("t1")
+        assert lines[0].rstrip() == "x"
+
+        screen, stream = monitor._screens["t1"]
+        feed = stream.feed
+
+        def write_then_fail(chunk):
+            feed(chunk[:1])
+            raise ValueError("interrupted feed")
+
+        with patch.object(stream, "feed", write_then_fail), monitor._lock:
+            with pytest.raises(ValueError, match="interrupted feed"):
+                monitor._feed_screen_locked("t1", "yz")
+
+        lines, _ = monitor._screen_lines("t1")
+        assert lines == screen.display
+        assert lines[0].rstrip() == "xy"
 
 
 def test_a_screen_feed_that_raises_leaves_the_bookkeeping_as_before():
