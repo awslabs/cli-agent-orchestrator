@@ -54,6 +54,11 @@ REFUSED: dict[str, tuple[str, str]] = {
         "",
         "The staging table takes the original table's name in the same transaction.",
     ),
+    "src/cli_agent_orchestrator/clients/schema_migrations.py: "
+    "CREATE TEMP TABLE computed_name_1 AS SELECT computed_name_3 FROM computed_name_5": (
+        "",
+        "The owner-column migration checks old values against a temporary snapshot.",
+    ),
 }
 # The start of a statement that makes, drops (group 1) or alters a table, after any comments.
 _TABLE_STATEMENT = re.compile(

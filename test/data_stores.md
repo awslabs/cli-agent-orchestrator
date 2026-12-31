@@ -52,15 +52,15 @@ what is open. If you remove or rename a table, do the same with its line.
 | `installation` | no | none | no | Holds the installation mode and the ids of the local tenant and principal. Not created yet |
 | `kept_terminals` | yes | from `terminals` | no | Finished agents kept for a while; deleted together with the terminal |
 | `launch_records` | yes | own | no | One row per launch; it outlives the terminal, so it can't borrow the owner from there |
-| `launch_status_events` | yes | not decided | no | Status history. Open: where does the owner come from? A row holds only a terminal id, it outlives the terminal, and a launch record can be missing |
+| `launch_status_events` | yes | own | no | Status history outlives the terminal it names, and a launch record can be missing |
 | `membership` | yes | none | no | A principal's role and access state in one tenant. The row governs access and has no resource owner. Not created yet |
-| `memory_briefing_records` | yes | not decided | no | What memory a worker got. Open: where does the owner come from? The row holds only a terminal id and outlives the terminal |
+| `memory_briefing_records` | yes | own | no | What memory a worker got. The row outlives the terminal it names |
 | `memory_mentions` | yes | from `memory_metadata` | yes | Names found in a note's text. Belongs to the native note with the same scope, scope id and key, which are in the key; notes in a vault have none |
 | `memory_metadata` | yes | own | yes | Index of memory notes; a caller chooses the key |
 | `memory_relationships` | yes | own | yes | Links between notes; the unique rule holds the keys of both |
 | `memory_usage_events` | yes | own | no | Which notes agents opened. Rows that count lost receipts have no terminal and belong to nobody |
 | `memory_usage_notes` | yes | from `memory_usage_events` | no | The notes named by one of those events |
-| `memory_write_events` | yes | not decided | no | What a worker stored. Open: where does the owner come from? The row holds only a terminal id and outlives the terminal |
+| `memory_write_events` | yes | own | no | What a worker stored. The row outlives the terminal it names |
 | `needs_you_record` | yes | own | yes | What waits for a person. Only one open row per kind and subject, and a subject can be a plan id |
 | `principal` | no | none | no | A person can own data in several tenants under one installation-wide id. Not created yet |
 | `project_aliases` | yes | own | yes | Other names of a project; two owners can work on the same project |

@@ -229,6 +229,141 @@ def seed_local_identity(connection: sqlite3.Connection) -> None:
             raise sqlite3.IntegrityError(f"Foreign-key check failed for {table}")
 
 
+_OWNER_ROOT_TABLES = (
+    "decision_records",
+    "delegation_edges",
+    "ephemeral_agents",
+    "handoff_results",
+    "inbox",
+    "launch_records",
+    "launch_status_events",
+    "memory_briefing_records",
+    "memory_usage_events",
+    "memory_write_events",
+    "terminals",
+    "workflow_outcomes",
+    "workflow_run",
+)
+_OWNER_CHILD_TABLES = (
+    "kept_terminals",
+    "memory_usage_notes",
+    "spawn_edges",
+    "workflow_run_event",
+    "workflow_run_seq",
+    "workflow_run_step",
+)
+
+
+def add_owner_columns(connection: sqlite3.Connection) -> None:
+    """Assign legacy rows to the seeded local identity in the caller's transaction.
+
+    Children, including orphans, take the local tenant, with NULL reserved for
+    notes of a present lost-receipts event.
+    Keep foreign keys off during the migration and roll back on any error.
+    """
+    if not connection.in_transaction:
+        raise MigrationFailedError("Cannot assign ownership: an active transaction is required")
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise MigrationFailedError("Cannot assign ownership: turn foreign keys off before BEGIN")
+
+    table, operation = "installation", "read local identity"
+    snapshot = "temp._cao_owner_snapshot"
+    try:
+        identity = connection.execute(
+            "SELECT local_tenant_id, local_principal_id FROM main.installation"
+        ).fetchone()
+        if not identity or not all(identity):
+            raise MigrationFailedError("Cannot assign ownership to installation: no local identity")
+        parameters = {"tenant": identity[0], "principal": identity[1]}
+        present = {
+            row[0]
+            for row in connection.execute("SELECT name FROM main.sqlite_schema WHERE type='table'")
+        }
+        for table in (*_OWNER_ROOT_TABLES, *_OWNER_CHILD_TABLES):
+            if table not in present:
+                continue
+            source = "main." + _quoted_identifier(table)
+            operation = "inspect columns"
+            old_names = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid", (table,)
+                )
+            ]
+            nullable = table in ("memory_usage_events", "memory_usage_notes")
+            required = "TEXT" if nullable else "TEXT NOT NULL DEFAULT ''"
+            tenant, principal = ":tenant", ":principal"
+            if table == "memory_usage_events":
+                lost = "target.kind = 'gap' AND target.outcome = 'write_failed'"
+                tenant = f"CASE WHEN {lost} THEN NULL ELSE :tenant END"
+                principal = f"CASE WHEN {lost} THEN NULL ELSE :principal END"
+            if table == "memory_usage_notes" and "memory_usage_events" in present:
+                tenant = (
+                    "CASE WHEN EXISTS (SELECT 1 FROM main.memory_usage_events AS event "
+                    "WHERE event.id = target.event_id AND event.tenant_id IS NULL) "
+                    "THEN NULL ELSE :tenant END"
+                )
+            additions = {"tenant_id": (f"{required} REFERENCES tenant(id)", tenant)}
+            if table in _OWNER_ROOT_TABLES:
+                additions["owner_principal_id"] = (
+                    f"{required} REFERENCES principal(id)",
+                    principal,
+                )
+            if table == "workflow_run":
+                additions["run_name"] = ("TEXT", "target.run_id")
+            for column in additions.keys() & {name.lower() for name in old_names}:
+                raise MigrationFailedError(
+                    f"Cannot assign ownership to {table}: column {column} already exists"
+                )
+
+            operation = "snapshot old rows"
+            # Give the snapshot columns no affinity so SQLite keeps the original storage classes.
+            compared = ("_rowid_", *map(_quoted_identifier, old_names))
+            values = ", ".join(f"+{column} AS {column}" for column in compared)
+            connection.execute(f"CREATE TEMP TABLE {snapshot} AS SELECT {values} FROM {source}")
+            for column, (definition, _) in additions.items():
+                operation = f"add column {column}"
+                connection.execute(f"ALTER TABLE {source} ADD COLUMN {column} {definition}")
+            operation = "backfill ownership"
+            assignments = ", ".join(f"{name} = {value}" for name, (_, value) in additions.items())
+            connection.execute(f"UPDATE {source} AS target SET {assignments}", parameters)
+            if table == "workflow_run":
+                operation = "create run name index"
+                connection.execute(
+                    "CREATE UNIQUE INDEX main.ux_workflow_run_owner_name "
+                    "ON workflow_run (tenant_id, owner_principal_id, run_name)"
+                )
+
+            operation = "verify old rows"
+            _verify_rebuild_rows(
+                connection, table, snapshot, source, compared, action="assign ownership to"
+            )
+            operation = "check foreign keys"
+            if connection.execute(
+                f"PRAGMA main.foreign_key_check({_quoted_identifier(table)})"
+            ).fetchone():
+                raise MigrationFailedError(
+                    f"Cannot assign ownership to {table}: foreign key check failed"
+                )
+            operation = "verify ownership"
+            wrong = " OR ".join(
+                f"{name} IS NOT ({value})" for name, (_, value) in additions.items()
+            )
+            if connection.execute(
+                f"SELECT 1 FROM {source} AS target WHERE {wrong} LIMIT 1", parameters
+            ).fetchone():
+                raise MigrationFailedError(
+                    f"Cannot assign ownership to {table}: backfill is incomplete"
+                )
+            operation = "drop snapshot"
+            connection.execute(f"DROP TABLE {snapshot}")
+    except sqlite3.Error as error:
+        error_name = getattr(error, "sqlite_errorname", "unknown")
+        raise MigrationFailedError(
+            f"Cannot assign ownership to {table}: {operation} failed ({error_name})"
+        ) from None
+
+
 _REBUILD_TABLE = "_cao_rebuild_table"
 # The schema SQL is the only metadata that distinguishes AUTOINCREMENT from a rowid alias.
 _AUTOINCREMENT_TOKEN = re.compile(
@@ -378,12 +513,14 @@ def _verify_rebuild_rows(
     source: str,
     replacement: str,
     columns: tuple[str, ...],
+    *,
+    action: str = "rebuild",
 ) -> None:
     counts = connection.execute(
         f"SELECT (SELECT count(*) FROM {source}), (SELECT count(*) FROM {replacement})"
     ).fetchone()
     if counts[0] != counts[1]:
-        raise MigrationFailedError(f"Cannot rebuild {table}: row count changed")
+        raise MigrationFailedError(f"Cannot {action} {table}: row count changed")
     # Give each full row a signed count, including duplicate rows. Use binary collation and
     # the storage class so case-insensitive text and numerically equal INTEGER/REAL stay distinct.
     aliases = [f"c{number}" for number in range(len(columns))]
@@ -395,7 +532,7 @@ def _verify_rebuild_rows(
         f"SELECT 1 FROM copies GROUP BY {groups} HAVING sum(delta) <> 0 LIMIT 1"
     ).fetchone()
     if changed:
-        raise MigrationFailedError(f"Cannot rebuild {table}: old column content changed")
+        raise MigrationFailedError(f"Cannot {action} {table}: old column content changed")
 
 
 def rebuild_table(
