@@ -732,6 +732,10 @@ class MemoryReconciliationService:
                 if loose_timestamps
                 else min(row_created) if row_created else file_time
             )
+            if state and row_updated:
+                # A save of the same text leaves this heading alone. If the save then failed
+                # to write the row, only the file's time tells when the text was saved.
+                row_updated.append(file_time)
             updated_at = max(row_updated) if row_updated else file_time
         text = current_wiki(text) if state else text
         return _Topic(

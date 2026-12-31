@@ -1,6 +1,7 @@
 """A native state save publishes current text and recoverable history together."""
 
 import asyncio
+import os
 import re
 import tarfile
 from datetime import datetime, timedelta, timezone
@@ -306,6 +307,45 @@ def test_repair_keeps_the_date_of_a_same_text_save(service):
         not MemoryReconciliationService(service.base_dir, service._db_engine).apply().has_unresolved
     )
     assert date in index.read_text()
+
+
+@pytest.mark.parametrize("failed_write", ["_update_index", "_upsert_metadata"])
+def test_repair_after_a_failed_same_text_save_keeps_the_new_date(
+    service, monkeypatch, failed_write
+):
+    """With a heading that a person edited, only the file's time shows the save."""
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services import cleanup_service
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+    from cli_agent_orchestrator.services.memory_service import MemoryPartialWriteError
+
+    monkeypatch.setattr(cleanup_service, "MEMORY_BASE_DIR", service.base_dir)
+    saved, options = expired_session_note(service)
+    path = Path(saved.file_path)
+    path.write_text(re.sub(r"(?m)^## \S+$", "## Current status", path.read_text(), count=1))
+    old = datetime.now(timezone.utc) - timedelta(days=20)
+    os.utime(path, (old.timestamp(), old.timestamp()))
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).one().updated_at = old
+        db.commit()
+
+    def full_disk(*args, **kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(service, failed_write, full_disk)
+        with pytest.raises(MemoryPartialWriteError):
+            asyncio.run(service.store("Running.", **options))
+    MemoryReconciliationService(service.base_dir, service._db_engine).apply()
+    changed = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+    index = service.get_index_path("session", saved.scope_id).read_text()
+    assert f"updated:{changed.strftime('%Y-%m-%dT%H:%M:%SZ')}" in index
+    with service._get_db_session() as db:
+        assert (
+            db.query(MemoryMetadataModel).one().updated_at.replace(tzinfo=timezone.utc) == changed
+        )
+    asyncio.run(cleanup_service.cleanup_expired_memories())
+    assert "\n## Current status\nRunning." in path.read_text()
 
 
 def test_same_text_from_an_import_keeps_the_date_that_the_import_gives(service):
