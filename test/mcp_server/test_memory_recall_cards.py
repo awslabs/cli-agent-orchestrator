@@ -393,13 +393,12 @@ def test_on_a_hand_made_file_gets_a_card_under_its_exact_key(
     monkeypatch.setattr(on_server, "_get_terminal_context_from_env", lambda: None)
 
     async def run() -> tuple[dict, dict]:
-        await service.store("Stored procedure.", scope="global", key="oldnote")
-        source = service.get_wiki_path("global", None, "oldnote")
-        source.with_name("Old_Note.md").write_text(
-            source.read_text(encoding="utf-8").replace(
-                "Stored procedure.", "Handwritten valve procedure."
-            ),
-            encoding="utf-8",
+        note = await service.store("Handwritten valve procedure.", scope="global", key="oldnote")
+        source = Path(note.file_path)
+        source.rename(source.with_name("Old_Note.md"))
+        index = source.parent.parent / "index.md"
+        index.write_text(
+            index.read_text(encoding="utf-8").replace("oldnote", "Old_Note"), encoding="utf-8"
         )
         async with Client(on_server.mcp) as client:
             recalled = await client.call_tool(

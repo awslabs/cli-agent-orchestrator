@@ -558,9 +558,11 @@ def test_only_the_note_that_its_key_opens_leads_to_itself(project_notes):
     assert project_notes.misled(list(found.values())) == [t == "Brass valve." for t in found]
 
 
-@pytest.mark.parametrize("key", ["my--key", "Old_Note", "___"])
-def test_a_native_note_whose_key_is_cleaned_away_does_not_lead_to_itself(project_notes, key):
-    """``memory_get`` cleans the key, and then finds nothing or a note with the clean key."""
+@pytest.mark.parametrize(
+    ("key", "misled"), [("my--key", False), ("Old_Note", False), ("___", True)]
+)
+def test_a_hand_made_note_can_lead_to_its_exact_key(project_notes, key, misled):
+    """Main opens hand-made files by exact key when sanitizing leaves a usable key."""
     path = project_notes.store("some-note", "Brass valve.")
     path.rename(path.with_name(f"{key}.md"))
     index = path.parent.parent / "index.md"
@@ -568,7 +570,7 @@ def test_a_native_note_whose_key_is_cleaned_away_does_not_lead_to_itself(project
 
     [note] = project_notes.recall(query=None)
 
-    assert note.key == key and project_notes.misled([note]) == [True]
+    assert note.key == key and project_notes.misled([note]) == [misled]
 
 
 def test_a_note_replaced_after_the_search_does_not_lead_to_the_new_one(project_notes):
