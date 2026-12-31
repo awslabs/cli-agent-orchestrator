@@ -40,12 +40,15 @@ curl -X POST "http://localhost:9889/sessions?provider=claude_code&agent_profile=
 
 ### Local inbox socket
 
-For local Claude Code 2.1.224 and later, CAO passes `--messaging-socket-path`
+Before enabling a local socket, `ClaudeCodeProvider` runs `claude --version` in the launch pane.
+If it cannot confirm Claude Code 2.1.224 or later, CAO falls back to terminal paste.
+With a supported version and a private socket path, CAO passes `--messaging-socket-path`
 and `"crossSessionInbound": "accept"` at launch. The first `assign` or `handoff`
 can start a new session's first turn. A later `send_message` leaves any unsent
 draft in the composer. Manual input and dialog answers still use the terminal.
 
-The socket directory is private to the OS user. Other processes with the same
+After a `cao-server` restart, CAO reattaches to the existing `<terminal_id>.sock`
+if its private directory remains reachable. Other processes with the same
 UID can send messages. A repository's `.claude/settings.json` can override the
 setting with `"crossSessionInbound": "hold"` and delay delivery. Claude Code
 2.1.358 can suppress identical messages sent milliseconds apart even with distinct

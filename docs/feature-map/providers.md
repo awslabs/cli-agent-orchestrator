@@ -167,7 +167,8 @@ including when the terminal omits the column (for example, `ESC [ H`).
 
 - **A task runs while a draft stays in the input box.** Local Claude Code can receive
   the first task and later inbox messages through its [Unix socket](../claude-code.md#local-inbox-socket).
-  CAO never submits the draft to recover a socket write.
+  CAO checks for Claude Code 2.1.224 or later in the launch pane and can reattach
+  to the private socket after a server restart. Recovery never submits the draft.
 - **An answer that never arrives: look for `Not sent — no agent named '<id>' is
   reachable` in the pane.** The agent replied with Claude Code's own `SendMessage`, not
   CAO's `send_message`, and the reply went nowhere. CAO now removes `SendMessage` and 13

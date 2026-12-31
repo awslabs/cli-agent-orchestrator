@@ -14,6 +14,8 @@ Code citations in this entry were checked against commit
 - **`handoff`** (`mcp_server/server.py:400, 532`; `utils/orchestration.py:2263`):
   synchronous delegation over `POST /terminals/run-step`. Waits for the worker's
   output and cleans up the worker unless `terminal.keep_finished.enabled` is on (see [terminal-lifecycle.md](../terminal-lifecycle.md)).
+  If a dialog blocks the handoff, the route returns HTTP 409 with
+  `kind: "waiting_user_answer"` and the live worker's `terminal_id`.
   A waiting message normally postpones the closing of a kept worker ([exception](../inbox-delivery.md#while-a-person-types)).
 - **`assign`** (`mcp_server/server.py:766, 812`, and `981, 1028` with optional `task_id` when `TASKS_ENABLED`;
   `utils/orchestration.py:2988`): asynchronous delegation. Returns immediately with
