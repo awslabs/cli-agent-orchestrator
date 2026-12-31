@@ -41,6 +41,16 @@ profile, or for none, is refused with ``wrong_profile`` before any CAO call (she
 route's profile, so a gateway launched as a named profile would run the ``default`` route's call in
 that named profile: its writes are refused, and the page shows its reads as another profile.
 
+A Start off the lane: the gateway runs one connection's calls one after another (below), and a
+Start waits for CAO for its whole Start wait (minutes), so a ``start`` sent with ``background``
+true runs on a worker thread (shelf-core ``start_jobs``) and answers at once
+(``{"state": "running", "idempotency_key": key}``). The page then reads ``start.result`` with the
+key, a short read, until it is ``done`` (the Start's answer) or ``failed`` (its refusal, nested as
+``failure``: status and envelope; ``result_unknown`` for a key this backend does not hold, as after
+a restart). Meanwhile the machine's other calls run. A ``start`` without ``background`` (an older
+page) is answered when it ends, as before; the REST route always is (its calls run in parallel, in
+the thread pool).
+
 The time a write expires: the gateway runs one connection's calls one after another
 (``tui_gateway/ws.py``, ``_WSDispatchLanes``: the serial lane drains in arrival order), so a write
 can wait behind another call and run after the page stopped waiting for it. Every answer names
@@ -153,7 +163,11 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     """
     # plugin_api put shelf-core on sys.path when it loaded
     from cao_shelf import served as served_rule
-    from cao_shelf.actions import ANSWER_CHECK_SECONDS, check_start_timeout_request
+    from cao_shelf.actions import (
+        ANSWER_CHECK_SECONDS,
+        check_start_key,
+        check_start_timeout_request,
+    )
     from cao_shelf.errors import ShelfError
     from cao_shelf.validation import check_name, check_terminal_id
 
@@ -215,7 +229,15 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
 
     def start(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         sent = body(params)
+        if params.get("background") is True:
+            # off the gateway's serial lane: the Start runs on a worker and this answers at once
+            # (``running``); the page asks ``start.result`` with its key (#2048, pr-review F1)
+            return api.runtime()[3].start_begin(sent, expiry=expiry)
         return api.runtime()[3].start(sent, expiry=expiry)
+
+    def start_result(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
+        key = check_start_key(params.get("idempotency_key"))
+        return api.runtime()[3].start_result(key)
 
     def stop_plan(params: Dict[str, Any], expiry: Optional[float]) -> Dict[str, Any]:
         sent = body(params)
@@ -263,6 +285,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
         "ask": ask,
         "answer": answer,
         "start": start,
+        "start.result": start_result,
         "stop.plan": stop_plan,
         "stop.execute": stop_execute,
     }

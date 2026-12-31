@@ -412,7 +412,9 @@ test('start: the Machine field defaults to the focused agent\'s machine, with th
   const starts = rpc.filter(c => c.method === `${RPC}start`)
   assert.deepEqual(starts.map(c => c.machine), ['local'])
   // the route's profile, for the backend's check; no `profile` or `session_id` (the gateway's own keys)
-  assert.deepEqual(Object.keys(timed(starts[0]).params), ['expect_profile', 'body'], 'a top-level profile or session_id')
+  // `background`: the backend runs it off the gateway's lane (pr-review F1 on 24d821ff)
+  assert.deepEqual(Object.keys(timed(starts[0]).params), ['expect_profile', 'body', 'background'], 'a top-level profile or session_id')
+  assert.equal(starts[0].params.background, true)
   assert.equal(starts[0].params.expect_profile, 'default')
   assert.equal(starts[0].params.body.agent_profile, 'dev-a')
   assert.equal(starts[0].params.body.working_directory, '/Users/me/a')
@@ -4055,4 +4057,83 @@ test('Copilot f4a3beec api.ts:195: one machine, the focus moves to another profi
   assert.equal(sent('/sessions').filter(r => r.method === 'POST').length, 0, 'default\'s Start was sent to ops')
   assert.ok(dialog() && dialog().textContent.includes(MOVED), dialog() && dialog().textContent)
   assert.equal(document.querySelector('[data-start-held]') === null, true, 'a Start that was not sent holds the machine')
+})
+
+
+// pr-review F1 on 24d821ff: the gateway runs one connection's calls one after another, so an RPC
+// Start that waited for CAO would hold that machine's reads and writes for minutes. The backend
+// answers `running` at once; the page reads `start.result` by the key until it is final, while
+// that machine's shelf is still read and the Start stays held.
+const realWait = ms => act(() => new Promise(resolve => setTimeout(resolve, ms)))
+const runningStart = params => ({ state: 'running', idempotency_key: params.body.idempotency_key })
+
+test('F1: a Start the backend runs off the lane: the machine is read meanwhile, and the result read by key ends it', async () => {
+  let done = false
+  const machines = twoMachines({}, {
+    start: runningStart,
+    'start.result': () => (done
+      ? { state: 'done', result: { session: 'cao-otter', conductor_id: 'c1' } }
+      : { state: 'running', idempotency_key: 'x' })
+  })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await type(fieldOf('Session name'), 'otter')
+  const reads = callsTo('vm-1', 0, 'shelf').length
+  await click(button('Start'))
+  await realWait(300) // the first read of the result
+  const asked = rpc.filter(c => c.method === `${RPC}start.result`)
+  assert.ok(asked.length >= 1, 'the result was not read')
+  assert.equal(asked[0].machine, 'vm-1')
+  const key = rpc.find(c => c.method === `${RPC}start`).params.body.idempotency_key
+  assert.deepEqual(asked[0].params, { expect_profile: 'default', idempotency_key: key })
+  // meanwhile that machine is read as before, and Start is still off there
+  await polls()
+  assert.ok(callsTo('vm-1', 0, 'shelf').length > reads, 'the machine was not read while its Start ran')
+  assert.ok(!text().includes('Build VM: Session cao-otter started'))
+  done = true
+  await realWait(700)
+  await flush()
+  assert.ok(text().includes('Build VM: Session cao-otter started'), text())
+  assert.equal(callsTo('vm-1', 0, 'start').length, 1, 'the Start was sent again')
+})
+
+test('F1: a refusal the result names is the Start\'s own: the dialog keeps the form and says why', async () => {
+  const machines = twoMachines({}, {
+    start: runningStart,
+    'start.result': () => ({
+      state: 'failed',
+      failure: { status: 502, error: { code: 'cao_error', message: 'A session with that name already exists.', retryable: false, detail: { reason: 'name_taken' } } }
+    })
+  })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  await realWait(300)
+  await flush()
+  assert.ok(dialog(), 'the dialog closed on a known failure')
+  assert.ok(dialog().textContent.includes('A session with that name already exists.'), dialog().textContent)
+  assert.equal(dirInput().disabled, false, 'the form can be changed: nothing was started')
+})
+
+test('F1: a backend that no longer holds the key (it restarted) is a Start whose result is not known', async () => {
+  const machines = twoMachines({}, {
+    start: runningStart,
+    'start.result': () => ({
+      state: 'failed',
+      failure: { status: 502, error: { code: 'result_unknown', message: START_UNKNOWN_PAGE, retryable: false } }
+    })
+  })
+  await mount({ machines })
+  await click(button('Start session'))
+  await choose(machineSelect(), 'vm-1')
+  await type(dirInput(), '/srv/b')
+  await click(button('Start'))
+  await realWait(300)
+  await flush()
+  assert.equal(dialog(), null, 'the Start dialog stayed open after an unknown Start')
+  assert.ok(document.querySelector('[data-start-held="vm-1"]'), 'Start is not held on that machine')
 })

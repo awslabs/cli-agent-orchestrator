@@ -86,6 +86,7 @@ def test_the_defaults_are_off_and_hermes_turns_each_on() -> None:
         "start_wait_from_cao",
         "start_error_reasons",
         "screen_prompts",
+        "start_jobs",
     )
     assert not any(getattr(HostOptions(), name) for name in ours)
     assert all(getattr(HERMES_OPTIONS, name) for name in ours)

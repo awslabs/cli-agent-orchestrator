@@ -4,7 +4,7 @@ import type { ShelfApi } from 'shelf-core-ui/api'
 import {
   CAO_ASK_CHECK_S, CLOCK_MARGIN_MS, CAO_CONNECT_S, CAO_READ_S, CAO_START_READ_S, MAX_STOP_TARGETS, METHOD_NOT_FOUND, REFUSED_BEFORE_RUN, RETRY_RPC_MS,
   RPC_PREFIX, RPC_TIMEOUT_MS, type RpcRequest, STOP_LOCK_WAIT_S, isMissingMethod, notRunText, resultUnknown, makeRpcApi, restOnly,
-  rpcTimeoutMs, startRpcTimeoutMs, toRpcShelfError, withRestFallback,
+  START_POLL_MS, rpcTimeoutMs, startRpcTimeoutMs, toRpcShelfError, withRestFallback,
 } from '../src/rpc'
 import { makeApi, servedAt, START_WAIT_UNKNOWN_MESSAGE } from '../src/api'
 import { START_WAIT, START_WAIT_S, isWaitMethod, isWaitPath, withoutWait } from './startWait'
@@ -68,7 +68,7 @@ describe('makeRpcApi', () => {
       [`${RPC_PREFIX}ask`, { expect_profile: 'default', name: 'pay', body: { message: 'hi', conductor_id: 'abcd1234' }, expires_at: T.ask - M }, true, T.ask],
       [`${RPC_PREFIX}answer`, { expect_profile: 'default', terminal_id: 'abcd1234', body: { answer: 'y', expect_status: 'waiting_user_answer', prompt_token: 't' }, expires_at: T.answer - M }, true, T.answer],
       [`${RPC_PREFIX}profiles`, { expect_profile: 'default' }, true, undefined],
-      [`${RPC_PREFIX}start`, { expect_profile: 'default', body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' }, expires_at: T.start - M }, true, T.start],
+      [`${RPC_PREFIX}start`, { expect_profile: 'default', body: { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' }, background: true, expires_at: T.start - M }, true, T.start],
       [`${RPC_PREFIX}stop.plan`, { expect_profile: 'default', body: { scope: 'named', sessions: ['pay'] }, expires_at: plan1 - M }, true, plan1],
       [`${RPC_PREFIX}stop.execute`, { expect_profile: 'default', body: { plan_id: 'p', sessions: [] }, expires_at: T['stop.execute'] - M }, true, T['stop.execute']],
     ])
@@ -1034,5 +1034,117 @@ describe('#2048: the Start wait lookup on the machine the Start goes to', () => 
     await api.start(BODY)
     expect(restCalls.filter(p => p !== '/shelf')).toEqual([`/profiles/dev/start-timeout?idempotency_key=${BODY.idempotency_key}`, '/sessions'])
     expect(request.mock.calls.map(c => (c as unknown[])[0])).not.toContain(`${RPC_PREFIX}profiles.start_timeout`)
+  })
+})
+
+
+describe('pr-review F1 on 24d821ff: an RPC Start runs off the gateway lane, and the page reads its result', () => {
+  const BODY = { idempotency_key: 'k'.repeat(16), agent_profile: 'dev', working_directory: '/w' }
+  const ms = startRpcTimeoutMs(445)
+  // a gateway whose Start answers `running`, then each `start.result` read with the next of
+  // `results` (an Error is thrown); a clock the sleeps move
+  function gateway(results: unknown[]) {
+    let now = 0
+    const sleeps: number[] = []
+    const request = vi.fn(async (method: string, _params: Record<string, unknown>, _fg: boolean, _ms?: number) => {
+      const named = { served_profile: 'default', served_at: now }
+      if (isWaitMethod(method)) return { start_timeout_seconds: 445, ...named }
+      if (method.endsWith('.start')) return { state: 'running', idempotency_key: BODY.idempotency_key, ...named }
+      if (method.endsWith('.start.result')) {
+        const next = results.length > 1 ? results.shift() : results[0]
+        if (next instanceof Error) throw next
+        return { ...(next as object), ...named }
+      }
+      return named
+    })
+    const sleep = async (t: number) => { sleeps.push(t); now += t }
+    const api = makeRpcApi(request, 'default', () => now, sleep)
+    return { request, api, sleeps, at: () => now }
+  }
+  const running = { state: 'running', idempotency_key: BODY.idempotency_key }
+  const polls = (request: ReturnType<typeof gateway>['request']) => request.mock.calls.filter(c => c[0].endsWith('.start.result'))
+
+  it('sends the Start with `background`, then reads its result by key until it is done', async () => {
+    const { request, api, sleeps } = gateway([running, running, { state: 'done', result: { session: 'cao-x', conductor_id: 'c1' } }])
+    await api.profiles()
+    expect(await api.start(BODY)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+    const start = request.mock.calls.find(c => c[0] === `${RPC_PREFIX}start`)!
+    expect(start[1]).toMatchObject({ background: true, body: BODY })
+    expect(start[3]).toBe(ms)
+    const asked = polls(request)
+    expect(asked).toHaveLength(3)
+    for (const [, params, fg, t] of asked) {
+      // a read: no expiry, the profile named, the key only
+      expect(params).toEqual({ expect_profile: 'default', idempotency_key: BODY.idempotency_key })
+      expect(fg).toBe(true)
+      expect(t).toBeLessThanOrEqual(30000)
+    }
+    expect(sleeps).toEqual(START_POLL_MS.slice(0, 3))
+  })
+
+  it('a refusal the result names is thrown as the Start\'s own answer would be', async () => {
+    const failure = { status: 502, error: { code: 'cao_error', message: 'A session with that name already exists.', retryable: false, detail: { reason: 'name_taken' } } }
+    const { api } = gateway([{ state: 'failed', failure }])
+    await api.profiles()
+    const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+    expect(e).toEqual(failure)
+    expect(resultUnknown(e)).toBe(false)
+  })
+
+  it('a key the backend does not hold (it restarted) is "result unknown"', async () => {
+    const failure = { status: 502, error: { code: 'result_unknown', message: MACHINE_TEXT.startUnknown, retryable: false } }
+    const { api } = gateway([{ state: 'failed', failure }])
+    await api.profiles()
+    const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+    expect(resultUnknown(e)).toBe(true)
+  })
+
+  it('a read that fails or answers something else is asked again, every 2 s at most', async () => {
+    const { api, sleeps } = gateway([new Error('Request timed out'), { error: { code: 'wrong_profile' } }, { nonsense: 1 }, running, { state: 'done', result: { session: 'cao-x', conductor_id: 'c1' } }])
+    await api.profiles()
+    expect(await api.start(BODY)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+    expect(sleeps).toEqual([250, 500, 1000, 2000, 2000])
+  })
+
+  it('a Start still running at its deadline is "result unknown", and no read is sent after it', async () => {
+    const { request, api, at } = gateway([running])
+    await api.profiles()
+    const e = await api.start(BODY).then(() => null, (x: unknown) => x)
+    expect(resultUnknown(e)).toBe(true)
+    expect((e as Error).message).toBe(MACHINE_TEXT.startUnknown)
+    expect(at()).toBe(ms)
+    // each read's own deadline ends by the Start's
+    for (const [, , , t] of polls(request)) expect(t).toBeGreaterThan(0)
+    expect(polls(request).length).toBeGreaterThan(200)
+  })
+
+  it('waits on the page\'s own timer between reads by default', async () => {
+    let reads = 0
+    const request = vi.fn(async (method: string) => {
+      const named = { served_profile: 'default', served_at: 0 }
+      if (isWaitMethod(method)) return { start_timeout_seconds: 445, ...named }
+      if (method.endsWith('.start')) return { ...running, ...named }
+      if (!method.endsWith('.start.result')) return named
+      reads += 1
+      return { state: 'done', result: { session: 'cao-x', conductor_id: 'c1' }, ...named }
+    })
+    const api = makeRpcApi(request, 'default')
+    await api.profiles()
+    const began = performance.now()
+    expect(await api.start(BODY)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+    expect(reads).toBe(1)
+    expect(performance.now() - began).toBeGreaterThanOrEqual(START_POLL_MS[0] - 5)
+  })
+
+  it('an older backend that answers the Start when it ends is taken as it is, with no read', async () => {
+    const request = vi.fn(async (method: string) => {
+      const named = { served_profile: 'default', served_at: 0 }
+      if (isWaitMethod(method)) return { start_timeout_seconds: 445, ...named }
+      return method.endsWith('.start') ? { session: 'cao-x', conductor_id: 'c1', ...named } : named
+    })
+    const api = makeRpcApi(request, 'default', () => 0, async () => { throw new Error('no sleep') })
+    await api.profiles()
+    expect(await api.start(BODY)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
+    expect(request.mock.calls.map(c => c[0])).not.toContain(`${RPC_PREFIX}start.result`)
   })
 })

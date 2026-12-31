@@ -64,7 +64,8 @@ the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
 | `prompt` | `GET /api/terminals/{id}/prompt` | `terminal_id` |
 | `ask` | `POST /api/sessions/{name}/ask` | `name`, `body` |
 | `answer` | `POST /api/terminals/{id}/answer` | `terminal_id`, `body` (its checks within 24 s, below) |
-| `start` | `POST /api/sessions` | `body` |
+| `start` | `POST /api/sessions` | `body`, `background` (optional: `true` runs the Start off the gateway's lane; [below](#a-start-off-the-gateways-lane)) |
+| `start.result` | none (RPC only) | `idempotency_key` (checked before the runtime, `actions.check_start_key`): the answer of the background Start with that key |
 | `stop.plan` | `POST /api/stop/plan` | `body` |
 | `stop.execute` | `POST /api/stop/execute` | `body` |
 
@@ -83,6 +84,34 @@ gateway launched as a named profile serves even the `default` route of a seconda
 connection in that profile, so this check is what keeps a write from going to the wrong
 profile's CAO Shelf. Tests: `shelf-core/tests/test_cao_shelf_served_profile.py`,
 `hermes/tests/test_hermes_rpc.py`.
+
+#### A Start off the gateway's lane
+
+The gateway runs one connection's calls one after another, and a Start waits for CAO for its
+whole Start wait (445 s at CAO's default `provider_init_timeout`). So the page sends `start` with
+`background: true` (host option `start_jobs`, `cao_shelf/start_jobs.py`): the backend checks the
+body and the write expiry as for any `start`, runs the Start on a worker thread with that expiry,
+and answers at once `{"state": "running", "idempotency_key": K}`. The page then reads
+`start.result` with K (a read: no `expires_at`) after 0.25 s, 0.5 s, 1 s, then every 2 s, until
+the answer is final or the Start's own deadline (`startRpcTimeoutMs`, below) passes, when it is a
+Start whose result is not known, held as before. Meanwhile the machine's shelf reads, prompt reads,
+Ask, Answer and Stop run. `start.result` answers:
+
+* `{"state": "running", "idempotency_key": K}` while the worker runs;
+* `{"state": "done", "result": StartResponse}`;
+* `{"state": "failed", "failure": {"status": n, "error": {...}}}`: the route's refusal, nested so a
+  refusal of the read itself is not taken for the Start's; `result_unknown` (502) for a key this
+  backend does not hold (never sent here, forgotten, or a backend that restarted since).
+
+A `start` sent again with the same key while its worker runs joins it (no second create call); the
+same key with other values is `400 invalid_request`. At most 100 entries, a finished one kept
+10 minutes; when full the oldest finished entry goes, and with all 100 running a new Start is
+`400 too_many`, nothing sent. When the runtime goes away the entries are forgotten and nothing in
+CAO is cancelled: a worker whose create call is out still ends by its expiry. A `start` without
+`background` (an older page) is answered when it ends; the REST route always is: Hermes runs REST
+calls in parallel, in the thread pool. Tests: `tests/test_cao_shelf_start_jobs.py`,
+`hermes/tests/test_hermes_rpc.py` (`test_a_start_in_progress_does_not_hold_the_machines_other_calls`),
+`hermes/ui/test/rpc.test.ts`, `hermes/tests/page/machines.test.mjs`.
 
 #### The write expiry (`served_at`, `expires_at`)
 
@@ -523,6 +552,7 @@ plugin on that machine, built with those options.
 | `start_wait_from_cao` | `HostOptions` | A Start waits 30 s and never asks CAO for an allowance; a timeout is the retryable `cao_timeout`; `/profiles` has no `start_timeout_seconds` | [Start wait](#start-wait): CAO's own `start_allowance_seconds` for the profile plus 15 s, `still_starting`, `start_timeout_seconds` |
 | `start_error_reasons` | `HostOptions` | A refused Start is `cao_error` with `detail.cao_status` only and one fixed message naming the usual causes | `detail.reason` and a fixed message for the reason CAO declared (see [Status codes](#status-codes)) |
 | `screen_prompts` | `HostOptions` | Prompts read with `mode=full`; quick answers only for the `mock_cli` approval line | `mode=screen` with the `mode=full` fallback; Claude Code numbered menus as quick answers; a Claude Code dialog's `question`, and `answer_in_terminal` for the forms an answer from the shelf answers wrongly ([Hermes only](#hermes-only)) |
+| `start_jobs` | `HostOptions` | `Actions.start_begin` and `start_result` refuse (`invalid_request`); every Start is answered when it ends | An RPC Start sent with `background` runs on a worker and answers at once; `start.result` reads it by key ([A Start off the gateway's lane](#a-start-off-the-gateways-lane)) |
 | revision base | `Poller(revision_base=...)` | Revisions count from 1 | `restart_revision_base()`: from the clock in hundredths of a second, so a restart never reuses a revision |
 
 ## Status codes

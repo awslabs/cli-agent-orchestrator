@@ -815,7 +815,10 @@ keeps one process per data folder.
 
 *What you see.* A Hermes gateway runs the calls of one connection one after another. So an Ask,
 an Answer, a Start or a Stop can wait there behind a long call of the page on that machine, such
-as a Stop of many sessions. The page may say "No answer from this machine in time" first. A
+as a Stop of many sessions. A Start is not such a long call: the plugin answers it at once and
+makes the session beside the machine's other calls, and the page reads the Start's result
+(`start.result`) every 2 seconds until it is known, so the shelf of that machine, its questions,
+Ask, Answer and Stop keep working while CAO starts the CLI. The page may say "No answer from this machine in time" first. A
 write that runs after the page stopped waiting does nothing: the plugin refuses it with "This
 request reached this machine too late …, so nothing was sent to CAO".
 

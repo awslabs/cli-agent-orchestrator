@@ -718,6 +718,7 @@ HERMES_OPTIONS = HostOptions(
     start_wait_from_cao=True,
     start_error_reasons=True,
     screen_prompts=True,
+    start_jobs=True,
 )
 
 

@@ -55,6 +55,7 @@ from .errors import (
 )
 from .options import DEFAULTS, HostOptions
 from .poller import HEALTH_INTERVAL, Poller
+from .start_jobs import StartJobs
 from .validation import (
     NAME_PATTERN,
     TERMINAL_ID_PATTERN,
@@ -496,6 +497,16 @@ def _text_ok(*values: Optional[str]) -> None:
             raise ShelfError("invalid_request", "control characters are not allowed")
 
 
+def check_start_key(idempotency_key: Any) -> str:
+    """The idempotency key of a background Start's result read (``Actions.start_result``), with
+    no runtime: a host's RPC method checks it first, so a bad key never builds a runtime."""
+    if not (
+        isinstance(idempotency_key, str) and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
+    ):
+        raise ShelfError("invalid_request", "idempotency_key is not valid")
+    return idempotency_key
+
+
 def check_start_timeout_request(agent_profile: Any, idempotency_key: Any) -> None:
     """The checks of a Start wait lookup (``Actions.profile_start_timeout``), with no runtime: a
     host's route and RPC method run them first, so a bad name or key never builds a runtime."""
@@ -533,6 +544,8 @@ class Actions:
         # (idempotency key, profile) -> (when, the Start wait reported for it): a Start with that
         # key waits exactly what its page was told, so the page never gives up first
         self._start_waits: Dict[Tuple[str, str], Tuple[float, int]] = {}
+        # host option ``start_jobs``: the Starts that run on a worker thread, by key
+        self._start_jobs = StartJobs(monotonic) if options.start_jobs else None
         self._lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._plans: Dict[str, _Plan] = {}
@@ -1166,6 +1179,30 @@ class Actions:
                 del self._started[min(self._started, key=lambda k: self._started[k][0])]
             self._started[memo] = (now, result)
         return dict(result)
+
+    def _jobs(self) -> StartJobs:
+        if self._start_jobs is None:
+            raise ShelfError("invalid_request", "this host answers a Start when it ends")
+        return self._start_jobs
+
+    def start_begin(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:
+        """``start`` on a worker thread (host option ``start_jobs``): answers at once with
+        ``{"state": "running", "idempotency_key": key}``, or joins the Start that runs with that
+        key; ``start_result`` gives its answer. A body ``start`` would refuse is refused here,
+        before any worker. ``expiry``: the Start's, as ``start`` takes it."""
+        jobs = self._jobs()
+        req = validate_object(body, START)
+        _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
+        return jobs.begin(req["idempotency_key"], body, lambda: self.start(body, expiry=expiry))
+
+    def start_result(self, idempotency_key: str) -> Dict[str, Any]:
+        """The answer of the background Start with this key (``start_jobs.StartJobs.result``)."""
+        return self._jobs().result(check_start_key(idempotency_key))
+
+    def forget_start_jobs(self) -> None:
+        """Forget every background Start (the runtime goes away); nothing in CAO is cancelled."""
+        if self._start_jobs is not None:
+            self._start_jobs.forget()
 
     # ----------------------------------------------------------------------------- stop: plan
     def stop_plan(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:

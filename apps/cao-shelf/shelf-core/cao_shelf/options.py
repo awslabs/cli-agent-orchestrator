@@ -54,6 +54,11 @@ class HostOptions:
     #: prompt is read with ``mode=full``, only ``prompts.suggest`` answers are offered, the reply
     #: has neither field and an answer is typed.
     screen_prompts: bool = False
+    #: A Start can run off the caller's thread (``Actions.start_begin``, ``Actions.start_result``;
+    #: ``start_jobs.StartJobs``): the Hermes plugin RPC, whose gateway runs one connection's calls
+    #: one after another, answers a Start at once and the page asks its result by key. Off: both
+    #: methods refuse (``invalid_request``) and every Start is answered when it ends.
+    start_jobs: bool = False
 
 
 #: All off: Kiro Crew's server, and any host that passes no options.

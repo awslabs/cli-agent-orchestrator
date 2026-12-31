@@ -71,6 +71,7 @@ OPTIONS = HostOptions(
     start_wait_from_cao=True,
     start_error_reasons=True,
     screen_prompts=True,
+    start_jobs=True,
 )
 
 # One runtime per data directory, in one process. Hermes runs another profile's REST routes in that
@@ -185,6 +186,7 @@ def reset_runtime_for_tests() -> None:
         built = list(_runtimes.RUNTIMES.values())
     for each in built:
         each[2].stop()
+        each[3].forget_start_jobs()
     _runtimes.release_for_tests()
 
 

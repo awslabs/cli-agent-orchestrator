@@ -959,6 +959,14 @@ Hermes README has the user's view of it.
   (`withRestFallback`) sends the whole Start, the lookup included, on REST.
 - A lookup that fails sends no Start; its error shows in the dialog, which stays. A Start before
   the page has the route's clock is refused with no call, the lookup included.
+- On RPC the Start does not hold the gateway's serial lane for its wait (pr-review F1 on
+  24d821ff): it is sent with `background`, the backend runs it on a worker
+  (`cao_shelf/start_jobs.py`, host option `start_jobs`) and answers `running` at once, and the
+  page reads `start.result` by the key (after 0.25 s, 0.5 s, 1 s, then every 2 s) until it is
+  `done`, `failed` or the Start's deadline passes ("not known", held as before). A key the backend
+  does not hold (it restarted) is `result_unknown`. The table holds 100 keys, a finished one
+  10 minutes; a Start sent again with its key while it runs joins it. REST Starts stay one call:
+  Hermes runs REST calls in parallel.
 - A Start whose create call CAO did not answer is `result_unknown` with `detail.reason`
   `still_starting`: the record of Starts holds it, as any unknown Start.
 

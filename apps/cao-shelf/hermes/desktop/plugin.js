@@ -503,6 +503,7 @@ const CAO_ANSWER_CHECK_S = 24;
 const STOP_LOCK_WAIT_S = 30;
 const CALL_MS = (CAO_CONNECT_S + CAO_READ_S) * 1e3;
 const MARGIN_MS = 15e3;
+const RPC_READ_MS = 3e4;
 const stopPlanMs = (n) => n * CALL_MS + MARGIN_MS;
 const stopExecuteMs = (n) => STOP_LOCK_WAIT_S * 1e3 + n * 2 * CALL_MS + MARGIN_MS;
 const RPC_TIMEOUT_MS = {
@@ -518,6 +519,8 @@ const RPC_TIMEOUT_MS = {
 function startRpcTimeoutMs(seconds) {
   return Math.max(RPC_TIMEOUT_MS.start, Math.round((CAO_CONNECT_S + seconds) * 1e3) + MARGIN_MS);
 }
+const START_POLL_MS = [250, 500, 1e3, 2e3];
+const RUNNING = { state: "running" };
 function stopSessions(name, params) {
   const body = params.body && typeof params.body === "object" ? params.body : {};
   if (name === "stop.plan" && body.scope !== "named") return MAX_STOP_TARGETS;
@@ -622,7 +625,7 @@ function pastDeadline(body) {
   return d !== void 0 && d.clock() >= d.at;
 }
 const WRITES = /* @__PURE__ */ new Set(["ask", "answer", "start", "stop.plan", "stop.execute"]);
-function makeRpcApi(request, profile, clock2 = () => performance.now()) {
+function makeRpcApi(request, profile, clock2 = () => performance.now(), sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
   let backend = null;
   async function call2(name, given, foreground = true, ms) {
     const params = { expect_profile: profile, ...given };
@@ -658,6 +661,20 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
     return result;
   }
   const notOnMachine = () => Promise.reject(new Error(MACHINE_TEXT.notOnMachine));
+  async function startOutcome(first, body) {
+    const deadline = rpcDeadline(body);
+    const key = { idempotency_key: body.idempotency_key };
+    let job = first;
+    for (let n = 0; job?.state === "running"; n += 1) {
+      const left = deadline - clock2();
+      if (left <= 0) throw new ResultUnknown(MACHINE_TEXT.startUnknown);
+      await sleep(Math.min(START_POLL_MS[Math.min(n, START_POLL_MS.length - 1)], left));
+      job = await call2("start.result", key, true, Math.min(RPC_READ_MS, Math.max(1, deadline - clock2()))).then((r) => r.state === "done" || r.state === "failed" ? r : RUNNING).catch(() => RUNNING);
+    }
+    if (job?.state === "done") return job.result;
+    if (job?.state === "failed") throw job.failure;
+    return job;
+  }
   return {
     // the poll is not a user action
     shelf: (since) => call2("shelf", since === null ? {} : { since }, false),
@@ -678,7 +695,8 @@ function makeRpcApi(request, profile, clock2 = () => performance.now()) {
         name: body.agent_profile,
         idempotency_key: body.idempotency_key
       });
-      return call2("start", { body }, true, startRpcTimeoutMs(startWaitOf(wait)));
+      const first = await call2("start", { body, background: true }, true, startRpcTimeoutMs(startWaitOf(wait)));
+      return startOutcome(first, body);
     },
     stopPlan: (body) => call2("stop.plan", { body }),
     stopExecute: (body) => call2("stop.execute", { body }),

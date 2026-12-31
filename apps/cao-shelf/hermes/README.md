@@ -39,7 +39,11 @@ request keeps the Hermes default of 30 s.
 With several machines, the lookup goes to the machine the Start goes to, on the same route and
 door: over the plugin RPC door it is the read method `profiles.start_timeout` and the Start's
 deadline is 2 s of connect plus that wait plus 15 s (never less than the 47 s of any Start);
-over REST it is the route above. Each machine's backend reads its own CAO's allowance. A REST
+over REST it is the route above. On the RPC door the Start is sent with `background`: the
+backend answers at once and runs it on a worker (`cao_shelf/start_jobs.py`, host option
+`start_jobs`), since the gateway runs one connection's calls one after another and would hold
+that machine's other calls for the whole wait; the page then reads `start.result` by the key until
+it is final or that deadline passes. Each machine's backend reads its own CAO's allowance. A REST
 Start that got no answer (directly, or as the RPC door's fallback) holds its machine's Start until
 its POST's send time plus the wait it was sent with, since its backend may still be starting it.
 While a Start whose outcome is not known waits for a read of CAO, the page reads that machine in
