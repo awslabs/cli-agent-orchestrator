@@ -266,13 +266,36 @@ describe('AgentDetail Team tab', () => {
     }
   })
 
-  it('opens on the Team tab when asked, as when following the graph', async () => {
+  it('opens on the Team tab when asked, as when following the graph, and reads the lineage once', async () => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
     render(<AgentDetail terminalId="review01" onBack={() => {}} initialView="team" />)
     await settle()
     expect(screen.getByRole('tab', { name: 'Team · 5' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('group', { name: 'Team graph' })).toBeInTheDocument()
     expect(screen.queryByTestId('latest')).toBeNull()
+    expect(api.getLineage).toHaveBeenCalledTimes(1)
+  })
+
+  it('moves between the tabs with the arrow keys, Home and End, and labels the panel by its tab', async () => {
+    vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
+    render(<AgentDetail terminalId="review01" onBack={() => {}} />)
+    await settle()
+    const output = screen.getByRole('tab', { name: 'Output' })
+    const teamTab = screen.getByRole('tab', { name: 'Team · 5' })
+    expect([output.tabIndex, teamTab.tabIndex]).toEqual([0, -1])
+    expect(screen.getByRole('tabpanel', { name: 'Output' })).toBeInTheDocument()
+    fireEvent.keyDown(output, { key: 'ArrowRight' })
+    await settle()
+    expect(teamTab).toHaveAttribute('aria-selected', 'true')
+    expect(teamTab).toHaveFocus()
+    expect(screen.getByRole('tabpanel', { name: 'Team · 5' })).toBeInTheDocument()
+    fireEvent.keyDown(teamTab, { key: 'Home' })
+    expect(output).toHaveAttribute('aria-selected', 'true')
+    expect(output).toHaveFocus()
+    fireEvent.keyDown(output, { key: 'End' })
+    expect(teamTab).toHaveFocus()
+    fireEvent.keyDown(teamTab, { key: 'ArrowLeft' })
+    expect(output).toHaveFocus()
   })
 
   it('asks for more levels when the walk was cut short', async () => {
@@ -287,9 +310,12 @@ describe('AgentDetail Team tab', () => {
     expect(lineage).toHaveBeenLastCalledWith('review01', 25)
   })
 
-  it('says no team is recorded when the terminal has no launch record', async () => {
+  it.each([
+    [404, 'the terminal has no launch record'],
+    [422, 'the route cannot take the id'],
+  ])('says no team is recorded on a %i (%s), instead of retrying', async (status) => {
     vi.spyOn(api, 'getTerminal').mockResolvedValue(terminal())
-    vi.mocked(api.getLineage).mockRejectedValue(Object.assign(new Error('404 Not Found'), { status: 404 }))
+    vi.mocked(api.getLineage).mockRejectedValue(Object.assign(new Error(`${status}`), { status }))
     render(<AgentDetail terminalId="review01" onBack={() => {}} />)
     await settle()
     fireEvent.click(screen.getByRole('tab', { name: 'Team' }))

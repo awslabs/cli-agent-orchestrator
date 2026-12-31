@@ -30,12 +30,16 @@ export function useLineage(terminalId: string, polling: boolean): LineageState {
   const [missing, setMissing] = useState(false)
   const [depth, setDepth] = useState(DEFAULT_DEPTH)
 
+  const pollingRef = useRef(polling)
+  pollingRef.current = polling
+
   const load = async () => {
     try {
       setLineage(await api.getLineage(terminalId, depth))
       setMissing(false)
     } catch (e) {
-      if ((e as ApiError).status === 404) {
+      // 404: no launch record. 422: an id the route cannot take, as the agent screen treats it.
+      if ([404, 422].includes((e as ApiError).status ?? 0)) {
         setLineage(null)
         setMissing(true)
         return
@@ -44,9 +48,10 @@ export function useLineage(terminalId: string, polling: boolean): LineageState {
     }
   }
 
-  // Once per agent, for the tab's count; the poller below takes over while the tab is open.
+  // Once per agent, for the tab's count. A tab that opens on Team is read by the
+  // poller below, which runs at once, so that case reads only once.
   useEffect(() => {
-    load().catch(() => {})
+    if (!pollingRef.current) load().catch(() => {})
   }, [terminalId])
   const poller = usePoller(load, POLL_MS, { enabled: polling })
   const { refresh } = poller
@@ -167,7 +172,7 @@ export function TeamGraph({ state, onOpenAgent }: TeamGraphProps) {
             const ended = node.kind === 'launch' && !live
             const dashed = ended || node.kind === 'unresolved'
             const box = placed.current
-              ? 'fill-[#0b2a22] stroke-emerald-600'
+              ? 'fill-emerald-950 stroke-emerald-600'
               : dashed
                 ? 'fill-[#0f0f14] stroke-gray-600'
                 : node.kind === 'run'
