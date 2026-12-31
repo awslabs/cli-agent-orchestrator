@@ -458,6 +458,15 @@ def pane_hold_retry_ended(terminal_id: str) -> None:
             hold.refreshed_at = _monotonic()
 
 
+def pane_hold_is_on(terminal_id: str) -> bool:
+    """Whether a send to this terminal would need a clear screen first. Reads no pane.
+
+    An expired hold counts: its dialog can still be open.
+    """
+    with _pane_check_holding_lock:
+        return terminal_id in _pane_check_holding
+
+
 def _current_pane_hold(terminal_id: str) -> Optional[Tuple[_PaneHold, int]]:
     """The terminal's hold and its ``sightings`` now, for ``_release_pane_hold`` after a read."""
     with _pane_check_holding_lock:
@@ -563,8 +572,11 @@ def _warn_pane_hold_lasts(terminal_id: str, lasted: float, failure: Optional[str
     )
 
 
-def end_pane_hold_if_clear(terminal_id: str) -> None:
-    """End a hold whose dialog is gone, for a terminal that cannot take input now.
+def end_pane_hold_if_clear(terminal_id: str) -> bool:
+    """End a hold whose dialog is gone, without sending anything.
+
+    True if a hold was on, the screen is clear and no hold is on now, so a message
+    that the hold kept back can be tried again.
 
     While the agent works, no delivery gets as far as the pane check, so a
     dialog that was answered would share its hold with the next one (#2126). The
@@ -578,32 +590,33 @@ def end_pane_hold_if_clear(terminal_id: str) -> None:
     """
     hold = _current_pane_hold(terminal_id)
     if hold is None:
-        return
+        return False
     failure: Optional[str] = None
     try:
         metadata = get_terminal_metadata(terminal_id)
         provider = provider_manager.get_provider(terminal_id)
         if not metadata or provider is None:
-            return
+            return False
         pane_text = _read_visible_pane(metadata)
         if not isinstance(pane_text, str) or not pane_text.strip():
             failure = "empty read"
         else:
             shows_dialog = _screen_shows_dialog(terminal_id, provider, pane_text)
             if shows_dialog is False:
-                _release_pane_hold(terminal_id, hold)
+                return not _release_pane_hold(terminal_id, hold)
             if shows_dialog is not True:
-                return
+                return False
     except Exception as exc:  # noqa: BLE001 - whatever failed, the hold stays on
         logger.debug("Could not re-check the held pane of %s: %s", terminal_id, exc)
         failure = str(exc) or type(exc).__name__
     with _pane_check_holding_lock:
         current = _pane_check_holding.get(terminal_id)
         if current is None or not current.retrying:
-            return
+            return False
         lasted = _hold_warning_due(current, _monotonic())
     if lasted is not None:
         _warn_pane_hold_lasts(terminal_id, lasted, failure)
+    return False
 
 
 def _pane_shows_dialog_native_status_missed(

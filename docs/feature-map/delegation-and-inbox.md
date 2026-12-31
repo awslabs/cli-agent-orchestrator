@@ -157,7 +157,11 @@ were not run in this check.
   **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
   show this hold; the server log has `Native-status pane check held input to <terminal>`, and
   one WARNING once it has lasted 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`).
-  While the hold is on, a failed pane read keeps it on.
+  While the hold is on, a failed pane read keeps it on. For a held terminal, whatever its
+  status, a herdr TUI event schedules the pane read off the shared event loop, and a clear
+  read ends the hold and tries the delivery again (`trigger: herdr-hold-released`). With no hold on, the read
+  before typing still runs on that loop. tmux and herdr-app already run the whole delivery
+  off-loop.
   **Fix:** Look at the pane and type into it to clear the dialog. CAO does not deliver a held
   message because time has passed. With no hold on, a pane that cannot be read does not stop a
   delivery ([inbox-delivery.md](../inbox-delivery.md#standard-delivery)).

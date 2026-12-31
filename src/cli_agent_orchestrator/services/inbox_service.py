@@ -68,6 +68,7 @@ from cli_agent_orchestrator.services.terminal_service import (
     end_pane_hold_if_clear,
     keep_pane_hold,
     note_pane_hold_message,
+    pane_hold_is_on,
     pane_hold_retry_ended,
 )
 from cli_agent_orchestrator.utils.event import terminal_id_from_topic
@@ -376,6 +377,7 @@ class InboxService:
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
         wait_for_lock: bool = True,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Deliver what waits for a ready terminal: one paste, of one or several messages.
 
@@ -390,6 +392,16 @@ class InboxService:
         With ``wait_for_lock=False``, for a caller on the event loop, a delivery lock
         that is not free also gives DELIVERY_DEFERRED, at once. Nothing is read then,
         so this result does not say that a message waits.
+
+        ``deferred_pane_hold_check`` is called instead of reading the pane of a terminal
+        with a hold on, whatever its status, and this attempt returns DELIVERY_DEFERRED.
+        The herdr TUI service uses it to schedule that read off its asyncio loop, and
+        delivers again if the screen is clear. The tmux and herdr-app paths keep the
+        synchronous check because their deliveries already run on worker threads.
+        With no hold on, the check before typing still reads the pane in this call.
+        The scheduled read normally runs after this attempt has ended its retry mark, so
+        a herdr TUI event does not write the 10-minute warning of a hold. A delivery that
+        reads inline does: in practice the next sweep.
 
         Status comes from the StatusMonitor (the event-driven source of truth).
         Delivery normally happens on IDLE/COMPLETED; providers that accept input
@@ -452,6 +464,7 @@ class InboxService:
                     on_outcome=on_outcome,
                     report_to_sender=report_to_sender,
                     hand_off=hand_off,
+                    deferred_pane_hold_check=deferred_pane_hold_check,
                 )
             finally:
                 # Only the attempt that got the lock may end the retry it marked.
@@ -471,14 +484,15 @@ class InboxService:
         on_outcome: Optional[OutcomeCallback] = None,
         report_to_sender: Optional[int] = None,
         hand_off: Optional[DeliveryHandOff] = None,
+        deferred_pane_hold_check: Optional[Callable[[str], None]] = None,
     ) -> int:
         """Return 0 if empty or failed, DELIVERY_DEFERRED if deferred, or the delivered count.
 
         0 can also mean that messages stay queued: the first one was no longer
         waiting when this call claimed it, so the next delivery starts over.
         DELIVERY_DEFERRED means messages are queued but a person types or the readiness gate is
-        still closed, or a refused send, or a failure before typing with attempts
-        left, re-queues a message to PENDING with none delivered. A final
+        still closed, or the read of a held pane was scheduled, or a refused send, or a
+        failure before typing with attempts left, re-queues a message to PENDING with none delivered. A final
         failure (attempts used up, uncertain, a permanent refusal) leaves
         nothing queued to retry and returns the delivered count. A positive
         count records messages handed to the pane.
@@ -498,6 +512,10 @@ class InboxService:
         if not messages:
             return 0
         keep_pane_hold(terminal_id, messages[0].id, messages[0].created_at)
+        if deferred_pane_hold_check is not None and pane_hold_is_on(terminal_id):
+            # Before the status: it is read off the pane when herdr does not know the agent.
+            deferred_pane_hold_check(terminal_id)
+            return DELIVERY_DEFERRED
 
         status = status_monitor.get_status(terminal_id)
         eager = False
@@ -530,7 +548,8 @@ class InboxService:
                 ):
                     eager_eligible = False
             if not eager_eligible:
-                end_pane_hold_if_clear(terminal_id)
+                if deferred_pane_hold_check is None:
+                    end_pane_hold_if_clear(terminal_id)
                 return DELIVERY_DEFERRED
             eager = True
 

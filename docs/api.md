@@ -1450,6 +1450,8 @@ WebSocket close frame. The handler uses these server-side refusal codes:
 - `4403`: the browser Origin is not allowed.
 - `4401`: authentication is enabled and the token is missing, invalid, or
   grants neither `cao:write` nor `cao:admin`.
+- `4409`: the Kiro terminal's deferred initialization failed and CAO reclaimed
+  its untrusted runtime.
 
 After the connection is accepted:
 
