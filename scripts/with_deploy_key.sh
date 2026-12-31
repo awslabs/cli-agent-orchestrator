@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # Run ONE command with RELEASE_DEPLOY_KEY available to git, and remove the key when it ends.
 #
-#   DEPLOY_KEY=... RUNNER_TEMP=... bash scripts/with_deploy_key.sh git push "$REMOTE" HEAD:main
+#   DEPLOY_KEY=... RUNNER_TEMP=... bash scripts/with_deploy_key.sh \
+#     python3 scripts/push_repin.py --commit "$COMMIT" --base "$GITHUB_SHA" --remote "$REMOTE"
+#
+# Pushes that land go only through release_commit.py push and push_repin.py, which use
+# --atomic and --force-with-lease at the base; a plain push would accept a reset main.
+# The proof's push is a --dry-run.
 #
 # The key can push to `main` past review. release.yml, repin-agent-plugin.yml and
 # release-key-proof.yml all use it through this script, in the one step that pushes, so the
