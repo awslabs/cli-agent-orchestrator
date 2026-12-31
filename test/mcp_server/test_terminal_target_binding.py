@@ -107,9 +107,9 @@ class TestTargetBindingDenial:
 
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_parent_refused_unless_allow_parent(self, mock_requests):
-        # Target row (the parent) was created by nobody we know; own row names it.
+        # Target row (the parent) was created by nobody we know; own row names it,
+        # and is enough by itself: the second call never looks the parent up.
         mock_requests.get.side_effect = [
-            _terminal(PARENT, caller_id=None),
             _terminal(PARENT, caller_id=None),
             _terminal(OWN, caller_id=PARENT),
         ]
@@ -223,8 +223,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_sibling_allowed_with_grant_and_membership(self, mock_requests):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings(SIBLING, "f00dface"),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -239,8 +239,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_unrestricted_caller_holds_the_grant(self, mock_requests):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=["*"]),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings(SIBLING),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -249,8 +249,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_sibling_refused_without_the_grant_and_siblings_not_consulted(self, mock_requests):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=NO_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
             denial = _target_binding_denial(
@@ -263,8 +263,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_non_member_refused_even_with_the_grant(self, mock_requests):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings("f00dface"),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -273,8 +273,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_group_less_caller_has_no_siblings_and_is_refused(self, mock_requests):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings(),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -283,8 +283,8 @@ class TestDiscoveredSiblingAllowance:
     @patch("cli_agent_orchestrator.utils.orchestration.requests.get")
     def test_siblings_lookup_failure_fails_closed(self, mock_get):
         mock_get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             requests.ConnectionError("down"),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -382,8 +382,8 @@ class TestSendMessageBinding:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_explicit_sibling_refused_without_discovery_grant(self, mock_requests, mock_inbox):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=NO_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
             result = _send_message_impl(SIBLING, "psst")
@@ -399,8 +399,8 @@ class TestSendMessageBinding:
         """The #432 contract: list_siblings, then send_message to the returned id."""
         mock_inbox.return_value = {"success": True}
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings(SIBLING),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -414,8 +414,8 @@ class TestSendMessageBinding:
     @patch("cli_agent_orchestrator.utils.orchestration.requests")
     def test_explicit_non_sibling_refused_with_grant(self, mock_requests, mock_inbox):
         mock_requests.get.side_effect = [
-            _terminal(SIBLING, caller_id=PARENT),
             _terminal(OWN, caller_id=PARENT, allowed_tools=WITH_DISCOVERY),
+            _terminal(SIBLING, caller_id=PARENT),
             _siblings("f00dface"),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
@@ -429,7 +429,6 @@ class TestSendMessageBinding:
     def test_explicit_parent_allowed(self, mock_requests, mock_inbox):
         mock_inbox.return_value = {"success": True}
         mock_requests.get.side_effect = [
-            _terminal(PARENT, caller_id=None),
             _terminal(OWN, caller_id=PARENT, allowed_tools=NO_DISCOVERY),
         ]
         with patch.dict(os.environ, {"CAO_TERMINAL_ID": OWN}):
