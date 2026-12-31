@@ -109,8 +109,8 @@ package:
 
 - **CAO MCP Apps** — install → typecheck → unit tests with coverage → `build:all`
   → JIT scan → bundle-size budget → HTTP-only guard.
-- **Coverage ratchet** — reads the Unit Tests (3.12) coverage report and the
-  frontend coverage summary.
+- **Coverage ratchet** — reads the combined coverage of the Unit Tests (3.12)
+  parts and the frontend coverage summary.
 - **CAO MCP Apps E2E (Playwright)** — installs Chromium and runs the E2E specs.
 - **Dependency Security** — audits all locked graphs, including development
   dependencies and unfixed advisories, and independently verifies the installed

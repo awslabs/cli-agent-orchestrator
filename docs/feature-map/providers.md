@@ -358,8 +358,9 @@ including when the terminal omits the column (for example, `ESC [ H`).
   person's direct send, and an agent-side caller must not set it. Any client
   with write scope can. The log names the foreground process that was refused.
   `assign`, `handoff`, the inbox and `/exit` stay refused, and `cao session send`
-  refuses in the client. Special keys are not refused. An inbox message waits, but it
-  is marked `FAILED` if the turn fails between the inbox's status read and the send. Details:
+  refuses in the client. Special keys are still sent in `error`, and refused only when
+  the pane is back at its launch shell. An inbox message waits, but it is marked
+  `FAILED` if the turn fails between the inbox's status read and the send. Details:
   [omp-cli.md](../omp-cli.md), [vibe-cli.md](../vibe-cli.md#status).
 - **A Vibe turn that CAO did not send keeps the status before it.** Until CAO sends a
   message, `StatusMonitor._apply_detection_locked` does not let a `working` report

@@ -159,7 +159,8 @@ if an `idle` report follows, before the new turn starts.
 A send whose write to tmux fails also uses up the exception for that failed turn.
 
 All other text sends are refused in `ERROR`. Special keys, such as those from
-`POST /terminals/<terminal-id>/key`, are not refused.
+`POST /terminals/<terminal-id>/key`, are still sent in `ERROR`. CAO refuses them only
+when the pane is back at its launch shell.
 
 - `assign`, `handoff` and CAO's own `/exit` are refused.
 - A queued inbox message waits while the terminal reads `ERROR`. If the turn fails

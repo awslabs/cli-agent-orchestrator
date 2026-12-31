@@ -183,6 +183,36 @@ def test_refused_unless_the_foreground_is_the_cli(make_world, provider_cls, fore
     assert_refused(world)
 
 
+@pytest.mark.parametrize(("provider_cls", "foreground"), CASES)
+@pytest.mark.parametrize(
+    ("in_front", "key_sent", "text_sent"),
+    [("the CLI", True, True), ("zsh", False, False), ("vim", True, False)],
+)
+def test_keys_and_text_follow_their_own_rules_after_a_failed_turn(
+    make_world, provider_cls, foreground, in_front, key_sent, text_sent
+):
+    """In ERROR, only the launch shell refuses a key (#2166); text needs the CLI (#2132)."""
+    world = make_world(provider_cls, foreground)
+    if in_front != "the CLI":
+        world.backend.get_pane_current_command.return_value = in_front
+
+    if key_sent:
+        assert terminal_service.send_special_key(TID, "Enter") is True
+        world.backend.send_special_key.assert_called_once_with("cao-session", "window-0", "Enter")
+    else:
+        with pytest.raises(ProviderExitedInputBlockedError, match=r"bare shell \(zsh\)"):
+            terminal_service.send_special_key(TID, "Enter")
+        world.backend.send_special_key.assert_not_called()
+    # The key changes neither the status nor the failed-turn signal that the text needs.
+    assert world.monitor.get_status(TID) == ERROR
+
+    if text_sent:
+        send()
+        world.backend.send_keys.assert_called_once()
+    else:
+        assert_refused(world)
+
+
 @pytest.mark.parametrize("provider_cls", PROVIDERS)
 @pytest.mark.parametrize("failure", [RuntimeError("tmux gone"), TimeoutError("tmux hung")])
 def test_refused_when_the_foreground_check_fails(make_world, provider_cls, failure):

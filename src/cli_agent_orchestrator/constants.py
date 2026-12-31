@@ -382,6 +382,12 @@ INBOX_MAX_DELIVERY_ATTEMPTS = 3
 # handoff timeout, WORKFLOW_STEP_TIMEOUT), and few turns take longer.
 INBOX_LATE_MESSAGE_SECONDS = 600
 
+# How long the native-status pane check may hold a terminal's messages before
+# one WARNING says so (issue #2126). It only logs: a hold is never delivered on
+# a timeout, because the text would be typed into the dialog. 10 minutes is what
+# CAO calls a long wait for a message elsewhere (INBOX_LATE_MESSAGE_SECONDS).
+INBOX_HOLD_WARNING_MINUTES = _env_positive_float("CAO_INBOX_HOLD_WARNING_MINUTES", 10.0)
+
 # Waiting messages are typed together (issue #1904) up to this many characters,
 # labels included. A single message can be longer.
 INBOX_BATCH_MAX_CHARS = 30_000
