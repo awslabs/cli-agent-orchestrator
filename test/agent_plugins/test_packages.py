@@ -22,7 +22,7 @@ import pytest
 
 from cli_agent_orchestrator.agent_plugins.installer import install
 from cli_agent_orchestrator.agent_plugins.models import PluginSource, Severity
-from cli_agent_orchestrator.agent_plugins.validation import validate_plugin
+from cli_agent_orchestrator.agent_plugins.validation import supported_spec_versions, validate_plugin
 from cli_agent_orchestrator.utils.skills import AGENT_SKILLS_LIMIT_CODES
 
 from .conftest import PLUGIN_SCHEMA_ID
@@ -43,15 +43,7 @@ ALL_CONFIGS = [builder.OPERATOR, builder.CONTRIBUTOR, builder.LIFECYCLE, builder
 AUDIT_SCRIPT = (
     REPO_ROOT / "skills" / "cao-agent-plugin-audit" / "scripts" / "validate_agent_plugin.py"
 )
-PIN_JSON = (
-    REPO_ROOT
-    / "src"
-    / "cli_agent_orchestrator"
-    / "schemas"
-    / "agent_plugins"
-    / "1.0.0"
-    / "PIN.json"
-)
+SCHEMAS = REPO_ROOT / "src" / "cli_agent_orchestrator" / "schemas" / "agent_plugins"
 
 
 def manifest_of(package_dir: Path) -> dict:
@@ -298,8 +290,13 @@ class TestLifecyclePackage:
     def test_the_audit_validator_pins_the_same_hashes_as_pin_json(self):
         """The validator refuses to run on a pin mismatch; no CI step runs it, so check here."""
         recorded = {
-            name: entry["sha256"]
-            for name, entry in json.loads(PIN_JSON.read_text())["files"].items()
+            version: {
+                name: entry["sha256"]
+                for name, entry in json.loads((SCHEMAS / version / "PIN.json").read_text())[
+                    "files"
+                ].items()
+            }
+            for version in supported_spec_versions()
         }
         assert pinned_sha256_in(AUDIT_SCRIPT) == recorded
 
@@ -319,12 +316,16 @@ class TestLifecyclePackage:
 
     def test_the_audit_skill_carries_its_bundled_schema_bytes(self):
         """The validator refuses to run without them, so the copy is not drift."""
-        bundled = LIFECYCLE_DIR / "skills" / "cao-agent-plugin-audit" / "schemas" / "1.0.0"
-        vendored = (
-            REPO_ROOT / "src" / "cli_agent_orchestrator" / "schemas" / "agent_plugins" / "1.0.0"
-        )
-        for name in ("plugin.schema.json", "mcp.schema.json"):
-            assert (bundled / name).read_bytes() == (vendored / name).read_bytes(), name
+        for skills in (
+            REPO_ROOT / "skills",
+            REPO_ROOT / "src" / "cli_agent_orchestrator" / "skills",
+            LIFECYCLE_DIR / "skills",
+        ):
+            for version in supported_spec_versions():
+                bundled = skills / "cao-agent-plugin-audit" / "schemas" / version
+                for name in ("plugin.schema.json", "mcp.schema.json"):
+                    vendored = SCHEMAS / version / name
+                    assert (bundled / name).read_bytes() == vendored.read_bytes(), bundled / name
 
 
 class TestAgUiBuilderPackage:

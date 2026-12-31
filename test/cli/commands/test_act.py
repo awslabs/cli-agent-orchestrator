@@ -44,6 +44,9 @@ class Repo:
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
         options = ["-c", "user.name=Test", "-c", "user.email=local", "-c", "commit.gpgsign=false"]
+        # No background maintenance: git 2.56 starts it detached after a commit or a
+        # clone, and its objects/maintenance.lock races the tests' before/after snapshots.
+        options += ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
         done = subprocess.run(
             ["git", "-C", str(self.path), *options, *args],
             input=stdin,

@@ -6,18 +6,18 @@
 #     "referencing>=0.28",
 # ]
 # ///
-"""Audit an Agent Plugins 1.0.0 package, or a directory of Agent Skills.
+"""Audit an Agent Plugins 1.0.0 or 1.1.0 package, or a directory of Agent Skills.
 
 Two modes, chosen by the arguments:
 
   validate_agent_plugin.py PACKAGE_ROOT
       PACKAGE_ROOT is an Agent Plugin root, the directory holding plugin.json.
-      Checks the manifest against the bundled schema bytes, checks mcp.json if
-      present, discovers skills the way CAO's validator does at the top level
+      Checks the manifest against the bundled schema bytes of the version its
+      $schema declares, checks mcp.json if present, discovers skills the way CAO's validator does at the top level
       (the nested-link walk is left to CAO's own verdict), and checks every
       skill against the five Agent Skills rules. Also runs
       `cao plugin validate --json` when CAO_AGENT_PLUGINS_ENABLED is set, and
-      reports each finding CAO returns as a WARNING.
+      reports each finding CAO returns as a WARNING (ADVISORY for its `info` ones).
 
   validate_agent_plugin.py --skills-dir DIR
       Each immediate child of DIR that contains a SKILL.md is one skill, checked
@@ -34,10 +34,10 @@ schema bytes that do not hash to the pin, a `cao plugin validate` that prints
 no JSON or does not finish within CAO_VALIDATE_TIMEOUT_SECONDS, or a crash).
 
 This script never reads stdin and opens no network connection itself: schema
-references are resolved only against the two bundled schemas, and any other
+references are resolved only against the bundled schemas, and any other
 retrieval is refused. Running it with `uv run --script` needs its three declared
 dependencies available, which on a first run means a uv cache or a package index.
-The https string below is the $schema identifier, compared as text.
+A $schema identifier is compared as text.
 """
 
 from __future__ import annotations
@@ -59,21 +59,24 @@ import yaml
 from referencing import Registry, Resource
 from referencing.exceptions import NoSuchResource
 
-PLUGIN_SCHEMA_ID = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+# The Agent Plugins versions CAO accepts, oldest first. A manifest selects one by its $schema.
+SPEC_VERSIONS = ("1.0.0", "1.1.0")
 
 # The sha256 of each bundled schema file. These equal the hashes CAO records in
-# src/cli_agent_orchestrator/schemas/agent_plugins/1.0.0/PIN.json. A bundled file
+# src/cli_agent_orchestrator/schemas/agent_plugins/<version>/PIN.json. A bundled file
 # that does not hash to its pin stops the audit (exit 2) rather than validating
 # against unknown bytes.
 PINNED_SHA256 = {
-    "plugin.schema.json": "0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883",
-    "mcp.schema.json": "6539175bfcdf43085855183e86da40ea94b166547a72b47ae9a0a390516d3acb",
+    "1.0.0": {
+        "plugin.schema.json": "0a4aad95ce337878ad38802ebf0daa3fde76abe3f65400c86bcbb1ec0b3ab883",
+        "mcp.schema.json": "6539175bfcdf43085855183e86da40ea94b166547a72b47ae9a0a390516d3acb",
+    },
+    "1.1.0": {
+        "plugin.schema.json": "58edf739f599ba05c7faa4d62eca1895131d12bbf95b22ada92d76a0d70968e3",
+        "mcp.schema.json": "e6df2f35a1869744fd86d48ade283d876071350ea9db940ea2c62433b7581784",
+    },
 }
-SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas" / "1.0.0"
-PIN_RELATIVE = (
-    Path("src/cli_agent_orchestrator/schemas/agent_plugins/1.0.0/PIN.json"),
-    Path("schemas/agent_plugins/1.0.0/PIN.json"),
-)
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "schemas"
 
 SKILL_NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 NAME_MAX = 64
@@ -119,51 +122,68 @@ class Report:
 # --- schemas -----------------------------------------------------------------
 
 
-def _find_cao_pin() -> Optional[Path]:
+def _schema_id(filename: str, version: str) -> str:
+    return f"https://agent-plugins.org/schemas/{version}/{filename}"
+
+
+def _declared_version(document: Any, filename: str) -> Optional[str]:
+    """The supported version the document's $schema names, or None."""
+    declared = document.get("$schema") if isinstance(document, dict) else None
+    return next((v for v in SPEC_VERSIONS if declared == _schema_id(filename, v)), None)
+
+
+def _find_cao_pin(version: str) -> Optional[Path]:
     """Look for CAO's PIN.json above this script; present in a CAO checkout or wheel."""
+    pin = Path("schemas/agent_plugins") / version / "PIN.json"
     for ancestor in Path(__file__).resolve().parents:
-        for rel in PIN_RELATIVE:
-            candidate = ancestor / rel
+        for candidate in (ancestor / "src/cli_agent_orchestrator" / pin, ancestor / pin):
             if candidate.is_file():
                 return candidate
     return None
 
 
-def load_schemas(report: Report) -> Dict[str, Dict[str, Any]]:
-    schemas: Dict[str, Dict[str, Any]] = {}
-    for filename, pinned in PINNED_SHA256.items():
-        path = SCHEMA_DIR / filename
-        if not path.is_file():
-            raise AuditError(f"bundled schema missing: {path}")
-        data = path.read_bytes()  # hash and parse the SAME bytes
-        actual = hashlib.sha256(data).hexdigest()
-        if actual != pinned:
-            raise AuditError(f"bundled {filename} hashes to {actual}, pin is {pinned}")
-        schemas[filename] = json.loads(data.decode("utf-8"))
-    _SCHEMA_RESOURCES[:] = [
-        (str(schema.get("$id", name)), Resource.from_contents(schema))
-        for name, schema in schemas.items()
-    ]
-    report.info("schemas: bundled plugin.schema.json and mcp.schema.json hash to the pinned sha256")
+def load_schemas(report: Report) -> Dict[str, Dict[str, Dict[str, Any]]]:
+    """Read every bundled schema, by version, and check each against its pin."""
+    schemas: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    resources: List[Tuple[str, Resource]] = []
+    for version in SPEC_VERSIONS:
+        for filename, pinned in PINNED_SHA256[version].items():
+            path = SCHEMA_DIR / version / filename
+            if not path.is_file():
+                raise AuditError(f"bundled schema missing: {path}")
+            data = path.read_bytes()  # hash and parse the SAME bytes
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != pinned:
+                raise AuditError(
+                    f"bundled {version}/{filename} hashes to {actual}, pin is {pinned}"
+                )
+            schema = json.loads(data.decode("utf-8"))
+            schemas.setdefault(version, {})[filename] = schema
+            resources.append((str(schema["$id"]), Resource.from_contents(schema)))
+    _SCHEMA_RESOURCES[:] = resources
+    report.info("schemas: bundled schemas hash to the pinned sha256")
 
-    pin = _find_cao_pin()
-    if pin is None:
-        report.info(
-            "schemas: no CAO PIN.json found above this script; checked against the embedded pin only"
-        )
-        return schemas
-    try:
-        recorded = {
-            name: entry["sha256"] for name, entry in json.loads(pin.read_text())["files"].items()
-        }
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise AuditError(f"CAO PIN.json at {pin} is unreadable: {exc}") from exc
-    if recorded != PINNED_SHA256:
-        raise AuditError(
-            f"CAO PIN.json at {pin} records {recorded}, this validator pins {PINNED_SHA256}; "
-            "re-bundle the schemas before auditing"
-        )
-    report.info(f"schemas: pin agrees with CAO's PIN.json at {pin}")
+    for version in SPEC_VERSIONS:
+        pin = _find_cao_pin(version)
+        if pin is None:
+            report.info(
+                f"schemas: no CAO PIN.json for {version} found above this script; "
+                "checked against the embedded pin only"
+            )
+            continue
+        try:
+            recorded = {
+                name: entry["sha256"]
+                for name, entry in json.loads(pin.read_text())["files"].items()
+            }
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise AuditError(f"CAO PIN.json at {pin} is unreadable: {exc}") from exc
+        if recorded != PINNED_SHA256[version]:
+            raise AuditError(
+                f"CAO PIN.json at {pin} records {recorded}, this validator pins "
+                f"{PINNED_SHA256[version]}; re-bundle the schemas before auditing"
+            )
+        report.info(f"schemas: pin agrees with CAO's PIN.json at {pin}")
     return schemas
 
 
@@ -290,7 +310,9 @@ def _escape_and_cap(text: str, limit: int = UNTRUSTED_TEXT_LIMIT) -> str:
     return "".join(rendered)
 
 
-def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Optional[Dict[str, Any]]:
+def check_manifest(
+    root: Path, schemas: Dict[str, Dict[str, Dict[str, Any]]], report: Report
+) -> Optional[Dict[str, Any]]:
     path = root / "plugin.json"
     if not path.is_file():
         report.finding(
@@ -307,26 +329,31 @@ def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Option
         )
         return None
 
+    # A missing or unsupported $schema is FATAL; the other checks still run, as 1.0.0.
+    version = _declared_version(data, "plugin.schema.json")
+    schema = schemas[version or "1.0.0"]["plugin.schema.json"]
+    supported = " or ".join(_schema_id("plugin.schema.json", v) for v in SPEC_VERSIONS)
     if "$schema" not in data:
         report.finding(
             FATAL,
             "manifest.schema_missing",
             "plugin.json",
-            f"$schema is required and must be {PLUGIN_SCHEMA_ID}",
+            f"$schema is required and must be {supported}",
         )
-    elif data["$schema"] != PLUGIN_SCHEMA_ID:
+    elif version is None:
         report.finding(
             FATAL,
             "manifest.schema_unsupported",
             "plugin.json",
-            f"$schema is {data['$schema']!r}; expected {PLUGIN_SCHEMA_ID}",
+            f"$schema is {data['$schema']!r}; expected {supported}",
         )
 
-    # CAO's two tolerances, mirrored so the verdict matches CAO's: an unrecognized
-    # top-level key and a non-object `extensions` are WARNINGs and are dropped
-    # before schema validation. The schema itself is closed.
+    # CAO's tolerances, mirrored so the verdict matches CAO's: an unrecognized
+    # top-level key and, in 1.0.0 only, a non-object `extensions` are WARNINGs and
+    # are dropped before schema validation. The schema itself is closed. From 1.1.0
+    # the schema validates `extensions` like any other field.
     sanitized = dict(data)
-    if "extensions" in sanitized:
+    if "extensions" in sanitized and version != "1.1.0":
         extensions = sanitized.pop("extensions")
         if not isinstance(extensions, dict):
             report.finding(
@@ -349,7 +376,12 @@ def check_manifest(root: Path, schema: Dict[str, Any], report: Report) -> Option
     return data
 
 
-def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
+def check_mcp(
+    root: Path,
+    schemas: Dict[str, Dict[str, Dict[str, Any]]],
+    report: Report,
+    plugin_version: Optional[str] = None,
+) -> None:
     path = root / "mcp.json"
     if not path.exists():
         report.info("mcp.json: absent (optional)")
@@ -385,6 +417,18 @@ def check_mcp(root: Path, schema: Dict[str, Any], report: Report) -> None:
             "the skills",
         )
         return
+    # CAO's §7.2.2.2 rule: mcp.json and plugin.json must target the same version.
+    version = _declared_version(data, "mcp.schema.json")
+    if version and plugin_version and version != plugin_version:
+        report.finding(
+            SKIPPED,
+            "mcp.schema_version_mismatch",
+            "mcp.json",
+            f"mcp.json targets {version} and plugin.json targets {plugin_version}; CAO disables "
+            "MCP for this package and still loads its skills",
+        )
+        return
+    schema = schemas[version or plugin_version or "1.0.0"]["mcp.schema.json"]
     errors = _schema_errors(schema, data)
     for message in errors:
         report.finding(
@@ -611,12 +655,13 @@ def run_cao_validate(root: Path, report: Report) -> None:
     )
     # Each CAO finding is reported as a WARNING, so it changes the audit's exit
     # status even when CAO still calls the package loadable (a SKIPPED skill, say).
+    # CAO's `info` findings stay advisory: they change no verdict there either.
     for item in findings:
         if not isinstance(item, dict):
             continue
         code = item.get("code", "unknown")
         report.finding(
-            WARNING,
+            ADVISORY if item.get("severity") == "info" else WARNING,
             f"cao.{code}",
             str(item.get("path") or "plugin.json"),
             f"CAO reported {item.get('severity', '?')}: {item.get('message', '')}",
@@ -637,8 +682,18 @@ def audit_package(root: Path) -> Report:
     report = Report()
     report.info(f"cao-agent-plugin-audit: package {root}")
     schemas = load_schemas(report)
-    manifest = check_manifest(root, schemas["plugin.schema.json"], report)
-    check_mcp(root, schemas["mcp.schema.json"], report)
+    manifest = check_manifest(root, schemas, report)
+    version = _declared_version(manifest, "plugin.schema.json")
+    check_mcp(root, schemas, report, version)
+    # Hooks are a component type from 1.1.0, and CAO ignores it: presence only, never read.
+    # As in CAO, nothing is said when the manifest already rejects the package.
+    if version == "1.1.0" and not report.counts[FATAL] and os.path.lexists(root / "hooks.json"):
+        report.finding(
+            ADVISORY,
+            "hooks.unsupported",
+            "hooks.json",
+            "CAO does not support hooks; it does not read this file and loads the rest",
+        )
     loaded = discover_package_skills(root, report)
     if manifest is not None:
         declared = manifest.get("description")
@@ -675,7 +730,7 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="validate_agent_plugin.py",
         description=(
-            "Audit an Agent Plugins 1.0.0 package root (a directory holding plugin.json), "
+            "Audit an Agent Plugins 1.0.0 or 1.1.0 package root (a directory holding plugin.json), "
             "or with --skills-dir a directory of Agent Skills, against the bundled schema "
             "bytes and the five Agent Skills rules."
         ),

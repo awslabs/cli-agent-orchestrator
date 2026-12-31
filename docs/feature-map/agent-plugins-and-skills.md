@@ -308,4 +308,5 @@ rather than executed live here.
   (`^[a-z0-9]+(-[a-z0-9]+)*$`, 64 char name, 1024 char description, 500 line body).
   Those are checked separately by `agent_skills_limit_violations()`
   (`utils/skills.py:232-273`). **Fix:** run the `cao-agent-plugin-audit` skill
-  validator or check against those limits before sharing.
+  validator or check against those limits before sharing. In package mode that
+  validator reads Agent Plugins 1.0.0 and 1.1.0 manifests, chosen by `$schema`.
