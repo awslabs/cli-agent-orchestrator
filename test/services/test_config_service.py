@@ -1066,3 +1066,24 @@ def test_herdr_app_session_default_and_env(_isolated_settings, monkeypatch):
     monkeypatch.setenv("CAO_HERDR_APP_SESSION", "x")
     assert ConfigService.get("terminal.herdr_app_session") == "x"
     assert ConfigService.get_config().terminal.herdr_app_session == "x"
+
+
+@pytest.mark.parametrize(
+    ("key", "valid", "invalid"),
+    [
+        ("claude_prompt_cache_ttl", "1h", "10m"),
+        ("claude_auto_compact_tokens", 200000, 99999),
+        ("codex_auto_compact_tokens", 180000, True),
+    ],
+)
+def test_provider_context_server_setting(_isolated_settings, key, valid, invalid):
+    path = f"server.{key}"
+    assert ConfigService.list_all()[path] is None
+    ConfigService.set(path, valid)
+    assert ConfigService.get(path) == valid
+    assert getattr(ConfigService.get_config().server, key) == valid
+    with pytest.raises(ValueError, match=key):
+        ConfigService.set(path, invalid)
+    assert ConfigService.get(path) == valid
+    ConfigService.set(path, None)
+    assert ConfigService.get(path) is None

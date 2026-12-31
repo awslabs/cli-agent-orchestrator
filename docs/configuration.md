@@ -260,6 +260,27 @@ Timeouts and buffer sizes used by the CAO runtime. All values have safe defaults
 | `startup_prompt_handler_timeout` | `20` | Idle gap, in seconds, between consecutive startup prompts (e.g. workspace trust / bypass dialogs, Kimi's upgrade dialog, Antigravity's trust/survey dialogs, Codex's trust and update dialogs). The handler polls and resets this timer each time it answers a prompt; it only starts counting once the FIRST prompt has been handled, so a first dialog arriving later than this value (e.g. a cold/containerized start) is still caught — before any prompt is seen, only `provider_init_timeout` bounds the wait. Once at least one prompt has been handled, the handler exits after this many seconds pass with no further prompt. |
 | `state_buffer_max` | `32768` | Bytes of raw terminal output `StatusMonitor` keeps per terminal for raw-path status detection and `GET /terminals/{id}/output` (`mode=full`). Not unbounded scrollback — a long, chatty session is truncated to this trailing window; raise it if a still-pending prompt is getting evicted before it's read back. |
 
+The following file settings apply to new launches of the named provider.
+A profile can override each one. To clear a CAO default, find the settings
+file with `cao config path` and remove the key from the `server` object.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `claude_prompt_cache_ttl` | `null` | Main-conversation cache lifetime. Accepts `5m` or `1h`. Requires Claude Code 2.1.242 or later. |
+| `claude_auto_compact_tokens` | `null` | Auto-compaction window, at least 100,000 tokens. Claude Code bounds it by the model's context window. Requires Claude Code 2.1.221 or later. |
+| `codex_auto_compact_tokens` | `null` | Positive integer token threshold for Codex automatic compaction. |
+
+CAO checks the Claude Code version in the launch pane when either Claude
+setting applies. With fish, the probe requires version 3.4.0 or later for
+quoted `$(...)` command substitution. [fish 3.4 release notes](https://fishshell.com/docs/3.4/relnotes.html)
+
+CAO names conflicting environment switches in the pane if they disable
+caching, force a shorter cache, or disable auto-compaction.
+For these options, the corresponding variables in a Claude Code settings
+file’s `env` block take precedence over the values CAO passes. See
+[Cache lifetime and compaction](agent-profile.md#cache-lifetime-and-compaction)
+for profile fields and when to choose a longer cache.
+
 ### Memory (`memory`)
 
 | Setting | Default | Description |

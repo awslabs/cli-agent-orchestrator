@@ -99,7 +99,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
   const [exitingTerminal, setExitingTerminal] = useState<string | null>(null)
   const [sendInputOpen, setSendInputOpen] = useState<Record<string, boolean>>({})
   const [sendInputValues, setSendInputValues] = useState<Record<string, string>>({})
-  const [sendingInput, setSendingInput] = useState<string | null>(null)
+  const [sendingInput, setSendingInput] = useState<string[]>([])
   const [agentTypeFilter, setAgentTypeFilter] = useState<string | null>(null)
   const [statusFilter, setStatusFilter] = useState<string | null>(null)
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc')
@@ -237,19 +237,21 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
   }
 
   const handleSendInput = async (terminalId: string) => {
-    const message = (sendInputValues[terminalId] || '').trim()
-    if (!message) return
-    setSendingInput(terminalId)
+    const typed = sendInputValues[terminalId] || ''
+    const message = typed.trim()
+    if (!message || sendingInput.includes(terminalId)) return
+    setSendingInput(prev => [...prev, terminalId])
     try {
       await api.sendInput(terminalId, message, true)
-      setSendInputValues(prev => ({ ...prev, [terminalId]: '' }))
+      // Keep what was typed while it was being sent.
+      setSendInputValues(prev => prev[terminalId] === typed ? { ...prev, [terminalId]: '' } : prev)
       showSnackbar({ type: 'success', message: 'Message sent' })
     } catch (error) {
       const failure = error as { status?: number; kind?: string }
       showSnackbar({ type: 'error', message: failure.status === 409 && failure.kind === 'terminal_waiting_for_answer'
         ? 'The agent is waiting for an answer: open it to answer.' : 'Failed to send message' })
     }
-    setSendingInput(null)
+    setSendingInput(prev => prev.filter(id => id !== terminalId))
   }
 
   const toggleSession = (name: string) => {
@@ -521,7 +523,7 @@ export function DashboardHome({ onNavigate, onOpenAgent, suspended = false }: Da
                                 ) : (
                                   <div className="flex items-center gap-1.5">
                                     <input type="text" value={sendInputValues[t.id] || ''} onChange={e => setSendInputValues(prev => ({ ...prev, [t.id]: e.target.value }))} onKeyDown={e => { if (e.key === 'Enter') handleSendInput(t.id) }} placeholder="Type a message..." className="flex-1 bg-gray-900 border border-gray-700 text-gray-200 text-[11px] font-mono rounded-sm px-2 py-1 focus:border-emerald-500 focus:outline-hidden" autoFocus />
-                                    <button onClick={() => handleSendInput(t.id)} disabled={sendingInput === t.id || !(sendInputValues[t.id] || '').trim()} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-medium rounded-sm transition-colors"><Send size={10} /></button>
+                                    <button onClick={() => handleSendInput(t.id)} disabled={sendingInput.includes(t.id) || !(sendInputValues[t.id] || '').trim()} className="flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-[10px] font-medium rounded-sm transition-colors"><Send size={10} />{sendingInput.includes(t.id) && 'Sending…'}</button>
                                   </div>
                                 )}
                               </div>

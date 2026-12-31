@@ -51,6 +51,11 @@ in; tracked files can appear changed in `git status`.
 
 Binary names come from `GET /agents/providers` (`api/main.py:4192-4218`).
 
+Claude Code supports per-profile and server-default cache lifetime and
+compaction settings. Codex supports a compaction threshold. With neither a
+profile override nor a CAO default, the provider uses its own settings.
+[Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+
 ## How a user reaches it
 
 - `cao launch --agents <profile> --provider <name>`. Without `--provider`, the profile's

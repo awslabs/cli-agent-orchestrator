@@ -123,8 +123,8 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   shown`, or a completed run has no `output` and its response warns that the
   `CAO_WORKFLOW_OUTPUT:` line was dropped.
   **Cause:** only the last 256 KiB of stdout and of stderr are kept, from a line start where
-  the cut exposes no part of a credential (`_RingBuffer._safe_tail` in
-  `services/script_runner.py`). A last line longer than that is dropped whole.
+  the cut does not split a match of a credential pattern (`redactable_tail` in
+  `services/secret_gate.py`). A last line longer than that is dropped whole.
   **Fix:** print the result line last, and keep lines short. Put a large result in a file and
   print its path.
 - **Symptom:** a script or step prints a list of secret names, one per line, and its error or
@@ -133,3 +133,9 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `api_key` reads as that keyword's value. If it ends in a keyword too, so does the next line
   (`_matches_from_later_lines` in `services/secret_gate.py`).
   **Fix:** put another word on each line, for example `name: <name> ok`.
+- **Symptom:** a step's live screen or transcript in the run view starts a line or more later
+  than the terminal does. **Cause:** what CAO reads can start inside a credential, or just
+  after a keyword such as `token:`. So it drops the first line, and more if a value may
+  follow, before it redacts (`redactable_tail`, used in `services/workflow_step_view.py`).
+  **Fix:** none needed. The full scrollback, not redacted, is in
+  `logs/terminal/<terminal-id>.scrollback` after the step's terminal ends.

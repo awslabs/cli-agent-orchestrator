@@ -131,6 +131,7 @@ from cli_agent_orchestrator.models.kiro_engine import (
     resolve_kiro_engine,
 )
 from cli_agent_orchestrator.models.provider import ProviderType
+from cli_agent_orchestrator.models.provider_context import validate_profile_context
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
     Terminal,
@@ -3333,6 +3334,7 @@ async def _create_terminal_unguarded(
         # depends on which CLI runs uses the launch provider (#1099).
         requested_provider = provider
         provider = resolve_launch_provider(launch_plan, provider)
+        validate_profile_context(provider, profile, warn_ignored=True)
         decision_not_honored = False
         launch_model = resolve_launch_model(model, profile, launch_plan)
         launch_effort = resolve_launch_effort(launch_plan)
@@ -6335,7 +6337,7 @@ def _capture_current_composer_region(
 ) -> Optional[str]:
     """The text in the CLI's input box, or None if it cannot be read.
 
-    With ``input_pane``, it can be read only in the pane that the next paste reaches.
+    With ``input_pane``, another pane that would get the next paste counts as a box with text.
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -6352,6 +6354,8 @@ def _capture_current_composer_region(
             visible_only=True,
             input_pane=input_pane,
         )
+        if input_pane and not viewport:
+            return "(another pane)"
         if _current_pane_hold(terminal_id) is not None:
             # A provider can find a dialog while it looks for its input box, and then
             # reports only that there is no box.
@@ -6362,12 +6366,13 @@ def _capture_current_composer_region(
         return None
 
 
-def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> bool:
-    """True only when the CLI's input box is on screen and holds nothing.
+def input_box_is_empty(terminal_id: str, *, input_pane: bool = False) -> Optional[bool]:
+    """True only when the CLI's input box is on screen and holds nothing; None if CAO can't read it.
 
-    With ``input_pane``, also only when the next paste reaches that box.
+    With ``input_pane``, False also when the next paste reaches another pane.
     """
-    return _capture_current_composer_region(terminal_id, input_pane=input_pane) == ""
+    box = _capture_current_composer_region(terminal_id, input_pane=input_pane)
+    return None if box is None else box == ""
 
 
 def _normalized_box_text(text: str) -> str:
@@ -6594,7 +6599,9 @@ def redeliver_dropped_message_with_boundary(
     into. The bare Enter does NOT go through ``dispatch_input``, so it checks
     ``_dialog_blocks_orchestrated_input`` itself and sends nothing when a dialog
     is open (#896) -- otherwise the one recovery that submits without pasting
-    would be the one recovery that can answer a human's question.
+    would be the one recovery that can answer a human's question. It is sent on
+    status ERROR, but ``send_special_key`` raises ``ProviderExitedInputBlockedError``
+    when the pane is back at its launch shell (#2166).
 
     Returns ``(started, boundary)``. ``started`` is True when the worker was
     found already running and nothing was sent; False when a redelivery was
@@ -8085,7 +8092,8 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     providers that do not record a baseline keep the status-only guard. A
     failed lookup is also None -- it is not evidence of an exit, and the
     status guard still applies -- but it is logged, because silently skipping a
-    safety check is how #1018 happened in the first place.
+    safety check is how #1018 happened in the first place. Special keys have no
+    status guard to fall back on (see ``send_special_key``).
     """
     baseline = getattr(provider, "shell_baseline", None) if provider is not None else None
     if not isinstance(baseline, str) or not baseline:
@@ -8099,7 +8107,7 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     except Exception as exc:  # noqa: BLE001 - a failed probe must not block delivery
         logger.warning(
             "Could not read the pane's foreground process before delivering input (%r); "
-            "relying on the status guard alone",
+            "skipping the bare-shell check",
             exc,
         )
         return None
@@ -8129,6 +8137,17 @@ def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str
             f"Terminal {terminal_id} provider is in ERROR state "
             "(provider process may have exited). Refusing to deliver input."
         )
+    _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+
+
+def _refuse_if_pane_back_at_shell(
+    terminal_id: str, provider: Any, metadata: Dict[str, Any]
+) -> None:
+    """Raise ``ProviderExitedInputBlockedError`` when the pane is the pre-launch shell again.
+
+    Check 2 of ``_refuse_if_provider_gone``, on its own for ``send_special_key``,
+    which does not refuse on status ERROR (#2166).
+    """
     shell = _pane_back_at_shell(provider, metadata)
     if shell is not None:
         logger.error(
@@ -8606,6 +8625,8 @@ def send_special_key(terminal_id: str, key: str) -> bool:
 
     Raises:
         ValueError: If terminal not found
+        ProviderExitedInputBlockedError: If the pane is back at the shell that
+            was running before the provider launched
     """
     try:
         metadata = get_terminal_metadata(terminal_id)
@@ -8618,6 +8639,15 @@ def send_special_key(terminal_id: str, key: str) -> bool:
         refusal = terminal_input_refusal(terminal_id, metadata)
         if refusal is not None:
             raise refusal
+
+        # A key can run what is on a bare shell's line (#2166). Unlike in
+        # dispatch_input, status ERROR does not refuse: a live CLI can read ERROR
+        # after a swallowed Enter, and still needs the recovery Enter and C-c.
+        try:
+            provider = provider_manager.get_provider(terminal_id)
+        except Exception:
+            provider = None
+        _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
 
         # Arm StatusMonitor stickiness: special keys (Enter on a permission
         # prompt, C-c interrupting work, C-d sending EOF) all initiate a new
