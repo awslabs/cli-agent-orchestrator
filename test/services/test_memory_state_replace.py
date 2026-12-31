@@ -3,7 +3,7 @@
 import asyncio
 import re
 import tarfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -207,14 +207,118 @@ def test_same_text_save_after_heading_edit_stays_indexed(service, heading):
     saved = store(service, text)
     path = Path(saved.file_path)
     path.write_bytes(re.sub(rb"(?m)^(## [^\n]+)$", heading, path.read_bytes(), count=1))
+    edited = path.read_bytes()
 
     repeated = store(service, text)
     assert repeated.superseded == []
+    assert path.read_bytes() == edited  # the person's heading is no date to renew
     current = asyncio.run(service.get_memory("status", scope="global"))
     assert current is not None and current["content"] == text
     for options in ({}, {"query": "Deployment", "search_mode": "metadata"}):
         [found] = asyncio.run(service.recall(scope="global", **options))
         assert (found.key, found.content) == ("status", text)
+
+
+def expired_session_note(service):
+    """A state note with one replaced text, past the 14 days of its session."""
+    context = {"terminal_id": "writer", "session_name": "run", "provider": "codex"}
+    options = {"scope": "session", "key": "status", "kind": "state", "terminal_context": context}
+    options["memory_type"] = "project"
+    today = datetime.now(timezone.utc)
+    for text, days in (("Waiting.", 21), ("Running.", 20)):
+        saved = asyncio.run(
+            service.store(text, occurred_at=today - timedelta(days=days), **options)
+        )
+    return saved, options
+
+
+def session_history(service, context):
+    read = asyncio.run(
+        service.get_memory(
+            "status", scope="session", terminal_context=context, include_history=True
+        )
+    )
+    return read["history"]
+
+
+@pytest.mark.parametrize("mode", ["llm", "append"])
+@pytest.mark.parametrize("saved_again", ["before_the_cleanup", "after_its_scan"])
+def test_cleanup_keeps_a_state_note_saved_again_with_the_same_text(
+    service, monkeypatch, mode, saved_again
+):
+    from cli_agent_orchestrator.services import cleanup_service
+
+    monkeypatch.setattr(settings_service, "get_compile_mode", lambda: mode)
+    monkeypatch.setattr(cleanup_service, "MEMORY_BASE_DIR", service.base_dir)
+    replaced, options = expired_session_note(service)
+    context = options["terminal_context"]
+    waiting = session_history(service, context)[1]
+    scan = cleanup_service._find_expired_entries
+    replies = []
+
+    def save_again():
+        replies.append(asyncio.run(service.store("Running.", **options)))
+
+    def scan_then_save(index, now):
+        found = scan(index, now)
+        assert [entry["key"] for entry in found] == ["status"]
+        save_again()
+        return found
+
+    if saved_again == "before_the_cleanup":
+        save_again()
+    else:
+        monkeypatch.setattr(cleanup_service, "_find_expired_entries", scan_then_save)
+    asyncio.run(cleanup_service.cleanup_expired_memories())
+
+    assert Path(replaced.file_path).exists()
+    [reply] = replies
+    assert reply.superseded == []  # no second undo call
+    current, *older = session_history(service, context)
+    assert current == {
+        "date": reply.updated_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "content": "Running.",
+    }
+    assert older == [waiting]
+    undo = asyncio.run(
+        service.restore(
+            "status", "session", terminal_context=context, version=version_from(replaced)
+        )
+    )
+    assert undo["restored"] == "previous_version"
+    assert session_history(service, context)[0]["content"] == "Waiting."
+
+
+def test_repair_keeps_the_date_of_a_same_text_save(service):
+    from cli_agent_orchestrator.clients.database import MemoryMetadataModel
+    from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
+
+    saved, options = expired_session_note(service)
+    again = asyncio.run(service.store("Running.", **options))
+    index = service.get_index_path("session", saved.scope_id)
+    date = f"updated:{again.updated_at.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    assert date in index.read_text()
+    index.unlink()
+    with service._get_db_session() as db:
+        db.query(MemoryMetadataModel).delete()
+        db.commit()
+    assert (
+        not MemoryReconciliationService(service.base_dir, service._db_engine).apply().has_unresolved
+    )
+    assert date in index.read_text()
+
+
+def test_same_text_from_an_import_keeps_the_date_that_the_import_gives(service):
+    """As with the setting off. A text without a date of its own gets the date of the save."""
+    saved, options = expired_session_note(service)
+    context = options["terminal_context"]
+    current, waiting = session_history(service, context)
+    own = datetime.strptime(current["date"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    for date in (own, own + timedelta(days=3)):
+        asyncio.run(service.store("Running.", occurred_at=date, **options))
+        stamp = date.strftime("%Y-%m-%dT%H:%M:%SZ")
+        assert session_history(service, context) == [{**current, "date": stamp}, waiting]
+        assert f"updated:{stamp}" in service.get_index_path("session", saved.scope_id).read_text()
 
 
 def test_retyped_ruling_with_crlf_pins_current_text(service):

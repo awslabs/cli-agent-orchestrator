@@ -416,8 +416,11 @@ entry as before, the note keeps its kind, and the reply says so. Saved replaceme
 include a one-line `replacement` message with the undo call. History remains in the same file, which grows with each
 save. Recall, startup context and the main export omit archived text. Use explicit
 history to read it. With replacement enabled, saving identical text adds no
-history entry or undo hint. Turning the setting off resumes appending and
-preserves the archive.
+history entry or undo hint, but the current entry gets the date of the save, so the
+14 days of a session note start again. The undo call of an earlier reply still works.
+If you changed the date heading of the current entry by hand into other text, your
+heading stays, and only the index and the database get the new date. Turning the
+setting off resumes appending and preserves the archive.
 
 The archive is one line in the note's file, which starts with `<!-- cao-state-history:`.
 It also stores the length of every visible entry except the newest. A replacement leaves
@@ -785,7 +788,7 @@ How restore works:
   `<!-- id: ... -->` line. Without such a header there is no `reverse_undo`, even
   when version metadata lets the restore go ahead.
 - Repeating a restore returns `restored: "already_restored"` without a second
-  write, and the same `reverse_undo`.
+  write, and the same `reverse_undo`. The note's date stays that of the first restore.
 - If the content is saved but the index or metadata write fails, the result has
   `error_kind: "memory_metadata_partial_write"` and a `partial_write` object.
   `partial_write.reverse_undo` follows the same header rule. Over HTTP this is
@@ -1441,7 +1444,9 @@ heading that starts with a time, such as `## 2026-01-02T03:04Z`: that heading st
 note's entries, so the text above it is in neither the body nor `history/`.
 
 With `memory.state.replace` on, `--conflict merge` replaces the current text of a state note;
-the report says only `merged`, and the earlier text stays in the note's history.
+the report says only `merged`, and the earlier text stays in the note's history. If the text
+is the same and the topic's `timestamp` is not older than the note's date, the note takes that
+`timestamp` and its history stays as it is.
 
 An import does not start the LLM compile, so a merged note is compacted at its next save or
 with `cao memory compact --scope global` (or `project`). A `federated` note is compacted only at

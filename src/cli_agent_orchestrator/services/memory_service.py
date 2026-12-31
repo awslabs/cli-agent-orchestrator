@@ -1758,11 +1758,16 @@ class MemoryService:
                         replaced_at = version
                 if imported_update:
                     header += "\n" + PROVIDER_IMPORT_MARKER
+                if unchanged and _CANONICAL_ENTRY_HEADING_RE.fullmatch(f"## {previous_stamp}"):
+                    # The save confirms the text, so its entry gets the new date: expiry reads
+                    # the index, and a repair of the index reads the file. A heading that a
+                    # person changed into other text stays.
+                    state_topic.live[-1] = state_topic.live[-1].replace(
+                        previous_stamp, timestamp, 1
+                    )
                 newest = None if unchanged else f"\n## {timestamp}\n{appended.entry_body}\n"
                 new_content = state_topic.write(header, newest, replace_state)
                 created_at = datetime.fromisoformat(state_topic.first)
-                if unchanged and _CANONICAL_ENTRY_HEADING_RE.fullmatch(f"## {previous_stamp}"):
-                    timestamp = previous_stamp
             elif is_update and not is_memory_auto_supersede_enabled():
                 new_content = _strip_version_preamble(new_content)
             if (
