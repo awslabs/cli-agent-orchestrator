@@ -1,10 +1,14 @@
 """Unit tests for HerdrBackend — pane_id resolution and command construction."""
 
 import json
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import psutil
 import pytest
 
 from cli_agent_orchestrator.backends.base import (
@@ -70,140 +74,194 @@ def _completed(stdout="", returncode=0):
 
 # --- Program in front of the pane ---
 
-
-def _process(pid, name, *argv):
-    return {"argv": list(argv), "cmdline": " ".join(argv), "cwd": "/w", "name": name, "pid": pid}
-
-
-def _process_info(shell_pid, leader_pid, *processes):
-    """A ``herdr pane process-info`` answer, with the fields herdr 0.9.3 gives."""
-    return json.dumps(
-        {
-            "id": "cli:pane:process_info",
-            "result": {
-                "process_info": {
-                    "foreground_process_group_id": leader_pid,
-                    "foreground_processes": list(processes),
-                    "pane_id": "w1:p2",
-                    "shell_pid": shell_pid,
-                },
-                "type": "pane_process_info",
-            },
-        }
-    )
-
-
-# Captured from herdr 0.9.3 on Linux with stand-in programs; only paths are shortened.
-AT_THE_PROMPT = _process_info(3734065, 3734065, _process(3734065, "bash", "/bin/bash"))
-AGENT = _process_info(3734065, 3734671, _process(3734671, "python3", "python3", "/w/agent.py"))
-# The agent's helper is a shell script with a lower process id than the agent.
-HELPER_FIRST = _process_info(
-    3741619,
-    3741873,
-    _process(3741872, "bash", "bash", "/w/helper"),
-    _process(3741873, "python3", "python3", "/w/agent.py"),
-    _process(3742432, "sleep", "sleep", "1"),
+# Answers of ``herdr pane process-info``, captured from herdr 0.9.3 on Linux with
+# stand-in programs. Only the paths are shortened.
+HERDR_ANSWERS = json.loads(
+    (Path(__file__).parent / "fixtures" / "herdr_0_9_3_process_info.json").read_text()
 )
-LEADER_GONE = _process_info(
-    3742492,
-    3742778,
-    _process(3742777, "bash", "bash", "/w/helper"),
-    _process(3743559, "sleep", "sleep", "1"),
-)
-# ``#!/usr/bin/env bash``, and the agent started without ``exec``.
-START_SCRIPT = _process_info(
-    3736459,
-    3736869,
-    _process(3736869, "bash", "bash", "/w/start-agent"),
-    _process(3736872, "python3", "python3", "/w/agent.py"),
-)
-NESTED_SHELL = _process_info(3743786, 3744131, _process(3744131, "bash", "bash", "--norc"))
-# Kiro CLI's shell integration: this answer is the same at the prompt and with an agent running.
-PTY_PROXY = _process_info(
-    3746514,
-    3746514,
-    _process(3746514, "kiro-cli-term", "bash (kiro-cli-term)", "/w/proxy.py"),
-)
+# What herdr answered for a shell at its prompt, with or without a child, and
+# for a PTY proxy, whatever runs inside.
+PROMPT = "at-the-prompt"
+PROXY = "shell-integration"
 
 NOT_KNOWN = {
-    "leader-gone": LEADER_GONE,
-    "no-group": _process_info(10, None, _process(10, "bash", "/bin/bash")),
-    "no-processes": _process_info(10, 10),
+    "no-group": {
+        "foreground_process_group_id": None,
+        "foreground_processes": [{"name": "bash", "pid": 10}],
+        "shell_pid": 10,
+    },
+    "no-processes": {
+        "foreground_process_group_id": 10,
+        "foreground_processes": [],
+        "shell_pid": 10,
+    },
+    "null": None,
+    "list": [],
+}
+NOT_KNOWN = {
+    **{key: json.dumps({"result": {"process_info": info}}) for key, info in NOT_KNOWN.items()},
     "under-pane": '{"result": {"pane": {"foreground_processes": [{"name": "bash", "pid": 10}]}}}',
     "flat": '{"result": {"foreground_processes": [{"name": "bash", "pid": 10}]}}',
-    "null": '{"result": {"process_info": null}}',
-    "list": '{"result": []}',
+    "result-list": '{"result": []}',
     "error": '{"error": {"code": "pane_not_found"}}',
     "not-json": "bash",
 }
 
 
+def _child(name, status=psutil.STATUS_SLEEPING):
+    child = MagicMock()
+    child.name.return_value = name
+    child.status.return_value = status
+    return child
+
+
 class TestProgramInFront:
-    """``get_pane_current_command`` and the input guard that relies on it (#1018)."""
+    """``get_pane_current_command`` and the input guard that relies on it (#1018).
+
+    The guard refuses input when the pane shows the shell it was started from. So
+    the shell may be named only when it is surely alone at its prompt.
+    """
 
     @pytest.fixture
-    def answer(self, backend):
-        """Set what ``pane process-info`` answers; the backend's own parsing runs."""
-        reply = _completed()
+    def reply(self, backend):
+        """What ``pane process-info`` answers; the backend's own parsing runs."""
+        reply = _completed(json.dumps(HERDR_ANSWERS[PROMPT]))
         with (
             patch("subprocess.run", return_value=reply) as run,
             patch.object(backend, "_resolve_pane_id_from_window", return_value="w1:p2"),
+        ):
+            reply.run = run
+            yield reply
+
+    @pytest.fixture
+    def answer(self, backend, reply):
+        """Read one captured answer, with stand-ins for the machine's process table."""
+        with (
             patch(
                 "cli_agent_orchestrator.clients.tmux._command_inside_pty_proxy", return_value=None
             ) as inside,
+            patch("cli_agent_orchestrator.backends.herdr_backend.psutil.Process") as process,
         ):
 
-            def _set(stdout, inside_proxy=None):
-                reply.stdout = stdout
+            def _read(name, below=(), inside_proxy=None):
+                reply.stdout = json.dumps(HERDR_ANSWERS[name])
+                process.return_value.children.return_value = list(below)
                 inside.return_value = inside_proxy
-                return backend.get_pane_current_command("cao-test", "window-0")
+                return self._read(backend)
 
-            _set.run, _set.inside, _set.reply = run, inside, reply
-            yield _set
+            _read.inside, _read.process = inside, process
+            yield _read
 
     @staticmethod
-    def _refused(backend):
-        """Would CAO refuse input here, for an agent started from bash?"""
+    def _read(backend):
+        """The name, and whether CAO refuses input for an agent started from bash."""
+        name = backend.get_pane_current_command("cao-test", "window-0")
         provider = MagicMock(shell_baseline="bash")
         metadata = {"tmux_session": "cao-test", "tmux_window": "window-0"}
         with patch("cli_agent_orchestrator.backends.registry._backend", backend):
-            return terminal_service._pane_back_at_shell(provider, metadata) == "bash"
+            refused = terminal_service._pane_back_at_shell(provider, metadata) == "bash"
+        return name, refused
 
-    @pytest.mark.parametrize("stdout", [AT_THE_PROMPT, NESTED_SHELL])
-    def test_the_shell_is_named_and_input_is_refused(self, answer, backend, stdout):
-        assert answer(stdout) == "bash"
-        assert self._refused(backend)
-        assert answer.run.call_args[0][0][-4:] == ["pane", "process-info", "--pane", "w1:p2"]
+    def test_a_shell_alone_at_its_prompt_is_named_and_refused(self, answer, reply):
+        assert answer(PROMPT) == ("bash", True)
+        assert reply.run.call_args[0][0][-4:] == ["pane", "process-info", "--pane", "w1:p2"]
 
     @pytest.mark.parametrize(
-        ("stdout", "name"),
-        [(AGENT, "python3"), (HELPER_FIRST, "python3"), (START_SCRIPT, "bash script")],
-        ids=["agent", "helper-first", "start-script"],
+        "harmless", [_child("gitstatusd-linux-x86_64"), _child("codex", psutil.STATUS_ZOMBIE)]
     )
-    def test_a_running_agent_is_not_the_shell(self, answer, backend, stdout, name):
-        assert answer(stdout) == name
-        assert not self._refused(backend)
+    def test_a_child_that_cannot_be_the_agent_changes_nothing(self, answer, harmless):
+        assert answer(PROMPT, below=[harmless]) == ("bash", True)
 
-    def test_the_program_inside_a_pty_proxy_counts(self, answer, backend):
-        assert answer(PTY_PROXY, inside_proxy="codex") == "codex"
-        assert not self._refused(backend)
-        assert answer(PTY_PROXY, inside_proxy="bash") == "bash"
-        assert self._refused(backend)
-        answer.inside.assert_called_with(3746514)
+    @pytest.mark.parametrize("status", [psutil.STATUS_SLEEPING, psutil.STATUS_STOPPED])
+    def test_a_shell_with_a_live_child_is_not_known(self, answer, status):
+        """A background job, or an agent that was suspended with Ctrl+Z."""
+        assert answer(PROMPT, below=[_child("python3", status)]) == (None, False)
 
-    def test_only_the_panes_own_process_can_be_a_proxy(self, answer):
-        answer(AGENT)
+    def test_an_agent_in_the_shells_own_group_is_not_known(self, answer):
+        """Without job control the shell stays the leader while the agent runs.
+
+        herdr's list alone settles it, also when the process table shows nothing.
+        """
+        assert answer("agent-without-job-control") == (None, False)
+
+    @pytest.mark.parametrize("name", ["nested-shell", "nested-shell-with-file"])
+    def test_a_lone_shell_that_is_not_the_panes_own_is_not_known(self, answer, name):
+        assert answer(name) == (None, False)
+
+    @pytest.mark.parametrize(
+        ("name", "program"),
+        [
+            ("agent", "python3"),
+            ("agent-with-helper-first", "python3"),
+            ("start-script", "bash script"),
+            ("agent-gone-helper-left", None),
+        ],
+    )
+    def test_a_running_agent_is_not_the_shell(self, answer, name, program):
+        assert answer(name) == (program, False)
         answer.inside.assert_not_called()
 
-    @pytest.mark.parametrize("stdout", NOT_KNOWN.values(), ids=NOT_KNOWN)
-    def test_any_other_answer_is_not_known_and_never_an_exit(self, answer, backend, stdout):
-        assert answer(stdout) is None
-        assert not self._refused(backend)
+    def test_the_program_inside_a_pty_proxy_counts(self, answer):
+        shell = _child("bash")
+        assert answer(PROXY, [shell, _child("codex")], inside_proxy="codex") == ("codex", False)
+        assert answer(PROXY, [shell], inside_proxy="bash") == ("bash", True)
+        assert answer(PROXY, [shell, _child("codex")], inside_proxy="bash") == (None, False)
 
-    def test_a_failed_call_is_not_known(self, answer, backend):
-        answer.reply.returncode = 1
-        assert answer(AT_THE_PROMPT) is None
-        assert not self._refused(backend)
+    @pytest.mark.parametrize(
+        ("inner", "last_child", "expected"),
+        [
+            ("read line", "bash", ("bash", True)),
+            ("bash {script}; :", "sleep", (None, False)),
+        ],
+        ids=["at-the-prompt", "start-script"],
+    )
+    def test_a_real_pty_proxy(self, backend, reply, tmp_path, inner, last_child, expected):
+        """Inside a proxy a start script and the shell are both called ``bash``."""
+        script = tmp_path / "start-agent"
+        script.write_text("sleep 60\n:\n")
+        proxy = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import os, pty, sys\n"
+                "pid, fd = pty.fork()\n"
+                "if pid == 0:\n"
+                "    os.execvp('bash', ['bash', '-c', sys.argv[1]])\n"
+                "os.waitpid(pid, 0)\n",
+                "set -m; " + inner.format(script=script),
+            ],
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            below = []
+            while below[-1:] != [last_child] and time.monotonic() < deadline:
+                time.sleep(0.05)
+                below = [c.name() for c in psutil.Process(proxy.pid).children(recursive=True)]
+            assert below[-1:] == [last_child]
+            info = HERDR_ANSWERS[PROXY]["result"]["process_info"]
+            text = json.dumps(HERDR_ANSWERS[PROXY])
+            reply.stdout = text.replace(str(info["shell_pid"]), str(proxy.pid))
+            assert self._read(backend) == expected
+        finally:
+            for child in psutil.Process(proxy.pid).children(recursive=True):
+                child.kill()
+            proxy.kill()
+            proxy.wait(timeout=10)
+
+    def test_an_unreadable_process_table_is_not_known(self, answer):
+        answer.process.side_effect = psutil.AccessDenied(1)
+        assert answer(PROMPT) == (None, False)
+
+    @pytest.mark.parametrize("stdout", NOT_KNOWN.values(), ids=NOT_KNOWN)
+    def test_any_other_answer_is_not_known(self, backend, reply, stdout):
+        reply.stdout = stdout
+        assert self._read(backend) == (None, False)
+
+    def test_a_failed_call_is_not_known(self, backend, reply):
+        reply.returncode = 1
+        assert self._read(backend) == (None, False)
 
 
 # --- ABC Compliance ---

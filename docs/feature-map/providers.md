@@ -396,13 +396,16 @@ No in-depth entries yet. Facts checked so far:
   (`services/inbox_service.py:1016-1027`). During init, `get_status` turns
   IDLE or COMPLETED into UNKNOWN while the foreground is still the launch
   shell, or when that read fails. The shell is an in-progress start for at most
-  3 polls (about 3 s) (`providers/opencode_cli.py:83`, `_check_startup`), and
+  3 polls (about 3 s) (`providers/opencode_cli.py:88`, `_check_startup`), and
   only when the pane has no ready frame and no error text. A failed foreground
   read counts as neither takeover nor a ready frame. A missing binary fails at
   once when English bash or zsh names opencode ("opencode: command not found"
   or "command not found: opencode"); another program's "command not found" does
   not. `get_status_from_screen` (the pyte viewport) does not apply this gate.
   Once CAO has seen OpenCode in front, a return to the shell fails immediately.
+  On the herdr backend none of these shell checks run during init, because a launch that is
+  slow in a shell hook looks like a failed one there. Error text in the pane still fails
+  the launch at once; otherwise it ends with the init timeout. The refusal of input after an exit starts once init has seen OpenCode in front.
 - `cursor_cli`: the binary is called `agent` (see above).
 
 Entries for `copilot_cli`, `antigravity_cli`, `grok_cli`

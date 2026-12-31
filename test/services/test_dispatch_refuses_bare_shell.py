@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.models.provider import ProviderType
 from cli_agent_orchestrator.models.terminal import (
     ProviderExitedInputBlockedError,
@@ -179,6 +180,56 @@ class TestDispatchRefusesBareShell:
         assert send_input("1e293d67", TASK) is True
 
         harness.backend.send_keys.assert_called_once()
+
+
+class TestHerdrLooksOnceMoreBeforeThePaste:
+    """The agent can exit after the check, while the send is being prepared."""
+
+    @pytest.fixture
+    def herdr(self, harness):
+        """A real herdr backend; ``preparing`` runs when a send looks up its pane."""
+        with patch(
+            "cli_agent_orchestrator.backends.herdr_backend.os.path.exists", return_value=True
+        ):
+            herdr = HerdrBackend(send_delay_ms=0)
+        herdr.preparing = MagicMock(return_value="w1:p2")
+        with (
+            patch("cli_agent_orchestrator.backends.registry._backend", herdr),
+            patch("cli_agent_orchestrator.backends.herdr_backend.time.sleep"),
+            patch.object(herdr, "_resolve_pane_id_from_window", herdr.preparing),
+            patch.object(herdr, "get_history", return_value=""),
+            patch.object(herdr, "get_pane_current_command", return_value="codex"),
+            patch.object(herdr, "_run_herdr"),
+        ):
+            yield herdr
+
+    @staticmethod
+    def _typed(herdr):
+        return [call.args[0][:2] for call in herdr._run_herdr.call_args_list]
+
+    def test_refuses_an_agent_that_exits_while_the_send_is_prepared(self, herdr):
+        def exits(*_args):
+            herdr.get_pane_current_command.return_value = "bash"
+            return "w1:p2"
+
+        herdr.preparing.side_effect = exits
+
+        with pytest.raises(ProviderExitedInputBlockedError, match="bash"):
+            dispatch_input("1e293d67", TASK)
+
+        assert self._typed(herdr) == []
+
+    @pytest.mark.parametrize("front", ["codex", None], ids=["agent", "not-known"])
+    def test_delivers_when_no_exit_is_sure(self, herdr, front):
+        def changes(*_args):
+            herdr.get_pane_current_command.return_value = front
+            return "w1:p2"
+
+        herdr.preparing.side_effect = changes
+
+        dispatch_input("1e293d67", TASK)
+
+        assert self._typed(herdr) == [["pane", "send-text"], ["pane", "send-keys"]]
 
 
 class TestSpecialKeyRefusesBareShell:

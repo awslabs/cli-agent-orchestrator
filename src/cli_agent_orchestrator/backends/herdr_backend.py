@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple, cast
 
+import psutil
+
 from cli_agent_orchestrator.backends.base import (
     TerminalBackend,
     TerminalBackendError,
@@ -866,20 +868,13 @@ class HerdrBackend(TerminalBackend):
         """Name the program in front of the pane, from ``herdr pane process-info``.
 
         herdr answers under ``process_info`` (measured on 0.9.3). Any other
-        answer is None: CAO does not know, and callers must not read an exit
-        from it.
+        answer is None: CAO does not know.
 
         Callers take the name of the pane's shell to mean that the agent has
-        exited, and then refuse its input. So a running agent must not get that
-        name:
-
-        * herdr lists every process of the foreground group by process id, so a
-          helper of the agent can come first. Only the group's leader counts.
-        * A shell startup file can replace the pane's own process with a PTY
-          proxy, which then stays in front. The program inside it counts, as on
-          tmux.
-        * A start script that does not ``exec`` the agent is in front as
-          ``bash``. It is not the pane's own process, so it reads ``bash script``.
+        exited, and then refuse its input. A running agent must never get that
+        name, so the shell is named only when it is surely alone at its prompt:
+        it is the pane's own process, nothing else is in the foreground group,
+        and it has no child that could be the agent. In doubt the answer is None.
         """
         pane_id = self._resolve_pane_id_from_window(session_name, window_name)
 
@@ -888,21 +883,45 @@ class HerdrBackend(TerminalBackend):
             return None
         try:
             info = self._parse_herdr_json(result.stdout)["process_info"]
-            leader_pid = info["foreground_process_group_id"]
-            leader = next(p for p in info["foreground_processes"] if p["pid"] == leader_pid)
-            name = cast(Optional[str], leader["name"])
-            if leader_pid == info["shell_pid"]:
-                from cli_agent_orchestrator.clients.tmux import _command_inside_pty_proxy
-
-                return _command_inside_pty_proxy(leader_pid) or name
-            arguments = (leader.get("argv") or [])[1:]
-            if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS and any(
-                not argument.startswith("-") for argument in arguments
-            ):
-                return f"{name} script"
-            return name
-        except (json.JSONDecodeError, AttributeError, KeyError, StopIteration, TypeError):
+            # herdr lists the whole foreground group by process id, so a helper
+            # of the agent can come first. The group's leader is the program.
+            group = {p["pid"]: p["name"] for p in info["foreground_processes"]}
+            leader = info["foreground_process_group_id"]
+            name = cast(Optional[str], group.pop(leader))
+            if leader == info["shell_pid"]:
+                return None if group else self._program_of_pane_process(leader, name)
+        except (json.JSONDecodeError, AttributeError, KeyError, TypeError):
             return None
+        if name in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            # Not the pane's shell. With company it is a script that started the
+            # agent without ``exec``; alone it can be anything.
+            return f"{name} script" if group else None
+        return name
+
+    @staticmethod
+    def _program_of_pane_process(pid: int, name: Optional[str]) -> Optional[str]:
+        """The program to name when the pane's own process ``pid`` is in front.
+
+        That is the shell at its prompt, or a PTY proxy that a shell startup file
+        put there (Kiro CLI's shell integration) and that stays in front whatever
+        runs inside. A shell is named only if no other process lives below it.
+        """
+        from cli_agent_orchestrator.clients.tmux import _command_inside_pty_proxy
+
+        inner = _command_inside_pty_proxy(pid)
+        if inner is not None and inner not in BRACKETED_PASTE_INCOMPATIBLE_SHELLS:
+            return inner
+        try:
+            below = [
+                child.name()
+                for child in psutil.Process(pid).children(recursive=True)
+                if child.status() != psutil.STATUS_ZOMBIE
+            ]
+        except psutil.Error:
+            return None
+        # gitstatusd draws a shell prompt; it is the one known harmless child.
+        below = [child for child in below if not child.startswith("gitstatusd")]
+        return (inner or name) if below == ([inner] if inner else []) else None
 
     # --- Attach ---
 

@@ -365,9 +365,9 @@ class TerminalBackend(ABC):
                 called when the call fails, or has nothing to write, before
                 that point. ``dispatch_input`` uses it to sample its dispatch
                 boundary as late as possible (#709), and keeps an earlier
-                sample for a backend that never calls it. The hook must not
-                raise: backends do not guard the call, so an exception
-                propagates and nothing is written.
+                sample for a backend that never calls it. The hook raises only
+                to refuse the send: backends do not guard the call, so an
+                exception propagates and nothing is written.
         """
         ...
 
