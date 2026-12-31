@@ -293,14 +293,9 @@ class ProviderManager:
     def get_provider(self, terminal_id: str) -> Optional[BaseProvider]:
         """Get provider instance, creating on-demand if not found.
 
-        Args:
-            terminal_id: Terminal ID to get provider for
-
-        Returns:
-            Provider instance
-
-        Raises:
-            ValueError: If terminal not found in database or provider creation fails
+        :param terminal_id: Terminal whose provider is needed.
+        :returns: Cached or reconstructed provider.
+        :raises ValueError: Terminal metadata is missing or the provider is unknown.
         """
         # Check if already exists
         provider = self._providers.get(terminal_id)
@@ -369,6 +364,7 @@ class ProviderManager:
         # and an eager delivery in that window can paste into it too early.
         if isinstance(provider, ClaudeCodeProvider):
             provider._initialized = True
+            provider.restore_messaging_socket()
         logger.info(f"Created provider on-demand for terminal {terminal_id}")
         return provider
 

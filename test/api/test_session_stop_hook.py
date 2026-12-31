@@ -10,6 +10,7 @@ import pytest
 
 from cli_agent_orchestrator.models.agent_profile import AgentProfile
 from cli_agent_orchestrator.models.terminal import Terminal
+from cli_agent_orchestrator.providers import claude_code
 from cli_agent_orchestrator.providers.claude_code import ClaudeCodeProvider
 from cli_agent_orchestrator.providers.manager import ProviderManager
 from cli_agent_orchestrator.services import session_service, terminal_service
@@ -22,8 +23,15 @@ STUB = Terminal(
 
 @pytest.fixture
 def hook(tmp_path, monkeypatch):
+    """Install a fake Stop hook and isolate the provider's temporary files.
+
+    :param tmp_path: Private installation directory.
+    :param monkeypatch: Redirect the provider and hook environment.
+    :returns: Executable hook path.
+    """
     from cli_agent_orchestrator.utils import stop_hook
 
+    monkeypatch.setattr(claude_code, "CAO_HOME_DIR", tmp_path)
     program = tmp_path / "a dir" / "cao-stop-hook"
     program.parent.mkdir()
     program.write_text('#!/bin/sh\necho "$CAO_API_HOST $CAO_API_PORT $*"\nexit 2\n')
@@ -127,9 +135,17 @@ def test_a_retry_with_another_hook_is_another_request():
 # ------------------------------------------------------------------ the provider
 
 
-def command(profile=None, agent="dev", **kwargs):
-    provider = ClaudeCodeProvider(TERMINAL, "s", "w", agent, ["*"], **kwargs)
-    return shlex.split(provider._build_claude_command(profile).split("; ", 1)[1])
+def command(profile=None, socket_path=None, **kwargs):
+    """Build the launch with a deterministic socket choice.
+
+    :param profile: Optional agent profile.
+    :param socket_path: Inbox location, or None for terminal paste.
+    :param kwargs: Provider options.
+    :returns: Claude Code arguments.
+    """
+    provider = ClaudeCodeProvider(TERMINAL, "s", "w", "dev", ["*"], **kwargs)
+    with patch.object(claude_code, "_prepare_socket", return_value=socket_path):
+        return shlex.split(provider._build_claude_command(profile).split("; ", 1)[1])
 
 
 PROFILES = {
@@ -140,13 +156,22 @@ PROFILES = {
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_claude_code_gets_the_hook_once_and_nothing_else_changes(hook, profile):
-    """Adding the Stop hook preserves the inbox settings and other launch flags."""
-    plain = command(PROFILES[profile])
-    found = command(PROFILES[profile], stop_hook_workplace="demo")
+@pytest.mark.parametrize("socket_enabled", [False, True])
+def test_claude_code_gets_the_hook_once_and_nothing_else_changes(hook, profile, socket_enabled):
+    """Adding the Stop hook preserves the inbox settings and other launch flags.
+
+    :param hook: Isolated hook program.
+    :param profile: Profile routing case.
+    :param socket_enabled: Whether the launch requests a socket.
+    """
+    socket_path = hook.parent / "inbox.sock" if socket_enabled else None
+    plain = command(PROFILES[profile], socket_path)
+    found = command(PROFILES[profile], socket_path, stop_hook_workplace="demo")
     at = found.index("--settings")
     settings = json.loads(found[at + 1])
-    if "--settings" in plain:
+    assert plain.count("--settings") == int(socket_enabled)
+    if socket_enabled:
+        assert plain[plain.index("--messaging-socket-path") + 1] == str(socket_path)
         assert json.loads(plain[at + 1]) == {"crossSessionInbound": "accept"}
         assert settings.pop("crossSessionInbound") == "accept"
         del plain[at : at + 2]
@@ -158,7 +183,12 @@ def test_claude_code_gets_the_hook_once_and_nothing_else_changes(hook, profile):
 
 @pytest.mark.parametrize("missing", [False, True])
 def test_the_command_runs_this_installs_program_and_always_exits_0(hook, missing):
-    found = command(stop_hook_workplace="demo")
+    """Run the hook without a socket even when its program disappears.
+
+    :param hook: Isolated hook program.
+    :param missing: Whether to remove the executable before invocation.
+    """
+    found = command(socket_path=None, stop_hook_workplace="demo")
     settings = json.loads(found[found.index("--settings") + 1])
     line = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
     if missing:

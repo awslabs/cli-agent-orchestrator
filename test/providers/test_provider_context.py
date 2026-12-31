@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from cli_agent_orchestrator.models.agent_profile import AgentProfile
+from cli_agent_orchestrator.models.agent_profile import AgentProfile, ContainerConfig
 from cli_agent_orchestrator.providers import claude_code, codex
 from cli_agent_orchestrator.services import terminal_service
 
@@ -181,13 +181,26 @@ async def test_create_launches_with_foreign_context_settings(
         ({"prompt_cache_ttl": "1h"}, "2.1.242", None),
         ({"auto_compact_tokens": 100000}, "2.1.221", None),
         ({}, None, None),
+        pytest.param(None, None, None, id="container"),
     ],
 )
 @pytest.mark.parametrize("telemetry_enabled", [False, True], ids=["telemetry-off", "telemetry-on"])
 async def test_claude_launch_checks_requested_controls_in_the_pane(
-    config, output, error, telemetry_enabled, monkeypatch
+    config, output, error, telemetry_enabled, monkeypatch, tmp_path
 ):
-    profile = _profile(claudeConfig=config, permissionMode="default")
+    """Share one pane probe across requested controls and the optional socket.
+
+    :param config: Claude controls, or None for a container with no controls.
+    :param output: Version and switches returned in the pane.
+    :param error: Expected control failure, if any.
+    :param telemetry_enabled: Whether telemetry supplies a private settings file.
+    :param monkeypatch: Replace the pane and startup waits.
+    :param tmp_path: Isolated socket location.
+    """
+    profile = _profile(claudeConfig=config or {}, permissionMode="default")
+    if config is None:
+        profile.container = ContainerConfig()
+    monkeypatch.setattr(claude_code, "_prepare_socket", lambda _: tmp_path / "tid.sock")
     provider = claude_code.ClaudeCodeProvider("tid", "session", "pane", "worker")
     telemetry_settings = "/scratch/telemetry settings.json"
     monkeypatch.setattr(
@@ -203,7 +216,9 @@ async def test_claude_launch_checks_requested_controls_in_the_pane(
     monkeypatch.setattr(claude_code, "wait_until_status", AsyncMock(return_value=True))
     monkeypatch.setattr(claude_code, "uuid4", lambda: Mock(hex="123456789012"))
     backend = Mock()
-    backend.get_history.return_value = f"shell prompt\nCAO_CONTEXT_12345678 {output}\nshell prompt"
+    backend.get_history.return_value = (
+        f"shell prompt\nCAO_CONTEXT_12345678 {output or ''}\nshell prompt"
+    )
     monkeypatch.setattr(claude_code, "get_backend", lambda: backend)
     if error:
         with pytest.raises(claude_code.ProviderError, match=error):
@@ -211,14 +226,18 @@ async def test_claude_launch_checks_requested_controls_in_the_pane(
         assert backend.send_keys.call_count == 1
     else:
         assert await provider.initialize()
-        assert backend.send_keys.call_count == (2 if config else 1)
-        command = backend.send_keys.call_args.args[2]
-        assert "--permission-mode default" in command
-        assert (f"--settings {shlex.quote(telemetry_settings)}" in command) is telemetry_enabled
-    if config:
-        assert "claude --version" in backend.send_keys.call_args_list[0].args[2]
-    else:
+        assert backend.send_keys.call_count == (1 if profile.container else 2)
+        launch = backend.send_keys.call_args.args[2]
+        assert "--permission-mode default" in launch
+        assert (f"--settings {shlex.quote(telemetry_settings)}" in launch) is telemetry_enabled
+        assert ("--messaging-socket-path" in launch) is (output == "2.1.242")
+        assert ("--autocompact 100000" in launch) is (output == "2.1.221")
+        assert ("CLAUDE_CODE_PROMPT_CACHE_TTL=1h" in launch) is (output == "2.1.242")
+    if profile.container:
         backend.get_history.assert_not_called()
+    else:
+        assert "claude --version" in backend.send_keys.call_args_list[0].args[2]
+        backend.get_history.assert_called_once()
 
 
 @pytest.mark.asyncio
