@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from typing import Callable, Dict, Optional, Set
 
 from cli_agent_orchestrator.services.inbox_service import DELIVERY_DEFERRED
+from cli_agent_orchestrator.services.pane_hold_checks import PaneHoldChecks
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +279,10 @@ class HerdrInboxService:
         # cross-thread task cancellation.
         self._settle_tasks: Dict[str, "asyncio.Task"] = {}
 
+        # Clear-pane checks, off the event stream. A reconnect leaves them running:
+        # nothing would start them again.
+        self._hold_checks = PaneHoldChecks()
+
     @staticmethod
     def _default_socket_path(session_name: str = "cao") -> str:
         """Determine default herdr socket path for a named session.
@@ -340,6 +345,7 @@ class HerdrInboxService:
         self._kiro_terminals.discard(terminal_id)
         self._working_since.pop(terminal_id, None)
         self._last_recorded_status.pop(terminal_id, None)
+        self._hold_checks.forget(terminal_id)
         logger.info(f"Unregistered terminal {terminal_id}")
 
     async def start(self) -> None:
@@ -354,6 +360,7 @@ class HerdrInboxService:
             await self._socket_loop()
         finally:
             kiro_task.cancel()
+            self._hold_checks.cancel_all()
 
     async def _startup_db_cleanup(self) -> None:
         """Delete ghost DB terminals whose herdr tabs no longer exist.
@@ -1430,6 +1437,9 @@ class HerdrInboxService:
 
         self._note_activity(terminal_id, status)
         await self._record_agent_status(terminal_id, status, observed_at)
+        if status == "working":
+            # A turn shorter than one sweep is seen only here.
+            self._hold_checks.schedule(terminal_id)
 
     @staticmethod
     def _note_activity(terminal_id: str, agent_status: object) -> None:
@@ -1438,12 +1448,22 @@ class HerdrInboxService:
         The delegation callback only forwards a terminal that has shown work
         on its last input (``StatusMonitor.started_on_last_input``). On herdr
         that evidence exists only here, in herdr's own agent_status reports.
+
+        ``blocked`` is also a dialog sighting for the terminal's pane-check hold (#2126).
         """
         if agent_status not in ("working", "blocked"):
             return
         from cli_agent_orchestrator.services.status_monitor import status_monitor
 
         status_monitor.note_native_activity(terminal_id)
+        if agent_status == "blocked":
+            HerdrInboxService._note_dialog(terminal_id)
+
+    @staticmethod
+    def _note_dialog(terminal_id: str) -> None:
+        from cli_agent_orchestrator.services.terminal_service import note_dialog_sighting
+
+        note_dialog_sighting(terminal_id)
 
     def _label_still_live(self, window_name: str) -> Optional[bool]:
         """Return tab liveness, or None when Herdr cannot establish it.
@@ -1866,6 +1886,7 @@ class HerdrInboxService:
                     f"Kiro permission prompt detected for {terminal_id} "
                     f"(working for {working_duration:.0f}s)"
                 )
+                self._note_dialog(terminal_id)
                 self._deliver(terminal_id, source="kiro-supplement")
                 # Reset the timer so we don't spam
                 self._working_since[terminal_id] = now

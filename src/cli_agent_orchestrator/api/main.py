@@ -6068,9 +6068,13 @@ async def create_terminal_in_session(
                 ):
                     existing_edge = None
                 if existing_edge is None:
+                    # A repeat running at the same time may have opened it since the look
+                    # above. Then this is that edge, and whoever closes it sends the notice.
                     edge = await asyncio.to_thread(
                         delegation_callback_service.try_twice,
-                        lambda: create_delegation_edge(caller_id, result.id, EdgeSource.ASSIGN),
+                        lambda: create_delegation_edge(
+                            caller_id, result.id, EdgeSource.ASSIGN, once=True
+                        ),
                     )
                     settled = False
                     if terminal_service.last_create_was_replay():

@@ -129,9 +129,9 @@ def test_a_worker_deleted_before_the_wait_opens_is_reported_as_ended(client, pro
     monkeypatch.setattr(
         main,
         "create_delegation_edge",
-        lambda caller, worker, source: (
+        lambda caller, worker, source, **kwargs: (
             ts.delete_terminal(worker, end_reason="deleted"),
-            create(caller, worker, source),
+            create(caller, worker, source, **kwargs),
         )[1],
     )
     worker = _create(client)
@@ -220,11 +220,11 @@ def test_a_create_without_a_task_waits_for_the_first_message(client, provider):
 def test_the_create_survives_a_database_that_is_locked_once(client, provider, monkeypatch):
     create, tries = db.create_delegation_edge, []
 
-    def locked_once(*args):
+    def locked_once(*args, **kwargs):
         tries.append(args)
         if len(tries) == 1:
             raise OperationalError("INSERT", {}, Exception("database is locked"))
-        return create(*args)
+        return create(*args, **kwargs)
 
     monkeypatch.setattr(main, "create_delegation_edge", locked_once)
     worker = _create(client)

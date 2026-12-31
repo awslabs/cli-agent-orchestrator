@@ -473,6 +473,39 @@ def kiro_v3_startup_selector(output: str) -> bool:
     return not any(re.search(NEW_TUI_IDLE_PATTERN, line) for line in lines[footers[-1] + 1 :])
 
 
+# kiro-cli 3.14.0 shows this picker at startup on both engines when
+# chat.startFullscreen has not been saved (#2143). Match the whole block.
+_FULLSCREEN_INTRO_TITLE = re.compile(r"\A\s*Fullscreen is here\. We suggest it:\s*$")
+_FULLSCREEN_INTRO_OPTIONS = (
+    re.compile(r"^\s*(?:❯\s*)?Use fullscreen\s*$"),
+    re.compile(r"^\s*(?:❯\s*)?Skip for now\s*$"),
+    re.compile(r"^\s*(?:❯\s*)?Keep inline, don't ask again\s*$"),
+)
+_FULLSCREEN_INTRO_FOOTER = re.compile(r"\A\s*esc to skip · ↑↓ to navigate · ↵ to select\s*$")
+
+
+def _refuse_fullscreen_intro(output: str) -> None:
+    """Raise, sending no key, if the bottom of the screen is the fullscreen picker."""
+    lines = [line.rstrip() for line in strip_terminal_escapes(output).splitlines() if line.strip()]
+    lines = lines[-V3_DIALOG_BOTTOM_LINES:]
+    titles = [i for i, line in enumerate(lines) if _FULLSCREEN_INTRO_TITLE.match(line)]
+    if not titles:
+        return
+    title = titles[-1]
+    last_option = _options_follow(lines, title, _FULLSCREEN_INTRO_OPTIONS)
+    if last_option is None:
+        return
+    if not any(_FULLSCREEN_INTRO_FOOTER.match(line) for line in lines[last_option + 1 :]):
+        return
+    if any(re.search(NEW_TUI_IDLE_PATTERN, line) for line in lines[title + 1 :]):
+        return
+    raise KiroV3LaunchError(
+        "kiro_startup_fullscreen_dialog",
+        "kiro-cli showed the 'Fullscreen is here' picker at startup; it was not answered "
+        "and no task was sent. Run 'kiro-cli settings chat.startFullscreen false' and relaunch.",
+    )
+
+
 # Reads of the pane during the v3 attestation (#1167), about 2.5 s each time
 # (6 reads, 5 intervals): for the typed palette, for a panel's frame after
 # Enter or after a Down scrolls ``/tools``, and for the prompt after Escape
@@ -973,6 +1006,7 @@ class KiroCliProvider(BaseProvider):
                 TerminalStatus.WAITING_USER_ANSWER,
             },
             timeout=init_timeout,
+            on_poll=self._refuse_v2_fullscreen_intro,
         )
         if not ready:
             return False
@@ -1056,7 +1090,17 @@ class KiroCliProvider(BaseProvider):
             self.terminal_id,
             {TerminalStatus.IDLE, TerminalStatus.COMPLETED},
             timeout=remaining,
+            on_poll=self._refuse_v2_fullscreen_intro,
         )
+
+    async def _refuse_v2_fullscreen_intro(self) -> None:
+        """Refuse at once if v2 startup shows the fullscreen picker (#2143)."""
+        try:
+            screen = await self._read_screen()
+        except Exception as exc:  # noqa: BLE001 - preserve the v2 wait on an unread screen
+            logger.debug("kiro_cli: screen read for the fullscreen picker failed: %s", exc)
+            return
+        _refuse_fullscreen_intro(screen)
 
     async def _wait_ready_refusing_v3_dialogs(self) -> bool:
         """Wait for a v3 prompt; refuse, sending no key, on any startup dialog (#1167).
@@ -1099,6 +1143,7 @@ class KiroCliProvider(BaseProvider):
         for any other dialog or selector. The creation path then closes the window.
         """
         screen = await self._read_screen()
+        _refuse_fullscreen_intro(screen)
         dialog = kiro_v3_dialog(screen)
         if dialog == "trust":
             raise KiroV3LaunchError(
