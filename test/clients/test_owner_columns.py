@@ -150,7 +150,11 @@ def test_inventory_requires_an_ownership_migration_for_each_tenant_table():
     children = set(schema_migrations._OWNER_CHILD_TABLES)
     rebuilt = schema_migrations._OWNER_KEY_DEFINITIONS.keys()
     backlog = {*schema_migrations.BACKLOG_CHILD_TENANT_TABLES, "backlog_items"}
-    eligible = {line.store: line for line in _read_list("Tables") if line.organisation == "yes"}
+    tables = _read_list("Tables")
+    eligible = {line.store: line for line in tables if line.organisation == "yes"}
+    runs = {"workflow_run", "workflow_run_step", "workflow_run_event", "workflow_run_seq"}
+    key_changes = {line.store for line in tables if line.key_changes == "yes"}
+    assert key_changes - backlog - runs == rebuilt, "For #775, record each changed key's rebuild."
     covered = (
         roots
         | children

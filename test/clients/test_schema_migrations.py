@@ -12,6 +12,7 @@ import sys
 import traceback
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import datetime
 from functools import wraps
 from test.clients.test_schema_upgrade_from_releases import (
     SCHEMAS,
@@ -1070,9 +1071,9 @@ def test_failed_fresh_migration_names_recovery_without_none(schema_db, monkeypat
     monkeypatch.setattr(migrations, "MIGRATIONS", (broken,))
     with pytest.raises(migrations.MigrationFailedError) as failure:
         database_module.init_db()
-    assert "a known-good backup" in str(failure.value)
+    assert "retry first" in str(failure.value)
     assert "docs/updating.md" in str(failure.value)
-    assert "backup: None" not in str(failure.value)
+    assert "backup" not in str(failure.value)
 
 
 def test_started_nonrerunnable_step_is_refused(schema_db, monkeypatch):
@@ -1127,20 +1128,34 @@ def test_renamed_baseline_is_refused(schema_db):
 
 
 def test_started_baseline_reuses_backup(schema_db, monkeypatch):
-    database_module.init_db()
     with closing_transaction(sqlite3.connect(schema_db)) as connection:
-        connection.execute("DELETE FROM cao_schema_migrations")
+        connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
     original = migrations.MIGRATIONS[0]
 
-    def fail_once(connection):
+    def fail(connection):
         raise RuntimeError("retry baseline")
 
-    monkeypatch.setattr(migrations, "MIGRATIONS", (replace(original, apply=fail_once),))
+    monkeypatch.setattr(migrations, "MIGRATIONS", (replace(original, apply=fail),))
     with pytest.raises(migrations.MigrationFailedError):
         database_module.init_db()
+    (backup,) = (schema_db.parent / "backups").glob("*.db")
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        rows = [(event_store._insert(connection, "store.gap", {"dropped": n}),) for n in (1, 2)]
+    with closing_transaction(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT seq FROM cao_events").fetchall() == []
+
+    stamp = datetime.strptime(backup.stem.rsplit(".", 1)[-1], "%Y%m%dT%H%M%S%fZ")
+    warning = f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC"
+    with pytest.raises(migrations.MigrationFailedError, match=warning) as failure:
+        database_module.init_db()
+    assert "lacks everything written after it" in str(failure.value)
+    assert "restore" not in str(failure.value)
+
     monkeypatch.setattr(migrations, "MIGRATIONS", (original,))
     database_module.init_db()
     assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        assert connection.execute("SELECT seq FROM cao_events ORDER BY seq").fetchall() == rows
 
 
 @pytest.mark.parametrize("code", [sqlite3.SQLITE_READONLY_ROLLBACK, sqlite3.SQLITE_BUSY])
@@ -1841,7 +1856,7 @@ def test_baseline_reports_only_the_original_statement_error(
     elif already_applied:
         assert "earlier legacy steps of this start may already be committed" in message
     else:
-        assert "restore" in message
+        assert "retry first" in message
     chain = "".join(traceback.format_exception(refusal.value))
     assert statement not in chain
     assert parameter not in chain

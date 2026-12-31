@@ -158,7 +158,7 @@ unlink. Do not modify that directory concurrently with `--apply`.
 Without an explicit `--keep`, all snapshots remain; CAO never prunes them
 automatically.
 
-If startup refuses a newer, unknown or interrupted migration, stop **every**
+If startup refuses a newer, unknown or interrupted non-rerunnable migration, stop **every**
 CAO process first. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any
 matching `-journal`, `-wal` and `-shm` files aside, then copy the indicated backup into
 the original database path and reinstall the older CAO release that wrote it.
@@ -172,8 +172,8 @@ retry the upgrade. SQLite can use temporary files on a different filesystem
 from the database and its backup. For memory exhaustion, free memory before
 retrying. If SQLite cannot open or write the database, correct its access or
 permissions first. Retry messages include the SQLite error name when available.
-If the numbered migration names a backup to restore,
-use that backup.
+If the upgrade to version 1 fails, fix the reported problem and retry first.
+The error dates the backup when available. It lacks everything written after it.
 
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, the failed step may be partly applied, and earlier legacy steps
@@ -185,8 +185,7 @@ baseline, do not downgrade. Report the failure. The recorded `cao_version` in
 `cao_schema_migrations` names the release that applied the numbered baseline
 migration, not necessarily the most recent release that started the database.
 **Do not restore an older backup for this case**: it predates successful writes
-to the current database. Restore advice on an interrupted initial upgrade instead
-refers to the pristine pre-upgrade snapshot.
+to the current database.
 If baseline verification finds a missing required column or index on a routine
 restart, do not replace the database with an older backup either: report the
 schema gap and preserve the current database for diagnosis.

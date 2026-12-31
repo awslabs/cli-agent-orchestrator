@@ -40,6 +40,7 @@ from cli_agent_orchestrator.utils import server_lock
 
 logger = logging.getLogger(__name__)
 SCHEMA_MIGRATE_LOCK_TIMEOUT_S = constants.SCHEMA_MIGRATE_LOCK_TIMEOUT_S
+_BACKUP_TIMESTAMP = "%Y%m%dT%H%M%S%fZ"
 RECORD_TABLE = "cao_schema_migrations"
 _RUNNING_SCHEMA_MIGRATION: ContextVar[bool] = ContextVar("running_schema_migration", default=False)
 _MIGRATION_ACTIVE: tuple[int, int] | None = None
@@ -1297,11 +1298,21 @@ def _verify_manifest(connection: sqlite3.Connection) -> None:
         raise ValueError("Missing schema: " + ", ".join(problems))
 
 
+def _baseline_retry_advice(backup_path: str | None) -> str:
+    if backup_path is None:
+        return "retry first"
+    try:
+        stamp = datetime.strptime(Path(backup_path).stem.rsplit(".", 1)[-1], _BACKUP_TIMESTAMP)
+    except ValueError:
+        return "retry first; the backup lacks everything written after it"
+    return f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC and lacks everything written after it"
+
+
 def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
     backup_dir = path.parent / "backups"
     destination = backup_dir / (
         f"{path.stem}.v{from_version}-to-v{HEAD}."
-        f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}.db"
+        f"{datetime.now(timezone.utc):{_BACKUP_TIMESTAMP}}.db"
     )
     try:
         size = path.stat().st_size
@@ -1663,9 +1674,11 @@ def migrate(*, caller: str = "cli") -> None:
                     )
                     if retry_refusal is not None:
                         raise retry_refusal from failure
+                    advice = f"restore {backup_path or 'a known-good backup'}"
+                    if step.version == 1:
+                        advice = _baseline_retry_advice(backup_path)
                     raise MigrationFailedError(
-                        f"Migration {step.version} ({step.name}) failed: {detail}; "
-                        f"restore {backup_path or 'a known-good backup'} "
+                        f"Migration {step.version} ({step.name}) failed: {detail}; {advice} "
                         f"(see docs/updating.md); database: {path}"
                     ) from failure
             if HEAD == 1 and current == 1:
