@@ -26,7 +26,8 @@ claudeConfig:
 ```
 
 For a server default, run `cao config set server.claude_prompt_cache_ttl 1h`.
-A profile value takes precedence. [Server settings](configuration.md#server-server)
+A profile value takes precedence. The server default is `null`, so Claude Code
+chooses the lifetime when the profile also leaves it unset. [Server settings](configuration.md#server-server)
 
 ## Wake an agent only when there is news
 
@@ -88,14 +89,18 @@ summary of the current conversation.
 
 ## Limit how much context the agent carries
 
-Set `claudeConfig.auto_compact_tokens` for Claude Code or
-`codexConfig.model_auto_compact_token_limit` for Codex. For example, use this
-in a Claude Code profile. The minimum is 100,000 tokens. [Profile reference](agent-profile.md#cache-lifetime-and-compaction)
+On Claude Code 2.1.221 or later, set `claudeConfig.auto_compact_tokens` to
+at least 100,000 tokens. Codex accepts any positive integer in
+`codexConfig.model_auto_compact_token_limit`. [Profile reference](agent-profile.md#cache-lifetime-and-compaction)
 
 ```yaml
 claudeConfig:
   auto_compact_tokens: 200000
 ```
+
+Use `server.claude_auto_compact_tokens` or `server.codex_auto_compact_tokens`
+for a server default. Both default to `null`. If the profile and server leave
+the limit unset, the provider uses its own settings.
 
 The provider summarizes older context to reduce the input on later turns.
 Compaction can use tokens itself. The summary can omit details such as old tool
