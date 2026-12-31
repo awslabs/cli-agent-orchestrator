@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Callable, Iterator
+from uuid import uuid4
 
 from sqlalchemy.exc import DBAPIError
 
@@ -135,6 +136,93 @@ HEAD = MIGRATIONS[-1].version
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def create_tenant_tables(connection: sqlite3.Connection) -> None:
+    """Create the identity tables in the caller's transaction.
+
+    Keep foreign-key enforcement off on the migration connection and run
+    ``PRAGMA foreign_key_check`` before committing. Enable enforcement on normal write connections.
+    The ``*_by`` columns hold ``principal:<id>`` or ``operator:<name>``, with NULL for CAO itself.
+    """
+    for statement in (
+        """CREATE TABLE IF NOT EXISTS tenant (
+            id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
+            slug TEXT NOT NULL UNIQUE,
+            display_name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('local', 'standard')),
+            status TEXT NOT NULL CHECK (status IN ('active', 'suspended')),
+            settings_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            created_by TEXT
+        )""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_tenant_local ON tenant (kind) WHERE kind = 'local'",
+        """CREATE TABLE IF NOT EXISTS principal (
+            id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
+            kind TEXT NOT NULL CHECK (kind = 'user'),
+            display_name TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'disabled')),
+            created_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS installation (
+            id TEXT NOT NULL PRIMARY KEY,
+            mode TEXT NOT NULL CHECK (mode IN ('local', 'shared')),
+            local_tenant_id TEXT NOT NULL REFERENCES tenant (id),
+            local_principal_id TEXT NOT NULL REFERENCES principal (id),
+            shared_enabled_at TEXT,
+            shared_enabled_by TEXT
+        )""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_installation_singleton ON installation ((1))",
+        """CREATE TABLE IF NOT EXISTS membership (
+            id TEXT NOT NULL PRIMARY KEY,
+            tenant_id TEXT NOT NULL REFERENCES tenant (id),
+            principal_id TEXT NOT NULL REFERENCES principal (id),
+            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+            status TEXT NOT NULL CHECK (status IN ('active', 'removed')),
+            authz_version INTEGER NOT NULL DEFAULT 1 CHECK (typeof(authz_version) = 'integer'),
+            created_at TEXT NOT NULL,
+            created_by TEXT,
+            removed_at TEXT,
+            removed_by TEXT,
+            UNIQUE (tenant_id, principal_id)
+        )""",
+    ):
+        connection.execute(statement)
+
+
+def seed_local_identity(connection: sqlite3.Connection) -> None:
+    """Seed the local identity and check its tables' references in the caller's transaction.
+
+    Keep foreign-key enforcement off on the migration connection and run
+    ``PRAGMA foreign_key_check`` before committing. Enable enforcement on normal write connections.
+    """
+    if connection.execute("SELECT 1 FROM installation").fetchone() is None:
+        installation_id, tenant_id, principal_id, membership_id = (str(uuid4()) for _ in range(4))
+        created_at = _now()
+        connection.execute(
+            "INSERT INTO tenant (id, slug, display_name, kind, status, created_at) "
+            "VALUES (?, 'local', 'Local', 'local', 'active', ?)",
+            (tenant_id, created_at),
+        )
+        connection.execute(
+            "INSERT INTO principal (id, kind, display_name, status, created_at) "
+            "VALUES (?, 'user', 'Local owner', 'active', ?)",
+            (principal_id, created_at),
+        )
+        connection.execute(
+            "INSERT INTO installation (id, mode, local_tenant_id, local_principal_id) "
+            "VALUES (?, 'local', ?, ?)",
+            (installation_id, tenant_id, principal_id),
+        )
+        connection.execute(
+            "INSERT INTO membership (id, tenant_id, principal_id, role, status, created_at) "
+            "VALUES (?, ?, ?, 'admin', 'active', ?)",
+            (membership_id, tenant_id, principal_id, created_at),
+        )
+
+    for table in ("installation", "membership"):
+        if connection.execute(f"PRAGMA foreign_key_check({table})").fetchone() is not None:
+            raise sqlite3.IntegrityError(f"Foreign-key check failed for {table}")
 
 
 def _writer_version() -> str:
