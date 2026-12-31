@@ -58,13 +58,14 @@ Check for changes before each scheduled launch or input to an existing terminal.
    ```
 
    For a worker's terminal ID, run `cao session status "$session" --workers --json`.
-   Check the inbox before saving the handover. Use a bearer header if your server
+   Check the inbox before saving the handover. This prints IDs and statuses only. Use a bearer header if your server
    requires one. [API authentication](configuration.md#auth-auth--env-var-only)
 
    ```bash
    api_url="http://${CAO_API_HOST:-127.0.0.1}:${CAO_API_PORT:-9889}"
-   curl -fsS -w '\n' "$api_url/terminals/$terminal_id/inbox/messages?order=desc&limit=5"
-   curl -fsS -w '\n' "$api_url/terminals/$terminal_id/inbox/messages?status=pending&limit=1"
+   show='import json, sys; print([(m["id"], m["status"]) for m in json.load(sys.stdin)])'
+   curl -fsS "$api_url/terminals/$terminal_id/inbox/messages?order=desc&limit=5" | python3 -c "$show"
+   curl -fsS "$api_url/terminals/$terminal_id/inbox/messages?status=pending&limit=1" | python3 -c "$show"
    ```
 
    If either request fails, resolve the error before continuing. Let the agent
