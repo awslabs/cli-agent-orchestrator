@@ -213,6 +213,40 @@ def test_a_tab_header_under_the_single_question_footer_is_a_multi_question() -> 
     }
 
 
+RULE = "\u2500" * 60
+SINGLE = ("  Ask \u00b7 Next step", "", "  What next?", "  \u276f 1. Yes", "    2. No", "", FOOTER)
+YES_NO = [{"label": "1. Yes", "send": "1"}, {"label": "2. No", "send": "2"}]
+
+
+@pytest.mark.parametrize("rule", [True, False], ids=["under a rule", "no rule in the tail"])
+def test_a_checkbox_line_of_the_agents_above_a_single_choice_menu_is_not_a_form(
+    rule: bool,
+) -> None:
+    """pr-review F3 on 24d821ff: the agent's own text above the dialog ("1. [ ] write tests")
+    is not one of its option rows: the menu keeps its buttons."""
+    agent = ("  Plan:", "  1. [ ] write tests", "  2. [x] ship it", "")
+    got = _rows(*agent, *([RULE] if rule else []), *SINGLE)
+    assert got == {"suggested": YES_NO, "question": "What next?", "answer_in_terminal": None}
+
+
+def test_a_tab_header_line_of_the_agents_above_the_dialogs_rule_is_not_a_form() -> None:
+    got = _rows("  Ask  Colour   Size   Submit", "", RULE, *SINGLE)
+    assert got == {"suggested": YES_NO, "question": "What next?", "answer_in_terminal": None}
+
+
+def test_a_tab_header_under_the_dialogs_rule_is_a_multi_question() -> None:
+    got = _rows("  1. [ ] write tests", RULE, "  Ask  Next   Then   Submit", *SINGLE[1:])
+    assert got["answer_in_terminal"] == "multi_question" and got["suggested"] == []
+
+
+def test_checkbox_rows_without_a_cursor_row_are_read_in_the_block_above_the_footer() -> None:
+    assert _rows("  Pick", "    1. [ ] Cheese", "    2. [ ] Ham", "", FOOTER)[
+        "answer_in_terminal"
+    ] == ("multi_select")
+    got = _rows("  1. [ ] write tests", "", "  Pick", "    1. Cheese", "    2. Ham", "", FOOTER)
+    assert got["answer_in_terminal"] is None
+
+
 def test_a_form_footer_higher_up_is_not_the_dialog() -> None:
     """As for menus, only the last line counts: agent text above another dialog is not it."""
     footer = "  \u2191/\u2193 to navigate \u00b7 space to toggle \u00b7 esc to cancel"

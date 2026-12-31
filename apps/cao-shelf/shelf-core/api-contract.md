@@ -449,7 +449,11 @@ by exactly these (`tests/cao_shelf_support.py`, `validate_hermes`). Tests:
   part, or `[ ]` / `[✔]` checkbox option rows) and `multi_question` for a form of several
   questions (a `←/→ to switch`, `Tab to switch questions` or `Tab/Arrow keys to navigate` footer
   part, or a tab header with a `Submit` tab), its review screen (`1. Submit answers` /
-  `2. Cancel`) too. Recorded live on Claude Code 2.1.358 through the Hermes gateway
+  `2. Cancel`) too. Only the dialog's own rows count: a checkbox row in its option block (from
+  the top option of the `❯` cursor's block down to the footer), a tab header between its top
+  `─` rule and its options (every row above the options when no rule is in the 20 rows read), so
+  agent text above the dialog such as `1. [ ] write tests` leaves a single-choice menu its
+  buttons. Recorded live on Claude Code 2.1.358 through the Hermes gateway
   (`test/providers/fixtures/claude_code_2358_*.txt`): on the multi-select question "1" + Enter
   ticked option 1 and submitted the form at once (Claude got only "Cheese"); on the first of two
   questions it recorded `Colour: 1` literally, filled the second answer on its own and moved to

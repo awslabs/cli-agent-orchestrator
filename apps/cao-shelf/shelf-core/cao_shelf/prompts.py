@@ -154,17 +154,45 @@ def _claude_code_form(rows: List[str]) -> Optional[str]:
     questions, it recorded "Colour: 1" literally, filled the second on its own and moved to the
     review screen. A multi-question form is told by a ``_MULTI_QUESTION_PARTS`` footer part or a
     tab header with a Submit tab (its review screen too); a multi-select question by ``space to
-    toggle`` in the footer or a checkbox option row. ``None`` for any other screen."""
+    toggle`` in the footer or a checkbox option row. ``None`` for any other screen.
+
+    Only the dialog's own rows count (pr-review F3 on 24d821ff): an agent's text above it, such as
+    "1. [ ] write tests" above a single-choice menu, does not make a form. A checkbox row counts
+    only in the option block (``_dialog_rows``), a tab header only between the dialog's top rule
+    and its options."""
     if not rows:
         return None
     parts = _footer_parts(rows[-1])
     if parts is None:
         return None
-    if _MULTI_QUESTION_PARTS.intersection(parts) or any(_TAB_HEADER_RE.match(r) for r in rows):
+    header, options = _dialog_rows(rows)
+    if _MULTI_QUESTION_PARTS.intersection(parts) or any(_TAB_HEADER_RE.match(r) for r in header):
         return "multi_question"
-    if _MULTI_SELECT_PARTS.intersection(parts) or any(_CHECKBOX_RE.match(r) for r in rows):
+    if _MULTI_SELECT_PARTS.intersection(parts) or any(_CHECKBOX_RE.match(r) for r in options):
         return "multi_select"
     return None
+
+
+def _dialog_rows(rows: List[str]) -> Tuple[List[str], List[str]]:
+    """The rows of the Claude Code dialog whose footer is ``rows[-1]``: ``(header, options)``.
+
+    ``options`` is the option block, from its top option (``_form_top``, the block of the last
+    ``❯`` cursor row) down to the footer; with no cursor row, the block of non-blank rows right
+    above the footer. ``header`` is the rows between the dialog's top rule (the nearest ``─`` rule
+    above the options) and the options. With no rule in the tail (a dialog taller than the 20 rows
+    read), every row above the options: the safe side, since a form missed is a form a number
+    answers wrongly."""
+    top = _form_top(rows)
+    if top is None:
+        end = len(rows) - 2
+        while end >= 0 and not rows[end].strip():
+            end -= 1
+        top = end
+        while top > 0 and rows[top - 1].strip():
+            top -= 1
+        top = max(top, 0)
+    rule = next((i for i in range(top - 1, -1, -1) if _RULE_RE.match(rows[i])), -1)
+    return rows[rule + 1 : top], rows[top:-1]
 
 
 def _form_top(rows: List[str]) -> Optional[int]:
