@@ -542,7 +542,7 @@ The Kiro CLI provider detects terminal states by analyzing ANSI-stripped output:
 - **PROCESSING**: No idle prompt found in output (agent is generating response)
 - **COMPLETED**: Green arrow (`>`) response marker (legacy) or a credits marker (TUI: `▸ Credits: …` before 3.10.3, `turn N credits · session N credits · Ns` from 3.10.3) present + idle prompt after it
 - **WAITING_USER_ANSWER**: Permission prompt visible (`Allow this action? [y/n/t]:`)
-- **ERROR**: Known error indicators present: "Kiro is having trouble responding right now", and the rate-limit, usage-limit, model-unavailable, expired-login and failed-response-stream texts of Kiro CLI 3.5.0 (`ERROR_INDICATORS` in `kiro_cli.py`). The match is a substring of the whole buffer, so an answer that quotes one of these texts also reads as ERROR.
+- **ERROR**: Known error indicators present: "Kiro is having trouble responding right now", and the rate-limit, usage-limit, model-unavailable, expired-login and failed-response-stream texts of Kiro CLI 3.5.0 (`ERROR_INDICATORS` in `kiro_cli.py`). The match is a substring of the whole buffer, so an answer that quotes one of these texts also reads as ERROR. Also ERROR: Kiro has exited, so the pane is back at the shell it was started from and shows no Kiro prompt.
 
 Status detection priority: no prompt → PROCESSING → ERROR → WAITING_USER_ANSWER → COMPLETED → IDLE.
 

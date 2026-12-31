@@ -201,6 +201,18 @@ default).
   than the pane being back at its shell. CAO logs a warning and finishes the launch. The
   deadline is not extended. Without that evidence the launch fails as before.
 
+### After Claude Code exits
+
+When Claude Code has exited and its pane is back at the shell, CAO refuses messages and keys
+for that terminal instead of typing them into the shell. `POST /terminals/{id}/input` and the
+key routes answer 409, and a queued inbox message becomes `failed`. Start `claude` again in
+the same pane and the terminal takes messages again.
+
+CAO sees the exit by the name of the pane's foreground process. If your `claude` is a wrapper
+script, start the real program with `exec` as its last line (`exec /path/to/claude "$@"`).
+Without `exec`, the pane can show the same name while Claude Code runs as after it exits. CAO
+then has no such check and types messages as before.
+
 If a launch does fail, the agents it already started are kept. See
 [When a launch fails while it starts](terminal-lifecycle.md#when-a-launch-fails-while-it-starts).
 

@@ -951,10 +951,11 @@ class ClaudeCodeProvider(BaseProvider):
         # evidence of real work (#1277). Set at the top of initialize().
         self._init_started_at: Optional[datetime] = None
         # The pane's foreground process before ``claude`` was typed (the shell),
-        # read in initialize(). Private on purpose: it only lets the busy-start
-        # check below tell a live agent from a pane that is back at its shell,
-        # and does not turn on the input-delivery shell guard that the public
-        # ``shell_baseline`` drives for other providers.
+        # read in initialize(). The busy-start check below uses it to tell a live
+        # agent from a pane that is back at its shell. It is not ``shell_baseline``
+        # yet: that turns on the input guard, so initialize() sets it only after
+        # it has seen that a running Claude shows another name (see
+        # _share_launch_shell_with_input_guard).
         self._launch_shell: Optional[str] = None
         # Issue #1082 (provisional): a CAO-generated id for a FRESH launch
         # (never set together with ``resume_session_id`` -- the caller only
@@ -2119,8 +2120,35 @@ class ClaudeCodeProvider(BaseProvider):
         # proceeds anyway rather than failing init).
         await self.wait_until_input_ready()
 
+        await asyncio.to_thread(self._share_launch_shell_with_input_guard)
+
         self._initialized = True
         return True
+
+    def _share_launch_shell_with_input_guard(self) -> None:
+        """Let CAO refuse input once this pane is back at its shell.
+
+        The guard in ``terminal_service`` refuses input while the pane's
+        foreground process has the name in ``shell_baseline``. That is only
+        right if a running Claude shows another name, and it does not always: a
+        ``claude`` that is a bash script which does not ``exec`` the real program
+        shows ``bash`` for its whole life. So this runs once Claude is ready and
+        compares the two names. If they are equal, or one could not be read, the
+        guard stays off and input is delivered as before: a running agent must
+        never be refused.
+        """
+        current = self._read_pane_command()
+        if self._launch_shell and current and current != self._launch_shell:
+            self.shell_baseline = self._launch_shell
+            return
+        logger.info(
+            "Terminal %s: the pane's foreground process is %s with Claude Code running and was "
+            "%s before the launch; CAO cannot tell from it when Claude Code exits, so input "
+            "is not checked for that",
+            self.terminal_id,
+            current,
+            self._launch_shell,
+        )
 
     def _busy_with_evidence_of_real_work(self) -> bool:
         """At the readiness deadline: is this a working supervisor, not a failed start?

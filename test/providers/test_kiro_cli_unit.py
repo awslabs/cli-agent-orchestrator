@@ -2158,16 +2158,15 @@ class TestKiroCliTuiMode:
 
 
 class TestKiroCliCheck3ShellBaseline:
-    """Tests for Check 3: shell-baseline IDLE detection."""
+    """Tests for Check 3: back at the shell means Kiro has exited."""
 
     @patch("cli_agent_orchestrator.providers.kiro_cli.get_backend")
-    def test_check3_shell_match_returns_idle(self, mock_tmux):
-        """No idle prompt + current command matches shell_baseline → IDLE.
+    def test_check3_shell_match_returns_error(self, mock_tmux):
+        """No idle prompt + current command matches shell_baseline → ERROR.
 
-        Requires `_initialized=True`: the shell-baseline IDLE rule is only
-        trustworthy after kiro-cli has launched. Pre-launch the pane's
-        current command is still the shell, so honoring it would let
-        pastes leak into Kiro's boot screen.
+        Kiro has exited, so the terminal is not free for work. Requires
+        `_initialized=True`: before the launch the pane's current command is
+        still the shell, and that is not an exit.
         """
         output = "Some processing output without idle prompt"
         mock_tmux.return_value.get_pane_current_command.return_value = "bash"
@@ -2177,7 +2176,7 @@ class TestKiroCliCheck3ShellBaseline:
         provider._initialized = True
         status = provider.get_status(output)
 
-        assert status == TerminalStatus.IDLE
+        assert status == TerminalStatus.ERROR
         mock_tmux.return_value.get_pane_current_command.assert_called_once_with(
             "test-session", "window-0"
         )
@@ -2874,4 +2873,4 @@ class TestKiroExitCheckInterval:
 
         assert provider.get_status("● Reading files\n") == TerminalStatus.PROCESSING
         mock_backend.return_value.get_pane_current_command.return_value = "zsh"
-        assert provider.get_status("% \n") == TerminalStatus.IDLE
+        assert provider.get_status("% \n") == TerminalStatus.ERROR
