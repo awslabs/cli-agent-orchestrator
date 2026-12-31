@@ -49,6 +49,7 @@ NODE_KEYS = (
     "level",
     "kind",
     "launch_id",
+    "launch_uid",
     "terminal_id",
     "run_id",
     "primitive",
@@ -60,6 +61,7 @@ NODE_KEYS = (
     "alive",
     "has_edge",
     "started_at",
+    "start_confirmed_at",
     "ended_at",
     "end_reason",
     "reason",
@@ -280,10 +282,12 @@ def _launch_node(
         )
     if record is not None:
         node.update(
+            launch_uid=record["launch_uid"],
             session_name=record["session_name"],
             target_name=record["target_name"],
             provider=record["provider"],
             started_at=_iso(record["created_at"]),
+            start_confirmed_at=_iso(record["start_confirmed_at"]),
             ended_at=_iso(record["ended_at"]),
             end_reason=record["end_reason"],
         )

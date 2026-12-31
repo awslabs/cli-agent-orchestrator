@@ -47,7 +47,7 @@ from typing import (
 
 import requests
 from pydantic import ValidationError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 from cli_agent_orchestrator.backends.base import (
     InputNotSentError,
@@ -65,19 +65,17 @@ from cli_agent_orchestrator.clients.database import delete_terminals_by_session 
 from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
+    LaunchInput,
     SpawnEdgeInput,
     TerminalRecordCorruptError,
     close_open_edges_for_terminal,
+    confirm_launch_started,
     count_runtime_allocated_terminals,
     create_inbox_message,
 )
-from cli_agent_orchestrator.clients.database import create_launch_record as db_create_launch_record
 from cli_agent_orchestrator.clients.database import create_terminal as db_create_terminal
 from cli_agent_orchestrator.clients.database import delete_idempotency_key
 from cli_agent_orchestrator.clients.database import delete_terminal as db_delete_terminal
-from cli_agent_orchestrator.clients.database import (
-    finalize_launch_record_if_terminal_gone as db_finalize_launch_record_if_terminal_gone,
-)
 from cli_agent_orchestrator.clients.database import (
     finalize_launch_records as db_finalize_launch_records,
 )
@@ -877,13 +875,6 @@ def _classify_launch_target_kind(
     return "installed"
 
 
-# Issue #1082, provisional: the end reason of a launch whose terminal row a
-# teardown removed before the launch record existed. That teardown had nothing
-# to stamp and its own reason is no longer known, so CAO closes the record as
-# its own cleanup of state nobody owns any more.
-_UNSTAMPED_TEARDOWN_END_REASON = "stale_cleanup"
-
-
 def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
     """The ``parent`` object of a ``terminal.created`` event (``TerminalParent``)."""
     return {
@@ -896,34 +887,22 @@ def _terminal_parent_payload(edge: SpawnEdgeInput) -> Dict[str, Any]:
     }
 
 
-def _record_launch_best_effort(**values: Any) -> Optional[int]:
-    """Write issue #1082's content-free launch record. Never raises or blocks.
+class LaunchNotSavedError(RuntimeError):
+    """The terminal row and its launch record could not be written, so nothing was started."""
 
-    Returns the new record's id, or None if nothing was written. A failure
-    here must never fail or alter the launch it describes.
-    ``db_create_launch_record`` already swallows its own exceptions; this
-    wrapper additionally protects against a bad caller-side value (e.g. a
-    non-JSON-serializable ``record_ids``) blowing up before that function's
-    own try/except is reached.
 
-    Also the one place that checks ``target_kind`` against
-    ``LAUNCH_TARGET_KINDS`` before it reaches the row. An unknown value fails
-    closed: it is logged and the row is written with no kind (``None``)
-    rather than with a value the vocabulary does not recognize.
+def _known_launch_target_kind(target_kind: str) -> Optional[str]:
+    """``target_kind``, or None (logged) when it is not one of ``LAUNCH_TARGET_KINDS``.
+
+    A launch is never refused for a kind the vocabulary does not recognize.
     """
-    target_kind = values.get("target_kind")
-    if target_kind is not None and target_kind not in LAUNCH_TARGET_KINDS:
-        logger.warning(
-            f"Launch record target_kind {target_kind!r} is not one of "
-            f"LAUNCH_TARGET_KINDS {LAUNCH_TARGET_KINDS}; recording no kind"
-        )
-        values["target_kind"] = None
-    try:
-        record_id = db_create_launch_record(**values)
-    except Exception:
-        logger.warning("Launch record create failed", exc_info=True)
-        return None
-    return record_id if isinstance(record_id, int) else None
+    if target_kind in LAUNCH_TARGET_KINDS:
+        return target_kind
+    logger.warning(
+        f"Launch record target_kind {target_kind!r} is not one of "
+        f"LAUNCH_TARGET_KINDS {LAUNCH_TARGET_KINDS}; recording no kind"
+    )
+    return None
 
 
 def _new_trace_id() -> str:
@@ -1048,31 +1027,19 @@ def _resolve_spawn_parent_unguarded(
     )
 
 
-def _close_launch_if_row_gone_best_effort(record_id: int) -> None:
-    """Close a just-written launch record whose row a teardown removed first.
-
-    Issue #1082. ``db_finalize_launch_record_if_terminal_gone`` already
-    swallows its own exceptions; this second layer matters because the call
-    sits inside the create's ``try``, where any exception would roll back a
-    launch that succeeded.
-    """
-    try:
-        db_finalize_launch_record_if_terminal_gone(
-            record_id, end_reason=_UNSTAMPED_TEARDOWN_END_REASON
-        )
-    except Exception:
-        logger.warning("Launch record finalize failed for record %s", record_id, exc_info=True)
-
-
-def _finalize_launch_best_effort(terminal_id: str, *, end_reason: str) -> None:
+def _finalize_launch_best_effort(
+    terminal_id: str, *, end_reason: str, launch_uid: Optional[str] = None
+) -> None:
     """Finalize a launch record outside a row delete (issue #1082).
 
+    ``launch_uid`` is the one the caller got at create or read with the row; None
+    only for a row from before it existed (``finalize_launch_records``).
+
     ``db_finalize_launch_records`` already swallows its own exceptions; this
-    second layer keeps a bad value from failing the caller, as
-    ``_record_launch_best_effort`` does for the write.
+    second layer keeps a bad value from failing the caller.
     """
     try:
-        db_finalize_launch_records([terminal_id], end_reason)
+        db_finalize_launch_records([terminal_id], end_reason, {terminal_id: launch_uid})
     except Exception:
         logger.warning("Launch record finalize failed for %s", terminal_id, exc_info=True)
 
@@ -1808,6 +1775,7 @@ def _roll_back_cancelled_create(
     window_name: str,
     *,
     created_session: bool,
+    launch_uid: Optional[str] = None,
 ) -> None:
     """Undo a create whose awaiter was cancelled AFTER the worker succeeded.
 
@@ -1863,6 +1831,8 @@ def _roll_back_cancelled_create(
             cleanup_complete = provider_manager.cleanup_provider(terminal_id) is not False
         except Exception:
             cleanup_complete = True
+        # Also when the row is kept below: this launch never started.
+        _finalize_launch_best_effort(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         if not cleanup_complete:
             logger.warning(
                 "Cancelled-create rollback deferred provider cleanup for %s; "
@@ -1878,7 +1848,7 @@ def _roll_back_cancelled_create(
             )
             return
         try:
-            db_delete_terminal(terminal_id, end_reason="launch_failed")
+            db_delete_terminal(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         except Exception:
             logger.exception(
                 f"Rollback: failed to delete registry row {terminal_id} " "after a cancelled create"
@@ -1928,6 +1898,7 @@ async def _finish_and_roll_back_cancelled_create(
     create_worker: "asyncio.Task[Tuple[str, bool, bool]]",
     session_name: str,
     terminal_id: str,
+    launch_uid: str,
 ) -> None:
     """Await the un-cancellable create worker, then compensate its outcome.
 
@@ -1946,6 +1917,7 @@ async def _finish_and_roll_back_cancelled_create(
         terminal_id,
         window_name,
         created_session=session_created,
+        launch_uid=launch_uid,
     )
 
 
@@ -1957,6 +1929,7 @@ def _roll_back_failed_create(
     session_created: bool,
     window_created: bool,
     worktree_repo_root: Optional[str],
+    launch_uid: Optional[str] = None,
 ) -> None:
     """Undo everything a failed ``create_terminal`` built, in dependency order.
 
@@ -2035,7 +2008,7 @@ def _roll_back_failed_create(
             ephemeral_service.release(terminal_id, "launch_failed")
         try:
             if terminal_id is not None:
-                db_delete_terminal(terminal_id, end_reason="launch_failed")
+                db_delete_terminal(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
         except Exception:
             pass  # Ignore cleanup errors
     elif terminal_id is not None:
@@ -2043,6 +2016,7 @@ def _roll_back_failed_create(
             "Create rollback deferred Grok cleanup for %s; retaining terminal metadata for retry",
             terminal_id,
         )
+        _finalize_launch_best_effort(terminal_id, end_reason="launch_failed", launch_uid=launch_uid)
     if worktree_repo_root is not None and terminal_id is not None:
         try:
             worktree_service.remove_worktree(worktree_repo_root, terminal_id)
@@ -3262,6 +3236,8 @@ async def _create_terminal_unguarded(
             )
 
     terminal_id: Optional[str] = None
+    # This launch's own id. Unlike the terminal id it never repeats.
+    launch_uid = str(uuid.uuid4())
     sync_init_waiter: Optional[_SyncInitWaiter] = None
     created_terminal_facts: Optional[Dict[str, Any]] = None
     # The window name the failure handler rolls back. ``window_name`` itself is
@@ -4000,6 +3976,24 @@ async def _create_terminal_unguarded(
         session_incarnation_id: str | None = None
 
         role_labels = _role_labels(agent_profile, caller_id)
+        # Data Foundation P0: the parent is resolved once, for both the
+        # spawn_edges row and the terminal.created event below.
+        spawn_edge = _resolve_spawn_parent(
+            caller_id=caller_id,
+            delegating_terminal_id=delegating_terminal_id,
+            env_vars=env_vars,
+            launched_from_terminal_id=launched_from_terminal_id,
+            spawn_primitive=spawn_primitive,
+            caller_ceiling=caller_ceiling,
+            lineage_run_id=lineage_run_id,
+        )
+        launch_input = LaunchInput(
+            launch_uid=launch_uid,
+            target_kind=_known_launch_target_kind(_classify_launch_target_kind(source, env_vars)),
+            provider_session_id=resume_session_id or fresh_claude_session_id,
+            record_ids=launch_plan.record_ids if launch_plan is not None else (),
+            spawn_edge=spawn_edge,
+        )
 
         def _create_session_or_window_locked() -> Tuple[str, bool, bool]:
             """Runs under the lifecycle lock on a worker thread.
@@ -4197,8 +4191,12 @@ async def _create_terminal_unguarded(
                             if defer_init and initial_message
                             else {}
                         ),
+                        # The launch record is part of the same INSERT transaction, so
+                        # no agent CLI ever runs without one: if it cannot be written,
+                        # the launch stops here.
+                        launch=launch_input,
                     )
-                except BaseException:
+                except BaseException as exc:
                     _clear_deferred_init_external_owner_active(terminal_id)
                     _clear_identity_check_in_flight(terminal_id)
                     _roll_back_backend_create_locked(
@@ -4206,6 +4204,11 @@ async def _create_terminal_unguarded(
                         created_window_name,
                         created_session=created_session,
                     )
+                    if isinstance(exc, SQLAlchemyError):
+                        raise LaunchNotSavedError(
+                            "CAO could not save this launch in its database, so it did not "
+                            f"start the agent: {getattr(exc, 'orig', None) or exc}"
+                        ) from exc
                     raise
                 # Steps 4/5/6: register the FIFO reader and the provider while
                 # STILL holding the lock that made the row visible (#1458). They
@@ -4282,7 +4285,9 @@ async def _create_terminal_unguarded(
         except asyncio.CancelledError:
             if not create_worker.cancelled():
                 compensator = asyncio.ensure_future(
-                    _finish_and_roll_back_cancelled_create(create_worker, session_name, terminal_id)
+                    _finish_and_roll_back_cancelled_create(
+                        create_worker, session_name, terminal_id, launch_uid
+                    )
                 )
                 try:
                     await asyncio.shield(compensator)
@@ -4352,6 +4357,7 @@ async def _create_terminal_unguarded(
                 initial_caller_id=caller_id,
                 delete_on_failure=deferred_delete_on_failure,
                 provider=provider,
+                launch_uid=launch_uid,
                 **launch_options,
             )
             # A handful of unit/integration seams patch the private scheduler
@@ -4371,6 +4377,7 @@ async def _create_terminal_unguarded(
                     # and a failure here fails the create (#1074).
                     await _record_kiro_identity_verified(terminal_id, provider_instance)
                     await _audit_kiro_attestation(terminal_id, provider_instance)
+                confirm_launch_started(launch_uid)
             finally:
                 # Init has ended in this process, verified or not: any later
                 # refusal of an unverified row is permanent.
@@ -4415,6 +4422,7 @@ async def _create_terminal_unguarded(
             description=description,
             deferred_init_failure=None,
             session_incarnation_id=session_incarnation_id,
+            launch_uid=launch_uid,
             # What the row holds when this returns (#1131): a synchronous Kiro
             # create gets here only after its passed check was recorded; a
             # deferred one was inserted False and is still being checked. Other
@@ -4434,17 +4442,6 @@ async def _create_terminal_unguarded(
         logger.info(
             f"Created terminal: {terminal_id} in session: {session_name} (new_session={new_session})"
             f"{' ephemeral=true' if terminal.ephemeral else ''}"
-        )
-        # Data Foundation P0: the parent is resolved once, for both the
-        # terminal.created event and the spawn_edges row written below.
-        spawn_edge = _resolve_spawn_parent(
-            caller_id=caller_id,
-            delegating_terminal_id=delegating_terminal_id,
-            env_vars=env_vars,
-            launched_from_terminal_id=launched_from_terminal_id,
-            spawn_primitive=spawn_primitive,
-            caller_ceiling=caller_ceiling,
-            lineage_run_id=lineage_run_id,
         )
         from cli_agent_orchestrator.services.event_store import emit
 
@@ -4507,32 +4504,6 @@ async def _create_terminal_unguarded(
             launch_status="launched",
             not_honored=decision_not_honored,
         )
-        # Issue #1082: on the synchronous path the provider is up by now; on
-        # the deferred path init is only scheduled, and a failed init later
-        # finalizes this record as ``launch_failed``. Deliberately not
-        # offloaded with ``to_thread``: no await may separate scheduling the
-        # deferred init from this write, or a fast init failure could finalize
-        # before the record exists and leave it open for good.
-        launch_record_id = _record_launch_best_effort(
-            terminal_id=terminal.id,
-            session_name=session_name,
-            provider=provider,
-            target_name=agent_profile,
-            target_kind=_classify_launch_target_kind(source, env_vars),
-            launched_model=launch_model,
-            model_honored=model_honored,
-            provider_session_id=resume_session_id or fresh_claude_session_id,
-            record_ids=launch_plan.record_ids if launch_plan is not None else (),
-            caller_id=caller_id,
-            spawn_edge=spawn_edge,
-        )
-        # A teardown does not wait for a create: one that deleted the row
-        # before the record existed (during init, or between the row commit
-        # and this write) had nothing to stamp. Re-read the row once the
-        # record exists and close the record if the row is gone. A teardown
-        # after this check finds the record and stamps its own reason.
-        if launch_record_id is not None:
-            _close_launch_if_row_gone_best_effort(launch_record_id)
         if sync_init_waiter is not None:
             sync_init_waiter.settle()
         if memory_pack is not None:
@@ -4562,7 +4533,7 @@ async def _create_terminal_unguarded(
             ),
         )
         if not isinstance(e, ephemeral_service.EphemeralPolicyError):
-            logger.error(f"Failed to create terminal: {e}")
+            logger.error(f"Failed to create terminal {terminal_id} (launch {launch_uid}): {e}")
         # Everything this call built is torn down by ONE owned operation
         # (``_roll_back_failed_create``) on ONE worker thread, and the await
         # is not cancellable: if the create request is cancelled while the
@@ -4583,6 +4554,7 @@ async def _create_terminal_unguarded(
                 session_created=session_created,
                 window_created=window_created,
                 worktree_repo_root=worktree_repo_root,
+                launch_uid=launch_uid,
             )
         finally:
             if sync_init_waiter is not None:
@@ -5421,6 +5393,7 @@ async def recover_interrupted_deferred_init_external_owners() -> bool:
             typed=may_be_typed,
             delete_on_failure=False,
             provider_hint=metadata.get("provider"),
+            launch_uid=metadata.get("launch_uid"),
         )
     return complete_scan
 
@@ -6083,8 +6056,13 @@ async def _surface_deferred_init_failure(
     provider_hint: str | None = None,
     rule: str | None = None,
     typed: bool = False,
+    launch_uid: str | None = None,
 ) -> bool:
     """Persist/notify one init failure and apply lifecycle ownership.
+
+    ``launch_uid`` names the launch that failed. A restart (kind ``interrupted_init``)
+    is no evidence about the agent itself: it may be up, so its launch is ended only
+    when CAO closed its window here.
 
     ``typed`` is passed to ``_persist_initial_delivery``: True when the task was,
     or may have been, typed into the pane at least once before this failure.
@@ -6191,14 +6169,17 @@ async def _surface_deferred_init_failure(
             message=message,
             typed=typed,
         )
-    if not terminal_missing:
+    if not terminal_missing and (kind != "interrupted_init" or reclaimed):
         # Issue #1082: the launch ended here, whoever owns the row's teardown.
         # A retained external-owner tombstone (or a deferred Grok cleanup)
         # would otherwise keep the record open until some later delete stamped
         # an unrelated reason. First reason wins, so the CAO-owned teardown
         # below cannot overwrite it.
         await asyncio.to_thread(
-            _finalize_launch_best_effort, terminal_id, end_reason="launch_failed"
+            _finalize_launch_best_effort,
+            terminal_id,
+            end_reason="launch_failed",
+            launch_uid=launch_uid,
         )
     notification = _sanitize_deferred_failure_message(message)
     if delete_worker:
@@ -7099,9 +7080,13 @@ def _schedule_deferred_init(
     delete_on_failure: bool | None = None,
     launch_plan: "LaunchPlan | None" = None,
     provider: Optional[str] = None,
+    launch_uid: Optional[str] = None,
 ) -> asyncio.Task | None:
     """Kick off provider.initialize() in the background and, on success,
     deliver the initial message via dispatch_input.
+
+    ``launch_uid`` is the id create_terminal gave this launch. The confirmed start
+    and a failure are written to exactly that launch, whoever has the terminal id then.
 
     ``provider`` is the terminal's provider type (create_terminal passes it).
     For ``kiro_cli`` the passed identity check is recorded on the row right
@@ -7150,6 +7135,7 @@ def _schedule_deferred_init(
                 # False and no input reaches the pane (#1074).
                 await _record_kiro_identity_verified(terminal_id, provider_instance)
                 await _audit_kiro_attestation(terminal_id, provider_instance)
+            confirm_launch_started(launch_uid)
             shell_command = provider_instance.shell_baseline
             if isinstance(shell_command, str) and shell_command:
                 update_terminal_shell_command(terminal_id, shell_command)
@@ -7326,6 +7312,7 @@ def _schedule_deferred_init(
                             registry=registry,
                             typed=task_dispatched,
                             delete_on_failure=delete_on_failure,
+                            launch_uid=launch_uid,
                         )
                         return
                 if not started:
@@ -7365,6 +7352,7 @@ def _schedule_deferred_init(
                         registry=registry,
                         typed=task_dispatched,
                         delete_on_failure=delete_on_failure,
+                        launch_uid=launch_uid,
                     )
                     return
                 # Post-dispatch evidence observed (and, for strict providers, no
@@ -7386,6 +7374,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
             )
         except ProviderExitedInputBlockedError as e:
             # Caught BEFORE the TerminalInputBlockedError branch below, whose
@@ -7429,6 +7418,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=task_dispatched,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
             )
         except TerminalInputBlockedError as e:
             # The worker initialized but is parked on an interactive prompt
@@ -7569,6 +7559,7 @@ def _schedule_deferred_init(
                 registry=registry,
                 typed=may_be_typed,
                 delete_on_failure=delete_on_failure,
+                launch_uid=launch_uid,
                 provider_hint=provider_hint,
                 rule=_kiro_refusal_rule(e),
             )
@@ -7934,6 +7925,7 @@ def get_terminal(terminal_id: str) -> Dict:
             "deferred_init_failure": deferred_failure,
             "initial_delivery": metadata.get("initial_delivery"),
             "session_incarnation_id": metadata.get("session_incarnation_id"),
+            "launch_uid": metadata.get("launch_uid"),
             "status": status,
             "status_generation": status_generation,
             "output_generation": output_generation,

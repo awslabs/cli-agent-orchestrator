@@ -11,6 +11,7 @@ from typing import (
     Collection,
     Dict,
     List,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -39,6 +40,7 @@ from sqlalchemy import (
     or_,
     text,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
@@ -276,6 +278,9 @@ class TerminalModel(Base):
     # row that predates the column. A kiro_cli terminal takes typed input only when
     # this is True (terminal_service.terminal_input_refusal).
     identity_verified = Column(Boolean, nullable=True)
+    # The launch this row belongs to: ``launch_records.launch_uid``. Written once, with
+    # the row. NULL means a row from before the column existed; never filled in later.
+    launch_uid = Column(String, nullable=True)
     last_active = Column(UTCDateTime, default=_utcnow)
 
     # ORDERING CONTRACT: the two session-scoped reads -- ``list_terminals_by_session``
@@ -565,17 +570,16 @@ class DecisionRecordModel(Base):
 # string "workflow", outside the enum. This module's "workflow" is wider --
 # any terminal launched with CAO_WORKFLOW_RUN_ID, YAML engine steps included,
 # not only a live script run's own step -- so the two vocabularies are kept
-# separate rather than merged. See _classify_launch_target_kind. Every write
-# through _record_launch_best_effort checks its result against this tuple and
-# fails closed (logs, stores no kind) rather than writing an unknown value.
+# separate rather than merged. See _classify_launch_target_kind. The create
+# path checks its result against this tuple and fails closed (logs, stores no
+# kind) rather than writing an unknown value.
 LAUNCH_TARGET_KINDS = ("installed", "ephemeral", "workflow")
 
 # Why a launch ended (issue #1082, provisional vocabulary). Each names the
 # cause, not the DB function that ran: ``launch_failed`` (create rollback or a
 # failed deferred init), ``deleted`` (an explicit delete, or handoff/workflow
 # step teardown), ``pane_closed`` (herdr reported the pane or workspace gone),
-# ``stale_cleanup`` (a sweep of rows nobody owns any more, or a record whose
-# row a teardown removed before the record was written) and
+# ``stale_cleanup`` (a sweep of rows nobody owns any more) and
 # ``session_teardown`` (session delete or flow recycle). Every teardown
 # function that finalizes takes one as a required keyword, so a new call site
 # has to choose.
@@ -608,9 +612,13 @@ class LaunchRecordModel(Base):
     labels, timings, ids and outcomes. Terminal ids are 8 hex characters and
     are not checked against past launches, so a later terminal can reuse one;
     ``id`` is therefore a surrogate key and ``terminal_id`` is indexed, not
-    unique. A row is NEVER removed when the terminal row is deleted; teardown
-    only stamps ``ended_at``/``end_reason`` on the newest open row for that
-    terminal id via ``finalize_launch_records``.
+    unique. ``launch_uid`` is the launch's own random id, which never repeats.
+
+    ``create_terminal`` writes the row in the same transaction as the terminal
+    row, before the agent CLI starts, so a launch that fails to start has one
+    too. A row is NEVER removed when the terminal row is deleted; teardown
+    only stamps ``ended_at``/``end_reason`` via ``finalize_launch_records``, on
+    the launch named by the ``launch_uid`` of the removed terminal row.
     """
 
     __tablename__ = "launch_records"
@@ -621,7 +629,7 @@ class LaunchRecordModel(Base):
     provider = Column(String, nullable=False)
     target_name = Column(String, nullable=True)  # agent profile or ephemeral name
     # One of LAUNCH_TARGET_KINDS, or NULL if the classifier's result failed
-    # that check and _record_launch_best_effort recorded no kind instead.
+    # that check and the create path recorded no kind instead.
     target_kind = Column(String, nullable=True)
     launched_model = Column(String, nullable=True)
     model_honored = Column(Boolean, nullable=True)
@@ -637,7 +645,14 @@ class LaunchRecordModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
     ended_at = Column(UTCDateTime, nullable=True)
     end_reason = Column(String, nullable=True)  # one of LAUNCH_END_REASONS
+    # A random UUID. NULL means a launch from before the column existed: unknown,
+    # never filled in later.
+    launch_uid = Column(String, nullable=True)
+    # When CAO saw the agent CLI ready for the first time. NULL while the launch is
+    # still starting, when it never started, and for a launch without a launch_uid.
+    start_confirmed_at = Column(UTCDateTime, nullable=True)
     __table_args__ = (
+        Index("ux_launch_records_launch_uid", "launch_uid", unique=True),
         Index("ix_launch_records_terminal_id", "terminal_id"),
         Index("ix_launch_records_created_at", "created_at"),
         Index("ix_launch_records_ended_at", "ended_at"),
@@ -722,7 +737,7 @@ class SpawnEdgeModel(Base):
 
 
 class SpawnEdgeInput(NamedTuple):
-    """The resolved lineage for one launch; ``create_launch_record`` adds the ids."""
+    """The resolved lineage for one launch; ``_add_launch_record`` adds the ids."""
 
     primitive: str
     parent_source: str
@@ -733,6 +748,16 @@ class SpawnEdgeInput(NamedTuple):
     trace_id: str
     span_id: str
     parent_span_id: Optional[str]
+
+
+class LaunchInput(NamedTuple):
+    """What ``create_terminal`` records about the launch beyond the terminal row itself."""
+
+    launch_uid: str
+    target_kind: Optional[str] = None
+    provider_session_id: Optional[str] = None
+    record_ids: Tuple[int, ...] = ()
+    spawn_edge: Optional[SpawnEdgeInput] = None
 
 
 class SpawnParentInfo(NamedTuple):
@@ -747,23 +772,15 @@ class SpawnParentInfo(NamedTuple):
 def get_spawn_parent_info(terminal_id: str) -> SpawnParentInfo:
     """Read the parent's terminal row and its CURRENT launch and edge. May raise.
 
-    Current means the newest launch record that has not ended, and that launch's
-    own edge. A reused terminal id whose new launch failed to record has no open
-    record, so ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than
-    naming the previous incarnation (an ended record).
+    Current is what :func:`_current_open_launch_ids` says. When that launch has
+    ended, ``launch_id``/``trace_id``/``span_id`` stay ``None`` rather than naming
+    an older launch of a reused terminal id.
     """
     with SessionLocal() as db:
         terminal_exists = (
             db.query(TerminalModel.id).filter(TerminalModel.id == terminal_id).first() is not None
         )
-        launch_id = (
-            db.query(func.max(LaunchRecordModel.id))
-            .filter(
-                LaunchRecordModel.terminal_id == terminal_id,
-                LaunchRecordModel.ended_at.is_(None),
-            )
-            .scalar()
-        )
+        launch_id = _current_open_launch_ids(db, [terminal_id]).get(terminal_id)
         edge = (
             db.query(SpawnEdgeModel.trace_id, SpawnEdgeModel.span_id)
             .filter(SpawnEdgeModel.launch_id == launch_id)
@@ -864,25 +881,46 @@ def get_launch_records_by_ids(launch_ids: Collection[int]) -> Dict[int, Dict[str
     return result
 
 
-def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
-    """Each terminal id's newest launch that has not ended. May raise.
+def _current_open_launch_ids(db: Session, terminal_ids: Collection[str]) -> Dict[str, int]:
+    """Each terminal id's current launch, if that has not ended. May raise.
 
-    A terminal id with no open launch is absent from the result.
+    The terminal row names its launch by ``launch_uid``. When that launch has ended,
+    the terminal id has no current launch, whatever older launches of a reused id say.
+    A row without a ``launch_uid``, or no row, leaves the newest open launch of the id.
+    ``services/backlog/conductor.py`` has the same rule in plain SQL.
     """
     result: Dict[str, int] = {}
-    with SessionLocal() as db:
-        for chunk in _in_chunks(terminal_ids):
-            rows = (
-                db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
-                .filter(
-                    LaunchRecordModel.terminal_id.in_(chunk),
-                    LaunchRecordModel.ended_at.is_(None),
-                )
-                .group_by(LaunchRecordModel.terminal_id)
+    for chunk in _in_chunks(terminal_ids):
+        rows = (
+            db.query(LaunchRecordModel.terminal_id, func.max(LaunchRecordModel.id))
+            .filter(
+                LaunchRecordModel.terminal_id.in_(chunk),
+                LaunchRecordModel.ended_at.is_(None),
             )
-            for terminal_id, launch_id in rows:
+            .group_by(LaunchRecordModel.terminal_id)
+        )
+        result.update({str(terminal_id): int(launch_id) for terminal_id, launch_id in rows})
+        named = (
+            db.query(TerminalModel.id, LaunchRecordModel.id, LaunchRecordModel.ended_at)
+            .outerjoin(LaunchRecordModel, LaunchRecordModel.launch_uid == TerminalModel.launch_uid)
+            .filter(TerminalModel.id.in_(chunk), TerminalModel.launch_uid.isnot(None))
+        )
+        for terminal_id, launch_id, ended_at in named:
+            if launch_id is not None and ended_at is None:
                 result[str(terminal_id)] = int(launch_id)
+            else:
+                result.pop(str(terminal_id), None)
     return result
+
+
+def get_newest_open_launch_ids(terminal_ids: Collection[str]) -> Dict[str, int]:
+    """Each terminal id's current launch, if that has not ended. May raise.
+
+    A terminal id with no open launch is absent from the result. See
+    :func:`_current_open_launch_ids` for what "current" means.
+    """
+    with SessionLocal() as db:
+        return _current_open_launch_ids(db, terminal_ids)
 
 
 def prune_spawn_edges(cutoff: datetime) -> int:
@@ -923,6 +961,44 @@ def prune_spawn_edges(cutoff: datetime) -> int:
     return deleted_total
 
 
+def _add_launch_record(
+    db: Session, spawn_edge: Optional[SpawnEdgeInput], record_ids: Tuple[int, ...], **values: Any
+) -> int:
+    """Add one launch row, and its lineage edge, to the caller's transaction. May raise.
+
+    The ``spawn_edges`` row (Data Foundation P0) is written in a SAVEPOINT, keyed
+    on the new record's id. A failed edge insert rolls back only the savepoint and
+    is logged: the launch record still commits. An edge never exists without its
+    launch record.
+    """
+    record = LaunchRecordModel(
+        record_ids=_json.dumps(list(record_ids)) if record_ids else None,
+        created_at=_utcnow(),
+        **values,
+    )
+    db.add(record)
+    db.flush()
+    record_id = cast(int, record.id)
+    if spawn_edge is not None:
+        try:
+            with db.begin_nested():
+                db.add(
+                    SpawnEdgeModel(
+                        launch_id=record_id,
+                        terminal_id=record.terminal_id,
+                        session_name=record.session_name,
+                        created_at=record.created_at,
+                        **spawn_edge._asdict(),
+                    )
+                )
+        except Exception as edge_error:
+            logger.warning(
+                f"Spawn edge insert failed for {values['terminal_id']} "
+                f"(launch record {record_id} kept): {edge_error}"
+            )
+    return record_id
+
+
 def create_launch_record(
     terminal_id: str,
     session_name: str,
@@ -935,22 +1011,20 @@ def create_launch_record(
     record_ids: tuple[int, ...] = (),
     caller_id: Optional[str] = None,
     spawn_edge: Optional[SpawnEdgeInput] = None,
+    launch_uid: Optional[str] = None,
 ) -> Optional[int]:
-    """Write the one content-free launch row for a freshly created terminal.
+    """Write one content-free launch row on its own, without a terminal row.
 
-    Returns the new row's id, or None if the write failed. Best-effort: never
-    raises. A failure here must never fail or alter the launch it describes
-    (issue #1082 acceptance criteria).
-
-    With ``spawn_edge`` (Data Foundation P0) its ``spawn_edges`` row is written
-    in a SAVEPOINT inside the same transaction, keyed on the new record's id.
-    A failed edge insert rolls back only the savepoint and is logged: the
-    launch record still commits, as it did before spawn_edges existed. An
-    edge never exists without its launch record.
+    A launch does not come here: ``create_terminal`` writes its row together
+    with the terminal row. Returns the new row's id, or None if the write
+    failed. Best-effort: never raises.
     """
     try:
         with SessionLocal() as db:
-            record = LaunchRecordModel(
+            record_id = _add_launch_record(
+                db,
+                spawn_edge,
+                record_ids,
                 terminal_id=terminal_id,
                 session_name=session_name,
                 provider=provider,
@@ -959,30 +1033,9 @@ def create_launch_record(
                 launched_model=launched_model,
                 model_honored=model_honored,
                 provider_session_id=provider_session_id,
-                record_ids=_json.dumps(list(record_ids)) if record_ids else None,
                 caller_id=caller_id,
-                created_at=_utcnow(),
+                launch_uid=launch_uid,
             )
-            db.add(record)
-            db.flush()
-            record_id = cast(int, record.id)
-            if spawn_edge is not None:
-                try:
-                    with db.begin_nested():
-                        db.add(
-                            SpawnEdgeModel(
-                                launch_id=record_id,
-                                terminal_id=terminal_id,
-                                session_name=session_name,
-                                created_at=record.created_at,
-                                **spawn_edge._asdict(),
-                            )
-                        )
-                except Exception as edge_error:
-                    logger.warning(
-                        f"Spawn edge insert failed for {terminal_id} "
-                        f"(launch record {record_id} kept): {edge_error}"
-                    )
             db.commit()
         return record_id
     except Exception as e:
@@ -990,11 +1043,36 @@ def create_launch_record(
         return None
 
 
-def finalize_launch_records(terminal_ids: List[str], end_reason: str) -> None:
+def confirm_launch_started(launch_uid: Optional[str]) -> None:
+    """Note that this launch's agent CLI came up. Best-effort: never raises.
+
+    Takes the id the create got, never a terminal id: another launch can hold
+    that by now. Without a ``launch_uid`` there is nothing to confirm.
+    """
+    if launch_uid is None:
+        return
+    try:
+        with SessionLocal() as db:
+            db.query(LaunchRecordModel).filter(
+                LaunchRecordModel.launch_uid == launch_uid, LaunchRecordModel.ended_at.is_(None)
+            ).update({"start_confirmed_at": _utcnow()}, synchronize_session=False)
+            db.commit()
+    except Exception as e:
+        logger.warning(f"Launch start confirmation failed for launch {launch_uid}: {e}")
+
+
+def finalize_launch_records(
+    terminal_ids: List[str],
+    end_reason: str,
+    launch_uids: Optional[Mapping[str, Optional[str]]] = None,
+) -> None:
     """Stamp ``ended_at``/``end_reason`` on launch records for torn-down terminals.
 
-    Per terminal id, only the newest still-open row is stamped: one teardown
-    ends one launch, so an older launch under a reused id keeps its own end.
+    ``launch_uids`` maps a terminal id to the ``launch_uid`` of the row that was
+    removed, or of the create that failed. Exactly that launch is stamped, so a
+    late teardown never ends a newer launch that got the same terminal id. An id
+    without one belongs to a row from before ``launch_uid`` existed: then the
+    newest record that has no ``launch_uid`` either is stamped.
     Best-effort and idempotent: a terminal with no open launch record (never
     recorded, pre-migration, or already finalized, so the first reason wins)
     is silently skipped. Never raises -- a failure here must never fail or
@@ -1003,58 +1081,31 @@ def finalize_launch_records(terminal_ids: List[str], end_reason: str) -> None:
     if not terminal_ids:
         return
     try:
+        known = {tid: uid for tid, uid in (launch_uids or {}).items() if uid is not None}
         with SessionLocal() as db:
-            newest_open = [
+            newest = [
                 row[0]
                 for row in db.query(func.max(LaunchRecordModel.id))
                 .filter(
-                    LaunchRecordModel.terminal_id.in_(terminal_ids),
-                    LaunchRecordModel.ended_at.is_(None),
+                    LaunchRecordModel.terminal_id.in_(set(terminal_ids) - set(known)),
+                    LaunchRecordModel.launch_uid.is_(None),
                 )
                 .group_by(LaunchRecordModel.terminal_id)
                 .all()
             ]
-            if newest_open:
-                db.query(LaunchRecordModel).filter(LaunchRecordModel.id.in_(newest_open)).update(
-                    {"ended_at": _utcnow(), "end_reason": end_reason},
-                    synchronize_session=False,
-                )
-                db.commit()
-    except Exception as e:
-        logger.warning(f"Launch record finalize failed for {terminal_ids}: {e}")
-
-
-def finalize_launch_record_if_terminal_gone(record_id: int, *, end_reason: str) -> bool:
-    """Close a just-written launch record whose terminal row is already gone.
-
-    A teardown runs on a worker thread and does not wait for a create, so it
-    can delete the terminal row before the create writes the launch record
-    (issue #1082). Its finalize then has nothing to stamp, and the record
-    would stay open for good. The create calls this right after the write.
-    The UPDATE stamps the record only while it is still open AND no terminal
-    row exists for its id, so a teardown that runs after this check still
-    finds the record open and stamps its own reason (first reason wins).
-    The read first keeps the common case, a live row, free of a write lock.
-    Best-effort: never raises. Returns True if it stamped the record.
-    """
-    try:
-        with SessionLocal() as db:
-            open_and_gone = db.query(LaunchRecordModel).filter(
-                LaunchRecordModel.id == record_id,
+            db.query(LaunchRecordModel).filter(
+                or_(
+                    LaunchRecordModel.id.in_(newest),
+                    LaunchRecordModel.launch_uid.in_(list(known.values())),
+                ),
                 LaunchRecordModel.ended_at.is_(None),
-                ~exists().where(TerminalModel.id == LaunchRecordModel.terminal_id),
-            )
-            if open_and_gone.first() is None:
-                return False
-            stamped = open_and_gone.update(
+            ).update(
                 {"ended_at": _utcnow(), "end_reason": end_reason},
                 synchronize_session=False,
             )
             db.commit()
-        return stamped > 0
     except Exception as e:
-        logger.warning(f"Launch record finalize failed for record {record_id}: {e}")
-        return False
+        logger.warning(f"Launch record finalize failed for {terminal_ids}: {e}")
 
 
 def record_launch_status_event(
@@ -1090,16 +1141,8 @@ def _launch_window_lower(db: Any, terminal_id: str) -> Optional[datetime]:
     or none recorded, is unbounded. Status rows carry only the terminal id, so without this a new
     launch that reuses an id could inherit the old terminal's last rows.
 
-    KNOWN LIMIT. On the synchronous create path ``provider.initialize()`` runs before the launch
-    record is written (``terminal_service.create_terminal``), so a status written during
-    initialization is older than the record's ``created_at``. When the id was used before and that
-    earlier launch was never finalized, the window opens at ``created_at`` and that first row is
-    dropped. That needs a 32-bit terminal id collision with an earlier unclosed launch: ids are 8
-    random hex characters and are redrawn against live terminals, idempotency mappings and inbox
-    messages, but not against launch records. Any earlier bound would let the old launch's rows
-    back in, and the terminal row stores no creation time to use instead; the honest fix is to
-    stamp the record before initialization, which is a change to the create path and not made
-    here. Every other case includes those rows.
+    The record is written before the agent CLI starts, so a status seen while it starts is
+    inside the launch's own window.
     """
     launches = (
         db.query(LaunchRecordModel)
@@ -1128,15 +1171,12 @@ def get_waiting_since(terminal_ids: List[str], status: str) -> Dict[str, Optiona
 
     * TOO EARLY (so the wait computed from it is too long, and the real wait is at most that):
       ``record_launch_status_event`` swallows a failed write, so if the row written after an answer
-      is lost the next question joins the old run; an answer followed at once by a new question,
-      with no other status seen between, writes no separating row; and a reused terminal id whose
-      launch record failed to write inherits the old terminal's rows.
+      is lost the next question joins the old run; and an answer followed at once by a new question,
+      with no other status seen between, writes no separating row.
     * TOO LATE, or ``None`` (so the computed wait is too short, and the real wait is at least that):
       a restart writes the first reading again, so a second ``status`` row keeps the original
       time, but a restart whose first reading is another status (``StatusMonitor`` lets an initial
-      ``unknown`` through) breaks the run and the time restarts at the later row; and a row dropped
-      by the launch window (:func:`_launch_window_lower`, known limit) can leave a later first row
-      or none.
+      ``unknown`` through) breaks the run and the time restarts at the later row.
 
     Ordered by row id, which is the transition order. On tmux one writer thread appends the rows
     (``status_monitor._status_event_executor``). On Herdr each service awaits every write before the
@@ -1940,6 +1980,61 @@ def init_db() -> None:
     # Appended LAST (issue #1768, ``needs_you_record``). Runs after both plan tables so the
     # backfill (rerun on every start, idempotent) and approval reconcile can read them.
     _migrate_needs_you_record()
+    # Appended LAST (launch_uid). Nullable columns and one index, no backfill, so registry
+    # order is immaterial here too. Unlike the ones above it RAISES when it can't finish:
+    # without these columns no launch can be saved, and without the index an id could repeat.
+    _migrate_launch_uid()
+
+
+class LaunchSchemaError(RuntimeError):
+    """The database could not get the complete launch ID schema. CAO must not start."""
+
+
+def _missing_launch_uid_ddl(connection: Any) -> List[str]:
+    """The statements that complete the launch ID schema, in order. Empty when complete."""
+    run = connection.exec_driver_sql
+    ddl = []
+    for table, column, kind in (
+        ("launch_records", "launch_uid", "TEXT"),
+        ("launch_records", "start_confirmed_at", "DATETIME"),
+        ("terminals", "launch_uid", "TEXT"),
+    ):
+        if column not in {row[1] for row in run(f"PRAGMA table_info({table})")}:
+            ddl.append(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+    unique = {row[1] for row in run("PRAGMA index_list(launch_records)") if row[2]}
+    if "ux_launch_records_launch_uid" not in unique:
+        ddl.append(
+            "CREATE UNIQUE INDEX ux_launch_records_launch_uid ON launch_records (launch_uid)"
+        )
+    return ddl
+
+
+def _migrate_launch_uid() -> None:
+    """Complete the launch ID schema, or raise ``LaunchSchemaError`` with nothing changed.
+
+    The schema is read and changed in ONE write transaction, so of two processes
+    that start together the second waits and then finds it complete. A complete
+    schema takes no write lock. Old rows keep NULL: CAO does not know an id for
+    them and invents none. An older CAO ignores the columns; a launch it writes
+    has NULL there too.
+    """
+    try:
+        # Through the ORM's own engine: these are the tables it is about to use.
+        with engine.connect() as connection:
+            if not _missing_launch_uid_ddl(connection):
+                return
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            for statement in _missing_launch_uid_ddl(connection):
+                connection.exec_driver_sql(statement)
+            connection.commit()
+    except SQLAlchemyError as exc:
+        cause = getattr(exc, "orig", None) or exc
+        raise LaunchSchemaError(
+            f"CAO could not update its database {engine.url.database} for launch IDs: {cause}. "
+            "This update was undone as a whole. Stop other CAO processes, check that the file "
+            "can be written and the disk has free space, then start CAO again. If it says that "
+            "a name already exists, rename or remove that object in the database first."
+        ) from exc
 
 
 def _migrate_memory_receipts() -> None:
@@ -3708,8 +3803,13 @@ def create_terminal(
     description: Optional[str] = None,
     delegate_tools: Optional[List[str]] = None,
     identity_verified: Optional[bool] = None,
+    launch: Optional[LaunchInput] = None,
 ) -> Dict[str, Any]:
     """Create terminal metadata record.
+
+    ``launch`` writes the launch record in the SAME transaction as the terminal
+    row: both exist or neither does. If the record cannot be written, this
+    raises and no terminal row is left behind.
 
     ``delegate_tools`` is the terminal's delegation ceiling as resolved and
     capped by ``terminal_service.create_terminal``; it is persisted so children
@@ -3778,8 +3878,25 @@ def create_terminal(
             session_incarnation_id=session_incarnation_id,
             initial_delivery_json=_json.dumps(initial_delivery) if initial_delivery else None,
             identity_verified=identity_verified,
+            launch_uid=launch.launch_uid if launch is not None else None,
         )
         db.add(terminal)
+        if launch is not None:
+            _add_launch_record(
+                db,
+                launch.spawn_edge,
+                launch.record_ids,
+                launch_uid=launch.launch_uid,
+                terminal_id=terminal_id,
+                session_name=tmux_session,
+                provider=provider,
+                target_name=agent_profile,
+                target_kind=launch.target_kind,
+                launched_model=model,
+                model_honored=model_honored,
+                provider_session_id=launch.provider_session_id,
+                caller_id=caller_id,
+            )
         if idempotency_key:
             # `or ""` keeps this insert in the SAME transaction as the terminal
             # row (the property haofeif approved) without a nullable column: a
@@ -3825,6 +3942,7 @@ def create_terminal(
             "deferred_init_runtime_reclaimed": False,
             "session_incarnation_id": session_incarnation_id,
             "identity_verified": identity_verified,
+            "launch_uid": terminal.launch_uid,
         }
 
 
@@ -4086,6 +4204,8 @@ def get_terminal_metadata(terminal_id: str) -> Optional[Dict[str, Any]]:
             # As stored, None included (#1074): None is a non-Kiro or legacy row,
             # which the Kiro input gate treats differently from False.
             "identity_verified": getattr(terminal, "identity_verified", None),
+            # None included: a row from before the column existed.
+            "launch_uid": getattr(terminal, "launch_uid", None),
             "last_active": terminal.last_active,
         }
 
@@ -4626,6 +4746,7 @@ def list_terminals_by_session(tmux_session: str) -> List[Dict[str, Any]]:
                 # As stored, None included (#1131), read from the row already
                 # fetched here: no extra query per terminal.
                 "identity_verified": t.identity_verified,
+                "launch_uid": t.launch_uid,
                 # #1225: end of the keep window for a kept child, else None.
                 "kept_until": kept_until,
                 "last_active": t.last_active,
@@ -4737,6 +4858,7 @@ def list_terminals_in_sessions(tmux_sessions: List[str]) -> List[Dict[str, Any]]
                 # As stored, None included (#1131), read from the row already
                 # fetched here: no extra query per terminal.
                 "identity_verified": t.identity_verified,
+                "launch_uid": t.launch_uid,
                 # #1225: end of the keep window for a kept child, else None.
                 "kept_until": kept_until,
                 "last_active": t.last_active,
@@ -4776,6 +4898,7 @@ def list_all_terminals() -> List[Dict[str, Any]]:
                 # As stored, None included (#1131), read from the row already
                 # fetched here: no extra query per terminal.
                 "identity_verified": t.identity_verified,
+                "launch_uid": t.launch_uid,
                 # #1225: end of the keep window for a kept child, else None.
                 "kept_until": kept_until,
                 "last_active": t.last_active,
@@ -4880,19 +5003,50 @@ def fail_orphaned_pending_messages(min_age_seconds: int) -> List[str]:
         return failed_ids
 
 
-def _finalize_launch_records_best_effort(terminal_ids: List[str], end_reason: str) -> None:
+def _finalize_launch_records_best_effort(
+    launch_uids: Mapping[str, Optional[str]], end_reason: str
+) -> None:
     """Defense in depth around ``finalize_launch_records`` (issue #1082).
 
     ``finalize_launch_records`` already swallows its own exceptions; this
     second layer additionally protects every teardown caller below from a bad
-    ``end_reason``/``terminal_ids`` value raising before that function's own
+    ``end_reason``/``launch_uids`` value raising before that function's own
     try/except is even reached -- same double-wrap convention as
     ``_bind_decision_launch`` around ``bind_launch``.
     """
     try:
-        finalize_launch_records(terminal_ids, end_reason)
+        finalize_launch_records(list(launch_uids), end_reason, launch_uids)
     except Exception as e:
-        logger.warning(f"Launch record finalize failed for {terminal_ids}: {e}")
+        logger.warning(f"Launch record finalize failed for {list(launch_uids)}: {e}")
+
+
+def _delete_terminal_rows(
+    db: Session,
+    terminal_ids: Collection[str],
+    only_launch: Optional[str] = None,
+    only_session: Optional[str] = None,
+) -> Dict[str, Optional[str]]:
+    """Delete these rows. Returns the ``launch_uid`` of each row THIS call deleted, by id.
+
+    The delete names the ``launch_uid`` that was read, so the returned one is always that
+    of the deleted row: a row that another create wrote under the same id in between stays.
+    ``only_launch`` and ``only_session`` delete nothing but a row of that launch or session.
+    """
+    removed: Dict[str, Optional[str]] = {}
+    for terminal_id in terminal_ids:
+        conditions = [TerminalModel.id == terminal_id]
+        if only_session is not None:
+            conditions.append(TerminalModel.tmux_session == only_session)
+        row = db.query(TerminalModel.launch_uid).filter(*conditions).first()
+        if row is None or only_launch not in (None, row[0]):
+            continue
+        if (
+            db.query(TerminalModel)
+            .filter(*conditions, TerminalModel.launch_uid.is_not_distinct_from(row[0]))
+            .delete(synchronize_session=False)
+        ):
+            removed[terminal_id] = row[0]
+    return removed
 
 
 def _delete_kept_rows(db: Any, terminal_ids: List[str]) -> None:
@@ -5043,20 +5197,24 @@ def _kept_row_dict(row: Any) -> Dict[str, Any]:
     }
 
 
-def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
+def delete_terminal(terminal_id: str, *, end_reason: str, launch_uid: Optional[str] = None) -> bool:
     """Delete terminal metadata.
 
-    Finalizes this terminal's launch record (issue #1082) with ``end_reason``
+    With ``launch_uid``, only while the row still belongs to that launch: the rollback
+    of a failed create must not remove a later terminal that got the same id.
+
+    Finalizes the launch record of the deleted row (issue #1082) with ``end_reason``
     (one of ``LAUNCH_END_REASONS``) AFTER the delete commits, in a separate
     transaction, so a finalize failure can never roll back or block the
     teardown itself.
     """
     with SessionLocal() as db:
-        deleted = db.query(TerminalModel).filter(TerminalModel.id == terminal_id).delete()
-        _delete_kept_rows(db, [terminal_id])
+        removed = _delete_terminal_rows(db, [terminal_id], launch_uid)
+        if removed or launch_uid is None:
+            _delete_kept_rows(db, [terminal_id])
         db.commit()
-    if deleted:
-        _finalize_launch_records_best_effort([terminal_id], end_reason)
+    if removed:
+        _finalize_launch_records_best_effort(removed, end_reason)
         _release_tasks_best_effort([terminal_id])
         _event(
             "terminal.ended",
@@ -5064,7 +5222,7 @@ def delete_terminal(terminal_id: str, *, end_reason: str) -> bool:
             subject_id=terminal_id,
             payload={"reason": end_reason},
         )
-    return deleted > 0
+    return bool(removed)
 
 
 def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
@@ -5083,9 +5241,8 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
             .filter(TerminalModel.tmux_session == tmux_session)
             .all()
         ]
-        deleted = (
-            db.query(TerminalModel).filter(TerminalModel.tmux_session == tmux_session).delete()
-        )
+        removed = _delete_terminal_rows(db, ids, only_session=tmux_session)
+        ids = list(removed)
         _delete_kept_rows(db, ids)
         db.commit()
     if ids:
@@ -5099,9 +5256,9 @@ def delete_terminals_by_session(tmux_session: str, *, end_reason: str) -> int:
                 payload={"reason": end_reason},
             )
         maybe_emit_session_ended(tmux_session, existed=True)
-        _finalize_launch_records_best_effort(ids, end_reason)
+        _finalize_launch_records_best_effort(removed, end_reason)
         _release_tasks_best_effort(ids)
-    return deleted
+    return len(removed)
 
 
 def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
@@ -5146,11 +5303,8 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
             )
             .all()
         ]
-        deleted_ids = [
-            terminal_id
-            for terminal_id in ids
-            if db.query(TerminalModel).filter(TerminalModel.id == terminal_id).delete()
-        ]
+        removed = _delete_terminal_rows(db, ids)
+        deleted_ids = list(removed)
         _delete_kept_rows(db, deleted_ids)
         db.query(DelegationEdgeModel).filter(
             DelegationEdgeModel.state == EdgeState.OPEN.value,
@@ -5178,7 +5332,7 @@ def delete_terminals_by_ids(terminal_ids: List[str], *, end_reason: str) -> int:
         for session_name in session_names:
             maybe_emit_session_ended(session_name, existed=True)
     if deleted_ids:
-        _finalize_launch_records_best_effort(deleted_ids, end_reason)
+        _finalize_launch_records_best_effort(removed, end_reason)
         _release_tasks_best_effort(deleted_ids)
     return len(deleted_ids)
 

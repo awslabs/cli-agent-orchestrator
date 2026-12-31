@@ -277,6 +277,13 @@ class Terminal(BaseModel):
             "this value distinguishes retained rows from a later replacement."
         ),
     )
+    launch_uid: Optional[str] = Field(
+        None,
+        description=(
+            "Random UUID of the launch that made this terminal. Unlike the terminal id it "
+            "never repeats. None (unknown) for a terminal made before the field existed."
+        ),
+    )
     status: Optional[TerminalStatus] = Field(
         None, description="Current terminal status (live only)"
     )

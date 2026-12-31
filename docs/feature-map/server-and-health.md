@@ -24,9 +24,13 @@ first.
   binary probes (`api/main.py:2350-2405`).
 - **Lineage** (Data Foundation P0, [design](../design/data-foundation-p0.md)): every
   launch writes one `spawn_edges` row (parent or explicit root, primitive, trace ids)
-  next to its `launch_records` row. The `terminal.created` event in `cao_events` carries
-  the same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage`
-  walks these rows from one agent, up to who started it and down to whom it started.
+  next to its `launch_records` row, both in the transaction that writes the terminal row,
+  before the agent CLI starts. Each launch has a random `launch_uid` that never repeats; a
+  launch that fails to start keeps its record with `end_reason` `launch_failed`. One that a
+  server stop or a cancelled create cut off stays open with `start_confirmed_at` `null`. The
+  server does not start when it can't complete the columns for this
+  (`database.LaunchSchemaError`). The `terminal.created` event in `cao_events` carries the
+  same parent as an optional `parent` object. `GET /terminals/{terminal_id}/lineage` walks these rows from one agent, up to who started it and down to whom it started.
   Its nodes are launches, never terminal ids, because a later agent can reuse an id
   ([api.md](../api.md#terminal-lineage); issue #1667). `truncated` is `true` when `depth`
   or the 1000-node cap left a node out, so a caller that acts on a whole branch refuses
@@ -259,24 +263,18 @@ port 9889 at the socket boundary;
   It fills in once the row is written. It is also `null` on tmux when the only waiting row was
   lost with the launch window (see "later than the prompt appeared" below).
 - **`waiting_since` is earlier than the prompt appeared.** It is approximate: a lost status write,
-  an answer followed at once by a new question, or a reused terminal id whose launch record failed
-  to write can each make a new question inherit an older time. The wait is computed from that
+  or an answer followed at once by a new question
+  can make a new question inherit an older time. The wait is computed from that
   time, so the computed wait is too long: read it as "at most this long". There is no fix.
   Details in [api.md](../api.md#events-and-ag-ui). Pinned by
   `test_a_lost_status_write_makes_the_time_too_early_and_this_is_known` and
   `test_an_answer_followed_at_once_by_a_new_question_is_one_run`.
-- **`waiting_since` is later than the prompt appeared (or `null`).** Two causes. After a restart
+- **`waiting_since` is later than the prompt appeared (or `null`).** After a restart
   the monitor starts with nothing cached and lets an initial `unknown` through
   (`services/status_monitor.py`, `_apply_detection_locked`), which breaks the run of waiting rows,
-  so the time starts again at the later row. And when a terminal id was used before and that
-  earlier launch was never closed (only after a 32-bit id collision), a status row written while
-  the provider was still initializing is older than the new launch record and is dropped, so the
-  run starts at a later row, or no waiting row is left and the time is `null` on tmux; a Herdr
-  terminal with no row in the window is not listed at all. The computed wait is too short: read it
+  so the time starts again at the later row. The computed wait is too short: read it
   as "at least this long". Pinned by
-  `test_a_restart_that_first_writes_unknown_starts_the_wait_again` and
-  `test_known_limit_a_row_written_before_the_new_launch_record_is_dropped` (the Herdr outcome;
-  the tmux outcome follows from the same window and is not pinned).
+  `test_a_restart_that_first_writes_unknown_starts_the_wait_again`.
 - **A plan item stays after you edited or deleted the script.** An edited plan has a new
   `plan_id`, and the old request stays listed; so does the request of a deleted workflow. Nothing
   prunes or dismisses a request yet. Ignore it. Dismissing a request is planned for a later

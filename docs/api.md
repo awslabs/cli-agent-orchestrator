@@ -83,28 +83,20 @@ unaffected.
     Its keys are `kind`, `id` (the terminal id) and `waiting_since`.
     **`waiting_since` is approximate.** It is the first row of the latest unbroken run of
     `waiting_user_answer` rows in `launch_status_events`, counting only rows written since the
-    terminal's current launch, so a reused terminal id does not inherit an old wait. That
-    protection does not hold if the launch's own record failed to write (the write is best
-    effort), and then an old wait can be inherited. The time can be wrong in two directions.
+    terminal's current launch, so a reused terminal id does not inherit an old wait. The time
+    can be wrong in two directions.
 
     **Too early.** The wait computed from it is too long, so the real wait is at most that long.
-    Three causes:
+    Two causes:
 
-    - the failed write of the launch's own record, described above;
     - a status write was lost (a failed write is not retried), so the next question joins the
       earlier run;
     - an answer was followed at once by a new question, so no other status was recorded between
       them.
 
     **Too late, or `null`.** The wait computed from it is too short, so the real wait is at least
-    that long. Two causes:
-
-    - a server restart whose first reading is another status, such as `unknown`, which breaks the
-      run and starts the time again at the later row;
-    - the same terminal id was used before and that earlier launch was never closed, which loses a
-      status row written while the provider was still initializing (the launch record is written
-      after initialization, and the window opens at it). This happens only after a 32-bit terminal
-      id collision with an earlier unclosed launch.
+    that long. The cause is a server restart whose first reading is another status, such as
+    `unknown`, which breaks the run and starts the time again at the later row.
 
     After a restart whose first reading is `waiting_user_answer` again the time is expected to be
     kept; that is inferred from the code, not checked on a live server.
@@ -581,6 +573,16 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   meanwhile, whatever `status` says), `true` after, `null` for other providers
   and for Kiro terminals older than the record. See
   [Kiro CLI](kiro-cli.md).
+- Terminal responses carry `launch_uid`, a random UUID for the launch that made
+  the terminal. A terminal id can be used again later; a `launch_uid` never is.
+  It is also in `GET /sessions/{session_name}/terminals`, in
+  [Terminal lineage](#terminal-lineage) and in `cao session status`. It is
+  `null` (unknown) for a terminal made before the field existed. CAO saves the
+  launch in the same step as the terminal, before it starts the agent CLI. If it
+  cannot save it, it does not start the agent, and the create answers `500` with
+  `CAO could not save this launch in its database, so it did not start the agent:`
+  and the database error, after the usual `Failed to create session:` or
+  `Failed to create terminal:`.
 - Terminal responses carry `delegate_tools`, the terminal's recorded delegation
   ceiling. `POST /sessions/{session_name}/terminals` requires `caller_id` (403
   without it) and checks the requested `allowed_tools` (client string or profile
@@ -783,9 +785,12 @@ it started. It reads the `spawn_edges` lineage that every launch records (see
 | `down` | `true` | Include the launches this one started, their children, and so on. |
 | `depth` | `10` | Levels to walk in each direction, from `1` to `25`. Anything else is a `422`. |
 
-The root is the terminal id's newest open launch, or its newest launch when
-none is open, so an agent that has ended still shows its team. A terminal id
-with no launch record is a `404`.
+The root is the launch that the terminal's record names (its `launch_uid`),
+also when that launch has ended: an older open launch of the same terminal id
+is not used instead. When there is no terminal record, or it has no
+`launch_uid`, the root is the terminal id's newest open launch, or its newest
+launch when none is open. So an agent that has ended still shows its team. A
+terminal id with no launch record is a `404`.
 
 The response is `{"root", "nodes", "truncated"}`. `root` is the root node's
 `id`. `nodes` is a flat list, ordered by `level` and then by launch. Siblings
@@ -796,20 +801,29 @@ apply to its kind is `null`:
   `null`.
 - `level`: `0` at the root, `1` for its children and `-1` for its parent.
 - `kind`, one of:
-  - `launch`: one launch, with `launch_id`, `terminal_id`, `run_id`,
+  - `launch`: one launch, with `launch_id`, `launch_uid`, `terminal_id`, `run_id`,
     `primitive`, `parent_source`, `root_reason`, `session_name`,
-    `target_name`, `provider`, `started_at`, `ended_at`, `end_reason`,
-    `alive` and `has_edge`. `primitive` says how the launch was started, one
+    `target_name`, `provider`, `started_at`, `start_confirmed_at`, `ended_at`,
+    `end_reason`, `alive` and `has_edge`. `primitive` says how the launch was started, one
     of the values in [section 4.3 of the design](design/data-foundation-p0.md#43-primitive).
     `root_reason` says why a launch with no parent is a root (`operator`,
     `scheduled_flow`, `remote_inbound` or `unknown`), and is `null` for a
-    launch that has a parent.
+    launch that has a parent. `launch_uid` is the launch's random UUID, or `null`
+    for a launch recorded before the field existed.
   - `run`: the workflow run that a step hangs under when no terminal started
     it, with `run_id`.
   - `unresolved`: a parent terminal that the child's edge names without a
     launch, with `terminal_id` and `reason` `unknown`. The parent had no open
     launch when the child was created. Its terminal id can have other launches,
     so the route on that id may still return a team. The walk up stops there.
+
+A launch is recorded before its agent CLI starts, so one that is still starting
+is in the result with `alive` `true`. One that failed to start stays in the
+result with `end_reason` `launch_failed`. `start_confirmed_at` is when CAO saw
+the agent ready. A launch that has a `launch_uid`, but no `start_confirmed_at`
+and no `ended_at`, is still starting, or the server stopped or the create
+request was cancelled while it was starting. CAO does not know then whether the
+agent came up.
 
 A launch with no edge of its own has `has_edge` `false`. Its edge was pruned
 after `data_foundation.spawn_edges.retention_days`, it was recorded before
