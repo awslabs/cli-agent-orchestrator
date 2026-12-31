@@ -560,7 +560,7 @@ def test_error_report_after_the_turn_ran_is_error_but_a_stale_one_is_not():
 
 
 def test_error_report_after_a_bare_input_mark_is_error():
-    """With no recorded text there is nothing to attribute, so the report is the verdict."""
+    """Pins existing behavior: with no recorded text to attribute, the report is the verdict."""
     provider = make_provider()
     provider.mark_input_received()
     provider.record_status_chunk(_osc7501("error"), epoch=1)
