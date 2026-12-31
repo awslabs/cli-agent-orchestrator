@@ -264,7 +264,7 @@ If no evidence arrives within `INBOX_SUBMIT_CONFIRM_TIMEOUT` (8s) the recovery r
 | read its composer holding anything else, such as another collapsed paste (`[Pasted text #4 +299 lines]`) or other text | nothing is sent; the drop is logged |
 | not read its composer (all other providers) | nothing is sent; the drop is logged |
 
-Special keys, including every bare Enter above, are refused when the pane is back at its launch shell; the refused recovery is logged and the message stays `DELIVERED`. Only codex, kiro_cli, omp, opencode_cli and vibe record their launch shell, so other providers have no such check.
+Special keys, including every bare Enter above, are refused when the pane is back at its launch shell; the refused recovery is logged and the message stays `DELIVERED`. Only claude_code, codex, kiro_cli, omp, opencode_cli and vibe record their launch shell, so other providers have no such check. claude_code records it only when a running Claude Code shows another process name than the shell did before the launch. If `claude` is a bash script that starts the real program without `exec` in a bash pane, the names are the same and the terminal has no check ([details](claude-code.md#after-claude-code-exits)).
 
 A full re-send is never attempted unless the composer reads as exactly empty: otherwise it could paste a second copy on top of the first and submit both.
 
