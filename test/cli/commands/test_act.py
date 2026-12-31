@@ -1152,7 +1152,21 @@ def test_missing_objects_are_not_fetched_and_leave_the_scan_incomplete(
     partial = Repo(tmp_path / "partial", repo.home)
     partial.path.mkdir()
     source = f"file://{repo.path}"
-    partial.git("clone", "-q", "--filter=blob:none", "-b", "fix/login", source, ".")
+    # The clone's checkout can fetch missing blobs and start detached maintenance.
+    # The exact tree snapshot must start with no fixture writer still running.
+    partial.git(
+        "clone",
+        "-q",
+        "--config",
+        "maintenance.auto=false",
+        "--config",
+        "gc.auto=0",
+        "--filter=blob:none",
+        "-b",
+        "fix/login",
+        source,
+        ".",
+    )
     monkeypatch.chdir(partial.path)
     before = snapshot(partial.path)
     _, answer = check("push_branch", tmp_path, "--local-base", "HEAD~3")
