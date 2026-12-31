@@ -778,7 +778,7 @@ class _Span:
         self.parent: Optional["_Span"] = None
         self.accepted = False
         self.passed = False
-        self.blocked_by: Optional[str] = None  # an overlapping span of the other search
+        self.blocked_by: Optional[str] = None  # an overlapping span of either search
         for _start, _end, child in runs:
             if child.parent is None:
                 child.parent = self
@@ -928,12 +928,14 @@ class SecretFingerprints:
         hidden = list(self._hidden(self._text, self._runs))
         blocking = [span for span in self._added if not span.accepted]
         text = _put_markers(self._content, hidden, blocking)
-        # A span that one search serves can still be hidden by the other one.
+        # A span that one search serves can still be hidden by the other one, and an added span also
+        # by another added one: the two can share a keyword.
         for span in self._added:
             span.passed = span.accepted
         for own, others in (
             (self._spans, blocking),
             (self._added, [span for span, _text in hidden]),
+            (self._added, blocking),
         ):
             # ``others`` is sorted by start. ``reach`` holds the last end so far, so that the first
             # one that overlaps is found without a walk over all of them for each span.

@@ -811,11 +811,29 @@ class TestVaultReport:
                 hidden = [span for span, _text in found._hidden(found._text, found._runs)]
                 blocking = [span for span in found._added if span.pair not in accepted]
                 for span, match in zip((*found._spans, *found._added), matches):
-                    others = hidden if span in found._added else blocking
+                    others = [*hidden, *blocking] if span in found._added else blocking
                     if match.accepted and span.parent is None:
                         overlap = [o for o in others if o.start < span.end and span.start < o.end]
                         assert match.passed == (not overlap)
                         assert match.blocked_by == (overlap[0].pattern if overlap else None)
+
+    def test_two_added_spans_that_share_a_keyword_need_each_other(self):
+        """The output hides the shared keyword, so neither is served as fingerprinted."""
+        pat = "gh" + "p_" + "a1" * 18 + "token"
+        text = f"{names('api_token', 2)}{pat}\n{VALUE}\n"
+        found = fingerprint_secrets(text)
+        inner, chain, first, second = found.fingerprints
+        assert len(found._added) == 2
+        for missing, shown in ((first, VALUE), (second, pat[:-5])):
+            result, matches = found.render({inner, chain, first, second} - {missing})
+            assert shown in result
+            assert M_TOKEN in result
+            reports = [(match.passed, match.blocked_by) for match in matches[2:]]
+            refused = (False, None), (False, "bearer_token")
+            assert reports == list(refused if missing == first else refused[::-1])
+        result, matches = found.render(found.fingerprints)
+        assert result == text
+        assert all(match.passed and match.blocked_by is None for match in matches)
 
     def test_an_accepted_added_span_opens_no_other_one(self):
         other = names("api_token", 2) + VALUE[::-1]
