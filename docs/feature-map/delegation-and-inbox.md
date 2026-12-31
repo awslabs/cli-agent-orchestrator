@@ -152,6 +152,12 @@ were not run in this check.
   terminal's pending message is not dropped before it can suppress a stale idle notice
   (`api/main.py:11675-11689`, [inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
   **Fix:** Only call `mark_read` while the agent is actively in a turn (`PROCESSING`).
+- **Symptom:** A message to a terminal becomes `failed`, while its status still reads `idle`.
+  **Cause:** The agent has exited and the pane is back at its shell, so CAO did not type the
+  message. Only claude_code, codex, kiro_cli, omp, opencode_cli and vibe have this check, and
+  a Claude Code terminal does not always have it
+  ([claude-code.md](../claude-code.md#after-claude-code-exits)).
+  **Fix:** Look at the pane, start the agent again there, and send the message again.
 - **Symptom:** On herdr, messages to a Claude Code terminal stay `pending` while its status
   reads `idle` or `completed`.
   **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
