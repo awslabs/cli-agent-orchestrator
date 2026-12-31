@@ -167,9 +167,11 @@ socket use an in-process fake CAO (`tests/cao_shelf_support.py`).
   445 s at CAO's default `provider_init_timeout` of 60 s. A CAO that does not report it gets
   the fixed `FALLBACK_START_ALLOWANCE` (430 s) plus 15 s; an allowance that cannot be read
   is an error and the Start is not sent. `GET /api/profiles` then returns the server-wide
-  value as `start_timeout_seconds`. If that runs out, the answer is
-  `504 cao_timeout` with `retryable` false and `detail.reason` `still_starting`: CAO may
-  still be starting the session. A provider that ran out of its own start time is
+  value as `start_timeout_seconds`. If that runs out, CAO may still be starting the session:
+  the answer is `504 cao_timeout` with `retryable` false and `detail.reason` `still_starting`,
+  or, with the `result_unknown` option too (Hermes turns on both), `502 result_unknown` with
+  `START_UNKNOWN_MESSAGE` and the same `detail.reason`; the Hermes page then closes the Start
+  dialog and holds Start as for any Start whose outcome is not known. A provider that ran out of its own start time is
   `detail.reason` `provider_not_ready` (with `start_error_reasons`). See
   [api-contract.md](api-contract.md#start-wait).
 * `GET /health` of CAO is read at start, after an outage and every 5 minutes (not every

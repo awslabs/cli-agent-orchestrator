@@ -489,9 +489,12 @@ text is never shown). An older CAO says none, so the
 Start error is the general one (the name may be in use, the folder missing or the profile not
 installed).
 
-- **CAO is still starting the session. It appears on the shelf if it starts; check the shelf
-  before you start it again.** The backend's wait ran out while CAO was still at work. Watch
-  the shelf for the session before you click **Start** again.
+- **CAO did not answer, so it is not known whether the session started. Check the shelf before
+  you start it again.** The backend's wait (CAO's own start allowance plus 15 s) ran out while
+  CAO may still be at work: the backend answers `502 result_unknown` with `detail.reason`
+  `still_starting`. The Start dialog closes, the Start is not sent again with its key, and
+  **Start session** stays off on that machine until the shelf was read after the Start's time
+  ran out (then **Start anyway**). Watch the shelf for the session before you start it again.
 - **The kiro_cli CLI started but did not become ready within CAO's start limit. Raise CAO's
   provider_init_timeout (now 60 s), or choose another provider.** CAO gave up on the CLI. The
   provider is named (here `kiro_cli`, which CAO uses when neither you nor the profile chose
@@ -931,7 +934,7 @@ profile, that is `~/.hermes/plugin-data/cao-shelf`:
 | "<name> is no longer waiting" | The terminal left `waiting_user_answer`. Nothing sent. |
 | "<name> asks something new" | The prompt changed. Read the new question and answer again. |
 | "answered moments ago" | Same prompt answered in last 30 s. Wait and try again. |
-| Start says "CAO is still starting the session" | The backend stopped waiting before CAO answered. Watch the shelf for the session; start again only if it does not appear. |
+| Start says "it is not known whether the session started" and the dialog closed | The backend stopped waiting before CAO answered (`502 result_unknown`, `detail.reason` `still_starting`). Watch the shelf for the session; start again (**Start anyway**) only if it does not appear. |
 | Start says the CLI "did not become ready within CAO's start limit" | Raise `provider_init_timeout` (`CAO_PROVIDER_INIT_TIMEOUT`) for `cao-server`, or choose another provider. |
 | "This session changed, reload" | The conductor or terminals changed. Reload. |
 | Session name refused | Names must match `[A-Za-z0-9][A-Za-z0-9_-]{0,58}`. |
