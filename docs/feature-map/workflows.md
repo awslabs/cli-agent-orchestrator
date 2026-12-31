@@ -131,7 +131,8 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   answer shows only the start of the first name and one `[REDACTED:bearer_token]`.
   **Cause:** a name of 16 or more characters after a line that ends in `token`, `bearer` or
   `api_key` reads as that keyword's value. If it ends in a keyword too, so does the next line
-  (`_matches_from_later_lines` in `services/secret_gate.py`).
+  (`_matches_from_later_lines` in `services/secret_gate.py`). When the text is cut inside such a
+  list, the rest of the list is dropped (`redactable_tail`).
   **Fix:** put another word on each line, for example `name: <name> ok`.
 - **Symptom:** a step's live screen or transcript in the run view starts a line or more later
   than the terminal does. **Cause:** what CAO reads can start inside a credential, or just

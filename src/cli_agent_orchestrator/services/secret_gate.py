@@ -577,8 +577,9 @@ _KEYWORD_MAX_CHARS = 64  # more than the keyword part of any pattern
 _GAP_MAX_CHARS = 32  # more than any bounded gap, and than the shortest value of a keyword
 # Every start of these is a text that a cut can remove from the front of a match. The gaps
 # are left empty, because the text after the cut can then use all of their length. The "="
-# stands for a cut after the separator, and the zeros for a cut inside a value: the rest
-# of that value can hold a keyword, which is then not one. One of each is enough. The last
+# stands for a cut after the separator, and the zeros for a cut inside a value: a keyword in
+# the rest of that value is then part of it, and on the same line it is none. One of each is
+# enough. What such a match hides on a later line is checked with ``_LOST_MATCH``. The last
 # is an AWS key ID: its marker holds the words "aws" and "access", so it is the context of
 # a secret after it.
 _MATCH_STARTS = (
@@ -587,6 +588,9 @@ _MATCH_STARTS = (
     *("awssecret", "awsaccess", "AKIA" + "0" * 16),
 )
 _MISSING_TEXTS = tuple(sorted({text[:n] for text in _MATCH_STARTS for n in range(len(text) + 1)}))
+# The most that a match which starts in the missing text can hide of the text after it: the rest
+# of a keyword or of a value, separators, and a value.
+_LOST_MATCH = re.compile(r"\s*\S*[\s:=]*\S*")
 
 
 def redactable_tail(data: bytes, start: int = 0, *, dropped: bool) -> str:
@@ -635,16 +639,27 @@ def redactable_tail(data: bytes, start: int = 0, *, dropped: bool) -> str:
 def _may_continue_a_match(head: str, tail: str) -> bool:
     """Whether text missing before ``head`` could make a match reach into ``tail``.
 
-    Puts every text that a match can have lost in front of the real text and redacts it.
-    The real text is not changed, because a pattern can count each of its characters.
+    There are two ways. A match that starts in the missing text can hide the start of ``head``
+    from a line above. Then a keyword inside another value counts too, so ``head`` can end in
+    one that redacting ``head`` and ``tail`` alone does not use. Or the missing text ends in
+    the keyword part itself. For that, puts every text that a match can have lost in front of
+    the real text and redacts it. The real text is not changed, because a pattern can count
+    each of its characters.
     """
     head = _strip_invisible(head)
-    if _NOT_SEPARATOR.search(head, _KEYWORD_MAX_CHARS - 1):
-        return False  # head shows the whole keyword part, if there is one
     text = head + _strip_invisible(tail)
     value = _NOT_SEPARATOR.search(text, len(head))
     if value is None:
         return False
+    # The line end stands for the one in the missing text.
+    below = "\n" + text[: value.start() + 256]
+    lost = _LOST_MATCH.match(below)
+    hidden = [lost.span()] if lost else []
+    cut = 1 + len(head)
+    if any(start < cut < end for start, end, _ in _matches_from_later_lines(below, hidden)):
+        return True
+    if _NOT_SEPARATOR.search(head, _KEYWORD_MAX_CHARS - 1):
+        return False  # head shows the whole keyword part, if there is one
     before = _SEPARATORS_AT_END.sub("", head)
     gap = text[len(before) : value.start()]
     if len(gap) > _GAP_MAX_CHARS:
