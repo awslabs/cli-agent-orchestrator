@@ -5,7 +5,7 @@ import { usePoller } from '../../hooks/usePoller'
 // What a person writes to an agent belongs to the agent, not to the bar it was
 // typed in: the message bar and the live terminal's typing bar show the same
 // draft, and only one of their texts can be on its way to an agent at a time.
-// The quick send on Home and in the agent panel does not use this.
+// The quick send on Home and in the agent panel does not use this, nor do quick replies.
 //
 // A text leaves the draft the moment it is sent and comes back only if it did
 // not arrive, or may not have. So a finished send never touches a newer draft.

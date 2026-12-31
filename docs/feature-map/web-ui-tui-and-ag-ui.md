@@ -43,7 +43,9 @@
   the same ones (`web/src/components/mobile/outbox.ts`). A text leaves the draft
   when it is sent and comes back only if it failed or may not have arrived. The
   page waits up to 95 s, because herdr-app can hold a text that long. The quick
-  send on Home and in the agent panel does not use this. If Send was refused
+  send on Home and in the agent panel does not use this, and neither do the
+  message bar's quick replies: they wait for a text on its way, but a text from
+  the live terminal does not wait for them. If Send was refused
   because the agent asks something, a notice says so. It goes when a reply or an
   Enter, Esc or Ctrl C was accepted, or after two status reads in a row without
   `waiting_user_answer`. While the notice shows and the page is visible, it reads

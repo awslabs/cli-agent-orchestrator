@@ -104,13 +104,18 @@ line breaks too: there Enter sends and Shift+Enter makes a new line.
 The agent in these pictures is made up, and the keyboard is drawn.
 
 A text leaves the field when you send it. From these two fields, only one text
-at a time is on its way to an agent. The quick send on Home and in the agent
-panel is separate, so a text from there can be on its way too. If it takes
-longer than a second, a line shows its words as "Still sending". On the
-herdr-app backend this can take up to 60 seconds after someone typed straight
-into the terminal. The page waits up to 95 seconds. Without a clear answer, the text
-comes back with the note that it may have arrived already: look at the terminal,
-then tap Send and Send again.
+at a time is on its way to an agent. If it takes longer than a second, a line
+shows its words as "Still sending". On the herdr-app backend this can take up to
+60 seconds after someone typed straight into the terminal. The page waits up to
+95 seconds. Without a clear answer, the text comes back with the note that it
+may have arrived already: look at the terminal, then tap Send and Send again.
+
+The quick send on Home and in the agent panel is separate, so a text from there
+can be on its way too. The quick replies to a question on the agent's page, such
+as y, n or Enter, are separate as well: they don't use your draft, and a text
+from the live terminal doesn't wait for one. If it isn't clear whether a quick
+reply arrived, the page says so: look at the terminal before you tap again.
+
 A duplicated browser tab starts with a copy of the draft and doesn't know what
 the first tab sends, so the same text can go out from both.
 
@@ -128,10 +133,10 @@ herdr-app it can be held for about 3 seconds after someone typed, and then hit a
 question that opened in that time. While the agent asks a question or shows a
 permission menu that CAO recognizes, Send is refused, so a message can't answer
 it by accident. Your text stays. Answer with the keys, or tap the terminal and
-type there. The notice goes after Enter, Esc or Ctrl C, when you send again, or
-some seconds after the agent stopped asking. CAO checks for a question once,
-before it types: on herdr-app, a text that is held can still meet a question
-that opens later.
+type there. The notice goes after Enter, Esc or Ctrl C, after an accepted answer
+on the agent's page, when you send again, or some seconds after the agent
+stopped asking. CAO checks for a question once, before it types: on herdr-app, a
+text that is held can still meet a question that opens later.
 
 The agent's window follows the space on your phone. If you close the terminal or
 switch to another app with the keyboard open, the agent gets its size without
