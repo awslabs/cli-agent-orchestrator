@@ -309,23 +309,40 @@ def _item_row(connection: sqlite3.Connection, slug: str, item_id: str) -> sqlite
     return row
 
 
-def _blocker_rows(
+def blocker_rows(
     connection: sqlite3.Connection,
     slug: str,
     table: str,
     id_field: str,
     ids: tuple[str, ...],
 ) -> dict[str, sqlite3.Row]:
+    """The rows with these ids. All ids go in one variable: SQLite limits how many there may be."""
     if not ids:
         return {}
-    placeholders = ",".join("?" for _ in ids)
     return {
         row[id_field]: row
         for row in connection.execute(
-            f"SELECT * FROM {table} WHERE workplace=? AND {id_field} IN ({placeholders})",
-            (slug, *ids),
+            f"""SELECT * FROM {table}
+                WHERE workplace=? AND {id_field} IN (SELECT value FROM json_each(?))""",
+            (slug, json.dumps(ids)),
         )
     }
+
+
+def hold_rows(
+    connection: sqlite3.Connection, slug: str, ids: tuple[str, ...]
+) -> dict[str, sqlite3.Row]:
+    return blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", ids)
+
+
+def render_hold(hold: sqlite3.Row, now: int) -> dict:
+    body = {
+        field: hold[field]
+        for field in ("hold_id", "who", "ask", "referenced_item_id", "created_at", "returns_at")
+    } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
+    if parse_github_wait(hold["ref"]) is not None:
+        body["ref"] = hold["ref"]
+    return body
 
 
 def show(
@@ -343,18 +360,8 @@ def show(
     projection = _projection(row)
     dependencies = projection.dependency_ids[:MAX_PAGE]
     holds = projection.hold_ids[:MAX_PAGE]
-    dependency_rows = _blocker_rows(connection, slug, "backlog_items", "item_id", dependencies)
-    hold_rows = _blocker_rows(connection, slug, f"({_HOLD_VIEW})", "hold_id", holds)
-
-    def render_hold(hold_id: str) -> dict:
-        hold = hold_rows[hold_id]
-        body = {
-            field: hold[field]
-            for field in ("hold_id", "who", "ask", "referenced_item_id", "created_at", "returns_at")
-        } | {"overdue": hold["returns_at"] is not None and now >= hold["returns_at"]}
-        if parse_github_wait(hold["ref"]) is not None:
-            body["ref"] = hold["ref"]
-        return body
+    dependency_rows = blocker_rows(connection, slug, "backlog_items", "item_id", dependencies)
+    held = hold_rows(connection, slug, holds)
 
     blockers: list[Rule] = []
     if projection.rule in ("invalid_check", "source_unavailable", "github_pending", "ci_repo_wide"):
@@ -387,7 +394,7 @@ def show(
         "dependency_count": len(projection.dependency_ids),
         "dependencies": [dependency_rows[item_id]["item_key"] for item_id in dependencies],
         "hold_count": len(projection.hold_ids),
-        "holds": [render_hold(hold_id) for hold_id in holds],
+        "holds": [render_hold(held[hold_id], now) for hold_id in holds],
         "recheck_hold_id": projection.recheck_hold_id,
     }
     if live is not None:
