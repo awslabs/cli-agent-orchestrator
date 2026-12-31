@@ -4,7 +4,7 @@ title: Set up a cache time and a context limit to lower the cost of your agents
 applies_to: cao config list with server.claude_prompt_cache_ttl, server.claude_auto_compact_tokens and server.codex_auto_compact_tokens; cao profile show and validate; cao launch --headless --working-directory
 user_steps: [6]
 consent_before: [3, 4, 5, 7, 8]
-touches: [settings.json, an agent profile, a short test session, running agents when they are started again]
+touches: [settings.json, an agent profile, ~/.claude/settings.json, a short test session, running agents when they are started again]
 undo: true
 ---
 
@@ -26,7 +26,7 @@ cache time and a context limit, or no change, and checks the values that are rea
 - **You need a CAO build with the three settings.** Step 3 checks for them. The version number can't tell you.
 - **CAO sets these for Claude Code and Codex only.** For Codex there is a context limit and no cache time.
 - **Prerequisites:** a running `cao-server`, and a logged-in Claude Code or Codex. macOS or Linux.
-  `cao setup show snippets` prints the [shared blocks](snippets.md) that this guide links to.
+  `cao setup show snippets` prints the [shared blocks](snippets.md).
 
 ### Rules for the agent
 
@@ -111,13 +111,14 @@ PY
 install`. Write down the three values for step 8. Ignore a warning about `max_recall_body_chars`.
 
 - Fewer than three lines: this CAO is too old. Report it and stop. [Updating CAO](../updating.md) is the user's choice.
-- `another CAO home`, or an error: stop, and ask the operator which CAO home the server uses.
+- `another CAO home`: stop, and ask the operator which CAO home the server uses. A server with a changed `cao_installed`
+  folder gives the same message for the right home. Ask the user about that, and go on only if they confirm the home.
+- `HTTP Error 401` or `403`: the server wants a login. Say that, stop and ask the user. At any other error, stop too.
 - The last line is only a hint from file times. If it says `before`, or CAO runs from a source checkout, ask if the
   server was restarted after the last update. With the user's OK, [restart it](snippets.md#restart-the-server-and-wait-for-health).
 
 Run `claude --version` or `codex --version`. A cache time needs Claude Code 2.1.242 or later, and a context limit
-2.1.221 or later. If it is older, stop: the user updates it first. Only 2.1.251 or later can **show** the cache time
-(step 6). Tell the user before you write, so that they can choose.
+2.1.221. If it is older, stop: the user updates it first. Only 2.1.251 or later can **show** the cache time: say so before you write.
 
 Then look at what counts today, for each folder. The script prints these settings and variable names only:
 
@@ -239,12 +240,24 @@ couldn't check it for Codex, report it as **not checked** and stop before step 7
 
 ## 7. Start the real agents again
 
-A running agent keeps its old value, and `/clear` doesn't change that. For each one, ask the user when it may stop. Follow
-[the handover steps](../long-running-agents.md#start-a-fresh-conversation-in-the-same-terminal), steps 1 to 6. In place of
-`/clear`, run `cao shutdown --session '<session>'` and launch the agent the way the user launches it. Then, with its new
-terminal ID, send it the handover file to read, check its next action, and let the senders resume.
+A running agent keeps its old value, and `/clear` doesn't change that. **`cao shutdown --session` stops every terminal in
+the session**, the supervisor and all workers. So first list them, and show the user the agents and their status:
 
-**What you should see:** the new session in `cao session list`, and the right next action.
+```bash
+cao session status '<session>' --workers
+```
+
+- **`No worker terminals`:** ask the user when the agent may stop. Follow steps 1 to 6 of
+  [the handover](../long-running-agents.md#start-a-fresh-conversation-in-the-same-terminal). In place of `/clear`, list the
+  terminals again. If there is still only one, run `cao shutdown --session '<session>'` and launch the agent the way the user
+  does. With its new terminal ID, send it the handover file to read, check its next action, and let the senders resume.
+- **Workers are listed:** don't shut the session down by default. Recommend to wait until it ends by itself. The other way
+  is a planned restart of the whole session: only when every agent in it has written its own handover file (steps 1 to 4,
+  for each terminal ID), and the user has agreed to stopping all of them. The new supervisor starts its workers again.
+- **Only a worker needs the new value:** its supervisor starts a fresh worker with the handover file, and then closes the
+  old one. The setting comes with that new start, and the session stays open.
+
+**What you should see:** the new session, or the new worker in its session, and the right next action.
 
 ## 8. Undo
 
@@ -252,11 +265,12 @@ With the user's OK. If a value is no longer the one you set, or the profile has 
 
 1. **Profile:** `cp "$PROFILE_BAK" "$PROFILE_FILE"`, with the paths from step 4.
 2. **Server default:** if step 3 showed a value, set it again with `cao config set`. If it showed `null`, remove the
-   key with the block below. Name only the keys that you set. No server restart is needed.
+   key with the block below. Name only keys that you set, without `server.`. No server restart is needed.
 3. Start the changed agents again, as in step 7.
+4. `skipDangerousModePermissionPrompt` in `~/.claude/settings.json` stays: it can have been there before the test.
 
 ```bash
-"$CAO_PY" - claude_prompt_cache_ttl claude_auto_compact_tokens codex_auto_compact_tokens <<'PY'
+"$CAO_PY" - '<key you set>' '<another key you set>' <<'PY'
 import sys
 from cli_agent_orchestrator.services.settings_service import _mutate
 _mutate(lambda data: any([data.get("server", {}).pop(key, None) is not None for key in sys.argv[1:]]))
@@ -276,15 +290,12 @@ backup from step 4 with [the whole-file Undo](snippets.md#back-up-settingsjson);
 
 ## FAQ
 
-**What leaves this machine?** The test prompt with its context, and the handover messages to the real agents.
-
-**Did it help?** Compare the same agent and model over several usual days before and after: the misses in `/usage`, and
-the provider's bill. That can't prove the cause, because the work changes too. Fewer misses alone are not a lower bill.
+- **What leaves this machine?** The test prompt with its context, and the handover messages to the real agents.
+- **Did it help?** Compare the same agent and model over several usual days before and after: the misses in `/usage`, and
+  the provider's bill. That can't prove the cause, because the work changes too. Fewer misses alone are not a lower bill.
 
 ## Report to the user
 
 Say what you recommended and why, what you changed and where, what was read back in step 6 and what is not checked,
 which agents still run with the old value, where the backups are, and how to undo. After a CLI update, repeat steps 5 and 6.
-
-If a timer or a flow wakes an agent, add this: a check for news first saves whole turns. The user can set it up with
-[Run only when there is news](../flows.md#run-only-when-there-is-news).
+If a timer or a flow wakes an agent, add that a [check for news first](../flows.md#run-only-when-there-is-news) saves whole turns.

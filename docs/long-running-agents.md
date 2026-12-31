@@ -39,6 +39,8 @@ It reaches every new Claude agent whose profile has no value of its own.
 
 A Claude Code settings file can win over CAO's value, and a running agent keeps its old value.
 The [setup guide](setup/lower-cost.md#6-the-user-reads-the-values-in-use) shows how to read the value in use.
+Before you restart an agent, run `cao session status '<session>' --workers`: `cao shutdown --session` stops every
+terminal in the session, the supervisor and all workers. [How to restart safely](setup/lower-cost.md#7-start-the-real-agents-again)
 
 ## Wake an agent only when there is news
 
