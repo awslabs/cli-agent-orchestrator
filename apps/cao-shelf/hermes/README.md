@@ -137,6 +137,12 @@ npm run build          # writes ../desktop/plugin.js and ../desktop/.inputs-sha2
 npm run check:bundle   # size limit, import allowlist, no injection sinks
 ```
 
+The size limit is 176 KiB (`MAX` in `ui/scripts/check-bundle.mjs`). The bundle is not minified, so
+it can be read in review; with every machine's sections (#2040) and the Kiro Crew parity (#2048)
+it is 157,462 bytes (153.8 KiB), over the 120 KiB limit it had before. 176 KiB is the smallest
+multiple of 16 KiB that leaves sensible headroom (22,762 bytes, about 14 %); 160 KiB would leave
+6 KiB. A raise needs its reason in the PR: CODEOWNERS owns `ui/scripts/`.
+
 The build imports shared modules from `shelf-core/ui/` through the `shelf-core-ui`
 alias; what only this page needs is in `ui/src/shared/`. `desktop/plugin.js` is committed. Rebuild it after every source change and
 commit the result.
