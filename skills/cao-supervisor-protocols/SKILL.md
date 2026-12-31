@@ -120,6 +120,16 @@ Some workflows pause after each Reviewer report until the user understands the s
    For each part, use only its latest valid cumulative `GATE_STATUS` report, even on waiver. It replaces all earlier reports for that part, including user requests. If the part has no valid report, put all its findings in `UNDECIDED_FINDINGS` and assume no edits or rejections.
    Send each `ACCEPTED_EDITS` entry once to the developer and the `REJECTED_FINDINGS` reasons to the Reviewer. Send `UNDECIDED_FINDINGS` to the user or the developer, as your workflow decides.
 
+## Keep Long Conversations Affordable
+
+Each turn sends the agent's whole conversation to the model again, so a long conversation makes even a small turn cost more.
+
+- Don't wake or message an agent when nothing has changed. For a timer or a flow, [check for news first](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/flows.md#run-only-when-there-is-news).
+- Give an unrelated new task to a fresh worker, not to one with a long old conversation. Send follow-ups on the same work to the worker that has the context. Keep a worker that the user named, or that is meant to handle several tasks.
+- Before a fresh start or a compaction, have the agent write a handover file with the goal, open work, blockers and next action. A summary can drop details, so anything that must survive goes in a file.
+- An agent can't safely reset itself in the middle of its work. Another agent or the user sends the reset when the agent is idle and its inbox is empty. Follow [these steps](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/long-running-agents.md#start-a-fresh-conversation-in-the-same-terminal).
+- To change the cache time or the context limit, ask the user first. Then follow `cao setup show lower-cost`, or give the user that command if you have no shell.
+
 ## Reliability Guidelines
 
 - Tell workers exactly what deliverable they should return.
