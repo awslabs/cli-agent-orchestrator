@@ -403,6 +403,7 @@ The message never names a path on the server (it may be a shared server); the se
 | `kiro_v3_workspace_config:<entry>` | the workspace's `.kiro/` (or a parent's) holds configuration v3 would load, an entry CAO does not know, a symlink, or can't be read | remove it, use a worktree without it, or `--engine v2` |
 | `kiro_v3_trust_dialog` | kiro-cli asked to trust the workspace anyway, including when that dialog was declined and Kiro exited | report it; CAO never answers that dialog |
 | `kiro_v3_startup_dialog` | kiro-cli showed a dialog or a selector at startup that CAO doesn't answer: one it has no pattern for, the approval picker, or v2's "Switch to V3" offer | report it with a screenshot |
+| `kiro_startup_fullscreen_dialog` | kiro-cli showed its "Fullscreen is here" picker at startup on v2 or v3; CAO did not answer it | run `kiro-cli settings chat.startFullscreen false` in the Kiro home the terminal uses, then relaunch |
 | `kiro_v3_tools_mismatch` | `/tools` shows a tag or MCP tool the grant does not allow, shows no tools, or shows a layout CAO can't read (a clipped list too); a list too long for the pane could not be read in full (see *How CAO reads a long tool list*); the `/tools` palette didn't appear; the launch allows every tool; or the agent file is no longer a v3 universal file, or its grant no longer fits the launch | reinstall; if it persists, report it |
 | `kiro_v3_mcp_not_ready` | `/mcp` shows an extra, failed or missing server, one still loading once `provider_init_timeout` has passed (see *How long CAO waits for MCP servers*), or a layout CAO can't read; the `/mcp` palette didn't appear; a dialog appeared after `/mcp` closed; or the prompt didn't come back after a panel | check that the server starts on its own; for a slow server, raise `provider_init_timeout`; then retry |
 | `kiro_v3_mcp_not_ready` (ungranted servers) | the agent file configures an MCP server its grant doesn't name | `cao install <name> --provider kiro_cli --engine v3` |
@@ -475,6 +476,11 @@ The message never names a path on the server; the server log does. The table cov
 helper's own refusals. The [v3 table above](#when-a-v3-launch-is-refused) applies too,
 except that a helper is never told to use engine `v2`: the version and wrapper rows below
 replace those.
+
+An ephemeral helper refused with `kiro_startup_fullscreen_dialog` cannot retain the
+`kiro-cli settings chat.startFullscreen false` workaround: each helper gets a new temporary
+Kiro home that is removed afterwards. Use a Claude Code or Codex helper, or an installed Kiro
+agent configured with that setting.
 
 | Refusal rule | What it means | Fix |
 |---|---|---|
@@ -676,6 +682,12 @@ uv run pytest -m e2e test/e2e/test_supervisor_orchestration.py -v -k KiroCli -o 
 ## Troubleshooting
 
 ### Common Issues
+
+If Kiro CLI v2 or v3 refuses startup with `kiro_startup_fullscreen_dialog`, it showed the
+"Fullscreen is here" picker. CAO does not answer that picker. On an installed Kiro agent, run
+`kiro-cli settings chat.startFullscreen false` in the Kiro home the terminal uses, then relaunch.
+Ephemeral helpers start with a separate, temporary Kiro home, so this workaround does not persist
+for them; see [When a helper is refused](#when-a-helper-is-refused).
 
 1. **"Agent profile required" Error**:
    - Kiro CLI cannot be launched without an agent profile

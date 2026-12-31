@@ -64,7 +64,11 @@ from cli_agent_orchestrator.services import (
     workflow_journal,
 )
 from cli_agent_orchestrator.services.script_lint import lint_script
-from cli_agent_orchestrator.services.secret_gate import redact_json_leaves, redact_secrets
+from cli_agent_orchestrator.services.secret_gate import (
+    redact_json_leaves,
+    redact_secrets,
+    redactable_tail,
+)
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
@@ -83,6 +87,9 @@ logger = logging.getLogger(__name__)
 # The stdout sentinel prefix a script prints to return a run-level output value
 # (ADR-4, BR-7). Last-match-wins on exit 0 (A6).
 _SENTINEL_PREFIX = "CAO_WORKFLOW_OUTPUT:"
+_SENTINEL_BYTES = _SENTINEL_PREFIX.encode()
+# Every line boundary of ``str.splitlines``, which ``_scan_sentinel`` uses.
+_LINE_BREAKS = tuple(c.encode() for c in "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 # Terminal step states — a step in one of these is NOT in-flight and its terminal
 # has already been released, so the orphan sweep skips it (A5, BR-14).
@@ -238,6 +245,12 @@ def require_live_script_run(run_id: Optional[str]) -> None:
 # ---------------------------------------------------------------------------
 # A7 — bounded ring-buffer capture (Q7=A, NFR-REL-1 intent)
 # ---------------------------------------------------------------------------
+_RING_OVERLAP = 4096  # bytes kept beyond the cap, only to choose a safe cut
+_NOTHING_KEPT = (
+    "nothing shown, because the last line is too long or a cut could expose part of a credential"
+)
+
+
 class _RingBuffer:
     """A bounded, tail-retaining byte buffer for one subprocess stream (E3).
 
@@ -246,31 +259,49 @@ class _RingBuffer:
     tail and, when truncated, prepends a one-line marker so a reader (sentinel
     scan / error field) knows the head was dropped. Bounding memory this way is
     what stops a chatty/runaway child from OOMing the single API process.
+
+    The text is redacted later, by its consumers, so the cut must not split a
+    credential: the rest of it would no longer match a pattern. The buffer holds
+    ``_RING_OVERLAP`` bytes more than ``cap`` for ``redactable_tail`` to see what
+    the cut would separate.
+
+    ``sentinel_seen`` latches when a line of the stream starts with the sentinel
+    prefix, so that a result line dropped later is still known.
     """
 
-    __slots__ = ("_buf", "_cap", "truncated")
+    __slots__ = ("_buf", "_cap", "sentinel_seen", "truncated")
 
     def __init__(self, cap: int) -> None:
         self._buf = bytearray()
         self._cap = cap
+        self.sentinel_seen = False
         self.truncated = False
 
     def append(self, chunk: bytes) -> None:
+        # Start early enough to find a prefix that began in an earlier chunk.
+        search_from = max(0, len(self._buf) - len(_SENTINEL_BYTES) + 1)
         self._buf.extend(chunk)
+        while not self.sentinel_seen:
+            at = self._buf.find(_SENTINEL_BYTES, search_from)
+            if at < 0:
+                break
+            # 0 is the start of the stream: the buffer never shrinks below the overlap.
+            self.sentinel_seen = at == 0 or self._buf.endswith(_LINE_BREAKS, 0, at)
+            search_from = at + 1
         if len(self._buf) > self._cap:
-            # Drop the oldest overflow, keep the last ``cap`` bytes (tail).
-            overflow = len(self._buf) - self._cap
-            del self._buf[:overflow]
             self.truncated = True
+            # Drop the oldest bytes, keep the last ``cap`` plus the overlap (tail).
+            del self._buf[: -(self._cap + _RING_OVERLAP)]
 
     def text(self) -> str:
-        tail = self._buf.decode("utf-8", errors="replace")
+        """The retained text. Slow once truncated: call it off the event loop."""
         if self.truncated:
-            return (
-                "[... output truncated: exceeded "
-                f"{self._cap} bytes; showing tail only ...]\n" + tail
-            )
-        return tail
+            # Once the buffer is full, bytes before it may be gone as well.
+            dropped = len(self._buf) >= self._cap + _RING_OVERLAP
+            tail = redactable_tail(bytes(self._buf), len(self._buf) - self._cap, dropped=dropped)
+            shown = "showing tail only" if tail else _NOTHING_KEPT
+            return f"[... output truncated: exceeded {self._cap} bytes; {shown} ...]\n{tail}"
+        return self._buf.decode("utf-8", errors="replace")
 
 
 async def _pump(stream: Optional[asyncio.StreamReader], ring: _RingBuffer) -> None:
@@ -318,6 +349,20 @@ def _scan_sentinel(stdout_text: str) -> Tuple[Optional[Any], List[str]]:
                 "not valid JSON — output recorded as null"
             ],
         )
+
+
+def _read_output(stdout_ring: _RingBuffer) -> Tuple[Optional[Any], List[str]]:
+    """``_scan_sentinel`` over the captured stdout, with a warning if the cut lost the result."""
+    text = stdout_ring.text()
+    output, warnings = _scan_sentinel(text)
+    if stdout_ring.sentinel_seen and not any(
+        line.startswith(_SENTINEL_PREFIX) for line in text.splitlines()
+    ):
+        warnings.append(
+            f"the {_SENTINEL_PREFIX} line was dropped, because stdout exceeded "
+            f"{WORKFLOW_SCRIPT_LOG_CAP} bytes and only its end is kept; output recorded as null"
+        )
+    return output, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -1435,7 +1480,7 @@ async def _drive_process(
             return await _finalize(record, state=RunState.CANCELLED, kind="cancelled")
         record.generation = _bump(record.generation)
         await _persist_generation_best_effort(record)
-        stderr_tail = stderr_ring.text()
+        stderr_tail = await asyncio.to_thread(stderr_ring.text)
         return await _finalize(
             record,
             state=RunState.FAILED,
@@ -1471,7 +1516,7 @@ async def _drive_process(
 
     rc = process.returncode
     if rc == 0:
-        output, warnings = _scan_sentinel(stdout_ring.text())
+        output, warnings = await asyncio.to_thread(_read_output, stdout_ring)
         return await _finalize(
             record,
             state=RunState.COMPLETED,
@@ -1486,7 +1531,7 @@ async def _drive_process(
         state=RunState.FAILED,
         kind="error",
         warnings=drain_warnings,
-        error=stderr_ring.text().strip(),
+        error=(await asyncio.to_thread(stderr_ring.text)).strip(),
     )
 
 

@@ -56,6 +56,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.requests import HTTPConnection
 from fastapi.responses import JSONResponse, Response
 from pydantic import (
     BaseModel,
@@ -74,6 +75,7 @@ from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.cli.commands.agent_plugin import UNTRUSTED_CONTENT_WARNING
 from cli_agent_orchestrator.cli.commands.init import seed_default_skills
 from cli_agent_orchestrator.clients.database import (
+    TerminalRecordCorruptError,
     create_delegation_edge,
     create_inbox_message,
     find_any_edge,
@@ -82,6 +84,7 @@ from cli_agent_orchestrator.clients.database import (
     get_launch_record,
     get_terminal_metadata,
     init_db,
+    unreadable_terminal_row,
     upsert_handoff_result,
 )
 from cli_agent_orchestrator.constants import (
@@ -2576,6 +2579,23 @@ async def _settings_unreadable(request: Request, exc: SettingsUnreadableError) -
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": exc.redacted_detail()},
+    )
+
+
+@app.exception_handler(TerminalRecordCorruptError)
+async def _terminal_row_unreadable(
+    conn: HTTPConnection, exc: TerminalRecordCorruptError
+) -> JSONResponse:
+    """A stored terminal row cannot be read, on a route with no catch-all of its own.
+
+    Starlette calls this for ``/terminals/{id}/ws`` too, whose connection has no
+    ``method``. The row is read there before accept, so the response rejects the
+    handshake.
+    """
+    logger.error(f"{conn.scope.get('method', 'WebSocket')} {conn.url.path} failed: {exc}")
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": str(exc)},
     )
 
 
@@ -6060,9 +6080,13 @@ async def create_terminal_in_session(
                 ):
                     existing_edge = None
                 if existing_edge is None:
+                    # A repeat running at the same time may have opened it since the look
+                    # above. Then this is that edge, and whoever closes it sends the notice.
                     edge = await asyncio.to_thread(
                         delegation_callback_service.try_twice,
-                        lambda: create_delegation_edge(caller_id, result.id, EdgeSource.ASSIGN),
+                        lambda: create_delegation_edge(
+                            caller_id, result.id, EdgeSource.ASSIGN, once=True
+                        ),
                     )
                     settled = False
                     if terminal_service.last_create_was_replay():
@@ -6367,7 +6391,19 @@ async def get_terminal(
         # wait_until_terminal_status, so run it off the loop to keep the
         # server responsive under concurrent orchestration.
         terminal = await asyncio.to_thread(terminal_service.get_terminal, terminal_id)
-        return Terminal(**terminal)
+        try:
+            return Terminal(**terminal)
+        except ValidationError as e:
+            # A ValueError too, but the row exists: a 404 here would report a live
+            # worker as deleted, and ``cao launch`` stops polling on a 4xx.
+            # Two fields are not named after their column; the detail names the column.
+            columns = {"name": "tmux_window", "session_name": "tmux_session"}
+            fields = "; ".join(
+                f"{'.'.join(str(columns.get(str(part), part)) for part in error['loc'])}: "
+                f"{error['msg']}"
+                for error in e.errors()
+            )
+            raise unreadable_terminal_row(terminal_id, fields) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except TerminalNotFoundError as e:
@@ -6736,7 +6772,12 @@ async def answer_terminal_prompt(
                 nonlocal may_have_sent
                 try:
                     terminal_service.send_special_key(terminal_id, key)
-                except (ValueError, TerminalInputBlockedError, InputNotSentError):
+                except (
+                    ValueError,
+                    TerminalInputBlockedError,
+                    InputNotSentError,
+                    TerminalRecordCorruptError,  # the row is read before the key is sent
+                ):
                     raise
                 except Exception:
                     may_have_sent = True

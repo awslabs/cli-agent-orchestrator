@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import unicodedata
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -286,6 +287,10 @@ def _validate_bounded_int(value: int, key: str, maximum: int) -> int:
     return value
 
 
+#: True while a caller reads the settings a second time. The first read logged the warning.
+read_again: ContextVar[bool] = ContextVar("vault_config_read_again", default=False)
+
+
 class VaultConfig(BaseModel):
     """Top-level ``memory.vault`` object."""
 
@@ -317,7 +322,7 @@ class VaultConfig(BaseModel):
         # click-through. ``warnings`` stays as the status-visible channel for
         # future config observations.
         self._warnings = ()
-        if self.max_recall_body_chars > MEMORY_SCOPE_BUDGET_CHARS:
+        if self.max_recall_body_chars > MEMORY_SCOPE_BUDGET_CHARS and not read_again.get():
             logger.warning(
                 "max_recall_body_chars=%s exceeds the injection scope budget %s; "
                 "the injection renderer requires its own lower cap",

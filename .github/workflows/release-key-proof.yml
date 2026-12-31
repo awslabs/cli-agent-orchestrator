@@ -3,10 +3,13 @@ name: Release key proof
 # Proves that the `release-deploy` environment hands a job a working
 # RELEASE_DEPLOY_KEY, without cutting a release.
 #
-# Why it exists: release.yml and repin-agent-plugin.yml read the key from that
-# environment. repin-agent-plugin.yml first uses it after the PyPI upload, so a
-# wrong environment secret would be found only once a release is already out.
-# This job finds it with nothing at stake.
+# Why it exists: release.yml checks out with the key, then pushes the version bump
+# and tag with it before the GitHub Release exists. repin-agent-plugin.yml first
+# uses the key after the PyPI upload. The repin job can be the first to use a key
+# that does not work: when the release's tag was not cut by release.yml, or when the
+# key or its deploy key entry changed between the release and repin runs.
+# In those cases, the problem shows only after the release is out. The `proof` job
+# finds it with nothing at stake.
 #
 # It reads the remote and does a dry-run push. It pushes nothing. The
 # environment must already exist (docs/RELEASING.md, "Configure GitHub

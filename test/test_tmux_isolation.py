@@ -9,9 +9,9 @@ A failed assertion here never compares against ``os.environ`` directly, because
 pytest would then print the whole environment.
 
 Only the tests that start tmux servers need tmux (``needs_tmux``). They are also
-``must_run("unit")``: the Unit Tests (3.12) job enforces that gate, so a runner
-image without tmux fails that job instead of skipping them silently. The tests
-that only read the environment run everywhere.
+``must_run("unit")``: each Unit Tests (3.12) part and the Coverage ratchet check
+enforce that gate, so a runner image without tmux fails those jobs instead of
+skipping them silently. The tests that only read the environment run everywhere.
 """
 
 import errno
