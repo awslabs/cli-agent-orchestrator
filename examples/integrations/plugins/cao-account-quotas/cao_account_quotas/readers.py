@@ -235,6 +235,7 @@ async def _antigravity_cli() -> Account:
 
 
 PREMIUM = "premium_interactions"
+UNLIMITED_NOTICE = "Copilot CLI reported an unlimited premium allowance"
 COPILOT_WINDOWS = {
     "P1W": "week",
     "P7D": "week",
@@ -299,7 +300,7 @@ def _copilot_quotas(result: dict[str, Any]) -> list[Quota]:
     validated = (CopilotMeter.model_validate(meter) for meter in premium)
     quotas = [meter.quota() for meter in validated if not meter.unlimited]
     if not quotas:
-        raise ReadError("Copilot CLI reported an unlimited premium allowance")
+        raise ReadError(UNLIMITED_NOTICE)
     return quotas
 
 

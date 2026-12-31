@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cao-account-quotas"
 version = "0.1.0"
-description = "MCP tool for CLI Agent Orchestrator that reports what is left of your agent CLI quotas"
+description = "MCP tools for CLI Agent Orchestrator to report CLI account quotas and rank worker profiles by quota"
 requires-python = ">=3.11"
 dependencies = ["cli-agent-orchestrator>=2.5.1"]
 

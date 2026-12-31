@@ -1,0 +1,32 @@
+  Cursor Agent
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  Reply with only the word PONG. Do not use any tools.
+
+
+  PONG
+
+
+  Reply with only the word PONG. Do not use any tools.
+
+
+  PONG
+
+
+
+
+  → /mod
+
+
+   → /model [filter]           Select model (Tab to edit)
+     /max-mode                 Toggle max mode (currently disabled)
+     /sample-skill             A sample skill
+     /ask                      Toggle ask mode (Q&A, read-only; no edits or command execution)
+     /plan [prompt]            Create a plan or show existing plan with options
+     /fast                     Toggle fast mode
+     /debug [prompt]           Toggle debug mode or submit a prompt in debug mode
+     /shell [command]          Enter Shell Mode (hint: type ! on an empty line)
+     /vim                      Toggle Vim keys (currently disabled)
+     ↓ more below

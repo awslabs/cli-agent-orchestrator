@@ -442,6 +442,25 @@ def _check_secret_gate(body: str, rendered_cao: str, binding: VaultBinding) -> N
     logger.warning("vault_write_secret_warn pattern=%s", matched_pattern_name)
 
 
+def check_new_note(
+    vault: VaultSpec,
+    key: str,
+    body: str,
+    cao: Mapping[str, Any],
+    frontmatter: Mapping[str, Any],
+) -> None:
+    """Raise what ``write_managed_note`` would raise if this new note is too large."""
+    rendered, _ = _merge_frontmatter(
+        "",
+        body,
+        key=key,
+        cao=cao,
+        boundary=None,
+        seeded_frontmatter=_validated_seed_frontmatter(frontmatter),
+    )
+    _check_indexable(rendered, vault)
+
+
 def _check_indexable(rendered: str, vault: VaultSpec) -> None:
     """Reject bytes that reconciliation would quarantine or skip."""
     if "\x00" in rendered:

@@ -193,6 +193,45 @@ def test_vault_migrate_forwards_dry_run_apply_and_confirmed_delete(monkeypatch) 
     assert [kwargs["confirm_delete_source"] for _args, kwargs in calls] == [False, False, True]
 
 
+@pytest.mark.parametrize("problem", ["source_kept", "errors", None])
+def test_vault_migrate_with_delete_source_fails_if_a_note_is_not_moved(
+    monkeypatch, problem
+) -> None:
+    from cli_agent_orchestrator.services import settings_service
+    from cli_agent_orchestrator.services.vault import binding, migrate
+
+    configured_vault = SimpleNamespace(id="vault")
+    monkeypatch.setattr(settings_service, "get_vault_config", lambda: _config(configured_vault))
+    monkeypatch.setattr(binding, "resolve", lambda *_a, **_k: _binding(configured_vault))
+    monkeypatch.setattr(
+        "cli_agent_orchestrator.cli.commands.memory._get_memory_service", lambda: MagicMock()
+    )
+
+    def report(*_args, apply, delete_source, **_kwargs):
+        result = MigrationReport(planned=1, dry_run=not apply)
+        if problem == "source_kept" and (delete_source or not apply):
+            result.source_kept["ports"] = "REASON"
+        if problem == "errors":
+            result.failed, result.errors = 1, {"ports": "REASON"}
+        return result
+
+    monkeypatch.setattr(migrate, "migrate_scope", report)
+    args = ["vault", "migrate", "--scope", "global"]
+    delete = ["--apply", "--delete-source", "--confirm-delete-source"]
+
+    dry_run, plain, deleted = (
+        CliRunner().invoke(memory, args + more) for more in ([], ["--apply"], delete)
+    )
+
+    assert (dry_run.exit_code, plain.exit_code) == (0, 0)
+    assert "ot a complete move" not in plain.output
+    assert deleted.exit_code == (1 if problem else 0)
+    assert ("Error: Not a complete move" in deleted.output) is bool(problem)
+    assert ("would not be a complete move" in dry_run.output) is bool(problem)
+    if problem:
+        assert "REASON" in deleted.output and "REASON" in dry_run.output
+
+
 def test_vault_migrate_delete_source_requires_both_named_flags() -> None:
     runner = CliRunner()
 

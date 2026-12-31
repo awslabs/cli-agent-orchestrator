@@ -7,7 +7,7 @@ CAO event plugins react to server-side events (session/terminal lifecycle, messa
 | Example | Description |
 |---------|-------------|
 | **[cao-discord](cao-discord/)** | Forwards inter-agent messages to a Discord channel via webhook, rendering your CAO workflow as a live group chat in Discord. |
-| **[cao-account-quotas](cao-account-quotas/)** | Adds an MCP tool that reports how much quota is left on the accounts of your agent CLIs, so that a supervisor can choose a provider that still has room. |
+| **[cao-account-quotas](cao-account-quotas/)** | Adds two read-only MCP tools to report CLI account quotas and rank worker profiles by the quota left before reset. |
 
 ## Authoring Your Own
 

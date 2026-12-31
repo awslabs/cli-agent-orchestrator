@@ -1327,8 +1327,8 @@ class TestOnDemandReattach:
         monkeypatch.setattr(ts, "get_backend", lambda: backend)
         monkeypatch.setattr(
             ts,
-            "list_all_terminals",
-            lambda: [{"id": "term-1", "tmux_session": "cao-s", "tmux_window": None}],
+            "get_terminal_metadata",
+            lambda _tid: {"id": "term-1", "tmux_session": "cao-s", "tmux_window": None},
         )
 
         with pytest.raises(ts.TerminalReattachError, match="no tmux session/window recorded"):
@@ -1638,8 +1638,8 @@ class TestRealTmuxAdoptAndReattach:
             )
             monkeypatch.setattr(
                 ts,
-                "list_all_terminals",
-                lambda: [{"id": tid, "tmux_session": sess, "tmux_window": "win1"}],
+                "get_terminal_metadata",
+                lambda _tid: {"id": tid, "tmux_session": sess, "tmux_window": "win1"},
             )
 
             with pytest.raises(ts.TerminalReattachError, match="adopt=true"):

@@ -404,6 +404,10 @@ class MemoryRestoreConflict(RuntimeError):
     """A concurrent write changed the topic before restore acquired its lock."""
 
 
+class MemoryNoteChangedError(RuntimeError):
+    """A note isn't what the caller read any more, so it was not set aside."""
+
+
 class MemoryPartialWriteError(RuntimeError):
     """Raised when durable wiki content outlives a failed index or metadata write."""
 
@@ -1136,8 +1140,13 @@ class MemoryService:
             return self.base_dir / "federated"
         return self.base_dir / "global"
 
-    def get_wiki_path(self, scope: str, scope_id: Optional[str], key: str) -> Path:
+    def get_wiki_path(
+        self, scope: str, scope_id: Optional[str], key: str, *, refuse_links: bool = False
+    ) -> Path:
         """Get the path to a wiki topic file.
+
+        The path is resolved, so for a link inside the store it is another file's.
+        ``refuse_links`` raises ``ValueError`` then.
 
         For session and agent scopes, ``scope_id`` is nested into the
         path so that two sessions (or two agent profiles) with the same
@@ -1172,11 +1181,14 @@ class MemoryService:
         else:
             components = [container, "wiki", scope, f"{key}.md"]
 
-        return Path(
+        path = Path(
             safe_join_under_base(
                 str(self.base_dir), *components, description="memory path component"
             )
         )
+        if refuse_links and path != Path(os.path.realpath(self.base_dir), *components):
+            raise ValueError("a symbolic link is not moved; replace the link with the file itself")
+        return path
 
     def get_index_path(self, scope: str, scope_id: Optional[str]) -> Path:
         """Get the path to the index.md file."""
@@ -1354,6 +1366,7 @@ class MemoryService:
             record_unmapped_project_write,
             resolve,
         )
+        from cli_agent_orchestrator.services.vault.config import read_again
 
         vault_config = get_vault_config()
         if vault_config.enabled:
@@ -1457,6 +1470,17 @@ class MemoryService:
         replaced_version = False
         try:
             fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            again = read_again.set(True)
+            try:
+                vault_config = get_vault_config()
+            finally:
+                read_again.reset(again)
+            if vault_config.enabled and isinstance(
+                resolve(scope, scope_id, vault_config=vault_config), VaultBinding
+            ):
+                raise ValueError(
+                    f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
+                )
             approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
@@ -6779,8 +6803,14 @@ class MemoryService:
         terminal_context: Optional[dict] = None,
         scope_id: Optional[str] = None,
         target: Literal["binding", "native"] = "binding",
+        *,
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
         """Remove a memory from its binding or an explicitly native target.
+
+        ``set_aside_if`` is for a native note that lives on in a vault. Its file is
+        renamed, not deleted, and only if this check of its bytes, made under the note's
+        lock, is true. ``paths`` has the new name.
 
         If scope_id is provided directly it is used as-is (for cleanup).
         Otherwise it is resolved from terminal_context.
@@ -6807,6 +6837,8 @@ class MemoryService:
             scope_id = self.resolve_scope_id(scope, terminal_context)
         if target not in {"binding", "native"}:
             raise ValueError(f"unsupported forget target: {target!r}")
+        if set_aside_if is not None and target != "native":
+            raise ValueError("only a native note can be set aside")
 
         vault_config = None
         if target == "binding":
@@ -6863,7 +6895,9 @@ class MemoryService:
         def forget_and_blank() -> ForgetResult:
             # One thread for both, so a cancelled caller cannot blank before the delete.
             try:
-                return self._forget_native_memory(native_key, scope, scope_id)
+                return self._forget_native_memory(
+                    native_key, scope, scope_id, set_aside_if=set_aside_if
+                )
             finally:
                 # Also when a step after the file's removal failed.
                 self._blank_usage_receipts((native_key, scope, scope_id, "native"))
@@ -6939,24 +6973,34 @@ class MemoryService:
             )
 
     def _forget_native_memory(
-        self, key: str, scope: str, scope_id: Optional[str], *, _lock_held: bool = False
+        self,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        *,
+        _lock_held: bool = False,
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
         """Remove only CAO-owned native state, without binding resolution.
 
         The caller blanks the usage receipts afterwards: that can wait for the database.
         """
         self._require_writable_key(key)
-        wiki_path = self.get_wiki_path(scope, scope_id, key)
+        wiki_path = self.get_wiki_path(scope, scope_id, key, refuse_links=set_aside_if is not None)
         if _lock_held:
-            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
-        if not wiki_path.parent.exists() and not self._native_note_is_named(key, scope, scope_id):
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id, set_aside_if)
+        if (
+            set_aside_if is None
+            and not wiki_path.parent.exists()
+            and not self._native_note_is_named(key, scope, scope_id)
+        ):
             # Nothing to remove, so no lock: it would create the folder. A save that
             # starts now comes after this forget.
             return ForgetResult("absent", "native", str(wiki_path))
         # The lock creates the folder if a hand-removed one left the note named.
         with _topic_lock(wiki_path):
             self._require_writable_key(key)
-            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id)
+            return self._forget_native_memory_locked(wiki_path, key, scope, scope_id, set_aside_if)
 
     def _exact_native_forget_key(
         self,
@@ -7078,10 +7122,43 @@ class MemoryService:
             )
             return True
 
+    @staticmethod
+    def _set_note_aside(wiki_path: Path, unchanged: Callable[[bytes], bool]) -> Path:
+        """Rename a note so that nothing reads it any more. The caller holds its lock.
+
+        Everything that lists notes takes only ``*.md`` files, as for ``<key>.md.bak``.
+        """
+        if not wiki_path.is_file() or not unchanged(wiki_path.read_bytes()):
+            raise MemoryNoteChangedError(f"{wiki_path.name} changed, so it was not set aside")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        name = f"{wiki_path.name}.moved-{stamp}"
+        aside, number = wiki_path.with_name(name), 1
+        while True:
+            try:
+                aside.touch(exist_ok=False)  # take the name: rename would overwrite a file
+                break
+            except FileExistsError:
+                number += 1
+                aside = wiki_path.with_name(f"{name}-{number}")
+        try:
+            wiki_path.rename(aside)
+        except OSError:
+            aside.unlink()
+            raise
+        return aside
+
     def _forget_native_memory_locked(
-        self, wiki_path: Path, key: str, scope: str, scope_id: Optional[str]
+        self,
+        wiki_path: Path,
+        key: str,
+        scope: str,
+        scope_id: Optional[str],
+        set_aside_if: Optional[Callable[[bytes], bool]] = None,
     ) -> ForgetResult:
-        if not wiki_path.exists():
+        aside: Optional[Path] = None
+        if set_aside_if is not None:
+            aside = self._set_note_aside(wiki_path, set_aside_if)
+        elif not wiki_path.exists():
             if self.get_index_path(scope, scope_id).exists():
                 now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
@@ -7106,14 +7183,24 @@ class MemoryService:
             return ForgetResult("absent", "native", str(wiki_path))
 
         # Delete the wiki file
-        wiki_path.unlink()
-        logger.info(f"Deleted memory file: {wiki_path}")
+        if aside is None:
+            wiki_path.unlink()
+            logger.info(f"Deleted memory file: {wiki_path}")
 
         # Update index.md. Pass the current timestamp so the index header
         # reflects the time of the most recent change (a delete is a
         # change too).
         now_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
+        try:
+            self._update_index(scope, scope_id, key, "", "", "", now_ts, "remove")
+        except Exception as e:
+            if aside is not None:  # still listed, so the note must stay readable
+                try:
+                    os.link(aside, wiki_path)  # unlike rename, never overwrites a new file
+                except OSError:
+                    raise RuntimeError(f"{e}. The original is now in {aside}") from e
+                aside.unlink()
+            raise
 
         # Drop the SQLite metadata row alongside the file.
         try:
@@ -7123,8 +7210,9 @@ class MemoryService:
 
         # Drop the typed relationship rows too (issue #511 / PR #524 review):
         # the file, the index entry and the metadata row are all gone, so any
-        # edge touching this key is dangling.
-        self._purge_relationships(key, scope, scope_id)
+        # edge touching this key is dangling. A note set aside lives on under its key.
+        if aside is None:
+            self._purge_relationships(key, scope, scope_id)
         from cli_agent_orchestrator.clients.database import engine as default_engine
         from cli_agent_orchestrator.services.memory_entities import forget_topic
 
@@ -7133,7 +7221,7 @@ class MemoryService:
         except Exception:  # noqa: BLE001 — projection is recoverable by repair
             logger.warning("Memory entity forget deferred after native cleanup (scope=%s)", scope)
 
-        return ForgetResult("deleted", "native", str(wiki_path), (str(wiki_path),))
+        return ForgetResult("deleted", "native", str(wiki_path), (str(aside or wiki_path),))
 
     def _deindex_vault_memory(
         self, key: str, binding: VaultBinding, vault: "VaultSpec"
