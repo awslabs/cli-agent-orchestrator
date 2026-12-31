@@ -12,7 +12,6 @@ import itertools
 import random
 import re
 import string
-import time
 
 import pytest
 
@@ -715,28 +714,37 @@ class TestVaultReport:
         ]
 
     @pytest.mark.parametrize("share", [1, 2], ids=["cascade", "every second"])
-    def test_the_time_grows_with_the_length(self, share):
+    def test_the_work_grows_with_the_length(self, monkeypatch, share):
         """Each accepted span was once compared with each one that blocks."""
+        reads = 0
 
-        def seconds(size):
-            values = "".join(f"pwd=a{i:06}\n" for i in range(size // 24))
-            text = values + "\n" + names("api_token", size // 64)
+        class CountedSpan(secret_gate._Span):
+            __slots__ = ()
+
+            def __getattribute__(self, name):
+                nonlocal reads
+                reads += 1
+                return super().__getattribute__(name)
+
+        monkeypatch.setattr(secret_gate, "_Span", CountedSpan)
+
+        def work(size):
+            """How often ``render`` reads a span, for a text of ``size`` parts of each kind."""
+            nonlocal reads
+            values = "".join(f"pwd=a{i:06}\n" for i in range(size))
+            text = values + "\n" + names("api_token", size)
             found = fingerprint_secrets(text)
             accepted = cascade(text)[3] if share == 1 else found.fingerprints[::share]
-            times = []
-            for _ in range(3):
-                start = time.process_time()
-                _result, matches = found.render(accepted)
-                times.append(time.process_time() - start)
+            reads = 0
+            _result, matches = found.render(accepted)
             assert any(match.passed for match in matches)
             assert any(match.blocked_by for match in matches)
-            return min(times)
+            return reads
 
-        # Linear is 4 and quadratic is 16. A busy machine gets more tries.
-        ratios = []
-        while len(ratios) < 5 and not (ratios and ratios[-1] < 8):
-            ratios.append(seconds(1 << 18) / seconds(1 << 16))
-        assert ratios[-1] < 8, ratios
+        # Linear is 4 and quadratic is 16.
+        small, large = work(100), work(400)
+        assert small > 100, "the spans must be counted"
+        assert large < 5 * small, (small, large)
 
     def test_a_long_span_blocks_after_a_shorter_one_inside_it(self):
         context = VALUE[:31] + "aws" + "Secret"
