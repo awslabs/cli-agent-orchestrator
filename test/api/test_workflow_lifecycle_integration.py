@@ -458,6 +458,33 @@ def test_cancel_during_the_finalize_write_is_refused(portal_client, monkeypatch,
     assert resume.status_code == 409, resume.text
 
 
+def test_script_inspection_reads_the_terminal_journal_before_the_live_record_settles(
+    portal_client, monkeypatch, tmp_path
+):
+    from cli_agent_orchestrator.services import script_runner
+
+    _write_script_spec(monkeypatch, tmp_path, _SCRIPT_FAST, "scr-committed")
+    written, release = threading.Event(), threading.Event()
+    real_journal = script_runner._journal_run_state
+
+    def pause_after_write(record, *args):
+        real_journal(record, *args)
+        written.set()
+        assert release.wait(30), "the test never released the journal worker"
+
+    monkeypatch.setattr(script_runner, "_journal_run_state", pause_after_write)
+    run_id = "int-script-committed"
+    path = f"/workflows/runs/{run_id}"
+    try:
+        _submit(portal_client, "scr-committed", run_id)
+        assert written.wait(30), "the script run never committed its terminal state"
+        assert workflow_service.run_registry[run_id].state.value == "running"
+        assert portal_client.get(f"{path}/result").json()["state"] == "completed"
+        assert portal_client.get(path).json()["state"] == "completed"
+    finally:
+        release.set()
+
+
 # ===========================================================================
 # #1514 P2-1: the YAML arm had the same two-store split and a wider window (three
 # journal awaits between the record settle and the row turning terminal). Same
@@ -530,6 +557,38 @@ def test_yaml_halt_does_not_report_terminal_before_the_result_can(portal_client,
     status = portal_client.get("/workflows/runs/int-yaml-halt").json()
     result = portal_client.get("/workflows/runs/int-yaml-halt/result").json()
     assert (status["state"], result["state"]) == ("failed", "failed")
+
+
+@pytest.mark.parametrize(
+    ("workflow", "spec", "leaf", "expected"),
+    [
+        ("wf-int", _YAML_SPEC, _instant_yaml_leaf, "completed"),
+        ("wf-int-halt", _YAML_HALT_SPEC, _failing_yaml_leaf, "failed"),
+    ],
+)
+def test_yaml_inspection_reads_the_terminal_journal_before_the_live_record_settles(
+    portal_client, monkeypatch, workflow, spec, leaf, expected
+):
+    _point_spec(monkeypatch, spec)
+    monkeypatch.setattr(workflow_service, "run_agent_step", leaf())
+    written, release = threading.Event(), threading.Event()
+    real_journal = workflow_service._journal_run_state
+
+    def pause_after_write(record, state):
+        real_journal(record, state)
+        written.set()
+        assert release.wait(30), "the test never released the journal worker"
+
+    monkeypatch.setattr(workflow_service, "_journal_run_state", pause_after_write)
+    path = "/workflows/runs/int-yaml-committed"
+    try:
+        _submit(portal_client, workflow, "int-yaml-committed")
+        assert written.wait(30), "the YAML run never committed its terminal state"
+        assert workflow_service.run_registry["int-yaml-committed"].state.value == "running"
+        assert portal_client.get(f"{path}/result").json()["state"] == expected
+        assert portal_client.get(path).json()["state"] == expected
+    finally:
+        release.set()
 
 
 def test_yaml_boundary_cancel_does_not_report_terminal_before_the_result_can(

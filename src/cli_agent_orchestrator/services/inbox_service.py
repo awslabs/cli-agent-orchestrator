@@ -848,7 +848,7 @@ class InboxService:
         sent_at = status_monitor.last_input_at(terminal_id)
         if sent_at is None or sent_at > typed_at:  # a key or a direct send since, not ours
             return False
-        return time.monotonic() - sent_at < INBOX_SUBMIT_CONFIRM_TIMEOUT
+        return time.monotonic() < sent_at + INBOX_SUBMIT_CONFIRM_TIMEOUT
 
     def _next_batch(
         self, terminal_id: str, first: InboxMessage, now: datetime, tag: str

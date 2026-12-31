@@ -161,6 +161,8 @@ class ScriptRunRecord:
     # record, keyed by the generation-fenced run id, is the source. None for an
     # operator-started run.
     caller_id: Optional[str] = None
+    # Inspection may use a terminal row only after any resume has reopened it.
+    journal_reopened: bool = True
 
 
 def run_root_for(env: Optional[Dict[str, str]]) -> Optional[str]:
@@ -1357,21 +1359,11 @@ async def _finalize(
     failure/timeout/cancel NEVER raises — it returns a FAILED/CANCELLED result.
 
     THE JOURNAL WRITE LANDS BEFORE THE LIVE RECORD IS SETTLED, and the order is
-    load-bearing (issue #1514). ``GET /workflows/runs/{id}`` answers from this
-    in-memory record; ``GET /workflows/runs/{id}/result`` answers from the journal
-    row, which is journal-authoritative by contract (FR-6.2, A-5). Settling the
-    record first made the status route report a terminal state for the whole
-    duration of the ``to_thread`` hop and its sqlite commit, so a client that
-    polled the status route to terminal and then fetched the result — which is
-    exactly what ``cao workflow`` and the MCP ``workflow_wait``/``workflow_result``
-    pair do — could read ``running`` with no step outputs for a finished run.
-    Journaling first inverts the window into the harmless direction: while the
-    write is in flight the status route still says ``running``, so no route
-    advertises a terminal state the result route cannot yet answer. The reverse
-    gap (journal landed, record not yet updated) cannot be cancelled into a
-    contradiction either: ``finished_at`` is set here before the await, and
-    ``cancel_script_run`` and the cancel route both refuse a run whose settlement
-    has begun, so the status route simply converges microseconds later.
+    load-bearing (issue #1514). The result route reads the journal row, which is
+    authoritative by contract (FR-6.2, A-5). Settling the record first let a CLI
+    or MCP client read a terminal status and then fetch a still-running result.
+    Status can read the terminal row as soon as it commits, while the live record
+    is still settling. Both cancel paths refuse once ``finished_at`` is set.
     """
     record.finished_at = _now()
     await asyncio.to_thread(_journal_run_state, record, state, _sanitise_error(error), kind)
@@ -2200,6 +2192,7 @@ async def resume_script_run(
             finished_at=None,
             tier="script",
             working_directory=working_directory,
+            journal_reopened=False,
             # The ORIGINAL starter (journaled) keeps bounding the re-run steps; a
             # resume by a different actor must not widen them. Only a run started
             # with no caller takes the resumer's bound.
@@ -2252,6 +2245,7 @@ async def resume_script_run(
         # No await from the final admission check through registration until the child is forked.
         try:
             workflow_journal.update_run_state(run_id, RunState.RUNNING.value, None)
+            record.journal_reopened = True
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal reopen write is best-effort; live floor serves (INV-4)
@@ -2432,9 +2426,8 @@ async def cancel_script_run(record: ScriptRunRecord) -> None:
 
         # 4. THEN journal CANCELLED (retained -> resumable for scripts, BR-18), and only
         #    then settle the LIVE record. Same order as ``_finalize``, for the same
-        #    reason (issue #1514): the status route reads the record and the result
-        #    route reads the journal, so the record must never publish a terminal state
-        #    the journal cannot answer yet.
+        #    reason (issue #1514): inspection can read the terminal row as soon as
+        #    the result can answer it.
         record.finished_at = _now()
         from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
