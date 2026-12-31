@@ -261,8 +261,8 @@ The design behind the `release-deploy` environment and the three jobs that decla
     To change one of these, change the named set or the rule in the same PR. A rule
     holds `environment` too: without `release-deploy`, no step may get the key. Only the pin
     holds the rest, such as `permissions`, `needs`, `concurrency`, the job's `if`, and the
-    values of `BASE_SHA` and `VERSION`. For `proof`, the rules below also hold `permissions`
-    and the job's `if`.
+    values of `BASE_SHA` and `VERSION`. For `proof`, the rules below also hold `permissions`,
+    the job's `if` and its need for `source`.
   - **Updating a pin does not lift these rules** either. They are separate named tests in
     the same file, which read the workflows and not the pins:
     - in every job that names the key, `source` included, no step sets `if`,
@@ -276,7 +276,11 @@ The design behind the `release-deploy` environment and the three jobs that decla
       before it runs the push, and every push in `proof` runs through it. The script is
       compared whole from its first command to the end of that check;
     - `proof` uses the key only on the SSH address of this repository. The step that pushes
-      names it in `REMOTE`, and that value is compared whole.
+      names it in `REMOTE`, and that value is compared whole;
+    - `source` reports a key that is visible outside the environment, and fails for it when
+      `require_environment_source` is set. It has one step, which is compared whole. The job
+      runs on `ubuntu-latest` and has only the keys in `SOURCE_JOB_KEYS`, so no `container`,
+      `env` or `environment`. `proof` needs it.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package

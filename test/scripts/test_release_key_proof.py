@@ -107,6 +107,35 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 {THE_KEY_CHECK}"""
+# The one step of `source`, whole. It must report a key that is visible outside the
+# environment, and fail for it in a strict run.
+SOURCE_STEP = {
+    "name": "Look for the key outside the environment",
+    "env": {
+        "KEY_OUTSIDE": KEY_IS_SET,
+        "REQUIRE_ENVIRONMENT_SOURCE": "${{ inputs.require_environment_source }}",
+    },
+    "run": """\
+if [ "$KEY_OUTSIDE" != "true" ]; then
+  echo "No RELEASE_DEPLOY_KEY is visible outside the release-deploy environment." \
+>> "$GITHUB_STEP_SUMMARY"
+  echo "A green proof job below means the environment itself holds a working key." \
+>> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+message="RELEASE_DEPLOY_KEY is also visible outside the release-deploy environment \
+(a repository or organization secret). A green proof job shows that a key works, \
+not that the environment holds it."
+echo "$message" >> "$GITHUB_STEP_SUMMARY"
+if [ "$REQUIRE_ENVIRONMENT_SOURCE" = "true" ]; then
+  echo "::error::$message"
+  exit 1
+fi
+echo "::warning::$message"
+""",
+}
+# Every key that `source` may have. Left out, among others: `container`, `env`, `environment`.
+SOURCE_JOB_KEYS = {"name", "if", "runs-on", "timeout-minutes", "permissions", "steps"}
 SSH_REMOTE = "git@github.com:${{ github.repository }}.git"
 THIS_REPOSITORY = "github.repository == 'awslabs/cli-agent-orchestrator'"
 KEY_TRAP = "trap 'rm -f -- \"$key_file\"' EXIT"
@@ -959,6 +988,31 @@ def the_proof_uses_the_key_only_on_an_ssh_remote(tree: Tree) -> None:
         assert '"$REMOTE"' in run, f"{rule}: {label!r} does not use REMOTE"
 
 
+def the_proof_workflow_reports_a_key_outside_the_environment(tree: Tree) -> None:
+    """Holds for the reviewed copies too. ``proof`` cannot tell where its key came from. Only
+    ``source`` can, and rotating the key relies on its strict run to fail while a repository
+    or organization secret is left.
+
+    The step is compared whole, but for the keys that the rules on skipping and on the shell
+    refuse. An image, or a variable for the whole job, could change what the same text does.
+    """
+    rule = f"{PROOF_FILE}: job 'source' must report a key outside the environment"
+    jobs = tree.workflows[PROOF_FILE]["jobs"]
+    source = jobs.get("source", {})
+    other = set(source) - SOURCE_JOB_KEYS
+    assert not other, f"{rule}: it may not set {sorted(other)}"
+    assert source.get("runs-on") == "ubuntu-latest", f"{rule}: it runs on another runner"
+    covered = ("if", "continue-on-error", "shell")
+    steps = [
+        {key: value for key, value in step.items() if key not in covered}
+        for step in source.get("steps", [])
+    ]
+    assert steps == [SOURCE_STEP], f"{rule}: its one step must be exactly SOURCE_STEP"
+    needs = jobs.get("proof", {}).get("needs") or []
+    needed = {needs} if isinstance(needs, str) else set(needs)
+    assert "source" in needed, f"{rule}: job 'proof' must need it, not only {sorted(needed)}"
+
+
 def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None:
     """Holds for the reviewed copies too. It sees only the word ``push`` in a ``run``.
 
@@ -1052,6 +1106,7 @@ GUARDS: Tuple[Callable[[Tree], None], ...] = (
     the_proof_workflow_runs_only_in_this_repository,
     the_proof_checks_that_the_key_is_set_before_its_push,
     the_proof_uses_the_key_only_on_an_ssh_remote,
+    the_proof_workflow_reports_a_key_outside_the_environment,
     the_only_push_named_in_the_proof_workflow_is_the_dry_run,
     the_proof_workflow_has_only_the_known_jobs,
     the_proof_workflow_names_no_other_secret,
@@ -1119,6 +1174,7 @@ PROOF_READ_ONLY = the_proof_workflow_holds_no_write_permission
 PROOF_REPOSITORY = the_proof_workflow_runs_only_in_this_repository
 PROOF_KEY_CHECK = the_proof_checks_that_the_key_is_set_before_its_push
 PROOF_SSH = the_proof_uses_the_key_only_on_an_ssh_remote
+PROOF_SOURCE = the_proof_workflow_reports_a_key_outside_the_environment
 PROOF_PUSH = the_only_push_named_in_the_proof_workflow_is_the_dry_run
 PROOF_JOBS = the_proof_workflow_has_only_the_known_jobs
 PROOF_SECRETS = the_proof_workflow_names_no_other_secret
@@ -1219,6 +1275,15 @@ def _edit_key_script(old: str, new: str) -> Mutation:
     def mutate(tree: Tree) -> None:
         assert tree.key_script.count(old) == 1
         tree.key_script = tree.key_script.replace(old, new)
+
+    return mutate
+
+
+def _edit_source(old: str, new: str) -> Mutation:
+    def mutate(tree: Tree) -> None:
+        (step,) = tree.job(*SOURCE)["steps"]
+        assert step["run"].count(old) == 1
+        step["run"] = step["run"].replace(old, new)
 
     return mutate
 
@@ -1339,7 +1404,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     "repin-job-concurrency": (_set_job(REPIN, concurrency="other"), {JOB}),
     "source-in-the-environment": (
         _set_job(SOURCE, environment="release-deploy"),
-        {JOB, PLACEMENT},
+        {JOB, PLACEMENT, PROOF_SOURCE},
     ),
     # The steps.
     "release-git-push-step": (_add_step(RELEASE, GIT_PUSH_STEP), {JOB, COMMANDS}),
@@ -1445,7 +1510,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "key-outside-the-environment-copies-updated": (
         _with_copies_updated(_add_step(SOURCE, {**KEY_ENV_STEP, "env": {"DEPLOY_KEY": KEY_VALUE}})),
-        {PLACEMENT},
+        {PLACEMENT, PROOF_SOURCE},
     ),
     "proof-push-copies-updated": (
         _with_copies_updated(_add_step(PROOF, GIT_PUSH_STEP)),
@@ -1736,7 +1801,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
             (RELEASE, RELEASE_CHECK, {KNOWN_KEYS, CHECKED}),
             (REPIN, "Check the repin bundle", {KNOWN_KEYS, CHECKED}),
             (PROOF, PROOF_DRY_RUN, {KNOWN_KEYS, CHECKED}),
-            (SOURCE, "Look for the key outside the environment", set()),
+            (SOURCE, SOURCE_STEP["name"], set()),
         )
         for setting, value, guard in (
             ("if", "always()", NO_SKIP),
@@ -1828,6 +1893,20 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
         _with_copies_updated(_add_step(PROOF, READ_STEP, before=PROOF_DRY_RUN)),
         {PROOF_SSH, COMMANDS},
     ),
+    # In each, a key outside the environment would no longer be reported, or not fail the run.
+    **{
+        f"source-{name}-copies-updated": (_with_copies_updated(change), {PROOF_SOURCE})
+        for name, change in (
+            ("strict-exits-0", _edit_source("  exit 1\n", "  exit 0\n")),
+            ("exits-0-first", _edit_source('if [ "$KEY_OUTSIDE"', 'exit 0\nif [ "$KEY_OUTSIDE"')),
+            ("is-told-no", _set_env(SOURCE, SOURCE_STEP["name"], "KEY_OUTSIDE", "false")),
+            ("in-a-container", _set_job(SOURCE, container=IMAGE)),
+            ("job-env-bash-env", _set_job(SOURCE, env=BASH_ENV)),
+            ("self-hosted", _set_job(SOURCE, **{"runs-on": "self-hosted"})),
+            ("step-before", _add_step(SOURCE, SCRIPT_STEP, before=SOURCE_STEP["name"])),
+            ("not-needed-by-the-proof", _set_job(PROOF, needs=["build-bundle"])),
+        )
+    },
     # Places that hold no reviewed copy.
     "proof-third-job": (_add_job(PROOF_FILE, SCRIPT_STEP), {PROOF_JOBS}),
     "key-in-another-workflows-env": (
