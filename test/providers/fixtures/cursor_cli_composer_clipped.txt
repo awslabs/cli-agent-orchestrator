@@ -1,0 +1,17 @@
+  Cursor Agent
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+
+
+  → Step 7 of the migration.
+    Step 8 of the migration.
+    Step 9 of the migration.
+    Step 10 of the migration.
+    Step 11 of the migration.
+    Step 12 of the migration.
+
+
+  Auto                                                                                        Run Everything
+  ~/work/sample-project-directory · demo-branch

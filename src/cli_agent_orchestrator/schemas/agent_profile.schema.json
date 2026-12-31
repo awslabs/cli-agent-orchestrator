@@ -96,10 +96,17 @@
       "minLength": 1
     },
     "codexConfig": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "model_auto_compact_token_limit": {"type": ["integer", "null"], "minimum": 1}
+      }
     },
     "claudeConfig": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "prompt_cache_ttl": {"enum": ["5m", "1h", null]},
+        "auto_compact_tokens": {"type": ["integer", "null"], "minimum": 100000}
+      }
     },
     "kiroConfig": {
       "type": "object"

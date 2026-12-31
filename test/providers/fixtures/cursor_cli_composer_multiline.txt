@@ -1,0 +1,15 @@
+  Cursor Agent
+  v2026.12.23-045d656
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+
+
+  → Run the migration once.
+      Then report the row counts.
+
+    Do not retry on failure.
+
+
+  Auto                                                                                        Run Everything
+  /work/sample
