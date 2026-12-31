@@ -106,7 +106,10 @@ class TestRedactableTail:
         can fill a gap that has no bound, and no keyword part is longer than
         ``_KEYWORD_MAX_CHARS``. ``_LOST_MATCH`` relies on the first two as well. Check them
         for the new pattern, add its keyword to ``_MATCH_STARTS`` in ``secret_gate`` and to
-        ``CONTEXTS``, ``LOST`` and ``KEYWORDS`` here, then update this list.
+        ``CONTEXTS``, ``LOST`` and ``KEYWORDS`` here, then update this list. The second search
+        of ``redact_secrets`` has its own lists in ``secret_gate``. Add the keyword there too:
+        to ``_TOKEN_WORDS`` or ``_PASSWORD_WORDS``, from which ``_KEYWORD_AT_END`` and
+        ``_KEYWORD_OR_BLANK`` are built.
         """
         found = {
             name: pattern.pattern

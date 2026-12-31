@@ -647,6 +647,48 @@ def test_ordinary_text_with_an_emoji_does_not_pay_for_the_second_search(monkeypa
         redact_secrets(f"{text}token\n{VALUE}\n")
 
 
+class TestTheKeywordLists:
+    """The second search has its own copy of the keywords of two patterns."""
+
+    def test_the_second_search_knows_every_keyword_of_the_patterns(self):
+        """If this fails, a pattern changed and the lists above ``_overlapping_matches`` did not.
+
+        A keyword that is missing there is not redacted after a match that ends in it.
+        """
+        words = {"bearer_token": "_TOKEN_WORDS", "secret_assignment": "_PASSWORD_WORDS"}
+        # The patterns whose value goes on to the next blank.
+        found = {
+            name: re.sub(r"\(\?i\)(\(\?:[^()]*\)).*", r"\1", pattern.pattern)
+            for name, pattern in secret_gate._SECRET_PATTERNS
+            if r"\S" in pattern.pattern
+        }
+        assert found == {name: getattr(secret_gate, words[name]) for name in found}
+        assert set(found) == set(words) == set(secret_gate._KEYWORD_AT_END)
+        # Both expressions are built from the two lists.
+        for name, keywords in found.items():
+            assert keywords in secret_gate._KEYWORD_AT_END[name].pattern
+            assert keywords in secret_gate._KEYWORD_OR_BLANK.pattern
+
+    @pytest.mark.parametrize(
+        "name, old, new",
+        [
+            ("bearer_token", "|token)", "|token|passkey)"),
+            ("bearer_token", "(?:bearer", "(?:bearer|passkey"),
+            ("secret_assignment", "|pwd)", "|pwd|passphrase)"),
+            ("jwt", "eyJ", r"(?:jwt)\s\S{9,}|eyJ"),
+        ],
+    )
+    def test_the_check_above_sees_a_new_keyword(self, monkeypatch, name, old, new):
+        changed = [
+            (key, re.compile(pattern.pattern.replace(old, new, 1)) if key == name else pattern)
+            for key, pattern in secret_gate._SECRET_PATTERNS
+        ]
+        assert changed != secret_gate._SECRET_PATTERNS
+        monkeypatch.setattr(secret_gate, "_SECRET_PATTERNS", changed)
+        with pytest.raises((AssertionError, KeyError), match=name):
+            self.test_the_second_search_knows_every_keyword_of_the_patterns()
+
+
 def _visible(text, offsets):
     """Offsets into the text without any invisible character."""
     content = _strip_invisible_inside_matches(text)
