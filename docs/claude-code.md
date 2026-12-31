@@ -201,6 +201,9 @@ default).
   than the pane being back at its shell. CAO logs a warning and finishes the launch. The
   deadline is not extended. Without that evidence the launch fails as before.
 
+If a launch does fail, the agents it already started are kept. See
+[When a launch fails while it starts](terminal-lifecycle.md#when-a-launch-fails-while-it-starts).
+
 ### After Claude Code exits
 
 When Claude Code has exited and its pane is back at the shell, CAO refuses messages and keys
@@ -208,13 +211,17 @@ for that terminal instead of typing them into the shell. `POST /terminals/{id}/i
 key routes answer 409, and a queued inbox message becomes `failed`. Start `claude` again in
 the same pane and the terminal takes messages again.
 
-CAO sees the exit by the name of the pane's foreground process. If your `claude` is a wrapper
-script, start the real program with `exec` as its last line (`exec /path/to/claude "$@"`).
-Without `exec`, the pane can show the same name while Claude Code runs as after it exits. CAO
-then has no such check and types messages as before.
+CAO sees the exit by the name of the pane's foreground process. It reads the name of the
+shell before the launch, and once more when Claude Code is ready. It records the shell's name
+only if the two names differ. If they are the same, or one cannot be read, the terminal has no
+such check and CAO types messages as before.
 
-If a launch does fail, the agents it already started are kept. See
-[When a launch fails while it starts](terminal-lifecycle.md#when-a-launch-fails-while-it-starts).
+If your `claude` is a wrapper script, start the real program with `exec` as its last line
+(`exec /path/to/claude "$@"`). Without `exec`, the pane can show `bash` while Claude Code runs:
+
+- At the first launch, the terminal then gets no check.
+- If CAO started `claude` directly and you later start it again in the same pane through such
+  a script, CAO takes it for the shell and refuses messages while Claude Code runs.
 
 ## Implementation Notes
 

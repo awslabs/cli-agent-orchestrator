@@ -1774,14 +1774,14 @@ class KiroCliProvider(BaseProvider):
 
         # Check 3: If no idle prompt found, determine if kiro is still running.
         # Compare current pane command against the shell captured before kiro launched.
-        # If they match, kiro has exited and the shell is showing again → ERROR:
-        # the terminal cannot take a task, and the input guard refuses one (#1018).
+        # If they match, kiro has exited and the shell is showing again → IDLE.
         #
         # Gated on self._initialized: between send_keys("kiro-cli chat ...")
         # and the moment kiro-cli exec's, the pane's current command still
         # matches shell_baseline ("zsh"), and the buffer hasn't shown any
-        # idle prompt yet. Without this gate, get_status() reports an exit
-        # immediately after launch, while Kiro is still starting.
+        # idle prompt yet. Without this gate, get_status() returns IDLE
+        # immediately after launch, which lets pre-init pastes get absorbed
+        # by Kiro's boot screen and silently dropped.
         #
         # Kiro does not draw the idle prompt while a permission dialog is open,
         # so an open dialog whose blocked report has left the buffer (full-screen
@@ -1790,7 +1790,7 @@ class KiroCliProvider(BaseProvider):
         # lines, unless Kiro's last report says the prompt has ended.
         if not has_idle_prompt and not has_new_tui_idle:
             if self._initialized and self.shell_baseline and self._exited_to_shell():
-                return TerminalStatus.ERROR
+                return TerminalStatus.IDLE
             if not kiro_reports_unblocked:
                 dialog_region = "\n".join(lines[-PERMISSION_DIALOG_BOTTOM_LINES:])
                 if re.search(TUI_PERMISSION_PATTERN, dialog_region):

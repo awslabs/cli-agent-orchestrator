@@ -7,6 +7,9 @@ without ``exec`` shows ``bash`` for its whole life and must still get its input.
 
 The provider's ``initialize()``, the database row, the status monitor, the inbox,
 the HTTP routes and the CLI command are the real ones. The backend only records.
+``launch()`` writes the shell name to the row itself, as ``create_terminal`` does.
+``provider-rebuilt`` builds the provider object again from the row, as after a server
+restart; the server itself, its monitor and the screen are not restarted.
 """
 
 import asyncio
@@ -95,8 +98,8 @@ class Pane:
         # The screen still reads as ready, so the status alone does not stop input.
         assert status_monitor.get_status(self.id) == TerminalStatus.IDLE
 
-    def restart_server(self):
-        """Forget the provider object; the next lookup rebuilds it from the row."""
+    def rebuild_provider(self):
+        """Forget only the provider object; the next lookup builds it again from the row."""
         provider_manager._providers.pop(self.id)
 
 
@@ -145,12 +148,12 @@ def _session_send(cao, pane):
 
 
 class TestAfterClaudeExits:
-    @pytest.fixture(autouse=True, params=["same-server", "after-a-restart"])
+    @pytest.fixture(autouse=True, params=["same-provider", "provider-rebuilt"])
     def _exited(self, request, pane):
         pane.launch()
         pane.exit_to_shell()
-        if request.param == "after-a-restart":
-            pane.restart_server()
+        if request.param == "provider-rebuilt":
+            pane.rebuild_provider()
 
     def test_inbox_message_is_not_typed(self, pane):
         assert _inbox(pane) == "failed"
@@ -191,10 +194,10 @@ class TestWhileClaudeRuns:
     def _running(self, request, pane):
         pane.launch(**RUNNING[request.param])
 
-    @pytest.fixture(autouse=True, params=["same-server", "after-a-restart"])
-    def _restart(self, request, _running, pane):
-        if request.param == "after-a-restart":
-            pane.restart_server()
+    @pytest.fixture(autouse=True, params=["same-provider", "provider-rebuilt"])
+    def _rebuilt(self, request, _running, pane):
+        if request.param == "provider-rebuilt":
+            pane.rebuild_provider()
 
     def test_inbox_message_is_typed(self, pane):
         assert _inbox(pane) == "delivered"

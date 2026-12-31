@@ -2134,8 +2134,11 @@ class ClaudeCodeProvider(BaseProvider):
         ``claude`` that is a bash script which does not ``exec`` the real program
         shows ``bash`` for its whole life. So this runs once Claude is ready and
         compares the two names. If they are equal, or one could not be read, the
-        guard stays off and input is delivered as before: a running agent must
-        never be refused.
+        guard stays off and input is delivered as before.
+
+        The name stays the one of this launch. If a person later starts Claude
+        again in the pane through such a script, its input is refused, as for
+        Codex.
         """
         current = self._read_pane_command()
         if self._launch_shell and current and current != self._launch_shell:

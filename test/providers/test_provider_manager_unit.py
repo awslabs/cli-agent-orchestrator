@@ -562,7 +562,7 @@ def test_get_provider_restores_shell_baseline_from_metadata():
 
 def test_get_provider_marks_kiro_initialized_on_restore():
     """Restoration path must set _initialized=True so KiroCliProvider's
-    post-launch exit check trusts the restored baseline.
+    post-launch shell-baseline IDLE check trusts the restored baseline.
 
     Without this, a terminal restored from the DB after cao-server restart
     would have shell_baseline set but _initialized=False, and get_status()

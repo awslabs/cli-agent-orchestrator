@@ -16,7 +16,6 @@ import pytest
 from cli_agent_orchestrator.models.kiro_engine import KiroEngine
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider, kiro_v3_dialog
-from cli_agent_orchestrator.services.status_monitor import StatusMonitor
 
 FIXTURES = Path(__file__).parent / "fixtures"
 W = TerminalStatus.WAITING_USER_ANSWER
@@ -70,34 +69,7 @@ def test_exit_to_the_shell_is_detected(fixture):
     provider.shell_baseline = "zsh"
     with patch("cli_agent_orchestrator.providers.kiro_cli.get_backend") as backend:
         backend.return_value.get_pane_current_command.return_value = "zsh"
-        assert provider.get_status(_screen(fixture)) == TerminalStatus.ERROR
-
-
-def test_a_relaunched_kiro_is_ready_again_after_an_exit():
-    """ERROR for an exit does not stick to a terminal whose Kiro runs again (#2132)."""
-    provider = _provider()
-    provider._initialized = True
-    provider.shell_baseline = "zsh"
-    monitor = StatusMonitor()
-    with (
-        patch("cli_agent_orchestrator.providers.kiro_cli.EXIT_CHECK_INTERVAL_S", 0),
-        patch("cli_agent_orchestrator.backends.registry._backend") as backend,
-        patch(
-            "cli_agent_orchestrator.providers.manager.provider_manager.get_provider",
-            return_value=provider,
-        ),
-    ):
-        backend.supports_event_inbox.return_value = False
-        backend.get_native_status.return_value = None
-        front = backend.get_pane_current_command
-        front.return_value = "zsh"
-        monitor._process_chunk("t2132", _screen("exit_after").replace("\n", "\r\n"))
-        assert monitor.get_status("t2132") == TerminalStatus.ERROR
-
-        front.return_value = "kiro-cli"
-        monitor._process_chunk("t2132", "\x1b[2J\x1b[H" + _screen("idle").replace("\n", "\r\n"))
-        # The earlier answer is still in the buffer, so ready can read as either.
-        assert monitor.get_status("t2132") in {TerminalStatus.IDLE, TerminalStatus.COMPLETED}
+        assert provider.get_status(_screen(fixture)) == TerminalStatus.IDLE
 
 
 @pytest.mark.parametrize(
@@ -185,7 +157,7 @@ def test_program_status_exit_to_shell_ends_permission_block(engine):
     history = "\x1b]7501;state=blocked:kind=permission:app=kiro-cli\x07\n"
     with patch("cli_agent_orchestrator.providers.kiro_cli.get_backend") as backend:
         backend.return_value.get_pane_current_command.return_value = "zsh"
-        assert provider.get_status(history + _screen("exit_after")) == TerminalStatus.ERROR
+        assert provider.get_status(history + _screen("exit_after")) == TerminalStatus.IDLE
 
 
 @pytest.mark.parametrize("engine", [KiroEngine.V2, KiroEngine.V3])
