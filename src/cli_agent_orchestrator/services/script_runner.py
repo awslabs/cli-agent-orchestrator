@@ -1115,7 +1115,10 @@ def record_step_completion(
         st.attempts += 1
         st.produces = None
         # A refused rerun can settle before the terminal-ready callback.
-        # Only this attempt's successful workflow_return may publish output.
+        # Discard only that exact cached result, never another terminal's output.
+        if terminal_id is None and st.output is not None:
+            if step_output_store.get(run_id, step_id) is st.output:
+                step_output_store.delete(run_id, step_id)
         st.output = None
 
         if error is not None:

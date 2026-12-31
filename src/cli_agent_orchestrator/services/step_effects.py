@@ -52,8 +52,9 @@ class StepEffects(BaseModel):
     # A skip replaces the journal state. An absent settlement position alone
     # cannot distinguish a failure from a late successful terminal.
     failed: bool = False
-    # A later failed attempt can be skipped, but it cannot undo a write.
-    last_success: int | None = Field(default=None, ge=1)
+    # Later attempts can fail or follow a redirected symlink. Neither undoes
+    # an earlier successful write to the original target.
+    prior_writes: dict[Digest, Annotated[int, Field(ge=1)]] = Field(default_factory=dict)
 
     def declare(self, directory: str, snapshot: list[tuple[dict, dict]]) -> None:
         for check, baseline in snapshot:
@@ -84,7 +85,10 @@ class StepEffects(BaseModel):
         if prior is None:
             return
         self.first = prior.first
-        self.last_success = prior.settled or prior.last_success
+        self.prior_writes = prior.prior_writes
+        if prior.settled is not None:
+            for key in prior.files:
+                self.prior_writes[key] = prior.settled
         if not self.files:
             # A refused preflight never took a snapshot. Keep the declarations
             # so the journal records this as a failed attempt of the same writer.
@@ -138,7 +142,7 @@ def _writers(
             _halt(writer, "the stored file evidence is unreadable")
         if writer == step_id and effects.files.keys() != keys:
             _halt(step_id, "the recorded files do not match the step directory and declaration")
-        if keys.intersection(effects.files):
+        if keys.intersection(effects.files) or keys.intersection(effects.prior_writes):
             # Older servers can increment attempts without replacing this column.
             if state == "running" or effects.attempt != attempts:
                 _halt(writer, "file evidence does not match the current attempt")
@@ -209,17 +213,13 @@ def verify_replay(
         keys[key] = index, check
 
     writers = _writers(run_id, step_id, set(keys), expected)
-    # A failed step can replay its failure after a skip. Its previous successful
-    # write still invalidates a downstream result that predates that write.
+    # The latest attempt may no longer name the original file. Check the
+    # last successful write at each target, even after a failed attempt is skipped.
     current = writers[step_id][1]
     if not current.failed and current.started is not None:
-        for state, other in writers.values():
-            if (
-                state == "replay_authorized"
-                and other.failed
-                and other.first <= current.first
-                and other.last_success is not None
-                and other.last_success > current.started
+        for _, other in writers.values():
+            if other.first <= current.first and any(
+                other.prior_writes.get(key, 0) > current.started for key in keys
             ):
                 _halt(step_id, "an earlier step rewrote a shared file. Restore inputs and rerun")
 

@@ -1954,6 +1954,7 @@ class TestProducesInAScript:
         created.assert_not_awaited()
         assert workflow_journal.get_step(run, "s1").output_json is None
         assert workflow_service.run_registry[run].step_states["s1"].output is None
+        assert script_runner.step_output_store.get(run, "s1") is None
 
     def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
         """The way out that the authoring guide names for a step that wrote only some files."""
@@ -2175,6 +2176,46 @@ class TestProducesInAScript:
                 assert edit.status_code == 409
                 detail = edit.json()["detail"]
                 assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+            else:
+                assert edit.json()["replayed"] is True
+        created.assert_not_awaited()
+
+    @pytest.mark.parametrize("rewritten", [False, True])
+    @pytest.mark.parametrize("fail", [False, True])
+    def test_redirected_draft_preserves_the_order_at_its_old_target(
+        self, client, tmp_path, run, rewritten, fail
+    ):
+        plan, alias = tmp_path / "plan", tmp_path / "alias"
+        alias.symlink_to("plan")
+
+        def call(step):
+            path = "alias" if step == "draft" else "plan"
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE, json=_body(env_vars=_env(run, step), produces=[path])
+            )
+
+        with self._agent(writes=lambda: alias.write_text("one")):
+            assert call("draft").status_code == 200
+        with self._agent(writes=lambda: plan.write_text("two")):
+            assert call("edit").status_code == 200
+        if rewritten:
+            plan.unlink()
+            workflow_journal.apply_decisions(run, {"draft": "rerun"})
+            with self._agent(writes=lambda: alias.write_text("two")):
+                assert call("draft").status_code == 200
+
+        alias.unlink()
+        alias.symlink_to("other")
+        workflow_journal.apply_decisions(run, {"draft": "rerun"})
+        with self._agent(writes=lambda: None if fail else alias.write_text("elsewhere")):
+            assert call("draft").status_code == (502 if fail else 200)
+        if fail:
+            workflow_journal.apply_decisions(run, {"draft": "skip"})
+        with self._agent() as created:
+            edit = call("edit")
+            if rewritten:
+                assert edit.status_code == 409
+                assert edit.json()["detail"]["rule"] == "produces_unverifiable"
             else:
                 assert edit.json()["replayed"] is True
         created.assert_not_awaited()
