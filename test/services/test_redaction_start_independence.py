@@ -260,17 +260,41 @@ PWD = "pass" + "word"
         (f"pwd=passwd=\r{VALUE}\u200b", f"{M_PASSWORD}\r{VALUE}\u200b"),
         # A long match and a shorter one inside it, both over a line end.
         (f"api_key\nawsaccess\n{AWS_VALUE}[\ufe0f{PWD} =hunter2x", M_PASSWORD),
-        # An invisible character before a match is not inside it, and its place is counted without
-        # the ones before it.
+        # An invisible character before a match is not inside it.
         (
             f"\ufeff{'sk'}-ant-{VALUE[:17]}token {VALUE[:16]}",
             f"\ufeff[REDACTED:anthropic_api_key] {VALUE[:16]}",
         ),
         ("\u200d\u034fpwd:secret= hunter2", f"\u200d\u034f{M_PASSWORD} hunter2"),
-        # A match that is kept goes on after the end of a hidden range that starts later.
+        # The place of an invisible character is counted without the ones before it.
         (
-            f"api_ke\ufeffy:awssecret\r{AWS_VALUE}={'xa'}pp-0-{VALUE[:9]}-api_key\r{VALUE[:16]}",
-            M_TOKEN,
+            "\u00ad" * 60 + f"{'sk'}-admin-{VALUE[:20]}api_key\n{VALUE[:12]}bearer\u200d\n{VALUE}",
+            "\u00ad" * 60 + f"[REDACTED:openai_api_key]\n{VALUE[:12]}{M_TOKEN}",
+        ),
+        # All on one line: as in the cascade, also with an invisible character in the value.
+        (
+            f"api_key {VALUE}token {VALUE[:12]}\u200b{VALUE}",
+            f"{M_TOKEN} {VALUE[:12]}\u200b{VALUE}",
+        ),
+        # The same after a chain on other lines.
+        (
+            f"token\n{VALUE}\napi_key {VALUE}token {VALUE[:12]}\u200b{VALUE}",
+            f"{M_TOKEN}\n{M_TOKEN} {VALUE[:12]}\u200b{VALUE}",
+        ),
+        # An invisible character on another line, or right after the match, changes nothing.
+        (
+            f"bearer=\u200e{VALUE[:8]}secret:\napi_key {VALUE[:9]}api_key:\n{VALUE[:16]}",
+            f"{M_TOKEN}\n{M_TOKEN}\n{VALUE[:16]}",
+        ),
+        (
+            f"bearer=\u200e{VALUE[:9]}{PWD}:\napi_key {VALUE[:9]}api_key::\u200e\n{VALUE[:16]}",
+            f"{M_TOKEN}\n{M_TOKEN}\n{VALUE[:16]}",
+        ),
+        (f"secretaccesskey:\n{AWS_VALUE}\u2060", f"{M_AWS}\u2060"),
+        # The value on the third line has one inside its keyword.
+        (
+            f"\u2060bearer:{VALUE[:9]}{PWD}:\nbearer::={VALUE[:10]}api_key\r{VALUE[:10]}api_ke\u202ey",
+            f"\u2060{M_TOKEN}\n{M_TOKEN}",
         ),
         # Also the same line, and the character after the value changes nothing.
         (f"api_key:{VALUE}{PWD}:\nhunter2x\u202e", f"{M_TOKEN}\nhunter2x\u202e"),
@@ -588,6 +612,10 @@ class TestVaultReport:
 
     CHAIN = names("api_token", 2) + VALUE + "\n"
 
+    def test_an_added_span_starts_at_the_line_that_needs_it(self):
+        found = fingerprint_secrets(f"awspwd:secret\n{AWS_VALUE}\u2060,")
+        assert [span.text for span in found._added] == [f"{AWS_VALUE}\u2060,"]
+
     def test_an_added_span_needs_its_own_acceptance(self):
         found = fingerprint_secrets(self.CHAIN)
         first, second = found.fingerprints
@@ -664,22 +692,17 @@ class TestVaultReport:
         assert ratios[-1] < 8, ratios
 
     def test_a_long_span_blocks_after_a_shorter_one_inside_it(self):
-        text = f"api_key awsco\u202enfigu\u202ere set cret_access {AWS_VALUE}{KEY_ID}"
+        context = VALUE[:31] + "aws" + "Secret"
+        text = f"aws secret token\r{context}={AWS_VALUE}{KEY_ID}"
         _result, matches = self.report(text, "aws_access_key")
-        assert [(match.passed, match.blocked_by) for match in matches] == [
-            (False, "bearer_token"),
-            (False, None),
-            (False, None),
-        ]
+        assert (matches[0].passed, matches[0].blocked_by) == (False, "bearer_token")
 
     def test_a_match_right_after_an_added_span_is_served(self):
-        text = f"secretaccesskey:{AWS_VALUE[:39]}\u2060Q{KEY_ID}"
-        result, matches = self.report(text, "aws_access_key")
-        assert result == f"{M_AWS}{KEY_ID}"
-        assert [(match.passed, match.blocked_by) for match in matches] == [
-            (True, None),
-            (False, None),
-        ]
+        text = f"token\n{KEY_ID}bearer\n{PEM_HEADER}"
+        key_id, header, first, second = fingerprint_secrets(text).fingerprints
+        result, matches = self.report(text, header, first, second)
+        assert result == f"token\n{M_KEY_ID}bearer\n{PEM_HEADER}"
+        assert [match.passed for match in matches] == [False, True, True, True]
 
     def test_the_first_span_that_blocks_is_named(self):
         """Also when it is long and others that end before it start later."""
@@ -779,6 +802,11 @@ class TestFindSecretMatches:
     def test_the_matches_of_one_pattern_are_in_order(self):
         text = f"bearer\n{VALUE}token=\ntoken={VALUE}"
         assert [line for _name, line, _text in find_secret_matches(text)] == [1, 2]
+
+    def test_a_long_match_counts_after_a_shorter_one_inside_it(self):
+        text = f"api_key\nJOa0=e36U5jVpwd:\n{PEM_HEADER}pwd=Q0pwd:\nhunter2"
+        lines = [line for name, line, _ in find_secret_matches(text) if name[:7] == "secret_"]
+        assert lines == [2, 3]
 
     def test_the_match_that_goes_furthest_over_a_line_counts(self):
         text = f"pwd:aws secret\r{AWS_VALUE[:9]}awsaccess{AWS_VALUE[18:]}"

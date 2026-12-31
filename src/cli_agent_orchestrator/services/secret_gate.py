@@ -289,22 +289,31 @@ def _overlapping_matches(name: str, pattern: Pattern[str], text: str) -> Iterato
 
 
 def _matches_from_later_lines(
-    text: str, hidden: Iterable[_Range], invisible: Sequence[int] = ()
+    text: str,
+    hidden: Iterable[_Range],
+    stripped: Iterable[_Range] = (),
+    invisible: Sequence[int] = (),
 ) -> List[_Found]:
     """The matches in ``text`` when it starts at a line that begins inside a ``hidden`` range.
 
     ``text`` has no invisible characters. ``invisible`` holds the places where the content still
-    has some: a match with one inside counts too, because the cascade can not see it. Else, with
-    no line end in a hidden range, the cascade gives the same result from every line start.
+    has some. The cascade can not see a match with one inside, so for such a match the ranges in
+    ``stripped`` count as well: those of the step that removes these characters. With no line end
+    in any range there is nothing to find: the result is the same from every line start.
     """
     # Each entry: start, end, pattern. An entry with no pattern is the rest of a hidden range
-    # after its first line end.
+    # after its first line end, and one with a blank that of a stripped range.
     found = [
         (line_end.end(), end, "")
         for start, end in hidden
         if (line_end := _LINE_BREAK.search(text, start, end)) is not None
     ]
-    if not found and not invisible:
+    found += (
+        (line_end.start(), end, " ")
+        for start, end in stripped
+        if (line_end := _LINE_BREAK.search(text, start, end)) is not None
+    )
+    if not found:
         return []
     joined: List[_Range] = []  # matches that hold a blank, which their marker does not
     text_with_contexts = _KEY_ID.sub(_KEY_ID_CONTEXT, text)
@@ -334,18 +343,20 @@ def _matches_from_later_lines(
             spans = list(_overlapping_matches(name, pattern, text_with_markers))
             found += ((start, end, name) for start, end in spans)
 
-    # Keep what starts in a hidden range after its first line end, or in a match kept before, or
-    # has an invisible character inside.
+    # Keep what starts in a hidden range after its first line end, or in a match kept before.
     kept: List[_Found] = []
-    reach = 0
+    reach = stripped_reach = 0
     over = (0, "")  # of the other matches, the one with the last end: it can go over a line end
     for start, end, name in sorted(found):
         if not name:
             if over[0] > start:
                 kept.append((start, *over))
             reach = max(reach, end)
+        elif name == " ":
+            stripped_reach = max(stripped_reach, end)
         elif start < reach or (
-            bisect.bisect_right(invisible, start) < bisect.bisect_left(invisible, end)
+            start < stripped_reach
+            and bisect.bisect_right(invisible, start) < bisect.bisect_left(invisible, end)
         ):
             kept.append((start, end, name))
             reach = max(reach, end)
@@ -752,16 +763,20 @@ class SecretFingerprints:
         # The search reads the content without the invisible characters that are left in it.
         text = _strip_invisible(content)
         visible: Sequence[int] = range(len(content))  # the offset in the content of each character
-        ranges, invisible = hidden, []
+        ranges = hidden
+        stripped: List[_Range] = []
+        invisible: List[int] = []
         if len(text) < len(content):
             visible = [i for i, ch in enumerate(content) if not _INVISIBLE.match(ch)]
             ranges = [
                 (bisect.bisect_left(visible, i), bisect.bisect_left(visible, j)) for i, j in hidden
             ]
             invisible = [m.start() - i for i, m in enumerate(_INVISIBLE.finditer(content))]
+            for _name, pattern in _SECRET_PATTERNS:
+                stripped += (match.span() for match in pattern.finditer(text))
         starts = [start for start, _end in hidden]
         added: List[_Span] = []
-        for start, end, name in _matches_from_later_lines(text, ranges, invisible):
+        for start, end, name in _matches_from_later_lines(text, ranges, stripped, invisible):
             start, end = visible[start], visible[end - 1] + 1
             i = bisect.bisect_right(starts, start) - 1
             if i < 0 or end > hidden[i][1]:
