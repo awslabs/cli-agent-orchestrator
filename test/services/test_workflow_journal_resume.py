@@ -397,6 +397,60 @@ async def test_resume_reopen_persists_cleared_current_step(monkeypatch, _patched
     assert workflow_journal.get_run("runCur").current_step_id is None
 
 
+@pytest.mark.parametrize(
+    "reopen_fails",
+    [True, False],
+    ids=["reopen-failed-in-same-second", "prior-finish-time-mismatch"],
+)
+@pytest.mark.asyncio
+async def test_resume_status_ignores_a_prior_attempts_terminal_row(monkeypatch, reopen_fails):
+    run_id = "runStatus"
+    spec = _spec()
+    started = "2026-01-01T00:00:00Z"
+    finished = "2026-01-01T00:00:05Z"
+    prior_finish = finished if reopen_fails else "2026-01-01T00:00:04Z"
+    workflow_journal.insert_run(
+        run_id, spec.name, spec.model_dump_json(), "{}", RunState.FAILED.value, started
+    )
+    workflow_journal.insert_steps(run_id, [("s1", StepState.PENDING.value)], started)
+    workflow_journal.update_run_state(run_id, RunState.FAILED.value, prior_finish)
+    prior_row = workflow_journal.get_run(run_id)
+    assert prior_row is not None and prior_row.finished_at == prior_finish
+
+    update_run_state = workflow_journal.update_run_state
+    write_terminal_state = ws._journal_run_state
+
+    def update_unless_reopen_fails(run_id, state, *args, **kwargs):
+        if reopen_fails and state == RunState.RUNNING.value:
+            raise sqlite3.OperationalError("simulated journal reopen failure")
+        return update_run_state(run_id, state, *args, **kwargs)
+
+    def inspect_before_terminal_write(record, state):
+        assert record.finished_at == finished
+        row = workflow_journal.get_run(run_id)
+        assert row is not None
+        if reopen_fails:
+            # The actual row has the prior failure and the same finish time.
+            assert (row.state, row.finished_at) == (RunState.FAILED.value, finished)
+            assert ws.get_run_status(run_id).state == RunState.RUNNING
+        else:
+            # Isolate the finish-time guard by supplying the previous terminal
+            # row to inspection after a successful reopen.
+            assert row.state == RunState.RUNNING.value
+            with monkeypatch.context() as probe:
+                probe.setattr(workflow_journal, "get_run", lambda _run_id: prior_row)
+                assert ws.get_run_status(run_id).state == RunState.RUNNING
+        write_terminal_state(record, state)
+
+    monkeypatch.setattr(ws, "_now", lambda: finished)
+    monkeypatch.setattr(ws, "run_agent_step", AsyncMock(return_value=_ok()))
+    monkeypatch.setattr(workflow_journal, "update_run_state", update_unless_reopen_fails)
+    monkeypatch.setattr(ws, "_journal_run_state", inspect_before_terminal_write)
+
+    assert (await ws.resume_from_last_completed(run_id)).state == RunState.COMPLETED
+    assert ws.get_run_status(run_id).state == RunState.COMPLETED
+
+
 @pytest.mark.asyncio
 async def test_resume_liveness_guard_rejects_live_run(_patched_journal):
     # B4-BR-7a: a run whose drive loop is executing IN THIS PROCESS cannot be

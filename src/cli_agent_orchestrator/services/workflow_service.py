@@ -2007,8 +2007,7 @@ def get_run_status(run_id: str) -> RunStatus:
     record = run_registry.get(run_id)
     row = None
     if record is None or (
-        isinstance(record, RunRecord)
-        and record.state == RunState.RUNNING
+        record.state == RunState.RUNNING
         and record.finished_at is not None
         and record.journal_reopened
     ):
