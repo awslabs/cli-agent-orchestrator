@@ -1925,7 +1925,10 @@ class TestProducesInAScript:
         row = workflow_journal.get_step(run, "s1")
         assert (row.state, row.attempts, row.output_json) == ("completed", 2, None)
 
-    def test_a_refused_rerun_does_not_publish_an_earlier_attempts_output(self, tmp_path, run):
+    @pytest.mark.parametrize("replay_first", [False, True])
+    def test_a_refused_rerun_does_not_publish_an_earlier_attempts_output(
+        self, tmp_path, run, replay_first
+    ):
         from cli_agent_orchestrator.services.step_output_store import record_step_output
 
         plan = tmp_path / "plan.md"
@@ -1942,6 +1945,10 @@ class TestProducesInAScript:
         with self._agent(writes=write):
             call()
         assert workflow_journal.get_step(run, "s1").output_json is not None
+        if replay_first:
+            with self._agent() as created:
+                call()
+            created.assert_not_awaited()
 
         plan.unlink()
         plan.mkdir()
@@ -2218,6 +2225,39 @@ class TestProducesInAScript:
                 assert edit.json()["detail"]["rule"] == "produces_unverifiable"
             else:
                 assert edit.json()["replayed"] is True
+        created.assert_not_awaited()
+
+    def test_skip_after_a_refused_preflight_still_requires_the_original_target(
+        self, client, tmp_path, run
+    ):
+        alias, notes = tmp_path / "alias", tmp_path / "notes"
+        alias.symlink_to("original")
+
+        def call():
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run), produces=["alias", "notes"]),
+            )
+
+        with self._agent(writes=lambda: (alias.write_text("one"), notes.write_text("two"))):
+            assert call().status_code == 200
+        alias.unlink()
+        alias.symlink_to("other")
+        alias.write_text("one")
+        notes.unlink()
+        notes.mkdir()
+        with self._agent() as created:
+            workflow_journal.apply_decisions(run, {"s1": "rerun"})
+            assert call().status_code == 502
+            notes.rmdir()
+            notes.write_text("two")
+            workflow_journal.apply_decisions(run, {"s1": "skip"})
+            halted = call()
+            assert halted.status_code == 409
+            assert halted.json()["detail"]["rule"] == "produces_unverifiable"
+            alias.unlink()
+            alias.symlink_to("original")
+            assert call().json()["status"] == "failed"
         created.assert_not_awaited()
 
     @pytest.mark.parametrize("existing_link", [False, True])

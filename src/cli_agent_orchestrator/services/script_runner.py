@@ -1094,6 +1094,13 @@ def record_step_completion(
     run_id, step_id = step
     record = cast(ScriptRunRecord, run_registry[run_id])
 
+    # Replay reconstructs st.output from JSON. Only the store itself can
+    # identify the cached object that predates this request.
+    previous = record.step_states.get(step_id)
+    cached = None
+    if effects is not None and previous is not None and previous.state != StepState.RUNNING:
+        cached = step_output_store.get(run_id, step_id)
+
     def _settle(
         terminal_id: Optional[str],
         error: Optional[str],
@@ -1116,8 +1123,8 @@ def record_step_completion(
         st.produces = None
         # A refused rerun can settle before the terminal-ready callback.
         # Discard only that exact cached result, never another terminal's output.
-        if terminal_id is None and st.output is not None:
-            if step_output_store.get(run_id, step_id) is st.output:
+        if terminal_id is None and error is not None and cached is not None:
+            if step_output_store.get(run_id, step_id) is cached:
                 step_output_store.delete(run_id, step_id)
         st.output = None
 

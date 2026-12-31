@@ -326,7 +326,10 @@ one on every attempt.
   | `produces_unverifiable` | If a symlink now points elsewhere, restore its original target. If someone changed the file after one writer finished and before the next started, inspect the change. You can accept that gap with `skip` for the named writer. If attempts overlapped or an older server left stale evidence, stop any remaining writers, restore the inputs and authorize a rerun. |
 
   A `skip` accepts the stored result once and leaves the files in place. It cannot
-  waive another writer's checks or establish write order. Even a successful retry can
+  waive another writer's checks or establish write order. If a retry fails before it
+  can inspect the files, the last recorded targets still apply. Restore a redirected
+  symlink before skipping that failure, or rerun the step to verify the new target.
+  Even a successful retry can
   leave the order unknown if the previous attempt was still marked `running` when
   the retry began. Skipping a failed attempt does not undo a previous write. If
   `draft` rewrote the plan after `edit` finished, rerun `edit` even if the latest
