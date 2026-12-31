@@ -3822,8 +3822,8 @@ async def _create_terminal_unguarded(
         # Step 1c: a Kiro launch must name an agent kiro-cli will load. kiro-cli
         # does not refuse an unknown --agent; it starts its built-in kiro_default
         # with every built-in tool (#1074). Refused here, before any window or
-        # row exists, from the launch cwd (workspace agents live under it). The
-        # provider re-checks the pane header before any task is typed.
+        # row exists, like a workspace agent of the same name, which would win
+        # (#1130). The provider re-checks the header before any task is typed.
         # Provisional (#1074): installed launches refuse rather than warn.
         #
         # A Kiro helper replaces this check (#1167 Phase 2): it has no installed

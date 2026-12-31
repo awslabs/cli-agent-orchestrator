@@ -276,6 +276,12 @@ including when the terminal omits the column (for example, `ESC [ H`).
   permanently if the start failed (`services/terminal_service.py:4083-4128`;
   `providers/kiro_cli.py:588`, `821`, `888`). Check `identity_verified` on
   `GET /sessions/{name}/terminals`. Other providers show `null`.
+- **A Kiro launch can be refused in one folder and work in another.** An agent of the
+  launched name in `.kiro/agents/` of the launch folder, or of a parent up to the home
+  folder, refuses the launch before any window exists, on v2 as well
+  (`check_kiro_workspace_agent` in `providers/kiro_workspace.py`;
+  [kiro-cli.md](../kiro-cli.md#common-issues), 8). When you test a launch, use a folder
+  without such an agent.
 - **Kiro v3 runs only on listed kiro-cli versions.** 2.35.1 is measured. The listed
   versions from 2.36.0 through 3.1.0 are pending and refused unless the operator
   opts in with `kiro.v3_allow_unverified_versions`. Any other version is refused with

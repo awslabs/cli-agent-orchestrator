@@ -14,6 +14,9 @@ does not name is one nobody has measured. The user's own ``~/.kiro`` is
 skipped; every launch loads it as user scope.
 
 Provisional (#1167): the code ``kiro_v3_workspace_config:<entry>`` and the lists.
+
+A v2 launch loads a workspace too, without asking. There only an agent of the
+launched name refuses (``check_kiro_workspace_agent``, #1130).
 """
 
 from __future__ import annotations
@@ -22,8 +25,9 @@ import logging
 import os
 import stat
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
+from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError, find_kiro_agent
 from cli_agent_orchestrator.providers.kiro_v3_schema import KiroV3Refusal
 
 logger = logging.getLogger(__name__)
@@ -150,6 +154,46 @@ def _check_workspace_dirs(cwd: str, home: Optional[str]) -> None:
         _scan(str(kiro_dir))
 
 
+def check_kiro_workspace_agent(agent: str, cwd: str, user_agent_dirs: Iterable[Path]) -> None:
+    """Refuse when ``cwd`` or a parent up to the home folder defines ``agent`` itself (#1130).
+
+    kiro-cli runs the workspace definition instead of the installed one, with
+    whatever tools it lists, and its header shows the same name.
+    ``user_agent_dirs`` are the installed ones: they are never a workspace, also
+    when the launch folder is the home folder or a link leads to them.
+
+    The message names the file from the launch folder, because it is the API's
+    400 body; the full path is in the server log. Raises ``KiroAgentIdentityError``:
+    ``workspace_agent``, or ``workspace_agent_unreadable`` when CAO cannot tell.
+    """
+    installed = {os.path.realpath(directory) for directory in user_agent_dirs}
+    home = os.path.realpath(Path.home())
+    for directory in _workspace_dirs(cwd):
+        agents = directory / KIRO_WORKSPACE_DIR / "agents"
+        if os.path.realpath(agents) not in installed:
+            kind = "workspace_agent"
+            try:
+                found = find_kiro_agent(agent, agents, strict=True)
+                problem = "defines an agent of the same name, and Kiro would run it instead"
+                remedy = "Rename the agent in that file"
+            except OSError as exc:
+                kind = "workspace_agent_unreadable"
+                found = Path(exc.filename or agents)
+                problem = f"could not be read ({exc.strerror}), so CAO cannot tell which agent runs"
+                remedy = "Make it readable or remove it"
+            if found is not None:
+                logger.warning("Kiro agent %r refused (%s): %s", agent, kind, found)
+                raise KiroAgentIdentityError(
+                    kind,
+                    agent,
+                    f"Kiro agent '{agent}' was not launched: "
+                    f"'{os.path.relpath(found, os.path.realpath(cwd))}', seen from the launch "
+                    f"folder, {problem}. {remedy}, or launch from another folder.",
+                )
+        if str(directory) == home:
+            return
+
+
 def check_kiro_helper_workspace(cwd: str, home: str) -> None:
     """The workspace check for an ephemeral helper: ``HOME``'s own rule, then D11's.
 
@@ -182,4 +226,5 @@ __all__ = [
     "KiroWorkspaceHomeError",
     "check_kiro_helper_workspace",
     "check_kiro_workspace",
+    "check_kiro_workspace_agent",
 ]

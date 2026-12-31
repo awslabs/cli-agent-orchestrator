@@ -16,7 +16,7 @@ records it locally. The pieces:
   `validate`, `remove`, `templates`, `create`, `find`, `preview`) and
   `cli/commands/install.py` (`cao install`).
 - Service: `install_agent()` in
-  `src/cli_agent_orchestrator/services/install_service.py:1996`, plus
+  `src/cli_agent_orchestrator/services/install_service.py:2002`, plus
   `profile_store.py`, `profile_validator.py` and `profile_search.py`.
 - Local copies under the CAO home: the profile in `agent-store/` and the
   runtime context copy in `agent-context/`

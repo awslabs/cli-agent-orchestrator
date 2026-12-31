@@ -849,9 +849,9 @@ when you run `cao install`); `tools:` includes `@cao-mcp-server`.
 - A `command:` from another install: `cao install` ran from a shell whose `PATH` found
   another CAO. Fix the `PATH` ([install.md step 4](install.md#4-check-the-cao-on-your-path-is-the-one-you-installed)),
   then install again.
-- A `.kiro/agents/code_supervisor.json` in the project folder wins over the installed one
-  (Kiro CLI page, troubleshooting 7). Check with `ls .kiro/agents 2>/dev/null` there, and ask
-  the user before launching if it's present.
+- A `.kiro/agents/code_supervisor.json` in the project folder or one of its parents: CAO refuses
+  the launch, because Kiro would run that one instead of the installed one (Kiro CLI page,
+  troubleshooting 8). Ask the user before you rename or move it.
 
 **6. MCP tools, no model call.** Step 5's agent file is that check. Never add `--legacy-ui`,
 in a wrapper script or anywhere else: it selects Kiro's v1 engine, which gives the agent no
