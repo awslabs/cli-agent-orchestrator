@@ -550,6 +550,10 @@ state, exiting 0 on `completed` and 1 on `failed`/`cancelled`. A script run that
 before the run finishes, the run is addressable (`status`, `wait`, `result`, `cancel`) for
 its whole life.
 
+Update the `cao` command and the MCP server together with `cao-server`: an older client does not
+know `awaiting_approval` and keeps polling a run that waits at a gate. An older `cao-server` cannot
+read or resume such a run, so finish or cancel it before you go back to an older version.
+
 Asynchronous submissions can wait for background-drive capacity: the concurrent background-drive
 limit is fixed at 12 (`WORKFLOW_MAX_CONCURRENT_BACKGROUND_DRIVES`). While waiting, a run reports
 `running` even though it has not started executing. If a competing script resume still holds its
