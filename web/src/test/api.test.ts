@@ -188,6 +188,23 @@ describe('API wrapper', () => {
     )
   })
 
+  it.each([
+    ['sendInput', () => api.sendInput('t1', 'hello')],
+    ['sendKey', () => api.sendKey('t1', 'Enter')],
+  ])('%s waits longer than the 90 s for which the server can hold it', async (_name, call) => {
+    vi.useFakeTimers()
+    mockFetch.mockImplementationOnce((_url: string, { signal }: RequestInit) => new Promise((_resolve, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason))
+    }))
+    let gaveUp = false
+    call().catch(() => { gaveUp = true })
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(gaveUp).toBe(false)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(gaveUp).toBe(true)
+    vi.useRealTimers()
+  })
+
   it('sendInput opts into the waiting guard only when requested', async () => {
     mockResponse({ success: true })
     await api.sendInput('t1', 'hello', true)

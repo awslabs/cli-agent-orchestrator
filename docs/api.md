@@ -188,9 +188,11 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | Method | Path | Result |
 |---|---|---|
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| GET | `/backlog/workplaces` | The registered workplaces by name, as `{"workplaces": [{"slug": ...}]}` |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
 | GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
+| GET | `WPATH/overview` | [Every open item with what it waits for](#backlog-overview), and the last 10 done |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -248,6 +250,57 @@ The item routes use opaque item UUIDs. Resolve display keys with the exact
 The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
 stored receipt: 202 while the request is still pending, and 200 once it is
 applied or rejected. An incompatible replay or stale refresh returns 409.
+
+#### Backlog overview
+
+`GET WPATH/overview` is for a page that shows the open items and refreshes often. One read
+transaction builds the answer, so its counts and rows agree. It writes nothing, and it takes the
+access rule of the other backlog reads: the same readers, with the same scopes, as the single item.
+
+| Field | Meaning |
+|---|---|
+| `workplace`, `computed_at`, `counts` | The name, when the last refresh ran (epoch ms, or null before the first), and the number of items per state |
+| `needs_you` | Everything that waits for the user, with no cap |
+| `open` | Up to 500 items that are not `done` or `cancelled`, highest priority first, then by key |
+| `open_truncated` | True when there are more open items than that. `counts` is always complete |
+| `done` | The last 10 done items, newest first: `item_id`, `key`, `title` and `done_at` |
+
+Each open item has `item_id`, `key`, `title`, `group`, `state`, `rule`, `ready_since` and
+`park_reason` as the single item shows them, and:
+
+| Field | Meaning |
+|---|---|
+| `since` | When the item got its current `rule` (epoch ms) |
+| `ask` | What its check asks the local operator to accept, or null |
+| `dependencies`, `dependency_count` | The first 5 prerequisites that aren't done, as `key` and `title`, and how many there are |
+| `holds`, `hold_count` | The first 5 active holds, as the single item shows them, and how many there are |
+| `pull_requests` | For `github_pending` and `ci_repo_wide`, the pull requests that its check names, as `repo` and `pr`. Otherwise empty |
+| `attempt` | The live attempt's `kind`, `status`, `opened_at` and `assigned_at` (null before a worker has the task), or null |
+| `agent` | The worker's `terminal_id` and `profile`, while the task is still assigned to the worker that CAO verified and its launch is live. Otherwise null |
+| `late` | Only while [wakes](backlog.md#late-items) are active: as in the item list |
+
+`needs_you` has the rows of [`needs-you`](backlog.md#what-needs-you), in the same order, without the
+late items: their own rows show `late`. It is there with wakes off too, without the reasons that
+only a wake pass finds. A row for an item also has its `title`, and:
+
+| Field | Meaning |
+|---|---|
+| `ask` | For `person_accept`, what the check asks |
+| `approves` | For `approval_required`, how many items the approval covers |
+| `without_check` | For `approval_required`, the title of a covered item that has no check, or null. The server refuses the approval until it has one |
+
+A row has an `action` only if the server would accept that command from this reader. The local
+operator gets every command, except an approval that `without_check` blocks. With an identity
+provider, a login gets only the `release` of a hold that it filed itself, and only with write or
+admin scope. All its other rows come without `action`: the server takes a release from the filer or
+the local operator, and the other commands from the local operator only.
+
+The caps are 500 items in `open`, 5 `dependencies` and 5 `holds` on each of them, and 10 items in
+`done`. `needs_you` has no cap, so the answer grows with what waits for the user. It can also show
+a hold on the user that the single item leaves out, because that read stops at 200 holds.
+
+Titles, asks, reasons, groups and hold texts were written by people or agents. Show them as
+plain text.
 
 ### Profiles, providers, and settings
 
@@ -440,6 +493,68 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   if you need a different order.
 - `/terminals/{terminal_id}*` inspects terminals, sends input or keys, reads
   output and working-directory state, exits providers, and deletes terminals.
+- `GET /terminals/{terminal_id}` returns 404 only when the terminal has no stored
+  row. A row that exists but cannot be read is a 500 whose `detail` names the
+  terminal and the column, so do not treat it as a deleted terminal. That covers a
+  JSON column that does not parse, a `last_active` that is not a timestamp, and a
+  value the response model refuses. Some damaged values read as unset instead, and a
+  few give a 500 without those names; both are listed below. For the first two, these routes under
+  `/terminals/{terminal_id}` answer the same 500: `/output`, `/input`, `/key`,
+  `/exit`, `/reattach`, `/siblings`, `/working-directory`, `/answer-options`,
+  `/answer`, `/inbox/messages/read` and `DELETE`. `/ws` rejects the handshake with it.
+  `/reattach` does so for any such column, even one it does not use itself, because
+  reading the terminal's status afterwards needs the whole row.
+  `initial_delivery` is the exception: a damaged one fails only the routes that return
+  it, which are `GET /terminals/{terminal_id}` and the three `PATCH` routes below. CAO
+  replaces a damaged `initial_delivery` when `cao-server` starts, when a create with
+  the same idempotency key is repeated, or when a delivery that still runs ends.
+  - What `GET /terminals/{terminal_id}` makes of a stored value depends on the column.
+    SQL `NULL` always reads as unset (the field is `null`, no error), and so does JSON
+    `null`, except in `initial_delivery`:
+
+    | Column | Also reads as unset | Named 500 |
+    |---|---|---|
+    | `allowed_tools`, `group` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not a list of strings |
+    | `metadata` | an empty string or empty BLOB | text or a BLOB that does not parse; JSON that is not an object |
+    | `delegate_tools` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not a list of strings |
+    | `initial_delivery` | nothing else | text that does not parse, an empty string included; JSON that is not an object, `null` included; any BLOB |
+    | `memory_briefing` | any BLOB, whatever it holds | text that does not parse, an empty string included; JSON that is not an object |
+    | `deferred_init_failure` | any BLOB, whatever it holds; JSON that is not an object | text that does not parse, an empty string included |
+    | `last_active` | nothing else | an empty string, any other text that is not a timestamp, a number, any BLOB |
+
+    So a damaged value can hide: a terminal whose `deferred_init_failure` is a BLOB does
+    not look failed.
+  - `PATCH .../description`, `.../group` and `.../metadata` save the change, then
+    answer 500 when a JSON column they did not just set does not parse, or when the
+    response model refuses the row, so a 500 there does not mean that nothing changed. A damaged
+    `last_active` is the exception for `group` and `metadata`: they answer 500
+    without saving, and `detail` does not say which column is damaged. `description`
+    saves in that case too.
+  - These routes also answer 500, but do not name the column: `GET .../memory-context`
+    for a damaged `last_active` (malformed JSON does not fail it), and `GET /sessions/{session_name}/terminals` and `GET /needs-you`
+    for a damaged `last_active` or `deferred_init_failure` of any terminal they list
+    (an empty `deferred_init_failure` reads as unset there). `GET /needs-you` sends no `detail` at all.
+  - A few extreme values are still a 500, but `detail` does not name both the terminal
+    and its column as above, or there is no `detail`:
+    - A `last_active` with a UTC offset that moves it outside the years 1 to 9999, such as
+      `0001-01-01 00:00:00+05:00`. Any other impossible date, such as year 10000 or
+      month 13, gives the named error.
+    - A value of type TEXT that is not valid UTF-8, in any column. SQLite cannot return the row,
+      so `PATCH .../group` and `.../metadata` save nothing, and `GET /needs-you` answers 503.
+      The same bytes stored as a BLOB follow the table above; in `last_active` they
+      make `GET /needs-you` a 500 without `detail`, not a 503.
+    - An object in `metadata`, `initial_delivery`, `deferred_init_failure` or `memory_briefing`
+      nested too deep to send back but not too deep to parse (300 to 9,000 levels in a test on
+      Python 3.12). It is a 500 without `detail` on the routes that send the column back.
+      Deeper JSON (30,000 levels in the same test) does not parse, and gives the named error.
+  - Some routes still answer 404 for malformed text in a row that exists:
+    `POST .../inbox/messages` for `last_active` (a number or a BLOB there is a 500;
+    either way no message is stored, so a worker cannot reply to a supervisor whose
+    `last_active` is damaged), and `GET` and
+    `DELETE /sessions/{session_name}` for `last_active` or `deferred_init_failure` of
+    any terminal in the session. `/input`, `/exit` and `/output?mode=last` answer 404
+    when the stored provider is unknown, or when the stored `engine` of a Kiro
+    terminal is.
 - `POST /terminals/{terminal_id}/reattach` (tmux) re-attaches a live terminal's
   output pipeline (FIFO reader, `pipe-pane`, status primed from the visible pane)
   without restarting the server, for a window whose pipe is gone, e.g. one an
