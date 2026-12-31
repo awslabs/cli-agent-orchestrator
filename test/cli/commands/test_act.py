@@ -1152,7 +1152,13 @@ def test_missing_objects_are_not_fetched_and_leave_the_scan_incomplete(
     partial = Repo(tmp_path / "partial", repo.home)
     partial.path.mkdir()
     source = f"file://{repo.path}"
-    partial.git("clone", "-q", "--filter=blob:none", "-b", "fix/login", source, ".")
+    # No background maintenance: git 2.56 starts it detached after a clone, and its
+    # objects/maintenance.lock would race the snapshots below.
+    partial.git(
+        *("-c", "maintenance.auto=false", "-c", "gc.auto=0"),
+        *("clone", "-q", "--filter=blob:none", "-b", "fix/login", source, "."),
+        *("-c", "maintenance.auto=false", "-c", "gc.auto=0"),
+    )
     monkeypatch.chdir(partial.path)
     before = snapshot(partial.path)
     _, answer = check("push_branch", tmp_path, "--local-base", "HEAD~3")
