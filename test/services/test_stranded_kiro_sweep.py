@@ -522,6 +522,23 @@ class TestAReclaimThatDidNotFinish:
         _sweep()
         _reclaimed(pane)
 
+    @pytest.mark.parametrize(("minutes", "closed"), [(59, False), (61, True)])
+    def test_a_condemned_row_without_a_lock_file_is_closed_once_it_is_old(
+        self, pane, minutes, closed  # noqa: F811
+    ):
+        """What a version before the lock leaves when its close did not finish."""
+        failure = {"kind": "provider_init_error", "untrusted_runtime": True}
+        _row(identity_verified=False)
+        database.update_terminal_deferred_init_failure(_TID, failure)
+        _set_last_active(_TID, datetime.now(timezone.utc) - timedelta(minutes=minutes))
+        assert not _lock_file().exists()
+
+        assert _sweep() is True
+
+        assert pane.backend.cleanup_terminal_exact.call_count == int(closed)
+        assert _meta()["deferred_init_runtime_reclaimed"] is closed
+        assert _failure(_TID) == failure, "the first failure is kept"
+
     def test_a_failure_with_a_live_lock_holder_is_not_closed(self, pane, peer):  # noqa: F811
         peer.call("create", _TID)
         database.update_terminal_deferred_init_failure(

@@ -1170,6 +1170,7 @@ def _hermetic_cao_env(monkeypatch, tmp_path):
     monkeypatch.setattr(init_lock, "_proven", set())
     monkeypatch.setattr(init_lock, "_failed", {})
     monkeypatch.setattr(init_lock, "_locked_here", set())
+    monkeypatch.setattr(init_lock, "_held", {})
 
     # server.py defaults sender_id to "supervisor" when unset
     monkeypatch.delenv("CAO_TERMINAL_ID", raising=False)
