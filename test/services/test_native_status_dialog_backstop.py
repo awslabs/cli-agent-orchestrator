@@ -1711,6 +1711,7 @@ class TestDialogThatOpensAfterThePaste:
         """The shared inbox service's record of these terminals, empty again after each test."""
         listed: dict = {}
         monkeypatch.setattr(inbox_service, "_unsubmitted", listed, raising=False)
+        monkeypatch.setattr(inbox_service, "_withheld_since", {}, raising=False)
         return listed
 
     def _herdr_pane_that_changes(self, later: str) -> tuple[MagicMock, Any]:
