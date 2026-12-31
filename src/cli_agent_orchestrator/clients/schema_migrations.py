@@ -10,15 +10,19 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import threading
 import time
+from collections import Counter
+from collections.abc import Collection, Mapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, Iterator
 from uuid import uuid4
@@ -223,6 +227,337 @@ def seed_local_identity(connection: sqlite3.Connection) -> None:
     for table in ("installation", "membership"):
         if connection.execute(f"PRAGMA foreign_key_check({table})").fetchone() is not None:
             raise sqlite3.IntegrityError(f"Foreign-key check failed for {table}")
+
+
+_REBUILD_TABLE = "_cao_rebuild_table"
+# The schema SQL is the only metadata that distinguishes AUTOINCREMENT from a rowid alias.
+_AUTOINCREMENT_TOKEN = re.compile(
+    r"""--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^]]*\]|(\bAUTOINCREMENT\b)""",
+    re.IGNORECASE | re.DOTALL,
+)
+_Key = tuple[tuple[str, str, int], ...]
+_ColumnRules = tuple[str, int, str | None]
+_ForeignKey = tuple[tuple[str, ...], str, tuple[str | None, ...], str, str, str]
+_VIRTUAL_TABLE_DDL = re.compile(r"^CREATE\s+VIRTUAL\s+TABLE\b", re.IGNORECASE)
+
+
+def _quoted_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+@dataclass(frozen=True)
+class _RebuildShape:
+    columns: dict[str, _ColumnRules]
+    rowid: str | None
+    foreign_keys: Counter[_ForeignKey]
+    autoincrement: bool
+    primary_key: _Key
+    unique_keys: frozenset[_Key]
+    index_terms: dict[str, _Key]
+
+
+def _rebuild_shape(connection: sqlite3.Connection, table: str, name: str) -> _RebuildShape:
+    metadata = connection.execute(
+        "SELECT type, sql FROM main.sqlite_master "
+        "WHERE type IN ('table', 'view') AND name = ? COLLATE NOCASE",
+        (name,),
+    ).fetchone()
+    if metadata is None:
+        raise MigrationFailedError(f"Cannot rebuild {table}: table does not exist in main")
+    kind, ddl = metadata
+    if kind != "table" or name.lower().startswith("sqlite_"):
+        raise MigrationFailedError(f"Cannot rebuild {table}: unsupported {kind} object")
+    # Older SQLite versions do not expose shadow-table metadata. Reserve the virtual
+    # table's shadow-name prefix so a rebuild cannot replace one of its backing tables.
+    possible_virtual_tables = connection.execute(
+        "SELECT sql FROM main.sqlite_master WHERE type = 'table' "
+        "AND (name = ? COLLATE NOCASE OR instr(lower(?), lower(name) || '_') = 1)",
+        (name, name),
+    )
+    if any(_VIRTUAL_TABLE_DDL.match(sql) for (sql,) in possible_virtual_tables if sql):
+        raise MigrationFailedError(
+            f"Cannot rebuild {table}: virtual tables and their shadows are unsupported"
+        )
+    columns: dict[str, _ColumnRules] = {}
+    rowid_alias: str | None = None
+    for column, declared_type, not_null, default, pk, hidden in connection.execute(
+        """SELECT name, type, "notnull", dflt_value, pk, hidden
+           FROM pragma_table_xinfo(?, 'main') ORDER BY cid""",
+        (name,),
+    ):
+        if hidden:
+            raise MigrationFailedError(f"Cannot rebuild {table}: generated columns are unsupported")
+        columns[column] = declared_type, not_null, default
+        if pk == 1:
+            rowid_alias = column
+
+    references = connection.execute(
+        """SELECT id, "table", "from", "to", on_update, on_delete, match
+           FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq""",
+        (name,),
+    )
+    foreign_keys: Counter[_ForeignKey] = Counter()
+    for _, reference in groupby(references, key=lambda row: row[0]):
+        parts = list(reference)
+        _, parent, _, _, on_update, on_delete, match = parts[0]
+        if parent.lower() in (table.lower(), name.lower()):
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: foreign-key self-reference is unsupported"
+            )
+        key = (
+            tuple(part[2] for part in parts),
+            parent,
+            tuple(part[3] for part in parts),
+            on_update,
+            on_delete,
+            match,
+        )
+        foreign_keys[key] += 1
+
+    # A rowid alias appears in table_xinfo without a corresponding primary-key index.
+    primary_key: _Key = ((rowid_alias, "ROWID", 0),) if rowid_alias is not None else ()
+    unique_keys = set()
+    index_terms = {}
+    for index, origin in connection.execute(
+        "SELECT name, origin FROM pragma_index_list(?, 'main')", (name,)
+    ):
+        entries = connection.execute(
+            """SELECT cid, name, upper(coll), "desc", key
+               FROM pragma_index_xinfo(?, 'main') ORDER BY seqno""",
+            (index,),
+        ).fetchall()
+        terms = tuple((column, coll, desc) for _, column, coll, desc, is_key in entries if is_key)
+        if any(column is None for column, _, _ in terms):
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: expression indexes are unsupported"
+            )
+        if origin == "pk":
+            if all(cid != -1 for cid, *_ in entries):
+                raise MigrationFailedError(f"Cannot rebuild {table}: WITHOUT ROWID is unsupported")
+            rowid_alias = None
+            primary_key = terms
+        elif origin == "u":
+            unique_keys.add(terms)
+        else:
+            index_terms[index] = terms
+    shadowed = {column.lower() for column in columns}
+    rowid = next(
+        (alias for alias in ("rowid", "_rowid_", "oid") if alias not in shadowed), rowid_alias
+    )
+    return _RebuildShape(
+        columns,
+        rowid,
+        foreign_keys,
+        any(match[1] for match in _AUTOINCREMENT_TOKEN.finditer(ddl)),
+        primary_key,
+        frozenset(unique_keys),
+        index_terms,
+    )
+
+
+def _rebuild_index_sql(connection: sqlite3.Connection, table: str) -> dict[str, str]:
+    return dict(
+        connection.execute(
+            "SELECT name, sql FROM main.sqlite_master "
+            "WHERE tbl_name = ? COLLATE NOCASE AND type = 'index' AND sql IS NOT NULL ORDER BY name",
+            (table,),
+        )
+    )
+
+
+def _rebuild_sequence(connection: sqlite3.Connection, table: str) -> int | None:
+    row = connection.execute(
+        "SELECT seq FROM main.sqlite_sequence WHERE name = ? COLLATE NOCASE", (table,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _verify_rebuild_rows(
+    connection: sqlite3.Connection,
+    table: str,
+    source: str,
+    replacement: str,
+    columns: tuple[str, ...],
+) -> None:
+    counts = connection.execute(
+        f"SELECT (SELECT count(*) FROM {source}), (SELECT count(*) FROM {replacement})"
+    ).fetchone()
+    if counts[0] != counts[1]:
+        raise MigrationFailedError(f"Cannot rebuild {table}: row count changed")
+    # Give each full row a signed count, including duplicate rows. Use binary collation and
+    # the storage class so case-insensitive text and numerically equal INTEGER/REAL stay distinct.
+    aliases = [f"c{number}" for number in range(len(columns))]
+    groups = ", ".join(f"typeof({alias}), {alias} COLLATE BINARY" for alias in aliases)
+    values = ", ".join(columns)
+    changed = connection.execute(
+        f"WITH copies(delta, {', '.join(aliases)}) AS ("
+        f"SELECT 1, {values} FROM {source} UNION ALL SELECT -1, {values} FROM {replacement}) "
+        f"SELECT 1 FROM copies GROUP BY {groups} HAVING sum(delta) <> 0 LIMIT 1"
+    ).fetchone()
+    if changed:
+        raise MigrationFailedError(f"Cannot rebuild {table}: old column content changed")
+
+
+def rebuild_table(
+    connection: sqlite3.Connection,
+    table: str,
+    definition: str,
+    new_columns: Mapping[str, str],
+    *,
+    parameters: Mapping[str, object] | None = None,
+    change_primary_key: bool = False,
+    change_columns: Collection[str] = (),
+    change_foreign_keys: Collection[tuple[str, ...]] = (),
+    change_unique_keys: Collection[tuple[str, ...]] = (),
+    index_changes: Mapping[str, str | None] | None = None,
+) -> None:
+    """Rebuild an ordinary table in the caller's transaction with foreign keys off.
+
+    Backfill existing columns with an UPDATE before calling, in the same transaction.
+    In particular, fill backlog workplace ownership before M4 uses it in the key.
+
+    Pass the SQL table definition starting with ``(`` and one SQL expression per new column.
+    Expressions may refer to the old row and use named parameters. Explicit indexes are kept
+    unless supplied with replacement CREATE INDEX SQL or None in index_changes. Name any inline
+    unique keys and foreign keys to change by their ordered source column names, and existing
+    columns whose declared type, NOT NULL, or DEFAULT may change in change_columns.
+    The caller checks CHECK, column COLLATE, STRICT, and foreign-key deferral in the table
+    definition.
+    The main and temp schemas must be free of views and triggers.
+    Check foreign keys before committing and roll back the transaction if any step fails.
+    """
+    if not connection.in_transaction:
+        raise MigrationFailedError(f"Cannot rebuild {table}: an active transaction is required")
+    if not definition.lstrip().startswith("("):
+        raise MigrationFailedError(
+            f"Cannot rebuild {table}: expected a parenthesized table definition"
+        )
+    for argument, collection in (
+        ("change_columns", change_columns),
+        ("change_foreign_keys", change_foreign_keys),
+        ("change_unique_keys", change_unique_keys),
+    ):
+        if isinstance(collection, (str, bytes)):
+            raise MigrationFailedError(f"Cannot rebuild {table}: pass a collection for {argument}")
+    source = "main." + _quoted_identifier(table)
+    replacement = "main." + _quoted_identifier(_REBUILD_TABLE)
+    operation = "inspect original"
+    try:
+        if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: turn foreign keys off before BEGIN"
+            )
+        old = _rebuild_shape(connection, table, table)
+        if old.rowid is None:
+            raise MigrationFailedError(f"Cannot rebuild {table}: all rowid aliases are shadowed")
+        dependent = connection.execute(
+            "SELECT type FROM main.sqlite_master WHERE type IN ('view', 'trigger') UNION ALL "
+            "SELECT type FROM temp.sqlite_master WHERE type IN ('view', 'trigger') LIMIT 1"
+        ).fetchone()
+        if dependent:
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: {dependent[0]} objects are unsupported"
+            )
+        indexes = _rebuild_index_sql(connection, table)
+        high_water = _rebuild_sequence(connection, table) if old.autoincrement else None
+        changes = index_changes or {}
+        if any(sql is None and name not in indexes for name, sql in changes.items()):
+            raise MigrationFailedError(f"Cannot rebuild {table}: unknown index to remove")
+        old_unique_columns = {tuple(column for column, _, _ in key) for key in old.unique_keys}
+        if set(change_unique_keys) - old_unique_columns:
+            raise MigrationFailedError(f"Cannot rebuild {table}: unknown unique key to change")
+        preserved_indexes = {name: sql for name, sql in indexes.items() if name not in changes}
+
+        operation = "create replacement"
+        connection.execute(f"CREATE TABLE {replacement} {definition}")
+        new = _rebuild_shape(connection, table, _REBUILD_TABLE)
+        if set(old.columns) - set(new.columns):
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: replacement is missing old columns"
+            )
+        if set(new_columns) != set(new.columns) - set(old.columns):
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: supply expressions for exactly the new columns"
+            )
+        if old.autoincrement and not new.autoincrement:
+            raise MigrationFailedError(f"Cannot rebuild {table}: AUTOINCREMENT was removed")
+        for column, before in old.columns.items():
+            if column in change_columns:
+                continue
+            for rule, previous, current in zip(
+                ("declared type", "NOT NULL", "DEFAULT"), before, new.columns[column]
+            ):
+                if previous != current:
+                    raise MigrationFailedError(
+                        f"Cannot rebuild {table}: {rule} changed for column {column}"
+                    )
+        if any(key[0] not in change_foreign_keys for key in old.foreign_keys - new.foreign_keys):
+            raise MigrationFailedError(f"Cannot rebuild {table}: foreign key changed")
+        if change_primary_key and not new.primary_key:
+            raise MigrationFailedError(
+                f"Cannot rebuild {table}: replacement must have a primary key"
+            )
+        if not change_primary_key and old.primary_key != new.primary_key:
+            raise MigrationFailedError(f"Cannot rebuild {table}: primary key changed")
+        for key in old.unique_keys - new.unique_keys:
+            if tuple(column for column, _, _ in key) not in change_unique_keys:
+                raise MigrationFailedError(f"Cannot rebuild {table}: unique key changed")
+
+        old_columns = tuple(map(_quoted_identifier, old.columns))
+        destinations = (*old_columns, *map(_quoted_identifier, new_columns))
+        values = (*old_columns, *(f"({expression})" for expression in new_columns.values()))
+        operation = "copy rows"
+        connection.execute(
+            f"INSERT OR ABORT INTO {replacement} ({', '.join(destinations)}) "
+            f"SELECT {', '.join(values)} FROM {source} ORDER BY {_quoted_identifier(old.rowid)}",
+            dict(parameters or {}),
+        )
+        operation = "verify rows"
+        _verify_rebuild_rows(connection, table, source, replacement, old_columns)
+
+        operation = "drop original"
+        connection.execute(f"DROP TABLE {source}")
+        operation = "rename replacement"
+        connection.execute(f"ALTER TABLE {replacement} RENAME TO {_quoted_identifier(table)}")
+        operation = "recreate indexes"
+        for sql in preserved_indexes.values():
+            connection.execute(sql)
+        replacements = {name: sql for name, sql in changes.items() if sql is not None}
+        for sql in replacements.values():
+            if not re.match(r"\s*CREATE\s+(UNIQUE\s+)?INDEX\s+", sql, re.IGNORECASE):
+                raise MigrationFailedError(
+                    f"Cannot rebuild {table}: expected CREATE INDEX for an index change"
+                )
+            connection.execute(sql)
+        final_indexes = _rebuild_index_sql(connection, table)
+        final = _rebuild_shape(connection, table, table)
+        if final_indexes.keys() != preserved_indexes.keys() | replacements.keys() or any(
+            final_indexes[name] != sql or final.index_terms[name] != old.index_terms[name]
+            for name, sql in preserved_indexes.items()
+        ):
+            raise MigrationFailedError(f"Cannot rebuild {table}: indexes changed")
+
+        if high_water is not None:
+            operation = "restore running number"
+            current = _rebuild_sequence(connection, table)
+            if current is None:
+                connection.execute(
+                    "INSERT INTO main.sqlite_sequence (name, seq) VALUES (?, ?)",
+                    (table, high_water),
+                )
+            elif current < high_water:
+                connection.execute(
+                    "UPDATE main.sqlite_sequence SET seq = ? WHERE name = ?", (high_water, table)
+                )
+            restored = _rebuild_sequence(connection, table)
+            if restored is None or restored < high_water:
+                raise MigrationFailedError(f"Cannot rebuild {table}: running number decreased")
+    except sqlite3.Error as error:
+        # SQLite may include computed CHECK or UNIQUE values in its error text.
+        error_name = getattr(error, "sqlite_errorname", "unknown")
+        raise MigrationFailedError(
+            f"Cannot rebuild {table}: {operation} failed ({error_name})"
+        ) from None
 
 
 def _writer_version() -> str:

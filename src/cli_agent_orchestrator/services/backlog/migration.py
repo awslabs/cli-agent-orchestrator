@@ -183,7 +183,12 @@ def connect(
 
 def _schema(connection: sqlite3.Connection) -> dict[str, str]:
     return {
-        row["name"]: re.sub(r"\s+", "", row["sql"]).lower()
+        # SQLite quotes the table name after ALTER TABLE .. RENAME TO.
+        row["name"]: re.sub(
+            r'^createtable"([a-z0-9_]+)"(?=\()',
+            r"createtable\1",
+            re.sub(r"\s+", "", row["sql"]).lower(),
+        )
         for row in connection.execute(
             "SELECT name, sql FROM sqlite_master WHERE name GLOB 'backlog_*' AND sql IS NOT NULL"
         )
