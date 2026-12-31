@@ -262,6 +262,18 @@ _OWNER_CHILD_TABLES = (
 )
 
 
+_CHILD_TENANT_COLUMN = "TEXT NOT NULL DEFAULT '' REFERENCES tenant(id)"
+_OWNER_SNAPSHOT = "temp._cao_owner_snapshot"
+
+
+def _snapshot_owner_rows(
+    connection: sqlite3.Connection, source: str, columns: tuple[str, ...]
+) -> None:
+    # A unary + removes affinity so the snapshot keeps the original storage classes.
+    values = ", ".join(f"+{column} AS {column}" for column in columns)
+    connection.execute(f"CREATE TEMP TABLE {_OWNER_SNAPSHOT} AS SELECT {values} FROM {source}")
+
+
 def add_owner_columns(connection: sqlite3.Connection) -> None:
     """Assign legacy rows to the seeded local identity in the caller's transaction.
 
@@ -275,7 +287,6 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
         raise MigrationFailedError("Cannot assign ownership: turn foreign keys off before BEGIN")
 
     table, operation = "installation", "read local identity"
-    snapshot = "temp._cao_owner_snapshot"
     try:
         identity = connection.execute(
             "SELECT local_tenant_id, local_principal_id FROM main.installation"
@@ -326,10 +337,8 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                 )
 
             operation = "snapshot old rows"
-            # Give the snapshot columns no affinity so SQLite keeps the original storage classes.
             compared = ("_rowid_", *map(_quoted_identifier, old_names))
-            values = ", ".join(f"+{column} AS {column}" for column in compared)
-            connection.execute(f"CREATE TEMP TABLE {snapshot} AS SELECT {values} FROM {source}")
+            _snapshot_owner_rows(connection, source, compared)
             for column, (definition, _) in additions.items():
                 operation = f"add column {column}"
                 connection.execute(f"ALTER TABLE {source} ADD COLUMN {column} {definition}")
@@ -345,7 +354,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
 
             operation = "verify old rows"
             _verify_rebuild_rows(
-                connection, table, snapshot, source, compared, action="assign ownership to"
+                connection, table, _OWNER_SNAPSHOT, source, compared, action="assign ownership to"
             )
             operation = "check foreign keys"
             if connection.execute(
@@ -365,7 +374,7 @@ def add_owner_columns(connection: sqlite3.Connection) -> None:
                     f"Cannot assign ownership to {table}: backfill is incomplete"
                 )
             operation = "drop snapshot"
-            connection.execute(f"DROP TABLE {snapshot}")
+            connection.execute(f"DROP TABLE {_OWNER_SNAPSHOT}")
     except sqlite3.Error as error:
         error_name = getattr(error, "sqlite_errorname", "unknown")
         raise _MigrationSQLiteError(
@@ -798,6 +807,36 @@ _OWNER_KEY_EXTRAS = {
 _MEMORY_RELATIONSHIP_KEY = ("scope", "scope_id", "source_key", "target_key", "type", "origin")
 
 
+_FKViolation = tuple[str, int | None, str, tuple[tuple[str, str | None], ...]]
+
+
+def _foreign_key_violations(connection: sqlite3.Connection) -> Counter[_FKViolation]:
+    """Identify violations by row and column mapping. ALTER can renumber FK IDs."""
+    result: Counter[_FKViolation] = Counter()
+    mappings: dict[str, dict[int, tuple[tuple[str, str | None], ...]]] = {}
+    for table, rowid, parent, constraint in connection.execute("PRAGMA main.foreign_key_check"):
+        if table not in mappings:
+            columns = connection.execute(
+                """SELECT id, "from", "to" FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq""",
+                (table,),
+            ).fetchall()
+            mappings[table] = {
+                number: tuple((source, target) for _, source, target in entries)
+                for number, entries in groupby(columns, key=lambda row: row[0])
+            }
+        result[table, rowid, parent, mappings[table][constraint]] += 1
+    return result
+
+
+def _check_new_foreign_key_violations(
+    connection: sqlite3.Connection, before: Counter[_FKViolation], action: str
+) -> None:
+    added = _foreign_key_violations(connection) - before
+    if added:
+        table = next(iter(added))[0]
+        raise MigrationFailedError(f"Cannot {action}: foreign key check failed in {table}")
+
+
 def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
     """Scope legacy names to the local identity using the migration's transaction."""
     if not connection.in_transaction:
@@ -816,6 +855,8 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
         definitions = dict(
             connection.execute("SELECT name, sql FROM main.sqlite_master WHERE type = 'table'")
         )
+        operation = "list existing foreign key violations"
+        old_violations = _foreign_key_violations(connection)
         for table, definition in _OWNER_KEY_DEFINITIONS.items():
             if table not in definitions:
                 continue
@@ -926,15 +967,145 @@ def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
                 raise MigrationFailedError(f"Cannot rebuild {table}: backfill is incomplete")
 
         operation = "check foreign keys"
-        violation = connection.execute("PRAGMA main.foreign_key_check").fetchone()
-        if violation:
-            raise MigrationFailedError(
-                f"Cannot rebuild owner keys: foreign key check failed in {violation[0]}"
-            )
+        _check_new_foreign_key_violations(connection, old_violations, "rebuild owner keys")
     except sqlite3.Error as error:
         error_name = getattr(error, "sqlite_errorname", "unknown")
         raise _MigrationSQLiteError(
             f"Cannot rebuild {table}: {operation} failed ({error_name})", error
+        ) from None
+
+
+_JOURNAL_TASK_ROOT_TABLES = ("cao_events", "tasks")
+_TASK_CHILD_TABLES = ("task_assignment_acceptances", "task_baselines", "task_events")
+BACKLOG_CHILD_TENANT_TABLES = (
+    "backlog_acceptances",
+    "backlog_attempts",
+    "backlog_conductors",
+    "backlog_dependencies",
+    "backlog_github_facts",
+    "backlog_group_approvals",
+    "backlog_history",
+    "backlog_holds",
+    "backlog_projection",
+    "backlog_request_outcomes",
+    "backlog_requests",
+    "backlog_sources",
+    "backlog_wake_episodes",
+    "backlog_wake_items",
+    "backlog_wake_workplace",
+    "backlog_wakes",
+)
+
+
+def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> None:
+    """Assign legacy journal, task and backlog rows in the caller's transaction.
+
+    Installation-wide journal rows stay unowned. Backlog ownership comes from
+    the workplace, and unlinked rows fall back to the local tenant.
+    """
+    if not connection.in_transaction:
+        raise MigrationFailedError("Cannot backfill ownership: an active transaction is required")
+    if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+        raise MigrationFailedError("Cannot backfill ownership: turn foreign keys off before BEGIN")
+
+    table, operation = "installation", "read local identity"
+    try:
+        identity = connection.execute(
+            "SELECT local_tenant_id, local_principal_id FROM main.installation"
+        ).fetchone()
+        if not identity or not all(identity):
+            raise MigrationFailedError("Cannot backfill ownership: no local identity")
+        parameters = {"tenant": identity[0], "principal": identity[1]}
+        table, operation = "database", "list existing tables"
+        present = {
+            row[0]
+            for row in connection.execute("SELECT name FROM main.sqlite_master WHERE type='table'")
+        }
+        operation = "list existing foreign key violations"
+        old_violations = _foreign_key_violations(connection)
+        for table in (
+            *_JOURNAL_TASK_ROOT_TABLES,
+            *_TASK_CHILD_TABLES,
+            "backlog_items",
+            *BACKLOG_CHILD_TENANT_TABLES,
+        ):
+            if table not in present:
+                continue
+            source = "main." + _quoted_identifier(table)
+            operation = "inspect columns"
+            root = table in _JOURNAL_TASK_ROOT_TABLES
+            add_tenant = not root and table != "backlog_items"
+            new_name = "owner_principal_id" if root else "tenant_id"
+            old_names = [
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid", (table,)
+                )
+            ]
+            if (root or add_tenant) and new_name in {name.lower() for name in old_names}:
+                raise MigrationFailedError(f"Cannot backfill {table}: {new_name} already exists")
+
+            operation = "snapshot old rows"
+            replaced = {"tenant_id", "owner_id"} if root else {"tenant_id"}
+            compared = (
+                "_rowid_",
+                *(_quoted_identifier(name) for name in old_names if name not in replaced),
+            )
+            _snapshot_owner_rows(connection, source, compared)
+            if root:
+                operation = "rename owner_id"
+                connection.execute(
+                    f"ALTER TABLE {source} RENAME COLUMN owner_id TO owner_principal_id"
+                )
+            elif add_tenant:
+                operation = "add tenant_id"
+                connection.execute(
+                    f"ALTER TABLE {source} ADD COLUMN tenant_id {_CHILD_TENANT_COLUMN}"
+                )
+
+            tenant, owner = ":tenant", ":principal"
+            if table == "cao_events":
+                installation_event = "target.kind IN ('store.gap', 'store.pruned')"
+                tenant = f"CASE WHEN {installation_event} THEN NULL ELSE :tenant END"
+                owner = f"CASE WHEN {installation_event} THEN NULL ELSE :principal END"
+            elif table in _TASK_CHILD_TABLES and "tasks" in present:
+                tenant = (
+                    "COALESCE((SELECT parent.tenant_id FROM main.tasks AS parent "
+                    "WHERE parent.id=target.task_id), :tenant)"
+                )
+            elif not root and table not in _TASK_CHILD_TABLES and "backlog_workplaces" in present:
+                tenant = (
+                    "COALESCE((SELECT parent.tenant_id FROM main.backlog_workplaces AS parent "
+                    "WHERE parent.slug=target.workplace), :tenant)"
+                )
+
+            changes = {"tenant_id": tenant}
+            if root:
+                changes["owner_principal_id"] = owner
+            operation = "backfill ownership"
+            assignments = ", ".join(f"{column} = {value}" for column, value in changes.items())
+            connection.execute(f"UPDATE {source} AS target SET {assignments}", parameters)
+            operation = "verify ownership"
+            wrong = " OR ".join(
+                f"target.{column} IS NOT ({value})" for column, value in changes.items()
+            )
+            if connection.execute(
+                f"SELECT 1 FROM {source} AS target WHERE {wrong} LIMIT 1", parameters
+            ).fetchone():
+                raise MigrationFailedError(f"Cannot backfill {table}: backfill is incomplete")
+            operation = "verify old rows"
+            _verify_rebuild_rows(
+                connection, table, _OWNER_SNAPSHOT, source, compared, action="backfill"
+            )
+            operation = "drop snapshot"
+            connection.execute(f"DROP TABLE {_OWNER_SNAPSHOT}")
+
+        operation = "check foreign keys"
+        _check_new_foreign_key_violations(connection, old_violations, "backfill ownership")
+    except sqlite3.Error as error:
+        error_name = getattr(error, "sqlite_errorname", "unknown")
+        raise _MigrationSQLiteError(
+            f"Cannot backfill {table}: {operation} failed ({error_name})", error
         ) from None
 
 

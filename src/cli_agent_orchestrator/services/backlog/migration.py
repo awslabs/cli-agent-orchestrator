@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Iterator, Literal
 
 from cli_agent_orchestrator.clients.schema_migrations import (
+    _CHILD_TENANT_COLUMN,
+    BACKLOG_CHILD_TENANT_TABLES,
     BACKLOG_WORKPLACES_OWNER_DDL,
     connect_checked,
 )
@@ -202,30 +204,49 @@ def _schema(connection: sqlite3.Connection) -> dict[str, str]:
     }
 
 
-def _expected(statements: tuple[str, ...]) -> dict[str, str]:
+_OWNED_WORKPLACES = _normalise_definition(BACKLOG_WORKPLACES_OWNER_DDL)
+
+
+def _add_tenant_columns(connection: sqlite3.Connection, names: set[str]) -> None:
+    for table in set(BACKLOG_CHILD_TENANT_TABLES) & names:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN tenant_id {_CHILD_TENANT_COLUMN}")
+
+
+def _apply_ddl(connection: sqlite3.Connection, statements: tuple[str, ...]) -> None:
+    before = _schema(connection)
+    for statement in statements:
+        connection.execute(statement)
+    if before.get("backlog_workplaces") == _OWNED_WORKPLACES:
+        # A component enabled after the ownership upgrade starts with the workspace's layout.
+        _add_tenant_columns(connection, set(_schema(connection).keys() - before.keys()))
+
+
+def _expected(statements: tuple[str, ...], *, owned: bool = False) -> dict[str, str]:
     with closing_transaction(sqlite3.connect(":memory:")) as expected:
         expected.row_factory = sqlite3.Row
+        if owned:
+            expected.execute(BACKLOG_WORKPLACES_OWNER_DDL)
         for statement in (*DDL, *statements):
             expected.execute(statement)
+        if owned:
+            _add_tenant_columns(expected, set(_schema(expected)))
         return _schema(expected)
 
 
-def _compatible(connection: sqlite3.Connection, statements: tuple[str, ...], names: set) -> bool:
+def _compatible(connection: sqlite3.Connection, names: set[str]) -> bool:
     actual = _schema(connection)
-    expected = _expected(statements)
-    owner_workplaces = _normalise_definition(BACKLOG_WORKPLACES_OWNER_DDL)
+    owned = actual.get("backlog_workplaces") == _OWNED_WORKPLACES
+    expected = _expected((*ATTEMPTS_DDL, *WAKES_DDL), owned=owned)
+    # Optional components can be absent. The known objects that are present must all agree.
     return all(
-        actual.get(name) == expected[name]
-        or (name == "backlog_workplaces" and actual.get(name) == owner_workplaces)
-        for name in names
+        actual.get(name) == expected[name] for name in names | (actual.keys() & expected.keys())
     )
 
 
 def migrate(database: Path) -> None:
     with connect(database, "write") as connection:
-        for statement in DDL:
-            connection.execute(statement)
-        if not _compatible(connection, (), set(_expected(()))):
+        _apply_ddl(connection, DDL)
+        if not _compatible(connection, set(_expected(()))):
             raise sqlite3.DatabaseError("incompatible backlog schema")
         connection.execute("INSERT OR IGNORE INTO backlog_schema VALUES (1, 1)")
         row = connection.execute("SELECT version FROM backlog_schema WHERE id=1").fetchone()
@@ -249,15 +270,14 @@ def migrate_attempts(database: Path) -> None:
             stored = row[0] if row is not None else None
         # A newer component version is a step down: check only this binary's own objects.
         if stored is None or stored <= ATTEMPTS_VERSION:
-            for statement in ATTEMPTS_DDL:
-                try:
-                    connection.execute(statement)
-                except sqlite3.OperationalError as exc:
-                    # An index over a mismatched table fails here. Refuse it, never repair it.
-                    if "no such column" not in str(exc):
-                        raise
-                    raise sqlite3.DatabaseError("incompatible backlog attempts schema") from None
-        if not _compatible(connection, ATTEMPTS_DDL, names):
+            try:
+                _apply_ddl(connection, ATTEMPTS_DDL)
+            except sqlite3.OperationalError as exc:
+                # An index over a mismatched table fails here. Refuse it, never repair it.
+                if "no such column" not in str(exc):
+                    raise
+                raise sqlite3.DatabaseError("incompatible backlog attempts schema") from None
+        if not _compatible(connection, names):
             raise sqlite3.DatabaseError("incompatible backlog attempts schema")
         if stored is None or stored < ATTEMPTS_VERSION:
             connection.execute(
@@ -349,14 +369,13 @@ def migrate_wakes(database: Path) -> None:
         ).fetchone()
         stored = row[0] if row is not None else None
         if stored is None or stored <= WAKES_VERSION:
-            for statement in WAKES_DDL:
-                try:
-                    connection.execute(statement)
-                except sqlite3.OperationalError as exc:
-                    if "no such column" not in str(exc):
-                        raise
-                    raise sqlite3.DatabaseError("incompatible backlog wakes schema") from None
-        if not _compatible(connection, WAKES_DDL, names):
+            try:
+                _apply_ddl(connection, WAKES_DDL)
+            except sqlite3.OperationalError as exc:
+                if "no such column" not in str(exc):
+                    raise
+                raise sqlite3.DatabaseError("incompatible backlog wakes schema") from None
+        if not _compatible(connection, names):
             raise sqlite3.DatabaseError("incompatible backlog wakes schema")
         if stored is None or stored < WAKES_VERSION:
             connection.execute(

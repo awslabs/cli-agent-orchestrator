@@ -8,9 +8,9 @@ organisations. CAO's tests read this inventory to check storage and migration co
 copy the line of a similar table and change it. "Not decided" is a good answer if the reason says
 what is open. If you remove or rename a table, do the same with its line.
 
-For #775, a new table with Organisation `yes` and Key changes `no` also needs an entry in
-`_OWNER_ROOT_TABLES` or `_OWNER_CHILD_TABLES` in the schema migration, or a reason in
-`EXCEPTIONS` in `test/clients/test_owner_columns.py`.
+For #775, a new table with Organisation `yes` also needs an ownership migration decision.
+`test/clients/test_owner_columns.py` checks the migration's table lists and the reasons in
+`EXCEPTIONS`.
 
 | Column | Meaning | Allowed |
 |---|---|---|
@@ -32,7 +32,7 @@ For #775, a new table with Organisation `yes` and Key changes `no` also needs an
 | `backlog_group_approvals` | yes | from `backlog_workplaces` | yes | Approved groups of items. The key holds the workplace name |
 | `backlog_history` | yes | from `backlog_workplaces` | no | Events of a workplace, with a running number and a random id |
 | `backlog_holds` | yes | from `backlog_workplaces` | yes | Items on hold: for a person, another item or something on GitHub. The key holds the workplace name |
-| `backlog_items` | yes | from `backlog_workplaces` | yes | The items. Has `tenant_id` and `owner_id`, which nothing fills. The key holds the workplace name |
+| `backlog_items` | yes | from `backlog_workplaces` | yes | The items. The ownership upgrade fills `tenant_id` from the workplace and leaves the unused `owner_id` untouched. The key holds the workplace slug |
 | `backlog_projection` | yes | from `backlog_workplaces` | yes | Computed state of an item. The key holds the workplace name |
 | `backlog_request_outcomes` | yes | from `backlog_workplaces` | yes | Answers to requests. The key holds the workplace name |
 | `backlog_requests` | yes | from `backlog_workplaces` | yes | Requests to change a backlog. A unique rule holds the workplace name |

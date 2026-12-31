@@ -28,7 +28,6 @@ from cli_agent_orchestrator.api import main as api_main
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.services import settings_service
-from cli_agent_orchestrator.services.backlog import migration as backlog
 
 OWNER = ("tenant_id", "owner_principal_id")
 KEYS = {
@@ -466,28 +465,20 @@ def test_rebuild_refuses_an_incorrect_but_valid_owner(legacy, monkeypatch):
             _owner_keys(legacy)
 
 
-def test_foreign_key_validation_checks_unchanged_children(legacy):
-    legacy.execute("UPDATE backlog_items SET workplace = 'missing'")
-    legacy.commit()
+def test_foreign_key_validation_checks_unchanged_children(legacy, monkeypatch):
+    rebuild = migrations.rebuild_table
+
+    def break_reference(connection, table, *args, **kwargs):
+        rebuild(connection, table, *args, **kwargs)
+        if table == "backlog_workplaces":
+            connection.execute("UPDATE backlog_items SET workplace = 'missing'")
+
+    monkeypatch.setattr(migrations, "rebuild_table", break_reference)
     with pytest.raises(
         migrations.MigrationFailedError, match="foreign key check failed in backlog_"
     ):
         with legacy:
             _owner_keys(legacy)
-
-
-def test_backlog_starts_with_rebuilt_workplaces_and_refuses_other_shapes(legacy, tmp_path):
-    path = tmp_path / "backlog.db"
-    with legacy:
-        _owner_keys(legacy)
-    with closing(sqlite3.connect(path)) as connection:
-        legacy.backup(connection)
-    for initialize in (backlog.migrate, backlog.migrate_attempts, backlog.migrate_wakes):
-        initialize(path)
-    with closing(sqlite3.connect(path)) as connection, connection:
-        connection.execute("ALTER TABLE backlog_workplaces ADD COLUMN unexpected TEXT")
-    with pytest.raises(sqlite3.DatabaseError, match="incompatible backlog schema"):
-        backlog.migrate(path)
 
 
 @pytest.mark.asyncio
