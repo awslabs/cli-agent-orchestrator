@@ -496,6 +496,18 @@ def _text_ok(*values: Optional[str]) -> None:
             raise ShelfError("invalid_request", "control characters are not allowed")
 
 
+def check_start_timeout_request(agent_profile: Any, idempotency_key: Any) -> None:
+    """The checks of a Start wait lookup (``Actions.profile_start_timeout``), with no runtime: a
+    host's route and RPC method run them first, so a bad name or key never builds a runtime."""
+    if not isinstance(agent_profile, str) or not 1 <= len(agent_profile) <= 200:
+        raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
+    _text_ok(agent_profile)
+    if idempotency_key is not None and not (
+        isinstance(idempotency_key, str) and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
+    ):
+        raise ShelfError("invalid_request", "idempotency_key is not valid")
+
+
 class Actions:
     def __init__(
         self,
@@ -1004,14 +1016,7 @@ class Actions:
         ``idempotency_key``, the Start with that key waits exactly ``n``. When CAO's allowance
         cannot be read this raises (the page then does not send the Start); it never answers
         the server-wide wait for a profile whose own could not be read."""
-        if not isinstance(agent_profile, str) or not 1 <= len(agent_profile) <= 200:
-            raise ShelfError("invalid_request", "agent_profile must be 1 to 200 characters")
-        _text_ok(agent_profile)
-        if idempotency_key is not None and not (
-            isinstance(idempotency_key, str)
-            and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
-        ):
-            raise ShelfError("invalid_request", "idempotency_key is not valid")
+        check_start_timeout_request(agent_profile, idempotency_key)
         seconds = self._profile_start_timeout(agent_profile)
         if idempotency_key is not None:
             now = self._clock()

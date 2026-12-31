@@ -378,6 +378,39 @@ def test_a_bad_terminal_id_is_refused_before_the_runtime(rpc, no_runtime, method
     assert result["error"]["message"] == "invalid terminal id"
 
 
+@pytest.mark.parametrize(
+    ("params", "message"),
+    [
+        ({}, "agent_profile must be 1 to 200 characters"),
+        ({"name": ""}, "agent_profile must be 1 to 200 characters"),
+        ({"name": "x" * 201}, "agent_profile must be 1 to 200 characters"),
+        ({"name": 5}, "agent_profile must be 1 to 200 characters"),
+        ({"name": "dev\x07"}, "control characters are not allowed"),
+        ({"name": "developer", "idempotency_key": "x"}, "idempotency_key is not valid"),
+        ({"name": "developer", "idempotency_key": 7}, "idempotency_key is not valid"),
+    ],
+)
+def test_a_bad_start_wait_lookup_is_refused_before_the_runtime(rpc, no_runtime, params, message):
+    """pr-review F3 on ac663a69: ``profiles.start_timeout`` checks its name and key first, as the
+    other methods do (``shelf-core/api-contract.md``, "Hermes plugin RPC methods")."""
+    result = rpc["profiles.start_timeout"](params, session_id=None)
+    assert result["status"] == 400
+    assert result["error"]["code"] == "invalid_request"
+    assert result["error"]["message"] == message
+
+
+def test_the_start_wait_route_refuses_a_bad_key_before_the_runtime(no_runtime):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    app = FastAPI()
+    app.include_router(plugin_api.router)
+    with TestClient(app) as client:
+        rest = client.get("/profiles/developer/start-timeout?idempotency_key=x")
+    assert rest.status_code == 400
+    assert rest.json()["error"]["message"] == "idempotency_key is not valid"
+
+
 @pytest.mark.parametrize("since", [True, -1, 1.5, "no", "\u00b2", "1" * 13, [], {}])
 def test_since_must_be_a_revision_number(rpc, no_runtime, since):
     result = rpc["shelf"]({"since": since}, session_id=None)

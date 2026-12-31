@@ -47,7 +47,7 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from cao_shelf import served  # noqa: E402
-from cao_shelf.actions import Actions, CaoWriter  # noqa: E402
+from cao_shelf.actions import Actions, CaoWriter, check_start_timeout_request  # noqa: E402
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
@@ -346,6 +346,8 @@ def profile_start_timeout(name: str, idempotency_key: Optional[str] = None) -> D
     Start, with the dialog's ``idempotency_key``, and that Start waits exactly this long, so the
     page (which waits longer) never gives up first. An error when CAO's allowance cannot be read;
     the page then does not send the Start."""
+    # checked before runtime(), so a bad name or key never builds the runtime or starts its poller
+    check_start_timeout_request(name, idempotency_key)
     return runtime()[3].profile_start_timeout(name, idempotency_key)
 
 

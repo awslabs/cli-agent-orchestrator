@@ -16,8 +16,9 @@ reach the REST routes, so this door reaches no one the routes do not.
 Each method makes the same shelf-core call as its REST route, with the same checks
 (``shelf-core/api-contract.md``, "Hermes plugin RPC methods", lists them): ``profiles.start_timeout``
 is the ``/profiles/{name}/start-timeout`` route (the Start wait from this machine's CAO); ``history``,
-``history.rows`` and ``history.all`` are the history routes of phase 2b. The name and the terminal
-id are checked before the runtime is built, so a bad one never starts a poller.
+``history.rows`` and ``history.all`` are the history routes of phase 2b. The name, the terminal
+id and a Start wait lookup's profile name and key are checked before the runtime is built, so a bad
+one never starts a poller.
 
 Params are a JSON object: ``name``, ``terminal_id``, ``since`` and, for a write, ``body`` (the
 REST body, unchanged), ``expect_profile`` and ``expires_at`` (both below). The body is nested because the gateway reads two keys at the top level
@@ -152,7 +153,7 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
     """
     # plugin_api put shelf-core on sys.path when it loaded
     from cao_shelf import served as served_rule
-    from cao_shelf.actions import ANSWER_CHECK_SECONDS
+    from cao_shelf.actions import ANSWER_CHECK_SECONDS, check_start_timeout_request
     from cao_shelf.errors import ShelfError
     from cao_shelf.validation import check_name, check_terminal_id
 
@@ -178,10 +179,11 @@ def methods(api: ModuleType) -> Dict[str, Handler]:
 
     def profile_start_timeout(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         # the Start wait of one profile on THIS machine, from this machine's CAO; the page asks the
-        # machine it sends the Start to, right before it, with the dialog's key
-        return api.runtime()[3].profile_start_timeout(
-            params.get("name"), params.get("idempotency_key")
-        )
+        # machine it sends the Start to, right before it, with the dialog's key. The name and the
+        # key are checked before the runtime, as the other methods check theirs.
+        name, key = params.get("name"), params.get("idempotency_key")
+        check_start_timeout_request(name, key)
+        return api.runtime()[3].profile_start_timeout(name, key)
 
     def history(params: Dict[str, Any], _: Optional[float]) -> Dict[str, Any]:
         name = check_name(params.get("name"))

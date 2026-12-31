@@ -57,6 +57,7 @@ the route's HTTP status in `status`. Tests: `hermes/tests/test_hermes_rpc.py`.
 |---|---|---|
 | `shelf` | `GET /api/shelf` | `since` |
 | `profiles` | `GET /api/profiles` | none |
+| `profiles.start_timeout` | `GET /api/profiles/{name}/start-timeout` | `name`, `idempotency_key` (optional; see [Start wait](#start-wait)). Both are checked before the runtime (`actions.check_start_timeout_request`), on both doors |
 | `history` | `GET /api/sessions/{name}/history` | `name` |
 | `history.rows` | `GET /api/sessions/{name}/history/{terminal_id}/rows` | `name`, `terminal_id` |
 | `history.all` | `GET /api/history` | none |
