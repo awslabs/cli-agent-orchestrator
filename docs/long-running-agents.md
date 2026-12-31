@@ -71,8 +71,8 @@ Check for changes before each scheduled launch or input to an existing terminal.
 4. Repeat the inbox checks. If a new message arrived or one is pending,
    let the agent finish the work and repeat steps 2–4. Check for an empty,
    ready input box before resetting.
-5. Send `/clear` for Claude Code or `/new` for Codex. The CLI checks for
-   `idle` or `completed` in a separate request before dispatch.
+5. Send `/clear` to start a fresh conversation in Claude Code or Codex. The
+   CLI checks for `idle` or `completed` in a separate request before dispatch.
 
    ```bash
    cao session send "$session" "/clear" --terminal "$terminal_id" --async
@@ -80,9 +80,10 @@ Check for changes before each scheduled launch or input to an existing terminal.
 
    Check the pane for a fresh conversation in the same terminal. If the
    command did not run, repeat step 4 before entering it in the provider UI.
-   If Codex offers a checkout choice, choose the current directory. [Claude Code commands](https://code.claude.com/docs/en/commands) · [Codex commands](https://developers.openai.com/codex/cli/slash-commands)
-6. Ask the agent to read the handover by absolute path and confirm the next
-   action. Then resume the timer and other senders.
+   [Claude Code commands](https://code.claude.com/docs/en/commands) · [Codex commands](https://developers.openai.com/codex/cli/slash-commands)
+6. Wait until `cao session status "$session" --terminal "$terminal_id"` reports
+   `idle` or `completed`. Ask the agent to read the handover by absolute path
+   and confirm the next action. Then resume the timer and other senders.
 
 Use `/resume` to reopen the previous conversation or `/compact` to keep a
 summary of the current conversation.
