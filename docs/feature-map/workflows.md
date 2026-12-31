@@ -10,7 +10,9 @@ The user reviews the validated script and the reasons for those choices before a
 A `step()` or `run_step()` call can name the files that it has to write, with `produces=[...]`.
 The server then completes the step only if each one is not empty and
 [new or changed](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
-On replay it checks the files against the last recorded writer of each one. Use
+On replay it checks the files against the last recorded writer of each one.
+Rerunning an earlier writer invalidates a later edit even if a previous attempt to
+rerun failed before a terminal started. Use
 `cao workflow status <run-id>` to see the paths and sizes at completion.
 
 ## How a user reaches it

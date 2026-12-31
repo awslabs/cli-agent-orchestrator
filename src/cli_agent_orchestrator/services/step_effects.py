@@ -76,6 +76,20 @@ class StepEffects(BaseModel):
         except ValidationError:
             return None
 
+    def retain_writer(self, previous: str | None) -> None:
+        """Carry the binding across a failed launch, never the prior result."""
+        prior = self.parse(previous)
+        if prior is None:
+            return
+        self.first = prior.first
+        self.started = None
+        if not self.files:
+            # A refused preflight never took a snapshot. Keep the declarations
+            # so the journal records this as a failed attempt of the same writer.
+            self.files = {
+                key: FileEffect(names=file.names, before=None) for key, file in prior.files.items()
+            }
+
     def summary(self) -> list[ProducedFile] | None:
         if self.settled is None:
             return None

@@ -2046,28 +2046,59 @@ class TestProducesInAScript:
         created.assert_awaited_once()
         assert workflow_journal.get_step(run, "a-edit").attempts == 2
 
-    def test_rerunning_an_earlier_writer_invalidates_the_old_edit(self, client, tmp_path, run):
-        plan = tmp_path / "plan.md"
+    @pytest.mark.parametrize("preflight", [None, "plan.md", "notes.md"])
+    @pytest.mark.parametrize("new_plan", ["draft", "new draft"])
+    def test_rerunning_an_earlier_writer_invalidates_the_old_edit(
+        self, client, tmp_path, run, preflight, new_plan
+    ):
+        plan, notes = tmp_path / "plan.md", tmp_path / "notes.md"
 
         def call(step_id):
+            paths = ["plan.md", "notes.md"] if step_id == "draft" else ["plan.md"]
             return client.post(
                 TERMINALS_RUN_STEP_ROUTE,
-                json=_body(env_vars=_env(run, step_id), produces=["plan.md"]),
+                json=_body(env_vars=_env(run, step_id), produces=paths),
             )
 
-        with self._agent(writes=lambda: plan.write_text("draft")):
+        with self._agent(writes=lambda: (plan.write_text("draft"), notes.write_text("notes"))):
             assert call("draft").status_code == 200
         with self._agent(writes=lambda: plan.write_text("edited")):
             assert call("edit").status_code == 200
+
+        if preflight:
+            refused = tmp_path / preflight
+            original = refused.read_bytes()
+            refused.unlink()
+            refused.mkdir()
+            with self._agent() as created:
+                workflow_journal.apply_decisions(run, {"draft": "rerun"})
+                failed = call("draft")
+                assert failed.status_code == 502
+                assert failed.json()["detail"]["kind"] == "produces_failed"
+            created.assert_not_awaited()
+            failed_step = workflow_journal.get_step(run, "draft")
+            assert step_effects.observed_files(failed_step) is None
+            refused.rmdir()
+            refused.write_bytes(original)
+
         workflow_journal.apply_decisions(run, {"draft": "rerun"})
-        with self._agent(writes=lambda: plan.write_text("new draft")):
+        with self._agent(writes=lambda: (plan.write_text(new_plan), notes.write_text("new notes"))):
             assert call("draft").json()["replayed"] is False
 
+        # Even byte-identical draft content cannot prove the old edit ran last.
         with self._agent() as created:
             halted = call("edit")
             assert halted.status_code == 409
             detail = halted.json()["detail"]
             assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+        created.assert_not_awaited()
+
+        workflow_journal.apply_decisions(run, {"edit": "rerun"})
+        with self._agent(writes=lambda: plan.write_text("new edit")):
+            assert call("edit").json()["replayed"] is False
+        with self._agent() as created:
+            assert call("draft").json()["replayed"]
+            assert call("edit").json()["replayed"]
         created.assert_not_awaited()
 
     @pytest.mark.parametrize("existing_link", [False, True])

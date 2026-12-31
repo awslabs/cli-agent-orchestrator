@@ -1400,12 +1400,17 @@ def settle_step(
     with closing_transaction(_connect()) as conn:
         finished = _settled_count(conn, run_id) + 1 if effects else None
         current = conn.execute(
-            "SELECT state, terminal_id, attempts FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
+            "SELECT state, terminal_id, attempts, effects_json FROM workflow_run_step "
+            "WHERE run_id = ? AND step_id = ?",
             (run_id, step_id),
         ).fetchone()
         if effects:
             effects.attempt = current[2] + 1 if current else 1
             effects.failed = state == "failed"
+            # A preflight or launch failure settles without begin_step. Preserve
+            # the writer's original position for its next authorized attempt.
+            if effects.failed and terminal_id is None and current:
+                effects.retain_writer(current[3])
             if (
                 current
                 and current[:2] == ("running", terminal_id)
