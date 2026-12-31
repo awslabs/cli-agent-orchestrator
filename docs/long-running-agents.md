@@ -38,7 +38,7 @@ It reaches every new Claude agent whose profile has no value of its own.
 [Server settings](configuration.md#server-server)
 
 A Claude Code settings file can win over CAO's value, and a running agent keeps its old value.
-The [setup guide](setup/lower-cost.md#7-the-user-reads-the-values-in-use) shows how to read the value in use.
+The [setup guide](setup/lower-cost.md#6-the-user-reads-the-values-in-use) shows how to read the value in use.
 
 ## Wake an agent only when there is news
 
