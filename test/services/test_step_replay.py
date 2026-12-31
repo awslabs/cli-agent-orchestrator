@@ -670,8 +670,7 @@ class TestSpecificHaltRules:
         assert decide(RUN, STEP, FP_CALL, None).rule is HaltRule.ENVELOPE_LOSSY
 
     def test_the_six_members_are_all_reachable_and_all_distinct(self):
-        """Together the six assertions above cover every ``HaltRule`` member exactly once. If
-        a seventh member is ever added without a producing rule, this fails and says so."""
+        """File evidence is checked by the route only after the gate admits replay."""
         produced = set()
         _seed_step(state=StepState.RUNNING.value, fingerprint=FP_CALL, result_json=RESULT_JSON)
         produced.add(decide(RUN, STEP, FP_CALL, None).rule)
@@ -710,7 +709,12 @@ class TestSpecificHaltRules:
             step_id="s6",
         )
         produced.add(decide(RUN, "s6", FP_CALL, None).rule)
-        assert produced == set(HaltRule)
+        assert produced == set(HaltRule) - {
+            HaltRule.PRODUCES_MISSING,
+            HaltRule.PRODUCES_CHANGED,
+            HaltRule.PRODUCES_UNREADABLE,
+            HaltRule.PRODUCES_UNVERIFIABLE,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -955,7 +959,7 @@ class TestDecisionShape:
         assert not hasattr(ReplayDecision, "diverged_fields")
         assert "diverged_fields" not in ReplayDecision.__annotations__
 
-    def test_replay_decision_carries_exactly_the_four_declared_fields(self):
+    def test_replay_decision_carries_only_the_declared_fields(self):
         import dataclasses
 
         assert [f.name for f in dataclasses.fields(ReplayDecision)] == [
@@ -963,6 +967,7 @@ class TestDecisionShape:
             "envelope",
             "reason",
             "rule",
+            "effects_json",
         ]
 
     def test_replay_decision_is_frozen(self):

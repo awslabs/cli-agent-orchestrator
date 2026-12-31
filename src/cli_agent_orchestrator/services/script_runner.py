@@ -70,6 +70,7 @@ from cli_agent_orchestrator.services.secret_gate import (
     redactable_tail,
 )
 from cli_agent_orchestrator.services.session_lock import session_lifecycle_lock
+from cli_agent_orchestrator.services.step_effects import StepEffects, observed_files
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part, step_output_store
 from cli_agent_orchestrator.services.step_result import build_envelope, serialise_envelope
 from cli_agent_orchestrator.services.workflow_service import (
@@ -669,6 +670,7 @@ def workflow_step_of_terminal(terminal_id: str) -> Optional[Tuple[str, str]]:
 
 def make_step_terminal_recorder(
     env_vars: Optional[Dict[str, str]],
+    effects: StepEffects | None = None,
 ) -> Optional[Callable[[str, str], None]]:
     """Build the ``on_step_terminal_ready`` callback for a script-tier run-step call.
 
@@ -727,7 +729,7 @@ def make_step_terminal_recorder(
 
         try:
             workflow_journal.begin_step(
-                run_id, step_id, _now(), call_fingerprint, terminal_id=terminal_id
+                run_id, step_id, _now(), call_fingerprint, terminal_id=terminal_id, effects=effects
             )
         except (
             Exception
@@ -839,6 +841,7 @@ def record_step_replay(env_vars: Optional[Dict[str, str]]) -> Optional[Callable[
             # and rule 8 of the replay gate is the reminder that a state set can gain members.
             terminal_id=None,
             call_fingerprint=row.call_fingerprint,
+            produces=observed_files(row.effects_json),
         )
         record.step_states[step_id] = st
 
@@ -1001,6 +1004,7 @@ def _sanitise_output_json(output_json: Optional[str]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 def record_step_completion(
     env_vars: Optional[Dict[str, str]],
+    effects: StepEffects | None = None,
 ) -> Optional[
     Callable[
         [
@@ -1109,6 +1113,7 @@ def record_step_completion(
         # the same step again can have put its own terminal there.
         st.terminal_id = terminal_id
         st.attempts += 1
+        st.produces = None
 
         if error is not None:
             st.state = StepState.FAILED
@@ -1168,7 +1173,10 @@ def record_step_completion(
                 # call's own, or ``None`` when that call failed before its terminal
                 # existed. Never an earlier attempt's or another request's.
                 terminal_id=st.terminal_id,
+                effects=effects,
             )
+            if effects:
+                st.produces = effects.summary()
             if not existed:
                 # AN OBSERVATION, NEVER A CONCLUSION (BR-7/SR-8, unit 6 TD-2a). The
                 # bool is ASYMMETRIC: ``settle_step``'s pre-upsert SELECT shares no
@@ -1289,6 +1297,7 @@ def _build_steps(record: ScriptRunRecord) -> List[StepResult]:
                 output=st.output.output if st.output is not None else None,
                 error=st.error,
                 error_kind=st.error_kind,
+                produces=st.produces,
             )
         )
     return steps

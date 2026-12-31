@@ -53,6 +53,7 @@ from cli_agent_orchestrator.models.workflow import (
     spec_from_snapshot,
 )
 from cli_agent_orchestrator.models.workflow_runtime import (
+    ProducedFile,
     RunStatus,
     StepOutputRecord,
     StepResult,
@@ -187,6 +188,7 @@ class StepRunState:
     call_fingerprint: Optional[str] = None
     which_guard_fired: Optional[str] = None  # RESERVED (N8) — always None in MVP
     iterations_run: Optional[int] = None  # RESERVED (N8) — always None in MVP
+    produces: list[ProducedFile] | None = None
     # The text the step's final terminal answered with (``AgentStepResult.last_message``),
     # carried from ``run_agent_step`` (or the reprompt) to the settle that stores it as the
     # step's result envelope for the run view. IN-MEMORY ONLY, like ``call_fingerprint``:

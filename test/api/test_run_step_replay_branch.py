@@ -60,6 +60,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import json
 import sqlite3
@@ -88,6 +89,7 @@ from cli_agent_orchestrator.services import (
     launch_guard,
     script_runner,
     settings_service,
+    step_effects,
     step_replay,
     workflow_journal,
     workflow_service,
@@ -97,6 +99,7 @@ from cli_agent_orchestrator.services.step_fingerprint import StepCallFields, com
 from cli_agent_orchestrator.services.step_replay import ReplayDecision, ReplayVerdict
 from cli_agent_orchestrator.services.step_result import parse_envelope, serialise_envelope
 from cli_agent_orchestrator.services.workflow_errors import HaltRule
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
 _AGENT_STEP = "cli_agent_orchestrator.services.agent_step"
 _RUN_STEP = "cli_agent_orchestrator.api.main.run_agent_step"
@@ -277,6 +280,7 @@ def _route_fingerprint(body: dict, *, effective_working_directory: Optional[str]
             timeout=body.get("timeout", 600.0),
             timeout_excludes_waiting=body.get("timeout_excludes_waiting", False),
             max_waiting=body.get("max_waiting"),
+            produces=tuple(body.get("produces") or ()),
         )
     )
 
@@ -643,11 +647,11 @@ class TestTheSixHaltingRules:
         assert resp.json()["detail"]["rule"] == "envelope_lossy"
         m_run.assert_not_awaited()
 
-    def test_the_six_rule_values_are_all_different(self, client):
+    def test_the_rule_values_are_all_different(self, client):
         """The forcing function for the six tests above: if a later edit made two
         conditions report the same code, each individual assertion could still be
         "corrected" to match, but this one could not."""
-        assert len({r.value for r in HaltRule}) == 6
+        assert len({r.value for r in HaltRule}) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -856,9 +860,9 @@ class TestTheHoist:
 
         real_begin = workflow_journal.begin_step
 
-        def _spy_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=None):
+        def _spy_begin(r_id, s_id, updated_at, call_fingerprint, **kwargs):
             stored_fingerprints.append(call_fingerprint)
-            return real_begin(r_id, s_id, updated_at, call_fingerprint, terminal_id=terminal_id)
+            return real_begin(r_id, s_id, updated_at, call_fingerprint, **kwargs)
 
         create, send, delete, out, exit_cli, wait, status_p, _unused = _patch_terminal_layer()
         with (
@@ -1950,27 +1954,211 @@ class TestProducesInAScript:
         handle = rerun(lambda: (first.write_text("first"), second.write_text("second")))
         assert (handle.status, handle.replayed) == ("completed", False)
 
-    def test_a_completed_step_replays_without_reading_the_file(self, tmp_path, run):
-        """Pins the limit of this slice: a replay serves the stored result, also when the
-        file was deleted after the step."""
+    @pytest.mark.parametrize(
+        ("damage", "rule"),
+        [
+            ("delete", "produces_missing"),
+            ("truncate", "produces_changed"),
+            ("replace", "produces_changed"),
+            ("outside", "produces_unreadable"),
+        ],
+    )
+    def test_replay_checks_the_recorded_bytes_before_returning(
+        self, client, tmp_path, run, damage, rule
+    ):
         plan = tmp_path / "plan.md"
 
         def call():
-            return cao_workflow.run_step(
-                "kiro_cli", "developer", "plan it", step_id="s1", produces=["plan.md"]
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run), produces=["plan.md"], recovery="idempotent"),
             )
 
         with self._agent(writes=lambda: plan.write_text("new")):
-            assert call().replayed is False
+            assert call().json()["replayed"] is False
+        before = _raw_row(run)
         plan.unlink()
+        if damage == "truncate":
+            plan.touch()
+        elif damage == "replace":
+            plan.write_text("old")
+        elif damage == "outside":
+            plan.symlink_to(tmp_path.parent / "outside")
         with self._agent() as created:
-            replayed = call()
-        assert (replayed.replayed, replayed.output) == (True, "fresh output")
+            halted = call()
+            assert halted.status_code == 409
+            detail = halted.json()["detail"]
+            assert (detail["kind"], detail["rule"]) == ("decision_required", rule)
+            assert "produces[0]" in detail["message"]
+            assert "plan.md" not in halted.text and str(tmp_path) not in halted.text
+            assert _raw_row(run) == before
+            plan.unlink(missing_ok=True)
+            plan.write_text("new")
+            assert call().json()["replayed"] is True
+        created.assert_not_awaited()
+
+    def test_later_writer_supersedes_only_the_file_it_changed(self, client, tmp_path, run):
+        plan, notes = tmp_path / "plan.md", tmp_path / "notes.md"
+
+        def call(step_id):
+            files = ["plan.md", "notes.md"] if step_id == "z-draft" else ["./plan.md"]
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run, step_id), produces=files),
+            )
+
+        with self._agent(writes=lambda: (plan.write_text("one"), notes.write_text("note"))):
+            assert call("z-draft").status_code == 200
+        with self._agent(writes=lambda: plan.write_text("two")):
+            assert call("a-edit").status_code == 200
+        with self._agent() as created:
+            assert call("z-draft").json()["replayed"]
+            assert call("a-edit").json()["replayed"]
+            notes.unlink()
+            assert call("z-draft").json()["detail"]["rule"] == "produces_missing"
+            notes.write_text("note")
+            # Even restoring the draft fails. Only the last writer's version is current.
+            plan.write_text("one")
+            detail = call("z-draft").json()["detail"]
+            assert (detail["rule"], detail["step_id"]) == ("produces_changed", "a-edit")
+        created.assert_not_awaited()
+
+        # Only the explicitly authorized writer runs, exactly once.
+        workflow_journal.apply_decisions(run, {"a-edit": "rerun"})
+        with self._agent(writes=lambda: plan.write_text("new")) as created:
+            assert call("z-draft").json()["replayed"]
+            assert not call("a-edit").json()["replayed"]
+            assert call("z-draft").json()["replayed"]
+            assert call("a-edit").json()["replayed"]
+        created.assert_awaited_once()
+        assert workflow_journal.get_step(run, "a-edit").attempts == 2
+
+    def test_completion_keeps_the_checked_bytes_and_reports_only_the_redacted_name_and_size(
+        self, client, tmp_path, run
+    ):
+        secret = "ghp_" + "a1B2" * 9
+        plan = tmp_path / (secret + ".md")
+        body = _body(env_vars=_env(run), produces=[plan.name])
+        from cli_agent_orchestrator.services import agent_step
+
+        check = agent_step._failed_produces
+
+        def change_after_check(*args):
+            failures = check(*args)
+            plan.write_text("edited")
+            return failures
+
+        with (
+            self._agent(writes=lambda: plan.write_text("new")),
+            patch.object(agent_step, "_failed_produces", side_effect=change_after_check),
+        ):
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).status_code == 200
+        digest = hashlib.sha256(b"new").hexdigest()
+        raw = workflow_journal.get_step(run, "s1").effects_json
+        assert digest in raw and secret not in raw and str(tmp_path) not in raw
+        with self._agent() as created:
+            halted = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+            assert halted.json()["detail"]["rule"] == "produces_changed"
+            assert digest not in halted.text and secret not in halted.text
+        created.assert_not_awaited()
+
+        record = workflow_service.run_registry[run]
+        expected = script_runner._build_steps(record)[0].model_dump()["produces"]
+        assert expected[0]["size"] == 3 and "REDACTED" in expected[0]["path"]
+        assert set(expected[0]) == {"path", "size"}
+        for suffix in ("", "", "/result"):
+            response = client.get(f"/workflows/runs/{run}{suffix}")
+            assert response.json()["steps"][0]["produces"] == expected
+            assert digest not in response.text and secret not in response.text
+            workflow_service.run_registry.pop(run, None)
+
+    def test_a_skip_accepts_the_result_for_one_drive_only(self, client, tmp_path, run):
+        plan = tmp_path / "plan.md"
+        body = _body(env_vars=_env(run), produces=["plan.md"])
+        with self._agent(writes=lambda: plan.write_text("one")):
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).status_code == 200
+        plan.unlink()
+        prior = workflow_journal.apply_decisions(run, {"s1": "skip"})
+        with self._agent() as created:
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).json()["replayed"]
+            workflow_journal.revoke_unconsumed_decisions(run, prior)
+            halted = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+            assert halted.json()["detail"]["rule"] == "produces_missing"
+        created.assert_not_awaited()
+
+    @pytest.mark.parametrize("conflict", ["corrupt", "read_error", "stale", "unrelated"])
+    def test_replay_never_settles_on_an_evidence_read_race(
+        self, client, tmp_path, run, _isolated_journal, monkeypatch, conflict
+    ):
+        plan = tmp_path / "plan.md"
+        body = _body(env_vars=_env(run), produces=["plan.md"])
+        with self._agent(writes=lambda: plan.write_text("one")):
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).status_code == 200
+        if conflict == "corrupt":
+            with closing_transaction(sqlite3.connect(_isolated_journal)) as conn:
+                conn.execute("UPDATE workflow_run_step SET effects_json = '['")
+        if conflict == "read_error":
+            monkeypatch.setattr(
+                workflow_journal, "get_effects", MagicMock(side_effect=sqlite3.Error)
+            )
+        read = step_effects.read_facts
+
+        def during_read(*args):
+            facts = read(*args)
+            if conflict == "stale":
+                workflow_service.update_run_generation(run, "2")
+            if conflict == "unrelated":
+                other = _body(env_vars=_env(run, "other"), produces=["other.md"])
+                with self._agent(writes=lambda: (tmp_path / "other.md").write_text("two")):
+                    assert client.post(TERMINALS_RUN_STEP_ROUTE, json=other).status_code == 200
+            return facts
+
+        before = _raw_row(run)
+        monkeypatch.setattr(step_effects, "read_facts", during_read)
+        with self._agent() as created:
+            reply = client.post(TERMINALS_RUN_STEP_ROUTE, json=body)
+        created.assert_not_awaited()
+        assert _raw_row(run) == before
+        if conflict == "unrelated":
+            assert reply.json()["replayed"]
+        else:
+            assert reply.status_code == 409
+            if conflict != "stale":
+                assert reply.json()["detail"]["rule"] == "produces_unverifiable"
+
+    def test_a_skipped_failure_does_not_own_an_earlier_steps_file(self, client, tmp_path, run):
+        plan = tmp_path / "plan.md"
+
+        def call(name):
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run, name), produces=["plan.md"]),
+            )
+
+        with self._agent(writes=lambda: plan.write_text("one")):
+            assert call("draft").status_code == 200
+            assert call("edit").status_code == 502
+        with self._agent() as created:
+            assert call("draft").json()["detail"]["rule"] == "produces_unverifiable"
+            workflow_journal.apply_decisions(run, {"edit": "skip"})
+            assert call("draft").json()["replayed"]
+            assert call("edit").json()["status"] == "failed"
+            plan.unlink()
+            assert call("draft").json()["detail"]["rule"] == "produces_missing"
+        created.assert_not_awaited()
+
+    def test_an_old_row_without_evidence_keeps_its_replay_contract(self, client, tmp_path, run):
+        body = _body(env_vars=_env(run), produces=["missing.md"])
+        with self._agent() as created:
+            # Model an entry saved by a server that checked produces only on execution.
+            fp = _route_fingerprint(body, effective_working_directory=str(tmp_path))
+            _seed_step(run, fingerprint=fp, envelope=_envelope())
+            assert client.post(TERMINALS_RUN_STEP_ROUTE, json=body).json()["replayed"]
         created.assert_not_awaited()
 
     def test_a_result_never_replays_for_another_list_of_files(self, tmp_path, run):
         """The list decides what was checked, so a changed one is another call. The same
-        files in another order are the same call and replay without a read."""
+        files in another order still name the same call."""
 
         def call(*files):
             return cao_workflow.run_step(
@@ -1979,7 +2167,6 @@ class TestProducesInAScript:
 
         with self._agent(writes=lambda: [(tmp_path / name).write_text("new") for name in "ab"]):
             assert call("a", "b").replayed is False
-        (tmp_path / "a").unlink()
         with self._agent() as created:
             assert call("b", "a").replayed is True
             for files in (("a",), ("a", "c"), ("a", "b", "c")):

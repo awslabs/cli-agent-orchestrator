@@ -141,6 +141,7 @@ def test_workflow_run_step_columns(patched_db):
         "reprompted",
         "error_kind",
         "result_json",
+        "effects_json",
     }
     # Composite PRIMARY KEY (run_id, step_id): both carry pk>0.
     assert cols["run_id"][5] > 0
@@ -168,6 +169,7 @@ def test_workflow_run_step_columns(patched_db):
     # to NULL, so every pre-#583 row reads as "envelope absent".
     assert cols["result_json"][4] == "NULL"
     assert cols["result_json"][2] == "TEXT"
+    assert cols["effects_json"][2:5] == ("TEXT", 0, "NULL")
 
 
 def test_workflow_run_event_columns(patched_db):

@@ -58,6 +58,10 @@ Its public surface:
   `kind="produces_failed"` unless each file is new, or its content changed since the step
   began. Missing, empty and unchanged files fail, and so do the same bytes written again.
   Declare the files whenever a later step reads them, and give parallel steps different files.
+  A replay checks the last recorded version of each file. On a `produces_*` rule in a 409
+  response, check the paths and byte counts in `cao workflow status <run-id>`. Restore the
+  expected files or ask the user for a decision. A `skip` accepts the saved result once and
+  leaves the files untouched. Steps saved without file evidence still need a manual check.
   1. Before a rerun, find the step in `cao workflow status <run-id> --json`.
   2. If its `error_kind` is `timeout` or it is still `running` because `cao-server` stopped,
      run `cao agent status <terminal_id>`.

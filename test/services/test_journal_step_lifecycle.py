@@ -539,7 +539,9 @@ def test_settle_step_signature_has_no_attempts_parameter_and_returns_bool():
         "error",
         "error_kind",
         "terminal_id",
+        "effects",
     ]
+    assert sig.parameters["effects"].default is None
     assert "attempts" not in sig.parameters
     assert sig.parameters["error_kind"].default is None
     assert sig.parameters["terminal_id"].default is None
@@ -552,7 +554,9 @@ def test_settle_step_signature_has_no_attempts_parameter_and_returns_bool():
         "updated_at",
         "call_fingerprint",
         "terminal_id",
+        "effects",
     ]
+    assert begin_sig.parameters["effects"].default is None
     assert begin_sig.parameters["terminal_id"].default is None
     assert begin_sig.return_annotation in (None, "None")
 

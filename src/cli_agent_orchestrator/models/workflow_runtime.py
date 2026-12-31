@@ -230,6 +230,13 @@ class RunStatus(BaseModel):
     steps: List[StepStatus] = Field(default_factory=list)
 
 
+class ProducedFile(BaseModel):
+    """A redacted relative path and its size in bytes at step completion."""
+
+    path: str
+    size: int
+
+
 class StepResult(BaseModel):
     """Aggregated per-step result inside a ``WorkflowRunResult``.
 
@@ -251,6 +258,9 @@ class StepResult(BaseModel):
     # ``error_kind`` key on every step; the value is ``None`` for successful steps
     # and rows written before this column existed.
     error_kind: Optional[str] = None
+    produces: list[ProducedFile] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class WorkflowRunResult(BaseModel):

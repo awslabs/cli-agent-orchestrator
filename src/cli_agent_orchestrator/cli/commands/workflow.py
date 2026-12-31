@@ -996,6 +996,11 @@ def _parse_decisions(pairs):
     return decisions
 
 
+def _render_produced_files(step):
+    for file in step.get("produces") or []:
+        click.echo(f"    file at completion {file['path']!r} ({file['size']} bytes)")
+
+
 def _render_snapshot(snapshot):
     """Human-render one status snapshot line-set (run id, state, current, steps)."""
     click.echo(f"Run:     {snapshot.get('run_id')}")
@@ -1004,6 +1009,7 @@ def _render_snapshot(snapshot):
     for step in snapshot.get("steps", []):
         kind = f" [{step['error_kind']}]" if step.get("error_kind") else ""
         click.echo(f"  - {step['id']}: {step['state']}{kind} (attempts={step.get('attempts')})")
+        _render_produced_files(step)
 
 
 def _render_result(result):
@@ -1022,6 +1028,7 @@ def _render_result(result):
         click.echo(f"Kind:  {kind}")
     for step in result.get("steps", []):
         click.echo(f"  - {step['id']}: {step['state']} (attempts={step.get('attempts')})")
+        _render_produced_files(step)
     _render_failure_envelope(result.get("failure_envelope"))
     if result.get("state") == "failed" and result.get("warnings"):
         click.echo("Diagnostics:")

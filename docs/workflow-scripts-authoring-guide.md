@@ -297,9 +297,24 @@ one on every attempt.
   changed it: give parallel steps different files. The files are read one by one,
   so background writers have to finish before the agent answers. The reads are not part of
   `timeout`. They share the 30 seconds that the client adds to its own time limit, if any.
-- **A replay needs the same list.** A replayed step returns its stored result and does not
-  read the files again. The order of the list does not matter. With another list a
-  completed step diverges, as it does with another prompt.
+- **A replay needs the same list.** Order does not matter. Changing the list causes
+  divergence, just like changing the prompt.
+- **Before replay**, the server checks the size and SHA-256 of each file against the
+  evidence saved when the step completed. If `draft` writes `plan.md` and `notes.md` and
+  `edit` then changes `plan.md`, replay checks the edited plan and the original notes.
+  CAO does not restore earlier versions. Overlapping writes or a gap between one step's
+  final content and the next step's starting content require a decision.
+- **If a file is missing, unreadable or different**, the step stops with HTTP 409
+  (`decision_required`), even for `idempotent`. The message identifies the file by
+  its index in the current call, counting from zero. Use `cao workflow status <run-id>`
+  or `cao workflow result <run-id>` to see the relative paths and byte counts recorded
+  at completion. These commands do not read the files again.
+  Restore the expected content and resume, or [authorize a rerun](#resolving-a-halt).
+  Before rerunning `edit` alone, restore the draft it will read. To use the stored
+  result despite missing or changed content, explicitly choose `skip` for the named
+  writer. This accepts the result once and leaves the files as they are.
+- **Runs saved without file evidence** keep their previous replay behavior. CAO
+  cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it
   without an error and stores the step without a check. When you resume such a run, a
   completed step diverges although the script is the same. Prepare the files as for any

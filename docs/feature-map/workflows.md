@@ -10,6 +10,8 @@ The user reviews the validated script and the reasons for those choices before a
 A `step()` or `run_step()` call can name the files that it has to write, with `produces=[...]`.
 The server then completes the step only if each one is not empty and
 [new or changed](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
+On replay it checks the files against the last recorded writer of each one. Use
+`cao workflow status <run-id>` to see the paths and sizes at completion.
 
 ## How a user reaches it
 
@@ -109,6 +111,10 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `RunStepRequest` has no such field (`api/main.py:727-971`,
   [authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
   **Fix:** restart `cao-server` after an update, then rerun the step.
+- **Symptom:** replay of `draft` stops with `produces_changed` and names `edit`.
+  **Cause:** both steps wrote the file. CAO checks the last writer's version
+  ([authoring guide](../workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes)).
+  **Fix:** restore the edited file and resume. To rerun `edit` alone, restore its input first.
 - **Symptom:** a rerun fails with `unchanged since the step began`, but the file is right.
   **Cause:** an earlier attempt already wrote the file. In `services/agent_step.py`,
   `_snapshot_produces` records the state of each file at the start of each attempt.

@@ -958,7 +958,15 @@ changed content. The message quotes the end of the answer, if one was found. A r
 path, an unknown or refused working directory, or a file that cannot be read before the
 step gives the same error with `terminal_id: null`, and no agent starts. An empty list,
 more than 16 paths, or `produces` with `use_worktree` or `reuse_terminal_id` returns
-`422`. See
+`422`.
+
+Python script steps save file evidence with their result. The run and result endpoints
+report `steps[].produces` as a list of redacted relative `path` and `size` in bytes at
+completion, when available. Replay checks each file against its last recorded writer.
+A mismatch returns `409` with `detail.kind = "decision_required"`, a `step_id` and one
+of four `rule` values. These are `produces_missing`, `produces_changed`,
+`produces_unreadable` and `produces_unverifiable` (inconsistent evidence or uncertain
+write order). The server starts no worker. See
 [Declaring the files a step writes](workflow-scripts-authoring-guide.md#declaring-the-files-a-step-writes).
 
 ### Durable handoff results
