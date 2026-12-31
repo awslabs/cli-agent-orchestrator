@@ -7,19 +7,28 @@ export test file.
 """
 
 import asyncio
+import fcntl
 import os
 import subprocess
 import sys
 from dataclasses import asdict
 from datetime import datetime, timezone
+from test.fixtures.vault_factory import build_vault_fixture
 
 import pytest
 from sqlalchemy import create_engine
 
+from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients.database import Base, MemoryMetadataModel
-from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.services import (
+    memory_relationship_service,
+    memory_service,
+    settings_service,
+)
 from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
+from cli_agent_orchestrator.services.memory_relationship_service import MemoryRelationshipService
 from cli_agent_orchestrator.services.memory_service import MemoryService
+from cli_agent_orchestrator.services.vault.config import VaultConfig, read_again
 
 
 def _run(coro):
@@ -849,27 +858,102 @@ class TestHeaderCommentOnlySpoofEscaped:
         assert memory.id != "deadbeef"
 
 
+class TestReplaceIsOneStep:
+    """The old note goes only when the new one is safely stored."""
+
+    @pytest.fixture
+    def old(self, tmp_path, isolated_memory_db, bundle, monkeypatch):
+        settings_service.set_memory_setting("state.replace", True)
+        monkeypatch.setattr(memory_relationship_service, "SessionLocal", database.SessionLocal)
+        svc = MemoryService(tmp_path / "memory", isolated_memory_db)
+        for text in ("First.", "Second."):
+            _run(svc.store(text, scope="global", key="clash", kind="state"))
+        _run(svc.store("Other.", scope="global", key="other"))
+        for ends in (("clash", "other"), ("other", "clash")):
+            MemoryRelationshipService().create("global", None, *ends, "relates_to", "human")
+        _write_topic(bundle, "clash", "New text.")
+        return svc
+
+    @staticmethod
+    def _everything(svc):
+        folder = svc.get_index_path("global", None).parent
+        files = {
+            path: path.read_bytes()
+            for path in folder.rglob("*")
+            if path.is_file() and path.suffix not in {".lock", ".tmp"}
+        }
+        links = MemoryRelationshipService().list_relationships("global", None)
+        return files, _metadata_row(svc, "clash").id, sorted(link.id for link in links)
+
+    @pytest.mark.parametrize("seen", ["at the start of the save", "under the note's lock"])
+    def test_a_scope_mapped_meanwhile_leaves_everything_as_it_was(
+        self, old, bundle, tmp_path, monkeypatch, seen
+    ):
+        fixture = build_vault_fixture(tmp_path)
+        mapped = VaultConfig(enabled=True, vaults=[fixture.vault])
+        real, save, saving = settings_service.get_vault_config, old.store, []
+        before = self._everything(old)
+
+        async def store(*args, **kwargs):
+            saving.append(seen == "at the start of the save")
+            return await save(*args, **kwargs)
+
+        monkeypatch.setattr(old, "store", store)
+        monkeypatch.setattr(
+            settings_service,
+            "get_vault_config",
+            lambda: mapped if any(saving) or (saving and read_again.get()) else real(),
+        )
+        report = OkfArchiveBackend(old).import_bundle(bundle, "global", "replace", False)
+
+        assert (report.replaced, report.rejected) == (0, 1)
+        assert "mapped to a vault meanwhile" in report.errors["clash.md"]
+        assert self._everything(old) == before
+        assert not (fixture.root / "CAO" / "clash.md").exists()
+
+    def test_a_failed_write_leaves_everything_as_it_was(self, old, bundle, monkeypatch):
+        before = self._everything(old)
+        path, replace = old.get_wiki_path("global", None, "clash"), os.replace
+
+        def fail_for_the_note(source, target):
+            if str(target) == str(path):
+                raise OSError("synthetic write error")
+            return replace(source, target)
+
+        monkeypatch.setattr(os, "replace", fail_for_the_note)
+        with pytest.raises(OSError, match="synthetic"):
+            OkfArchiveBackend(old).import_bundle(bundle, "global", "replace", False)
+        assert self._everything(old) == before
+
+    def test_a_replaced_note_leaves_no_history_or_links(self, old, bundle):
+        before = self._everything(old)
+        report = OkfArchiveBackend(old).import_bundle(bundle, "global", "replace", False)
+        assert report.replaced == 1
+        text = _stored_text(old, "clash")
+        assert "New text." in text and "cao-state-history" not in text
+        assert "cao-kind" not in text and text.count("\n## ") == 1
+        files, row, links = self._everything(old)
+        assert links == [] and row != before[1]
+        index = files[old.get_index_path("global", None)].decode()
+        assert index.count("(global/clash.md)") == 1
+
+
 class TestBusyNoteDuringImport:
     def test_busy_replacement_is_rejected_and_import_continues(
         self, svc, backend, bundle, monkeypatch
     ):
-        from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
-
         _write_topic(bundle, "a", "A body")
         _write_topic(bundle, "busy-note", "B body")
         _write_topic(bundle, "c", "C body")
         _run(svc.store("old b", scope="global", key="busy-note"))
-        real_forget = svc.forget
+        monkeypatch.setattr(memory_service, "MEMORY_FORGET_LOCK_TIMEOUT_SECONDS", 0.1)
+        note = svc.get_wiki_path("global", None, "busy-note")
 
-        async def fake_forget(key, *args, **kwargs):
-            if key == "busy-note":
-                raise MemoryNoteBusyError("Memory note 'busy-note' is busy; try again shortly.")
-            return await real_forget(key, *args, **kwargs)
+        with open(note.with_name(".busy-note.lock"), "w") as another_writer:
+            fcntl.flock(another_writer, fcntl.LOCK_EX)
+            report = backend.import_bundle(bundle, "global", "replace", False)
 
-        monkeypatch.setattr(svc, "forget", fake_forget)
-
-        report = backend.import_bundle(bundle, "global", "replace", False)
-
+        assert "old b" in _stored_text(svc, "busy-note")
         assert report.imported == 2
         assert report.rejected == 1
         assert "busy-note.md" in report.errors

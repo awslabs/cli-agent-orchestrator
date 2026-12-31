@@ -460,7 +460,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                 report.warnings[rel] = "reserved provider-import tag removed"
 
         if dry_run:
-            # No store()/forget() calls — replicate store()'s D5 clamp rule
+            # No store() call — replicate store()'s D5 clamp rule
             # so the dry-run report matches what a real run would count.
             if self._would_clamp(occurred_at, wiki_path, exists, conflict_policy):
                 report.timestamps_clamped += 1
@@ -477,16 +477,6 @@ class OkfArchiveBackend(MemoryArchiveBackend):
         from cli_agent_orchestrator.services.memory_service import MemoryNoteBusyError
 
         try:
-            if exists and conflict_policy == "replace":
-                asyncio.run(
-                    self._svc.forget(
-                        key,
-                        scope=target_scope,
-                        scope_id=scope_id,
-                        terminal_context=terminal_context,
-                        target="native",
-                    )
-                )
             memory = asyncio.run(
                 self._svc.store(
                     content=body,
@@ -498,6 +488,7 @@ class OkfArchiveBackend(MemoryArchiveBackend):
                     terminal_context=terminal_context,
                     occurred_at=occurred_at,
                     _background_compile=False,  # this loop ends with the save
+                    _replace_note=exists and conflict_policy == "replace",
                 )
             )
         except (ValueError, MemoryNoteBusyError) as e:

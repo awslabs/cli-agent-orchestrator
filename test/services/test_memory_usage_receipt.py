@@ -43,6 +43,7 @@ from cli_agent_orchestrator.services import (
     memory_service,
     settings_service,
 )
+from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
 from cli_agent_orchestrator.services.memory_service import MemoryService
 from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
 
@@ -952,6 +953,18 @@ def test_a_recreated_key_starts_without_history(home):
     home.open()
 
     assert [n["key"] for n in home.notes()] == ["", "cobalt-rule"]
+
+
+def test_an_import_that_replaces_a_note_blanks_its_name(home, tmp_path):
+    home.open("cobalt-rule")
+    before = home.events()
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "bundle" / "cobalt-rule.md").write_text("---\ntype: reference\n---\nNew rule.\n")
+    OkfArchiveBackend(MemoryService()).import_bundle(
+        tmp_path / "bundle", "global", "replace", False
+    )
+    assert home.events() == before
+    assert [(n["key"], n["scope"]) for n in home.notes()] == [("", "global")]
 
 
 def test_expiry_blanks_the_name_too(home):

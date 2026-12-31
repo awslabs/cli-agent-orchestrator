@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from itertools import islice, product
 from pathlib import Path
 from typing import (
+    IO,
     TYPE_CHECKING,
     Any,
     Callable,
@@ -354,22 +355,26 @@ class MemoryNoteBusyError(RuntimeError):
     pass
 
 
+def _take_topic_lock(lock_fd: IO[str], wiki_path: Path) -> None:
+    deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
+    while True:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise MemoryNoteBusyError(
+                    f"Memory note {wiki_path.stem!r} is busy; try again shortly."
+                ) from None
+            time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+
+
 @contextmanager
 def _topic_lock(wiki_path: Path) -> Iterator[None]:
     wiki_path.parent.mkdir(parents=True, exist_ok=True)
     lock_fd = open(wiki_path.parent / f".{wiki_path.stem}.lock", "w")
     try:
-        deadline = time.monotonic() + MEMORY_FORGET_LOCK_TIMEOUT_SECONDS
-        while True:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise MemoryNoteBusyError(
-                        f"Memory note {wiki_path.stem!r} is busy; try again shortly."
-                    ) from None
-                time.sleep(_TOPIC_LOCK_POLL_INTERVAL_SECONDS)
+        _take_topic_lock(lock_fd, wiki_path)
         yield
     finally:
         try:
@@ -1323,6 +1328,7 @@ class MemoryService:
         _allow_provider_import: bool = False,
         _background_compile: bool = True,
         _exact_key: bool = False,
+        _replace_note: bool = False,
     ) -> Memory:
         """Store or update a memory. Upserts wiki file + index.md.
 
@@ -1352,6 +1358,9 @@ class MemoryService:
         ``_background_compile=False`` leaves out the LLM compile. A caller whose event loop
         ends with this call (``asyncio.run``) needs it: the loop would cancel the compile
         while its CLI is starting, and Python 3.12 then waits forever.
+
+        ``_replace_note=True`` saves a new note in place of the native note with this key.
+        The old note, its history and its records go only when the new file is in place.
         """
         key, scope_id, tags = self._validate_store_request(
             content,
@@ -1382,10 +1391,15 @@ class MemoryService:
         )
         from cli_agent_orchestrator.services.vault.config import read_again
 
+        mapped_meanwhile = (
+            f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
+        )
         vault_config = get_vault_config()
         if vault_config.enabled:
             scope_binding = resolve(scope, scope_id, vault_config=vault_config)
             if isinstance(scope_binding, VaultBinding):
+                if _replace_note:
+                    raise ValueError(mapped_meanwhile)
                 if kind is not None:
                     raise ValueError("vault-mapped memories do not support kind; omit kind")
                 if not _allow_provider_import and has_provider_import_tag(tags):
@@ -1485,8 +1499,12 @@ class MemoryService:
         topic_lock_path = wiki_path.parent / f".{wiki_path.stem}.lock"
         topic_lock_fd = open(topic_lock_path, "w")
         replaced_version = False
+        note_replaced = False
         try:
-            fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
+            if _replace_note:
+                _take_topic_lock(topic_lock_fd, wiki_path)
+            else:
+                fcntl.flock(topic_lock_fd, fcntl.LOCK_EX)
             again = read_again.set(True)
             try:
                 vault_config = get_vault_config()
@@ -1495,13 +1513,11 @@ class MemoryService:
             if vault_config.enabled and isinstance(
                 resolve(scope, scope_id, vault_config=vault_config), VaultBinding
             ):
-                raise ValueError(
-                    f"{key!r} was not saved: its scope was mapped to a vault meanwhile. Save it again."
-                )
+                raise ValueError(mapped_meanwhile)
             approved_key = self._require_writable_key(key, approved_rule=_approved_rule)
 
             # Check if topic file already exists (upsert)
-            is_update = wiki_path.exists()
+            is_update = wiki_path.exists() and not _replace_note
             if not is_update and approved_key and kind == "ruling" and not ruling_fits(content):
                 raise ValueError(
                     "approved ruling must be one line, at most 300 characters after normalization"
@@ -1843,6 +1859,7 @@ class MemoryService:
             tmp_path = wiki_path.parent / f".{wiki_path.stem}.tmp"
             tmp_path.write_text(new_content, encoding="utf-8")
             os.replace(str(tmp_path), str(wiki_path))
+            note_replaced = _replace_note
             replaced_version = (
                 state_topic is None
                 and is_update
@@ -1966,6 +1983,9 @@ class MemoryService:
                     receipt_op = (
                         "superseded" if superseded else "updated" if is_update else "created"
                     )
+                if note_replaced:  # as for a forgotten note, nothing of it goes to the new one
+                    self._delete_metadata(key, scope, scope_id)
+                    self._purge_relationships(key, scope, scope_id)
                 self._upsert_metadata(
                     key=key,
                     memory_type=memory_type,
@@ -2032,6 +2052,8 @@ class MemoryService:
                 fcntl.flock(topic_lock_fd, fcntl.LOCK_UN)
             finally:
                 topic_lock_fd.close()
+            if note_replaced:
+                self._blank_usage_receipts((key, scope, scope_id, "native"), replaced=True)
 
         source_provider = None
         source_terminal_id = None
@@ -7166,8 +7188,11 @@ class MemoryService:
         self,
         *notes: tuple[str, str, Optional[str], str],
         attempts: Optional[int] = None,
+        replaced: bool = False,
     ) -> None:
         """Take the names of those ``notes`` that are gone out of the usage receipts.
+
+        ``replaced``: they are gone, although a new note has each name now.
 
         Never raises. Runs whether or not receipts are being recorded now, on the
         database this service uses. The receipts' counts stay. It can wait for the
@@ -7179,7 +7204,7 @@ class MemoryService:
             if note[3] == "vault" and "vault" in failed:
                 continue  # it would wait for the same database
             try:
-                if not self._usage_note_exists(*note):
+                if replaced or not self._usage_note_exists(*note):
                     gone.append(note)
             except Exception as exc:  # noqa: BLE001 — the other notes still count
                 failed[note[3]] = type(exc).__name__

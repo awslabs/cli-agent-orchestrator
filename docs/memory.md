@@ -202,8 +202,8 @@ other. After that it still succeeds, the name stays until its receipts age out,
 and the log says so. A note without receipts waits only if another process locks
 the database even for reading; that can add the same time with the switch off
 too. A note that is only updated or superseded keeps its receipts, but an OKF
-import that replaces a note clears its name from them, because the import
-forgets the old note first.
+import that replaces a note clears its name from them, because the new note
+starts without history.
 Recall, injection, ranking and expiry never read receipts, so a receipt never
 causes a note to be deleted.
 
