@@ -260,18 +260,17 @@ With the user's OK, newest change first. No server restart is needed for these.
 1. **Wake check:** restore the timer or the flow as it was. `cao schedule disable '<flow name>'` stops a flow.
 2. **Profile:** `cp "$PROFILE_BAK" "$PROFILE_FILE"`, with the paths from step 5. If step 5 made the copy, use
    `cao profile remove '<profile name>'` instead.
-3. **Server default:** if step 2 showed a value, set it again with `cao config set`. If it showed `null`, remove the key:
-
-   ```bash
-   "$CAO_PY" - claude_prompt_cache_ttl <<'PY'
-   import sys
-   from cli_agent_orchestrator.services.settings_service import _mutate
-   _mutate(lambda data: data.get("server", {}).pop(sys.argv[1], None) is not None)
-   PY
-   ```
-
-   Use `claude_auto_compact_tokens` or `codex_auto_compact_tokens` for the other two.
+3. **Server default:** if step 2 showed a value, set it again with `cao config set`. If it showed `null`, remove the
+   key with the block below. Name only the keys that you set.
 4. Start the changed agents again, as in step 8.
+
+```bash
+"$CAO_PY" - claude_prompt_cache_ttl claude_auto_compact_tokens codex_auto_compact_tokens <<'PY'
+import sys
+from cli_agent_orchestrator.services.settings_service import _mutate
+_mutate(lambda data: any([data.get("server", {}).pop(key, None) is not None for key in sys.argv[1:]]))
+PY
+```
 
 **What you should see:** the first command of step 2 prints the values you wrote down there.
 
