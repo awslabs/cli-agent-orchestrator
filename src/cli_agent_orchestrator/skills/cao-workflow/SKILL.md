@@ -81,9 +81,10 @@ Its public surface:
 - `gate(name, *, summary=None, artifacts=None)` — stop the run until a person approves. The script
   exits, the run is `awaiting_approval`, and a resume after the approval goes on from there. When
   a run is `awaiting_approval`, tell the user its run id and that it waits at a gate, then **stop**.
-  No CAO command or tool names the gate yet: `docs/workflow-scripts-authoring-guide.md` shows the
-  user how to read it and approve it. Never do that yourself, and resume only after the user says
-  it is approved.
+  No CAO command or tool names the gate yet. The
+  [guide](https://github.com/awslabs/cli-agent-orchestrator/blob/main/docs/workflow-scripts-authoring-guide.md#stopping-for-a-person-with-gate)
+  shows the user how to read it and approve it. Never do that yourself, and resume only after the
+  user says it is approved.
 - `ShimError` (and `ShimIdentityError`, `ShimTransportError`, `ShimHTTPError`) — the failure
   hierarchy `step` and `run_step` raise. Failures surface **unchanged** — the shim never
   retries. A structured HTTP error with a non-empty string `detail.kind` prints as
