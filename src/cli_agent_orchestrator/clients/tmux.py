@@ -2307,8 +2307,9 @@ class TmuxClient:
                 rejection at CAO's default 220 columns (#967). ``-J`` also keeps
                 trailing spaces, which the default capture trims.
             input_pane: If True, return ``""`` when a paste would reach another pane
-                than the one read here. A window is read in its first pane, and typed
-                into in its active one. They can differ when a person has split it.
+                than the one read here, and only then: a capture without text gives a
+                line break. A window is read in its first pane, and typed into in its
+                active one. They can differ when a person has split it.
 
         Raises:
             ValueError: The session or window is genuinely gone.
@@ -2347,7 +2348,10 @@ class TmuxClient:
                 flags = ["-e"] + flags
             result = pane.cmd("capture-pane", *flags)
             # Join all lines with newlines to get complete output
-            return "\n".join(result.stdout) if result.stdout else ""
+            text = "\n".join(result.stdout) if result.stdout else ""
+            if input_pane and not text:
+                return "\n"  # a blank screen, or a failed capture: libtmux does not raise
+            return text
         except Exception as e:
             logger.error(f"Failed to get history from {session_name}:{window_name}: {e}")
             raise

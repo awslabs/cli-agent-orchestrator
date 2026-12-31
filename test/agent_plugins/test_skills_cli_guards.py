@@ -21,6 +21,7 @@ contended acquisition fails in milliseconds instead of the production 60 seconds
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import threading
 from pathlib import Path
@@ -163,8 +164,8 @@ class TestABusyStoreIsReportedNotLeaked:
     """R6 — the handler that could never fire.
 
     The completion predicate from requirements R6: a test holding the lifecycle
-    lock and running ``cao skills add --force`` sees *"Refusing to replace the
-    skill … Nothing was changed"*.
+    lock and running ``cao skills add --force`` sees *"Refusing to change the
+    skill store … Nothing was changed"*.
     """
 
     def test_add_force_on_a_busy_store_says_nothing_was_changed(
@@ -185,10 +186,53 @@ class TestABusyStoreIsReportedNotLeaked:
         result = CliRunner().invoke(cli, ["skills", "add", str(user_src), "--force"])
 
         assert result.exit_code != 0
-        assert "Refusing to replace the skill" in result.output
+        assert "Refusing to change the skill store" in result.output
         assert "Nothing was changed" in result.output
         # The claim the message makes must actually be true.
         assert (installed / "SKILL.md").read_bytes() == before
+
+    def test_a_first_install_and_a_removal_wait_for_the_lock_too(
+        self, world, lock_holder, impatient_lock
+    ):
+        """Either one can otherwise land while ``--force`` has the old skill out of the store."""
+        installed = _write_user_skill(world["skills_dir"] / "shared-skill", "shared-skill")
+        user_src = _write_user_skill(world["tmp_path"] / "mine" / "new-skill", "new-skill")
+
+        lock_holder()
+        added = CliRunner().invoke(cli, ["skills", "add", str(user_src)])
+        removed = CliRunner().invoke(cli, ["skills", "remove", "shared-skill"])
+
+        for result in (added, removed):
+            assert result.exit_code != 0
+            assert "Nothing was changed" in result.output
+        assert [entry.name for entry in world["skills_dir"].iterdir()] == ["shared-skill"]
+        assert (installed / "SKILL.md").is_file()
+
+    @pytest.mark.parametrize("command", ["add", "remove"])
+    def test_the_skill_is_looked_up_after_the_wait(self, world, monkeypatch, command):
+        """The operation that held the lock can have added or removed the same skill."""
+        user_src = _write_user_skill(world["tmp_path"] / "mine" / "shared-skill", "shared-skill")
+        installed = world["skills_dir"] / "shared-skill"
+        if command == "remove":
+            _write_user_skill(installed, "shared-skill")
+        real_guard = skills_module._lifecycle_guard
+
+        @contextlib.contextmanager
+        def guard_after_another_command():
+            if command == "add":
+                _write_user_skill(installed, "shared-skill")
+            else:
+                shutil.rmtree(installed)
+            with real_guard():
+                yield
+
+        monkeypatch.setattr(skills_module, "_lifecycle_guard", guard_after_another_command)
+        argument = str(user_src) if command == "add" else "shared-skill"
+        result = CliRunner().invoke(cli, ["skills", command, argument])
+
+        assert result.exit_code != 0
+        expected = "already exists. Use --force" if command == "add" else "does not exist"
+        assert expected in result.output
 
     def test_an_idle_store_still_installs(self, world, impatient_lock):
         """The guard must not break the path it wraps."""
@@ -221,7 +265,7 @@ class TestTheLifecycleGuardItself:
             with skills_module._lifecycle_guard():  # pragma: no branch
                 pytest.fail("the guard yielded while another holder had the lock")
 
-        assert "Refusing to replace the skill" in str(caught.value)
+        assert "Refusing to change the skill store" in str(caught.value)
         assert "Nothing was changed" in str(caught.value)
         cause = caught.value.__cause__
         assert isinstance(cause, installer_module.PluginBusyError), (

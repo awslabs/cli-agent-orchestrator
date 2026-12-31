@@ -306,3 +306,25 @@ test('form fields are at least 16 px, so iOS does not zoom on focus', async ({ p
   const small = sizes.filter(s => parseFloat(s.split('=').pop()!) < 16)
   expect(small, sizes.join('\n')).toEqual([])
 })
+
+test('a failed send loses no text on a reload when the browser storage is nearly full', async ({ page }) => {
+  await openAgentFromHome(page, 'developer', 'alpha001')
+  const field = page.getByRole('textbox', { name: 'Message to the agent' })
+  const first = 'x'.repeat(3600)
+  const second = 'y'.repeat(3000)
+  await page.evaluate(() => sessionStorage.setItem('fill', 'x'.repeat(5 * 1024 * 1024 - 8192)))
+  await field.fill(first)
+  let finish!: () => void
+  const finished = new Promise<void>(resolve => { finish = resolve })
+  await page.route(/\/terminals\/alpha001\/input/, async route => {
+    await finished
+    await route.fulfill({ status: 503, json: { detail: 'outcome unknown' } })
+  })
+  await page.getByRole('button', { name: 'Send' }).tap()
+  await field.fill(second)
+  finish()
+  await expect(field).toHaveValue(`${first}\n${second}`)
+  await page.reload()
+  await expect(field).toHaveValue(`${first}\n${second}`)
+  await expect(page.getByText('This may have arrived already')).toBeVisible()
+})
