@@ -14,8 +14,8 @@ Each of the four, and everything outside ``jobs`` in their three files, must equ
 reviewed copy in ``test/_support/release_key_pins.py``. The other guards cover what a
 copy cannot: jobs that have none, and rules about the key that still hold when a copy
 is updated. Of the scripts that the jobs run, they read only with_deploy_key.sh, and only for
-the line that removes the key. test_with_deploy_key.py, test_verify_release_bundle.py and
-test_release_handoff.py run them.
+the check that the key is set and the line that removes the key file. test_with_deploy_key.py,
+test_verify_release_bundle.py and test_release_handoff.py run them.
 """
 
 from __future__ import annotations
@@ -93,7 +93,22 @@ PREFLIGHT_BUMP = "${{ needs.preflight.outputs.bump }}"
 CHECKED_COMMIT = "${{ steps.verify.outputs.commit }}"
 EVENT_COMMIT = "${{ github.sha }}"
 KEY_SCRIPT = REPO_ROOT / "scripts" / "with_deploy_key.sh"
-EMPTY_KEY_TEST = 'if [ -z "${DEPLOY_KEY:-}" ]; then'
+THE_KEY_CHECK = """\
+if [ -z "${DEPLOY_KEY:-}" ]; then
+  echo "::error::DEPLOY_KEY is empty: the release-deploy environment gave no RELEASE_DEPLOY_KEY"
+  exit 1
+fi
+"""
+# All that with_deploy_key.sh runs up to the end of that check.
+KEY_SCRIPT_START = f"""\
+set -euo pipefail
+if [ "$#" -eq 0 ]; then
+  echo "usage: with_deploy_key.sh COMMAND [ARGUMENT...]" >&2
+  exit 2
+fi
+{THE_KEY_CHECK}"""
+SSH_REMOTE = "git@github.com:${{ github.repository }}.git"
+THIS_REPOSITORY = "github.repository == 'awslabs/cli-agent-orchestrator'"
 KEY_TRAP = "trap 'rm -f -- \"$key_file\"' EXIT"
 # Reads only whether the secret is set, outside the environment.
 SOURCE = (PROOF_FILE, "source")
@@ -149,9 +164,9 @@ READERS: Set[Tuple[str, str]] = {
             id="spaces-around-dot",
         ),
         pytest.param(
-            "value: \"${{ secrets[ 'SPACED_BRACKET' ] }}\"\n",
+            "value: \"${{ secrets [ 'SPACED_BRACKET' ] }}\"\n",
             {"spaced_bracket"},
-            id="spaces-inside-brackets",
+            id="spaces-around-brackets",
         ),
     ],
 )
@@ -821,17 +836,18 @@ def no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail(tree: Tree) -> None:
     """Holds for the reviewed copies too. Otherwise the proof's write check could be turned
     off and a read-only key would pass, or a push could go on past a failed bundle check.
 
-    A job's own ``if`` is allowed: it decides whether any of the job runs.
+    A job's own ``if`` is allowed here: it decides whether any of the job runs. The rule on
+    where the proof workflow runs fixes it for every job in that file.
     """
     for file, name in sorted(tree.readers()):
         job = tree.job(file, name)
         where = f"{file}: job {name!r}"
         for key in ("continue-on-error", "strategy"):
-            assert key not in job, f"{where} holds the key, so it may not set {key!r}"
+            assert key not in job, f"{where} names the key, so it may not set {key!r}"
         for index, step in enumerate(job.get("steps", [])):
             for key in ("if", "continue-on-error"):
                 assert key not in step, (
-                    f"{where} holds the key, so no step may set {key!r}: "
+                    f"{where} names the key, so no step may set {key!r}: "
                     f"step {index} ({step.get('name') or step.get('uses')!r}) does"
                 )
 
@@ -847,11 +863,11 @@ def every_step_of_a_key_job_keeps_the_default_shell(tree: Tree) -> None:
         where = f"{file}: job {name!r}"
         assert (
             "defaults" not in tree.workflows[file]
-        ), f"{where} holds the key, so its workflow may not set 'defaults'"
-        assert "defaults" not in job, f"{where} holds the key, so it may not set 'defaults'"
+        ), f"{where} names the key, so its workflow may not set 'defaults'"
+        assert "defaults" not in job, f"{where} names the key, so it may not set 'defaults'"
         for index, step in enumerate(job.get("steps", [])):
             assert "shell" not in step, (
-                f"{where} holds the key, so no step may set 'shell': "
+                f"{where} names the key, so no step may set 'shell': "
                 f"step {index} ({step.get('name') or step.get('uses')!r}) does"
             )
 
@@ -883,12 +899,29 @@ def the_proof_workflow_holds_no_write_permission(tree: Tree) -> None:
         )
 
 
+def the_proof_workflow_runs_only_in_this_repository(tree: Tree) -> None:
+    """Holds for the reviewed copies too. A skipped job does not make the run red, so any
+    other ``if`` could turn the proof off unseen. ``proof`` needs ``source`` and
+    ``build-bundle``, so skipping either skips ``proof`` too.
+    """
+    jobs = tree.workflows[PROOF_FILE]["jobs"]
+    for name in ("source", "build-bundle", "proof"):
+        condition = jobs.get(name, {}).get("if")
+        assert condition == THIS_REPOSITORY, (
+            f"{PROOF_FILE}: job {name!r} must run in this repository and only there: "
+            f"its `if` must be {THIS_REPOSITORY!r}, not {condition!r}"
+        )
+
+
 def the_proof_checks_that_the_key_is_set_before_its_push(tree: Tree) -> None:
     """Holds for the reviewed copies too. When checkout got the key, an empty one made it fall
     back to the workflow token, so the check had to come before the checkout. Now only the push
     step gets the key, so the check has to come before the push. ``with_deploy_key.sh`` makes
     it: every push in the proof runs through that script, with the key, and the script stops on
     an empty key before it writes a key file, sets up ssh or runs the command.
+
+    The script is compared whole up to the end of the check, comments and empty lines aside,
+    so an ``exit 0`` or a branch that is never taken fails.
     """
     rule = f"{PROOF_FILE}: job 'proof' must fail on an empty key before its push"
     steps = tree.workflows[PROOF_FILE]["jobs"].get("proof", {}).get("steps", [])
@@ -899,18 +932,31 @@ def the_proof_checks_that_the_key_is_set_before_its_push(tree: Tree) -> None:
         assert step["run"].startswith(WITH_KEY), f"{rule}: {label!r} skips with_deploy_key.sh"
         key = (step.get("env") or {}).get("DEPLOY_KEY")
         assert key == KEY_VALUE, f"{rule}: {label!r} gives the script {key!r} as the key"
-    lines = [line.strip() for line in tree.key_script.splitlines()]
-    code = [line for line in lines if line and not line.startswith("#")]
-    first = next((i for i, line in enumerate(code) if "DEPLOY_KEY" in line), len(code))
-    check = code[first : first + 4]
-    assert (
-        check[:1] == [EMPTY_KEY_TEST]
-        and check[1].startswith("echo ")
-        and check[2:] == ["exit 1", "fi"]
-    ), f"{rule}: with_deploy_key.sh does not start with a check that ends in `exit 1`: {check}"
-    uses = ("mktemp", "GIT_SSH_COMMAND", '"$@"')
-    early = [line for line in code[:first] if any(use in line for use in uses)]
-    assert early == [], f"{rule}: with_deploy_key.sh runs this before the check: {early}"
+    lines = tree.key_script.splitlines(keepends=True)
+    code = "".join(line for line in lines if line.strip() and not line.startswith("#"))
+    assert code.startswith(
+        KEY_SCRIPT_START
+    ), f"{rule}: with_deploy_key.sh must start with exactly this:\n{KEY_SCRIPT_START}"
+
+
+def the_proof_uses_the_key_only_on_an_ssh_remote(tree: Tree) -> None:
+    """Holds for the reviewed copies too. When checkout set the remote, it could be HTTPS, so a
+    step had to check it before the key was used. Now the push step names the remote itself, in
+    ``REMOTE``, and nothing checks it during the run, so the value has to be the SSH address.
+    Over HTTPS, git does not use the key, and the run would say nothing about it.
+
+    A step that reads from a remote is held to the same, as it was before.
+    """
+    rule = f"{PROOF_FILE}: job 'proof' must use the key only on the SSH remote {SSH_REMOTE!r}"
+    steps = tree.workflows[PROOF_FILE]["jobs"].get("proof", {}).get("steps", [])
+    runs = [(step, str(step.get("run", ""))) for step in steps]
+    uses = [(step, run) for step, run in runs if "ls-remote" in run or "push" in run]
+    assert uses, f"{rule}: no step reads from a remote or pushes to one"
+    for step, run in uses:
+        label = step.get("name")
+        remote = (step.get("env") or {}).get("REMOTE")
+        assert remote == SSH_REMOTE, f"{rule}: {label!r} sets REMOTE to {remote!r}"
+        assert '"$REMOTE"' in run, f"{rule}: {label!r} does not use REMOTE"
 
 
 def the_only_push_named_in_the_proof_workflow_is_the_dry_run(tree: Tree) -> None:
@@ -1003,7 +1049,9 @@ GUARDS: Tuple[Callable[[Tree], None], ...] = (
     every_step_of_a_key_job_keeps_the_default_shell,
     the_proof_workflow_starts_only_by_hand,
     the_proof_workflow_holds_no_write_permission,
+    the_proof_workflow_runs_only_in_this_repository,
     the_proof_checks_that_the_key_is_set_before_its_push,
+    the_proof_uses_the_key_only_on_an_ssh_remote,
     the_only_push_named_in_the_proof_workflow_is_the_dry_run,
     the_proof_workflow_has_only_the_known_jobs,
     the_proof_workflow_names_no_other_secret,
@@ -1068,7 +1116,9 @@ NO_SKIP = no_step_of_a_key_job_can_be_skipped_or_allowed_to_fail
 DEFAULT_SHELL = every_step_of_a_key_job_keeps_the_default_shell
 PROOF_BY_HAND = the_proof_workflow_starts_only_by_hand
 PROOF_READ_ONLY = the_proof_workflow_holds_no_write_permission
+PROOF_REPOSITORY = the_proof_workflow_runs_only_in_this_repository
 PROOF_KEY_CHECK = the_proof_checks_that_the_key_is_set_before_its_push
+PROOF_SSH = the_proof_uses_the_key_only_on_an_ssh_remote
 PROOF_PUSH = the_only_push_named_in_the_proof_workflow_is_the_dry_run
 PROOF_JOBS = the_proof_workflow_has_only_the_known_jobs
 PROOF_SECRETS = the_proof_workflow_names_no_other_secret
@@ -1179,16 +1229,19 @@ def _create_the_key_file_before_the_trap(tree: Tree) -> None:
 
 
 def _check_the_key_after_the_command(tree: Tree) -> None:
-    (check,) = re.findall(
-        rf"^{re.escape(EMPTY_KEY_TEST)}\n.*?^fi\n", tree.key_script, re.MULTILINE | re.DOTALL
-    )
-    _edit_key_script(check, "")(tree)
-    tree.key_script += check
+    _edit_key_script(THE_KEY_CHECK, "")(tree)
+    tree.key_script += THE_KEY_CHECK
 
 
 def _rename_the_release_job(tree: Tree) -> None:
     jobs = tree.workflows["release.yml"]["jobs"]
     jobs["renamed"] = jobs.pop(RELEASE[1])
+
+
+def _push_over_https_everywhere(tree: Tree) -> None:
+    """All three pushes stay alike, so comparing them with each other finds nothing."""
+    for key, label in ((RELEASE, RELEASE_PUSH), (REPIN, REPIN_PUSH), (PROOF, PROOF_DRY_RUN)):
+        _set_env(key, label, "REMOTE", HTTPS_REMOTE)(tree)
 
 
 def _name_the_key_in_a_composite_action(tree: Tree) -> None:
@@ -1237,6 +1290,8 @@ def _with_copies_updated(mutate: Mutation) -> Mutation:
 
 DEPTH_INPUT = '"fetch-depth": "0"'
 GIT_PUSH_STEP = {"name": "Extra", "run": "git push origin HEAD:refs/heads/x"}
+READ_STEP = {"name": "Extra", "run": "git ls-remote origin"}
+HTTPS_REMOTE = "https://github.com/${{ github.repository }}.git"
 KEY_ENV_STEP = {"name": "Extra", "env": {"K": KEY_VALUE}, "run": "echo extra"}
 
 # Each lets a job with the key run something that no reviewed ``run`` text shows.
@@ -1394,7 +1449,7 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     ),
     "proof-push-copies-updated": (
         _with_copies_updated(_add_step(PROOF, GIT_PUSH_STEP)),
-        {PROOF_PUSH, COMMANDS, PROOF_KEY_CHECK},
+        {PROOF_PUSH, COMMANDS, PROOF_KEY_CHECK, PROOF_SSH},
     ),
     "bundle-job-push-copies-updated": (
         _with_copies_updated(_add_step(BUNDLE, GIT_PUSH_STEP)),
@@ -1737,6 +1792,41 @@ VARIANTS: Dict[str, Tuple[Mutation, Set[Callable[[Tree], None]]]] = {
     "key-gets-a-default-before-the-check": (
         _edit_key_script("set -euo pipefail\n", "set -euo pipefail\n: ${DEPLOY_KEY:=none}\n"),
         {PROOF_KEY_CHECK},
+    ),
+    # In each, the test of DEPLOY_KEY and an `exit 1` are still there.
+    **{
+        f"key-check-{name}": (_edit_key_script(old, new), {PROOF_KEY_CHECK})
+        for name, old, new in (
+            ("exits-0-first", "  exit 1\n", "  exit 0\n  exit 1\n"),
+            ("exits-0-after-the-message", 'RELEASE_DEPLOY_KEY"\n', 'RELEASE_DEPLOY_KEY"; exit 0\n'),
+            ("exit-1-never-runs", "  exit 1\n", "fi\nif false; then\n  exit 1\n"),
+            ("exit-1-in-the-else", "  exit 1\n", "else\n  exit 1\n"),
+            ("after-an-exit-0", THE_KEY_CHECK, f"exit 0\n{THE_KEY_CHECK}"),
+        )
+    },
+    **{
+        f"{key[1]}-job-if-{name}-copies-updated": (
+            _with_copies_updated(_set_job(key, **{"if": condition})),
+            {PROOF_REPOSITORY},
+        )
+        for key in (PROOF, SOURCE, BUNDLE)
+        for name, condition in (
+            ("false", "false"),
+            ("other-repository", "github.repository == 'someone/cli-agent-orchestrator'"),
+            ("extra-condition", f"{THIS_REPOSITORY} && github.run_attempt == '2'"),
+        )
+    },
+    "every-push-over-https-copies-updated": (
+        _with_copies_updated(_push_over_https_everywhere),
+        {PROOF_SSH},
+    ),
+    "proof-push-over-https-copies-updated": (
+        _with_copies_updated(_set_env(PROOF, PROOF_DRY_RUN, "REMOTE", HTTPS_REMOTE)),
+        {PROOF_SSH, SAME_PUSH},
+    ),
+    "proof-reads-another-remote-copies-updated": (
+        _with_copies_updated(_add_step(PROOF, READ_STEP, before=PROOF_DRY_RUN)),
+        {PROOF_SSH, COMMANDS},
     ),
     # Places that hold no reviewed copy.
     "proof-third-job": (_add_job(PROOF_FILE, SCRIPT_STEP), {PROOF_JOBS}),

@@ -261,7 +261,8 @@ The design behind the `release-deploy` environment and the three jobs that decla
     To change one of these, change the named set or the rule in the same PR. A rule
     holds `environment` too: without `release-deploy`, no step may get the key. Only the pin
     holds the rest, such as `permissions`, `needs`, `concurrency`, the job's `if`, and the
-    values of `BASE_SHA` and `VERSION`.
+    values of `BASE_SHA` and `VERSION`. For `proof`, the rules below also hold `permissions`
+    and the job's `if`.
   - **Updating a pin does not lift these rules** either. They are separate named tests in
     the same file, which read the workflows and not the pins:
     - in every job that names the key, `source` included, no step sets `if`,
@@ -269,8 +270,13 @@ The design behind the `release-deploy` environment and the three jobs that decla
       job itself sets no `continue-on-error` or `strategy`;
     - `release-key-proof.yml` starts only by hand and none of its jobs holds a write
       permission;
+    - every job in `release-key-proof.yml` runs in this repository and only there. None may
+      have another `if`, because a skipped job does not make the run red;
     - `proof` fails on an empty key before its push. `with_deploy_key.sh` makes that check
-      before it runs the push, and every push in `proof` runs through it.
+      before it runs the push, and every push in `proof` runs through it. The script is
+      compared whole from its first command to the end of that check;
+    - `proof` reads from and pushes to only the SSH address of this repository. The step names
+      it in `REMOTE`, and that value is compared whole.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package
