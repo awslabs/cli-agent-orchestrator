@@ -139,6 +139,26 @@ def test_a_prompt_that_the_cli_suggests_does_not_hold_the_inbox(desk):
     assert needs_you.collect() == []
 
 
+def test_another_active_pane_does_not_make_the_text_look_gone(desk):
+    """In a window that a person split, the agent's own box still tells what became of the text."""
+    _leave_first_message_unsubmitted(desk)
+    own_screen = desk.pane.get_history
+    desk.pane.get_history = lambda *args, input_pane=False, **kwargs: (
+        "" if input_pane else own_screen(*args, **kwargs)
+    )
+    desk.sweep()
+    assert [item["id"] for item in needs_you.collect()] == [T]
+    draw, desk.pane.draw = desk.pane.draw, lambda _composer: "● Done."  # no box on screen
+    ts.status_monitor.note_input_not_submitted.reset_mock()
+    desk.sweep()
+    ts.status_monitor.note_input_not_submitted.assert_not_called()
+    assert [item["id"] for item in needs_you.collect()] == [T]
+    desk.pane.draw = draw
+    desk.pane.press_enter()
+    desk.sweep()
+    assert needs_you.collect() == []
+
+
 LONG = "Please rename the module and " + "keep every import working, " * 12 + "then commit this"
 
 

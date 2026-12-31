@@ -641,7 +641,7 @@ class InboxService:
             typed = _batch_text(batch, now, tag)
 
         self.unconfirmed_since()  # this input replaces the one that it asks about
-        left_there = self._unsubmitted.get(terminal_id)  # only if the box can never be read
+        left_there = self._unsubmitted.get(terminal_id)  # mid-turn, or a box that can never be read
 
         # What is typed differs from the stored text only for a late message and
         # for messages typed together (#1904); any other dispatch is exactly the
@@ -682,7 +682,7 @@ class InboxService:
                     orchestration_type=OrchestrationType.SEND_MESSAGE,
                     **extra,
                 )
-            self._forget_unsubmitted(terminal_id, left_there)  # this Enter submitted it too
+            self._forget_unsubmitted(terminal_id, left_there)  # gone, or submitted by this Enter
             if not eager and not will_confirm:
                 self._typed_unconfirmed_at[terminal_id] = time.monotonic()
             # Name the trigger when the caller supplied one: an event-driven
@@ -1043,7 +1043,7 @@ class InboxService:
             if self._seen_waiting.get(terminal_id) is not entry:
                 status_monitor.note_input_not_submitted(terminal_id)
             self._forget_unsubmitted(terminal_id, entry)
-        elif held and terminal_service.input_box_is_empty(terminal_id, input_pane=True) is False:
+        elif held and terminal_service.input_box_is_empty(terminal_id) is False:
             status_monitor.note_input_not_submitted(terminal_id)
             self._seen_waiting[terminal_id] = entry
         return held

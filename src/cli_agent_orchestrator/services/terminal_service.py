@@ -6396,7 +6396,7 @@ def input_box_may_hold(terminal_id: str, text: str) -> Optional[bool]:
     reader = getattr(type(provider), "extract_current_composer", None)
     if reader is BaseProvider.extract_current_composer:
         return None
-    box = _capture_current_composer_region(terminal_id, input_pane=True)
+    box = _capture_current_composer_region(terminal_id)
     if not box:
         return box is None
     rows = [row for row in map(_normalized_box_text, box.splitlines()) if row]
