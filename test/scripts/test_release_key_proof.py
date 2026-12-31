@@ -16,16 +16,18 @@ copy cannot: jobs that have none, and rules about the key that still hold when a
 is updated. Of the scripts that the jobs run, they read only with_deploy_key.sh, and only for
 the check that the key is set and the line that removes the key file. test_with_deploy_key.py,
 test_verify_release_bundle.py and test_release_handoff.py run them. Because ``python3
-scripts/X.py`` puts scripts/ first on sys.path, the last guards here also check that no
-entry in scripts/ has a standard-library name and that every module the step scripts import
-from scripts/, at any depth, is code-owned.
+scripts/X.py`` puts scripts/ first on sys.path, the last guards here also check that
+scripts/ tracks no bytecode, that no entry in it has a standard-library name, and that every
+module the step scripts import from scripts/, at any depth, is code-owned.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib.machinery
 import inspect
 import re
+import subprocess
 import sys
 from copy import deepcopy
 from dataclasses import dataclass
@@ -2066,14 +2068,30 @@ def test_a_pin_failure_names_the_key_that_differs_in_a_step_of_the_same_name(cha
 
 # `python3 scripts/X.py` puts scripts/ first on sys.path, so a file or package there with
 # the name of any module that the step imports, directly or through the standard library,
-# runs with the key. Two rules close that: no entry in scripts/ has a standard-library name,
-# and every module in scripts/ that the step scripts import, at any depth, is code-owned.
+# runs with the key. The rules below close that: scripts/ tracks no bytecode or extension
+# module, no entry in it has a standard-library name, and every module in it that the step
+# scripts import, at any depth, has its own code-owner line.
 SCRIPTS = REPO_ROOT / "scripts"
 CODEOWNERS = REPO_ROOT / ".github" / "CODEOWNERS"
 GATE_OWNER = "@awslabs/multiq"
-STEP_SCRIPT = re.compile(r"\bpython3 scripts/(\w+)\.py ")
+STEP_SCRIPT = re.compile(r"\bpython3 scripts/(\w+)\.py(?= |$)")
+IMPORTABLE_SUFFIXES = tuple(importlib.machinery.all_suffixes())
+COMPILED_SUFFIXES = (
+    *importlib.machinery.BYTECODE_SUFFIXES,
+    *importlib.machinery.EXTENSION_SUFFIXES,
+)
+# The key jobs run the runner's own python3, which can be newer than the Python running these
+# tests. So also ban the modules that 3.13 and 3.14 added, and the hooks that Ubuntu's
+# sitecustomize may import (apport's excepthook imports `apport` on an uncaught error).
+LATER_OR_RUNNER_NAMES = {
+    *("annotationlib", "compression", "_colorize", "_pyrepl", "_py_warnings", "_zstd"),
+    *("_interpreters", "_interpqueues", "_interpchannels", "_opcode_metadata", "_suggestions"),
+    *("_sysconfig", "apport", "apport_python_hook", "sitecustomize", "usercustomize"),
+}
 # Imports that a static walk cannot follow.
-DYNAMIC_IMPORTS = {"importlib", "runpy", "pkgutil", "zipimport"}
+DYNAMIC_IMPORT_MODULES = {"importlib", "runpy", "pkgutil", "zipimport", "builtins"}
+DYNAMIC_IMPORT_CALLS = {"__import__", "exec", "eval", "compile"}
+IMPORT_STATE = {"path", "meta_path", "path_hooks", "path_importer_cache", "modules"}
 STEP_MODULES = {
     *("release_commit", "push_repin", "verify_release_bundle"),
     *("release_preflight", "bump_version"),
@@ -2084,9 +2102,16 @@ def _step_scripts() -> Set[str]:
     return {name for run in KEY_COMMANDS | CHECK_COMMANDS for name in STEP_SCRIPT.findall(run)}
 
 
-def _module_name(entry: Path) -> str:
-    # X.py, X.pyc and X.cpython-312-x86_64-linux-gnu.so all import as X.
-    return entry.name if entry.is_dir() else entry.name.split(".", 1)[0]
+def _module_name(entry: Path) -> str | None:
+    """The name that ``import`` finds ``entry`` by, or None if it cannot import it."""
+    if entry.name == "__pycache__":
+        return None
+    if entry.is_dir():
+        return entry.name
+    # Any extension module counts, not only this platform's: the runner is Linux.
+    if entry.name.endswith((*IMPORTABLE_SUFFIXES, ".so", ".pyd")):
+        return entry.name.split(".", 1)[0]
+    return None
 
 
 def _local_entries(scripts: Path, name: str) -> List[Path]:
@@ -2095,11 +2120,7 @@ def _local_entries(scripts: Path, name: str) -> List[Path]:
     Python prefers a package, then an extension module, then source, then bytecode, so all
     of them count: a decoy beside an owned ``X.py`` would win.
     """
-    return sorted(
-        entry
-        for entry in scripts.iterdir()
-        if entry.name != "__pycache__" and _module_name(entry) == name
-    )
+    return sorted(entry for entry in scripts.iterdir() if _module_name(entry) == name)
 
 
 def _imported_names(source: Path) -> Tuple[Set[str], List[str]]:
@@ -2107,13 +2128,25 @@ def _imported_names(source: Path) -> Tuple[Set[str], List[str]]:
     names: Set[str] = set()
     dynamic: List[str] = []
     for node in ast.walk(tree):
+        where = f"{source.name}:{getattr(node, 'lineno', '?')}"
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             names.add(node.module.split(".")[0])
-        elif isinstance(node, ast.Name) and node.id == "__import__":
-            dynamic.append(f"{source.name}:{node.lineno}: __import__")
-    dynamic.extend(f"{source.name}: imports {name}" for name in sorted(names & DYNAMIC_IMPORTS))
+        elif isinstance(node, ast.Name) and node.id in DYNAMIC_IMPORT_CALLS:
+            dynamic.append(f"{where}: {node.id}")
+        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
+            dynamic.append(f"{where}: .__import__")
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr in IMPORT_STATE
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "sys"
+        ):
+            dynamic.append(f"{where}: sys.{node.attr}")
+    dynamic.extend(
+        f"{source.name}: imports {name}" for name in sorted(names & DYNAMIC_IMPORT_MODULES)
+    )
     return names, dynamic
 
 
@@ -2146,40 +2179,91 @@ def _step_module_closure(scripts: Path, roots: Set[str]) -> Tuple[Dict[str, List
 
 
 def _unowned(scripts: Path, codeowners_text: str, modules: Dict[str, List[Path]]) -> List[str]:
-    owned = {
-        parts[0]
-        for line in codeowners_text.splitlines()
-        if (parts := line.split("#", 1)[0].split()) and GATE_OWNER in parts[1:]
-    }
+    """Each entry that lacks exactly one CODEOWNERS line naming only the gate owner."""
+    lines: Dict[str, List[List[str]]] = {}
+    for line in codeowners_text.splitlines():
+        if parts := line.split("#", 1)[0].split():
+            lines.setdefault(parts[0], []).append(parts[1:])
     wanted = {
         f"/scripts/{entry.relative_to(scripts).as_posix()}{'/' if entry.is_dir() else ''}"
         for entries in modules.values()
         for entry in entries
     }
-    return sorted(wanted - owned)
+    return sorted(path for path in wanted if lines.get(path) != [[GATE_OWNER]])
+
+
+def _shadow_names() -> Set[str]:
+    names = set(sys.stdlib_module_names) | LATER_OR_RUNNER_NAMES
+    system = Path("/usr/bin/python3")
+    if sys.platform == "linux" and system.is_file():
+        # On a GitHub runner this is the python3 that the key jobs run.
+        listed = subprocess.run(
+            [str(system), "-I", "-c", "import sys; print(*sys.stdlib_module_names)"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode == 0:
+            names |= set(listed.stdout.split())
+    return names
 
 
 def _stdlib_named(scripts: Path) -> List[str]:
+    names = _shadow_names()
+    return sorted(entry.name for entry in scripts.iterdir() if _module_name(entry) in names)
+
+
+def _compiled_in(tracked: List[str]) -> List[str]:
     return sorted(
-        entry.name
-        for entry in scripts.iterdir()
-        if entry.name != "__pycache__" and _module_name(entry) in sys.stdlib_module_names
+        path
+        for path in tracked
+        if "__pycache__" in path.split("/") or path.endswith(COMPILED_SUFFIXES)
     )
 
 
 def test_the_key_steps_run_three_scripts():
+    for run in KEY_COMMANDS | CHECK_COMMANDS:
+        assert run.count("python") == len(STEP_SCRIPT.findall(run)), (
+            f"{run!r} runs Python in a form STEP_SCRIPT does not read; "
+            "write it as `python3 scripts/<name>.py ...` or widen STEP_SCRIPT"
+        )
     assert _step_scripts() == {"release_commit", "push_repin", "verify_release_bundle"}
 
 
+def test_scripts_tracks_no_bytecode_or_extension_module():
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", "scripts"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\0")
+    assert _compiled_in(tracked) == [], (
+        "an unchecked-hash .pyc in scripts/__pycache__ runs instead of the owned .py beside "
+        "it, in the step with the release key; commit only source to scripts/"
+    )
+
+
 def test_no_entry_in_scripts_has_a_standard_library_name():
-    assert _stdlib_named(SCRIPTS) == []
+    assert _stdlib_named(SCRIPTS) == [], (
+        "the release-key steps run `python3 scripts/X.py`, so this entry would load in place "
+        "of a standard-library module there; rename it"
+    )
 
 
 def test_every_module_the_key_steps_import_from_scripts_is_code_owned():
     modules, dynamic = _step_module_closure(SCRIPTS, _step_scripts())
-    assert dynamic == []
-    assert _unowned(SCRIPTS, CODEOWNERS.read_text(encoding="utf-8"), modules) == []
-    assert set(modules) == STEP_MODULES
+    assert dynamic == [], (
+        "the release-key scripts must import only with plain import statements, so that "
+        "this test can see every module they load"
+    )
+    assert _unowned(SCRIPTS, CODEOWNERS.read_text(encoding="utf-8"), modules) == [], (
+        "each module the release-key scripts import from scripts/ needs one CODEOWNERS line "
+        f"naming only {GATE_OWNER} (and an EXPECTED_PATHS entry in test_codeowners_risk.py)"
+    )
+    assert set(modules) == STEP_MODULES, (
+        "the release-key scripts import a different set of modules from scripts/; once each "
+        "is owned, update STEP_MODULES"
+    )
 
 
 def _copy_step_scripts(tmp_path: Path) -> Path:
@@ -2270,3 +2354,88 @@ def test_an_import_the_walk_cannot_follow_is_caught(tmp_path, line):
     source.write_text(source.read_text(encoding="utf-8") + "\n" + line, encoding="utf-8")
     _, dynamic = _step_module_closure(scripts, _step_scripts())
     assert len(dynamic) == 1 and dynamic[0].startswith("release_preflight.py"), dynamic
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "scripts/__pycache__/release_commit.cpython-312.pyc",
+        "scripts/release_commit.pyc",
+        "scripts/helper.cpython-312-x86_64-linux-gnu.so",
+        "scripts/pkg/__pycache__/x.cpython-314.pyc",
+    ],
+)
+def test_tracked_bytecode_in_scripts_is_caught(path):
+    assert _compiled_in(["scripts/release_commit.py", path, ""]) == [path]
+
+
+@pytest.mark.parametrize("decoy", ["annotationlib.py", "compression", "_colorize.py", "apport.py"])
+def test_a_name_from_a_newer_python_or_the_runner_is_caught(tmp_path, decoy):
+    scripts = _copy_step_scripts(tmp_path)
+    if decoy.endswith(".py"):
+        (scripts / decoy).write_text("", encoding="utf-8")
+    else:
+        (scripts / decoy).mkdir()
+    assert _stdlib_named(scripts) == [decoy]
+
+
+@pytest.mark.parametrize("harmless", ["token.sh", "json.toml", "re.md", "bump_version.toml"])
+def test_a_file_python_cannot_import_is_not_flagged(tmp_path, harmless):
+    scripts = _copy_step_scripts(tmp_path)
+    (scripts / harmless).write_text("", encoding="utf-8")
+    modules, dynamic = _step_module_closure(scripts, _step_scripts())
+    assert _stdlib_named(scripts) == []
+    assert dynamic == []
+    assert set(modules) == STEP_MODULES
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "exec('import helper')\n",
+        "eval('1')\n",
+        "import builtins\nbuiltins.__import__('helper')\n",
+        "sys.modules['importlib'].import_module('helper')\n",
+        "sys.path.insert(0, '/elsewhere')\n",
+    ],
+    ids=["exec", "eval", "builtins", "sys-modules", "sys-path"],
+)
+def test_another_import_the_walk_cannot_follow_is_caught(tmp_path, line):
+    scripts = _copy_step_scripts(tmp_path)
+    source = scripts / "release_preflight.py"
+    source.write_text(source.read_text(encoding="utf-8") + "\n" + line, encoding="utf-8")
+    _, dynamic = _step_module_closure(scripts, _step_scripts())
+    assert dynamic and all(use.startswith("release_preflight.py") for use in dynamic), dynamic
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "/scripts/release_commit.py @evil @awslabs/multiq\n",
+        "/scripts/release_commit.py @awslabs/multiq not-an-owner\n",
+        "/scripts/release_commit.py @awslabs/multiq\n",
+    ],
+    ids=["second-owner", "invalid-owner", "duplicate-line"],
+)
+def test_a_second_owner_or_line_is_caught(tmp_path, extra):
+    scripts = _copy_step_scripts(tmp_path)
+    modules, _ = _step_module_closure(scripts, _step_scripts())
+    text = CODEOWNERS.read_text(encoding="utf-8") + extra
+    assert _unowned(scripts, text, modules) == ["/scripts/release_commit.py"]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        "python3 -u scripts/new_tool.py --x",
+        "python3 ./scripts/new_tool.py --x",
+        "python3 scripts/new-tool.py --x",
+        "python scripts/new_tool.py",
+    ],
+)
+def test_a_python_command_step_script_cannot_read_is_noticed(run):
+    assert run.count("python") != len(STEP_SCRIPT.findall(run))
+
+
+def test_a_bare_python_command_is_read():
+    assert STEP_SCRIPT.findall("python3 scripts/new_tool.py") == ["new_tool"]

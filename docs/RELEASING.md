@@ -281,11 +281,18 @@ The design behind the `release-deploy` environment and the three jobs that decla
       `require_environment_source` is set. It has one step, which is compared whole. The job
       runs on `ubuntu-latest` and has only the keys in `SOURCE_JOB_KEYS`, so no `container`,
       `env` or `environment`. `proof` needs it;
-    - `python3 scripts/X.py` puts `scripts/` first on `sys.path`, so no file or folder in
-      `scripts/` may have a standard-library name, and every module that the key jobs'
-      scripts import from `scripts/`, at any depth, must have its own `@awslabs/multiq`
-      line in CODEOWNERS. The imports are read statically, so the scripts may not use
-      `importlib`, `runpy`, `pkgutil`, `zipimport` or `__import__`.
+    - `python3 scripts/X.py` puts `scripts/` first on `sys.path`, so `scripts/` may track
+      no bytecode or extension module (a `.pyc` in `__pycache__` can run in place of the
+      `.py` beside it), and no importable file or folder in it may have the name of a
+      standard-library module. The names are those of the Python running the tests, the
+      runner's `/usr/bin/python3` when the tests run on Linux, a list of modules that
+      Python 3.13 and 3.14 added, and Ubuntu's `apport` and `sitecustomize` hooks;
+    - every module that the key jobs' scripts import from `scripts/`, at any depth, has
+      exactly one CODEOWNERS line, naming only `@awslabs/multiq`. The imports are read
+      statically, so those scripts may not use `importlib`, `runpy`, `pkgutil`,
+      `zipimport`, `builtins`, `__import__`, `exec`, `eval`, `compile`, or `sys.path` and
+      the other import state in `sys`. Every Python command in `KEY_COMMANDS` and
+      `CHECK_COMMANDS` must be written `python3 scripts/<name>.py`.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package
