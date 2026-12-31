@@ -12,7 +12,8 @@ CAO ships **four** packages, split by audience rather than cosmetically:
                                 Authoring a provider, authoring an event plugin,
                                 working on the repo itself.
 ``cao-agent-plugin-lifecycle``  **Package author** — someone authoring or
-                                auditing an Agent Plugins 1.0.0 package.
+                                auditing an Agent Plugins 1.0.0 or 1.1.0
+                                package.
 ``cao-ag-ui-builder``           **AG-UI client builder** — someone building a UI
                                 or client on CAO's AG-UI surface. Its name is
                                 provisional, like ``cao-contributor``'s.
@@ -231,9 +232,9 @@ CONTRIBUTOR = PackageConfig(
 LIFECYCLE = PackageConfig(
     name="cao-agent-plugin-lifecycle",
     description=(
-        "Skills for the Agent Plugins 1.0.0 package lifecycle: author a new package "
+        "Skills for the Agent Plugins package lifecycle: author a new 1.0.0 package "
         "from an empty directory (the plugin.json manifest, skills/ and an optional "
-        "mcp.json), and audit an existing one against the vendored schemas and the "
+        "mcp.json), and audit a 1.0.0 or 1.1.0 one against the vendored schemas and the "
         "Agent Skills limits that CAO's own validator only warns about. The audit "
         "skill bundles a validator that needs no CAO install and opens no network "
         "connection itself; its first run needs its dependencies available."

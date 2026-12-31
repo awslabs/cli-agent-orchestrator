@@ -1,19 +1,19 @@
 ---
 name: cao-agent-plugin-audit
-description: Audit an existing Agent Plugins 1.0.0 package - check its plugin.json manifest and mcp.json against CAO's vendored schemas, and mechanically check every Agent Skill it ships against the name pattern, the 64-character name bound, folder-equals-name, the 1024-character description limit and the 500-line body limit, four of which CAO's validator only warns about. Use when the user says "audit this Agent Plugin", "is this package conformant", "check these skills against the Agent Skills limits", "cao plugin validate says loadable, is it really fine", or "run gate 1 over skills/". Its validator script needs no CAO install and opens no network connection itself; its first run needs its three declared dependencies available. Not for authoring a new Agent Plugin (use cao-agent-plugin-creator). Not for CAO event plugins, the Python packages that react to cao-server lifecycle events (use cao-event-plugin). Not for auditing a client-specific agent plugin before migrating it (use migrate-agent-plugin).
+description: Audit an existing Agent Plugins 1.0.0 or 1.1.0 package - check its plugin.json manifest and mcp.json against CAO's vendored schemas, and mechanically check every Agent Skill it ships against the name pattern, the 64-character name bound, folder-equals-name, the 1024-character description limit and the 500-line body limit, four of which CAO's validator only warns about. Use when the user says "audit this Agent Plugin", "is this package conformant", "check these skills against the Agent Skills limits", "cao plugin validate says loadable, is it really fine", or "run gate 1 over skills/". Its validator script needs no CAO install and opens no network connection itself; its first run needs its three declared dependencies available. Not for authoring a new Agent Plugin (use cao-agent-plugin-creator). Not for CAO event plugins, the Python packages that react to cao-server lifecycle events (use cao-event-plugin). Not for auditing a client-specific agent plugin before migrating it (use migrate-agent-plugin).
 ---
 
 # Audit an Agent Plugin
 
-Check an existing Agent Plugins 1.0.0 package against two things: the vendored
-manifest schemas, and the Agent Skills limits. The second half is the reason this
+Check an existing Agent Plugins 1.0.0 or 1.1.0 package against two things: the vendored
+manifest schemas of the version its `$schema` declares, and the Agent Skills limits. The second half is the reason this
 skill exists. **CAO does not enforce four of the five skill rules below (the name
 pattern, the 64-character name bound, the 1024-character description limit and
 the 500-line body limit). `cao plugin validate` reports them only as warnings and
 loads the skill anyway.**
 
-This skill audits a package that already follows the Agent Plugins 1.0.0
-structure. It is not a pre-migration review of a client-specific agent plugin;
+This skill audits a package that already follows the Agent Plugins 1.0.0 or
+1.1.0 structure. It is not a pre-migration review of a client-specific agent plugin;
 that is `migrate-agent-plugin`'s job.
 
 ## What CAO checks, and what it does not
@@ -97,12 +97,12 @@ Python file with a PEP 723 block declaring `jsonschema` and `pyyaml`, both of wh
 it imports, plus `referencing`, the library `jsonschema` uses to resolve schema
 references, which it also imports. Run it with `uv run --script`. **It does not
 need CAO installed, and it opens no network connection itself**: schema references
-resolve only against the two bundled schemas and any other retrieval is refused.
+resolve only against the bundled schemas and any other retrieval is refused.
 Its first run needs its three declared dependencies available, which means a uv
 cache that already holds them or a reachable package index. It validates the manifest against a bundled
-copy of the schema bytes under this skill's `schemas/1.0.0/`, and refuses to run
+copy of the schema bytes under this skill's `schemas/<version>/`, and refuses to run
 (exit 2) unless those bytes hash to the sha256 values CAO records in
-`src/cli_agent_orchestrator/schemas/agent_plugins/1.0.0/PIN.json`. When it runs
+`src/cli_agent_orchestrator/schemas/agent_plugins/<version>/PIN.json`. When it runs
 inside a CAO checkout or installed wheel, it also finds CAO's `PIN.json` and
 refuses to run if the two pins disagree. It never fetches a schema: the `$schema`
 URL in a manifest is an identifier, compared as a string.
@@ -136,7 +136,7 @@ the missing JSON alone. Report the stderr text you actually saw. The bundled
 validator does exactly that: no JSON from `cao plugin validate` while the gate is
 set stops the audit with exit 2 and quotes the first stderr line. So does a run
 that does not finish within 120 seconds. When CAO's JSON does arrive, every
-finding in it is reported as a `WARNING` named `cao.<code>`, so a skill CAO
+finding in it is reported as a `WARNING` named `cao.<code>` (`ADVISORY` for CAO's `info`), so a skill CAO
 skips changes the audit's exit status even while CAO still says loadable.
 
 ### Schema validation is not the same as an allowlist comparison
@@ -218,9 +218,9 @@ line is a summary with a count per severity and the exit status.
 | `WARNING` | no | CAO reports it and loads the package, for example an unrecognized top-level manifest key. |
 | `ADVISORY` | no | Input for a human judgement. Never changes the exit status. |
 
-The manifest is checked with CAO's two tolerances mirrored, so the verdict matches
-CAO's: an unrecognized top-level key and a non-object `extensions` are WARNINGs
-and are dropped before schema validation. Every other schema violation, including
+The manifest is checked with CAO's tolerances mirrored, so the verdict matches
+CAO's: an unrecognized top-level key and, in 1.0.0 only, a non-object `extensions`
+are WARNINGs and are dropped before schema validation. Every other schema violation, including
 an unknown key inside `author`, is FATAL.
 
 ### The description listing is advisory, and only a listing
