@@ -312,7 +312,7 @@ Sweeps:
 - **Live terminals.** An edge whose launch is still open (`launch_records.ended_at IS NULL`) is never swept, whatever its age. A long-lived supervisor keeps its link.
 - **Kept parents.** An ended launch's edge is also never swept while a kept edge names that launch as `parent_launch_id`. Added by item 1 (#1667); see 12.1, retention row.
 
-`launch_records` stays never-deleted (`clients/database.py:533-543`). **Superseded** in part (12.1, retention row): a swept edge still leaves the launch row intact, but a kept edge no longer points to a launch whose edge was swept, because that parent's edge is kept. `parent_launch_id` can still point to a launch with no edge when the launch was recorded before `spawn_edges` existed or its edge insert failed. Readers treat that as "parent known, edge missing".
+`launch_records` stays never-deleted (`clients/database.py:533-543`). **Superseded** in part (12.1, retention row): a swept edge still leaves the launch row intact, but a sweep no longer removes a launch's edge while a kept edge names that launch as its parent. `parent_launch_id` can still point to a launch with no edge when the launch was recorded before `spawn_edges` existed, its edge insert failed, or its edge was swept before item 1. Readers treat that as "parent known, edge missing".
 
 ## 10. PR split and test plan
 

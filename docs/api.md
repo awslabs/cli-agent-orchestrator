@@ -832,9 +832,10 @@ result rather than act on part of it. In-process callers use
 
 `truncated` `false` does not prove that a branch is whole. A walk down finds a
 launch only through that launch's own edge, so it cannot reach a launch with
-no edge, or anything below it. Retention keeps such edges now, but a launch
-recorded before `spawn_edges` existed, or one whose edge insert failed, still
-has none.
+no edge, or anything below it. Retention now keeps an edge that a kept edge
+names as its parent, but some launches still have none: one recorded before
+`spawn_edges` existed, one whose edge insert failed, and one whose edge was
+pruned before this rule shipped.
 
 The walk reads one level at a time, so it is not one snapshot. A launch that
 starts or ends during the call may or may not be in the result. A client that
