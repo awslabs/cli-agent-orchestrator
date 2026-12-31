@@ -44,7 +44,9 @@ def main_holds_the_repin(root: Path, commit: str, base: str, remote: str) -> boo
     if _git(root, "merge-base", "--is-ancestor", base, "FETCH_HEAD") != 0:
         return False
     same = ("diff-tree", "--quiet", "--ignore-submodules=none", commit, "FETCH_HEAD", "--")
-    return _git(root, *same, *release_preflight.REPIN_PATHS) == 0
+    # With its trailing slash, a path matches only a folder, not a file or symlink in its place.
+    paths = [path.rstrip("/") for path in release_preflight.REPIN_PATHS]
+    return _git(root, *same, *paths) == 0
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
