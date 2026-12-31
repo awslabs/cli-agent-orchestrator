@@ -45,16 +45,27 @@ interface TerminalBarProps {
 }
 
 export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFieldHeight, onGrow, onClose }: TerminalBarProps) {
-  const { draft, sending, unsure, asking, answered, armed, arm } = useOutbox(terminalId)
+  const { draft, sending, unsure, asking, armed, arm } = useOutbox(terminalId)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const linesRef = useRef<HTMLDivElement>(null)
   const [note, setNote] = useState<string | null>(null)
   const [mustWait, setMustWait] = useState('')
   const [keyOnItsWay, setKeyOnItsWay] = useState('')
-  const keys = useRef({ queue: Promise.resolve(), waiting: 0, batch: 0, commit: '', before: Promise.resolve<string | null>(null) }).current
+  const keys = useRef({ queue: Promise.resolve(), onTheWay: 0, unsent: 0, batch: 0, commit: '', before: Promise.resolve<string | null>(null) }).current
 
-  // Leaving drops every key that still waits, and a text that waits behind one.
-  useEffect(() => () => { keys.batch++ }, [keys])
+  // Nothing is typed that the user can't see: when the view closes, the page is
+  // hidden or the terminal's connection ends, every key that still waits is
+  // dropped, and so is a text that waits behind one.
+  useEffect(() => {
+    const drop = (why: string) => {
+      if (keys.unsent) setNote(`${why}, so what still waited was not sent. Look, then try again.`)
+      keys.batch++
+    }
+    if (disconnected) drop('The connection was lost')
+    const onVisibility = () => { if (document.visibilityState === 'hidden') drop('You left the page') }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => { document.removeEventListener('visibilitychange', onVisibility); keys.batch++ }
+  }, [keys, disconnected])
 
   useEffect(() => { if (!sending && !keyOnItsWay) setMustWait('') }, [sending, keyOnItsWay])
 
@@ -67,15 +78,20 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
     onGrow(height - ONE_LINE + linesRef.current!.offsetHeight)
   })
 
-  // One key at a time, in the order tapped. Nothing queues behind a key that can
-  // answer or stop something, and a key that had to wait is sent only if the
-  // agent's state is still the one it was tapped for.
+  // One key at a time, in the order tapped. A key that can answer or stop something
+  // never queues, and nothing queues behind it: another key changes the screen, so
+  // the page can't tell whether the question is still the one the user saw. Any
+  // other key that had to wait is sent only if the agent's state is still the same.
   const press = ({ name, label, key, commits }: (typeof KEYS)[number]) => {
+    if (disconnected) return // the notice says so
     const ahead = sending ? 'your text' : keys.commit
     if (ahead) { setMustWait(`${label} must wait: ${ahead} is still being sent.`); return }
+    if (commits && keys.onTheWay) { setNote(`${name} was not sent, because another key was still being sent. Look, then tap again.`); return }
     setNote(null)
     const mine = keys.batch
-    const first = keys.waiting++ === 0
+    const first = keys.onTheWay++ === 0
+    keys.unsent++
+    let sent = false
     if (first) keys.before = agentState(terminalId)
     if (commits) keys.commit = label
     keys.queue = keys.queue.then(async () => {
@@ -89,13 +105,15 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
         }
         if (mine !== keys.batch) return
         setKeyOnItsWay(name)
+        keys.unsent--
+        sent = true
         await api.sendKey(terminalId, key)
-        if (commits) answered()
       } catch (e) {
         keys.batch++
         setNote(deliveryError(e as ApiError))
       } finally {
-        keys.waiting--
+        keys.onTheWay--
+        if (!sent) keys.unsent--
         if (commits) keys.commit = ''
         setKeyOnItsWay('')
       }
@@ -108,7 +126,9 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
     const mine = keys.batch
     try {
       await sendDraft(terminalId, async message => {
+        keys.unsent++
         await keys.queue
+        keys.unsent--
         if (mine !== keys.batch) throw DROPPED
         await api.sendInput(terminalId, message, true)
       })
@@ -121,20 +141,22 @@ export function TerminalBar({ terminalId, typingInTerminal, disconnected, maxFie
   return (
     // A tap on a button must not take the focus: the phone would close its
     // keyboard. For the same reason Send is never `disabled`.
-    <div className="shrink-0 border-t border-gray-700 bg-gray-900"
+    // If the view is too low for everything, the notices scroll: the keys, Send
+    // and Close stay above the keyboard.
+    <div className="flex min-h-0 flex-col border-t border-gray-700 bg-gray-900"
       onMouseDown={e => { if (e.target !== fieldRef.current) e.preventDefault() }}>
-      <div ref={linesRef}>
-        <OutboxLines sending={sending || keyOnItsWay} unsure={unsure} />
-        {asking && <p role="alert" className={AMBER}>The agent is asking something, so your text was not sent. Answer with the keys, or tap the terminal and type.</p>}
+      <div ref={linesRef} className="min-h-0 overflow-y-auto overscroll-contain">
+        {disconnected && <p role="alert" className={AMBER}>Connection lost. Close the terminal and open it again. Until then the agent keeps this window size.</p>}
         {mustWait && <p role="status" className={AMBER}>{mustWait}</p>}
         {note && <p role="alert" className={AMBER}>{note}</p>}
-        {disconnected && <p role="alert" className={AMBER}>Connection lost. Close the terminal and open it again. Until then the agent keeps this window size.</p>}
+        <OutboxLines sending={sending || keyOnItsWay} unsure={unsure} />
+        {asking && <p role="alert" className={AMBER}>The agent is asking something, so your text was not sent. Answer with the keys, or tap the terminal and type.</p>}
         {typingInTerminal && <p role="status" className="px-3 py-1 text-sm text-emerald-300">Typing straight into the terminal</p>}
       </div>
-      <div className="flex flex-col sm:flex-row sm:items-end">
+      <div className="flex shrink-0 flex-col sm:flex-row sm:items-end">
         <div role="group" aria-label="Terminal keys" className="flex shrink-0 gap-px overflow-x-auto overscroll-x-contain bg-gray-950 sm:my-1 sm:ml-1">
           {KEYS.map(k => (
-            <button key={k.key} type="button" aria-label={k.name} aria-disabled={Boolean(sending)} onClick={() => press(k)}
+            <button key={k.key} type="button" aria-label={k.name} aria-disabled={Boolean(sending) || disconnected} onClick={() => press(k)}
               className="min-h-11 min-w-11 flex-1 select-none touch-manipulation whitespace-nowrap bg-gray-800 text-sm font-medium text-gray-100 active:bg-emerald-700 aria-disabled:opacity-40 sm:flex-none">
               {k.label}
             </button>

@@ -36,6 +36,7 @@ beforeEach(() => {
   vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
   vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
   vi.spyOn(api, 'getTerminal').mockResolvedValue({ status: 'idle' } as never)
+  vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: [] })
 })
 afterEach(() => {
   cleanup()
@@ -173,6 +174,20 @@ describe.each(bars)('the notice that the agent asks something, after a send from
     expect(api.getTerminal).toHaveBeenCalledTimes(reads)
   })
 
+  it('stays while the screen shows a question that the status does not report', async () => {
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [], question_on_screen: true })
+    await refused()
+    agentIs('idle')
+    await wait(20_000)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    vi.mocked(api.getPromptOptions).mockRejectedValue(new Error('unreadable'))
+    await wait(20_000)
+    for (const bar of [from(), other()]) expect(bar.getByRole('alert')).toBeInTheDocument()
+    vi.mocked(api.getPromptOptions).mockResolvedValue({ answers: [] })
+    await wait(40_000)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('goes when a message is sent again, and comes back if that is refused too', async () => {
     await refused()
     let refuse!: (e: unknown) => void
@@ -250,6 +265,63 @@ describe.each(bars)('the notice that the agent asks something, after a send from
     await wait(3_000)
     expect(screen.queryByRole('alert')).toBeNull()
     expect(field(from())).toHaveValue('later')
+  })
+})
+
+describe('a text that may have arrived, sent again', () => {
+  const warning = () => live().queryByText(/This may have arrived already/)
+  async function unsureText() {
+    vi.mocked(api.sendInput).mockRejectedValueOnce(uncertain())
+    render(page())
+    type(live(), 'please')
+    send(live())
+    await settle()
+    expect(warning()).not.toBeNull()
+  }
+
+  it('keeps its warning when the retry is dropped before it went out', async () => {
+    await unsureText()
+    const key = pending()
+    vi.mocked(api.sendKey).mockReturnValueOnce(key.promise as never)
+    send(live(), 'Down')
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => key.resolve({ success: true }))
+    await settle()
+    expect(sent()).toEqual(['please'])
+    expect(field(live())).toHaveValue('please')
+    expect(warning()).not.toBeNull()
+    send(live())
+    await settle()
+    expect(sent()).toEqual(['please'])
+    expect(live().getByRole('button', { name: 'Send again' })).toBeInTheDocument()
+  })
+
+  it('keeps it next to the notice when the agent asks something, and loses it with the text', async () => {
+    await unsureText()
+    vi.mocked(api.sendInput).mockRejectedValueOnce(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    vi.mocked(api.getTerminal).mockResolvedValue({ status: 'waiting_user_answer' } as never)
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    const notice = () => live().queryByText(/The agent is asking something/)
+    expect(notice()).not.toBeNull()
+    expect(warning()).not.toBeNull()
+    type(live(), '')
+    expect(warning()).toBeNull()
+    expect(notice()).not.toBeNull()
+  })
+
+  it('loses it once the retry arrived', async () => {
+    await unsureText()
+    send(live())
+    send(live(), 'Send again')
+    await settle()
+    expect(sent()).toEqual(['please', 'please'])
+    expect(warning()).toBeNull()
   })
 })
 

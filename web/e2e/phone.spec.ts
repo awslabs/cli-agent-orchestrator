@@ -360,9 +360,12 @@ test('live terminal: the keyboard covers neither the last lines nor the typing b
   await sideways(page)
 })
 
-const agentIs = (page: Page, status: string) => page.route(/\/terminals\/alpha001$/, route => route.fulfill({
-  json: { id: 'alpha001', provider: 'mock_cli', agent_profile: 'developer', session_name: 'cao-demo-alpha', status },
-}))
+const agentIs = async (page: Page, status: string) => {
+  await page.route(/\/terminals\/alpha001$/, route => route.fulfill({
+    json: { id: 'alpha001', provider: 'mock_cli', agent_profile: 'developer', session_name: 'cao-demo-alpha', status },
+  }))
+  await page.route(/\/terminals\/alpha001\/answer-options$/, route => route.fulfill({ json: { answers: [] } }))
+}
 
 test('live terminal: the notice about a question goes once the question was answered', async ({ page }) => {
   const { view, field } = await openLiveTerminal(page)
@@ -407,7 +410,44 @@ test('live terminal: a longer draft or a notice never resizes the agent', async 
   await expect.poll(() => api.writes).toContain('POST /terminals/alpha001/key?key=Down')
   await expect(view.getByRole('alert')).toBeVisible()
   await view.getByRole('button', { name: 'Enter' }).tap()
-  await expect(view.getByRole('alert')).toHaveCount(0)
+  await expect.poll(() => api.writes).toContain('POST /terminals/alpha001/key?key=Enter')
+  await page.waitForTimeout(500)
+  await expect(view.getByRole('alert')).toBeVisible() // delivered, but the agent still asks
+  expect(agent.sizes.length).toBe(before)
+})
+
+test('live terminal: two notices leave the keys, Send and Close above the keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 })
+  let lose = () => {}
+  await openAgentFromHome(page, 'developer', 'alpha001')
+  await page.routeWebSocket(/\/terminals\/[^/]+\/ws/, ws => { lose = () => void ws.close() })
+  await page.getByRole('button', { name: 'Live terminal' }).tap()
+  const view = page.getByRole('dialog', { name: 'Live terminal' })
+  const field = view.getByRole('textbox', { name: 'Message to the agent' })
+  await agentIs(page, 'waiting_user_answer')
+  await page.route(/\/terminals\/alpha001\/input/, route => route.fulfill({
+    status: 409, json: { detail: { kind: 'terminal_waiting_for_answer', message: 'waiting' } },
+  }))
+  await field.tap()
+  await slide(page, 667 - 180)
+  await field.fill('one\ntwo\nthree\nfour')
+  await view.getByRole('button', { name: 'Send' }).tap()
+  await expect(view.getByText('The agent is asking something')).toBeVisible()
+  lose()
+  // First, because it is why the keys do nothing now.
+  await expect(view.getByText('Connection lost')).toBeInViewport({ ratio: 1 })
+  for (const control of [field, ...await view.getByRole('button').all()]) {
+    const box = (await control.boundingBox())!
+    expect(box.y).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height, await control.getAttribute('aria-label') ?? 'close').toBeLessThanOrEqual(180.5)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+  }
+  // The rest of the notices can be scrolled to.
+  const asking = view.getByText('The agent is asking something')
+  await asking.scrollIntoViewIfNeeded()
+  await expect(asking).toBeInViewport()
+  await view.getByRole('button', { name: 'Close terminal' }).tap()
+  await expect(view).toHaveCount(0)
 })
 
 test('live terminal: send, keys and focus', async ({ page }) => {
@@ -461,6 +501,24 @@ test('live terminal: leaving with the keyboard open gives the agent its size bac
   await expect.poll(() => agent.sizes.at(-1)).toEqual(small)
   await view.getByRole('button', { name: 'Close terminal' }).tap()
   await expect(page.getByTestId('terminal-host')).toHaveCount(0)
+  await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
+})
+
+test('live terminal: the size it gives back leaves out the home indicator', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'only Chromium can pretend to have a home indicator')
+  const devtools = await page.context().newCDPSession(page)
+  await devtools.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34, bottomMax: 34 } })
+  const { agent, view, field } = await openLiveTerminal(page)
+  expect(await view.evaluate(el => getComputedStyle(el).paddingBottom)).toBe('34px')
+  const full = agent.sizes.at(-1)!
+  await field.tap()
+  await slide(page, Math.round(page.viewportSize()!.height * 0.45))
+  await expect.poll(() => agent.sizes.at(-1)!.rows).toBeLessThan(full.rows)
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(true))
+  await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
+  await page.evaluate(() => (window as unknown as { __setHidden: (h: boolean) => void }).__setHidden(false))
+  await expect.poll(() => agent.sizes.at(-1)!.rows).toBeLessThan(full.rows)
+  await view.getByRole('button', { name: 'Close terminal' }).tap()
   await expect.poll(() => agent.sizes.at(-1)).toEqual(full)
 })
 

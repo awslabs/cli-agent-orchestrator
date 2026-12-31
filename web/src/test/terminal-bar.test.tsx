@@ -23,6 +23,7 @@ function slowKey() {
 beforeEach(() => {
   vi.spyOn(api, 'sendInput').mockResolvedValue({ success: true })
   vi.spyOn(api, 'sendKey').mockResolvedValue({ success: true })
+  vi.spyOn(api, 'getPromptOptions').mockResolvedValue({ answers: [] })
   agentIs('idle')
 })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); sessionStorage.clear() })
@@ -80,17 +81,19 @@ describe('TerminalBar', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The agent is asking something, so your text was not sent')
     expect(field()).toHaveValue('yes, but not today')
     expect(api.sendKey).not.toHaveBeenCalled()
-    // An arrow only moves in the menu, and a key that did not arrive answers nothing.
-    tap('Down')
+  })
+
+  it.each(['Enter', 'Escape', 'Control C', 'Down'])('keeps that notice when %s was delivered but the agent still asks', async name => {
+    vi.mocked(api.sendInput).mockRejectedValue(Object.assign(new Error('waiting'), { status: 409, kind: 'terminal_waiting_for_answer' }))
+    agentIs('waiting_user_answer')
+    render(bar())
+    type('later')
+    tap('Send')
     await settle()
+    tap(name)
+    await settle()
+    expect(api.sendKey).toHaveBeenCalledOnce()
     expect(screen.getByRole('alert')).toHaveTextContent('The agent is asking something')
-    vi.mocked(api.sendKey).mockRejectedValueOnce(Object.assign(new Error('gone'), { status: 404 }))
-    tap('Enter')
-    await settle()
-    expect(screen.getByText(/The agent is asking something/)).toBeInTheDocument()
-    tap('Enter')
-    await settle()
-    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it.each(['', 'a draft'])('sends every key with the field holding "%s", and leaves the field alone', async draft => {
@@ -110,11 +113,82 @@ describe('TerminalBar', () => {
     const release = slowKey()
     render(bar())
     tap('Down')
-    tap('Enter')
+    tap('Tab')
     await settle()
     expect(keysSent()).toEqual(['Down'])
     await release()
-    expect(keysSent()).toEqual(['Down', 'Enter'])
+    expect(keysSent()).toEqual(['Down', 'Tab'])
+  })
+
+  it.each([['Enter', 'Enter'], ['Escape', 'Escape'], ['Control C', 'C-c']])('never queues %s behind another key: it asks for a fresh tap', async (name, key) => {
+    agentIs('waiting_user_answer', 7) // the same for the next question too
+    const release = slowKey()
+    render(bar())
+    tap('Down')
+    tap(name)
+    await release()
+    expect(keysSent()).toEqual(['Down'])
+    expect(screen.getByRole('alert')).toHaveTextContent(`${name} was not sent, because another key was still being sent. Look, then tap again.`)
+    tap(name)
+    await settle()
+    expect(keysSent()).toEqual(['Down', key])
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each([
+    ['the page is hidden', 'You left the page', () => {
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      fireEvent(document, new Event('visibilitychange'))
+    }],
+    ['the connection is lost', 'The connection was lost', (view: ReturnType<typeof render>) => view.rerender(bar({ disconnected: true }))],
+  ])('drops the keys and the text that still wait when %s', async (_what, why, leave) => {
+    const release = slowKey()
+    const view = render(bar())
+    tap('Down')
+    tap('Down')
+    type('and this')
+    tap('Send')
+    await settle()
+    leave(view)
+    await release()
+    expect(keysSent()).toEqual(['Down'])
+    expect(api.sendInput).not.toHaveBeenCalled()
+    expect(field()).toHaveValue('and this')
+    expect(screen.getByText(`${why}, so what still waited was not sent. Look, then try again.`)).toBeInTheDocument()
+  })
+
+  it('drops a key whose turn came just before the page was hidden', async () => {
+    const release = slowKey()
+    render(bar())
+    tap('Down')
+    tap('Up')
+    await settle()
+    let state!: (terminal: never) => void
+    vi.mocked(api.getTerminal).mockReturnValueOnce(new Promise(resolve => { state = resolve }))
+    await release()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    await act(async () => state({ status: 'idle' } as never))
+    await settle()
+    expect(keysSent()).toEqual(['Down'])
+    expect(screen.getByRole('alert')).toHaveTextContent('You left the page')
+  })
+
+  it('says nothing about leaving when nothing waited', async () => {
+    render(bar())
+    tap('Enter')
+    await settle()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('sends no key into a terminal it can no longer show', async () => {
+    render(bar({ disconnected: true }))
+    tap('Enter')
+    await settle()
+    expect(api.sendKey).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Enter' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it.each([
@@ -126,16 +200,15 @@ describe('TerminalBar', () => {
     const release = slowKey()
     render(bar())
     tap('Down')
-    tap('Enter')
-    tap('Up') // refused: nothing queues behind Enter
+    tap('Up')
     await settle()
     change()
     await release()
     expect(keysSent()).toEqual(['Down'])
-    expect(screen.getByRole('alert')).toHaveTextContent('The agent moved on, so Enter was not sent. Look, then tap again.')
-    tap('Enter')
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent moved on, so Up was not sent. Look, then tap again.')
+    tap('Up')
     await settle()
-    expect(keysSent()).toEqual(['Down', 'Enter'])
+    expect(keysSent()).toEqual(['Down', 'Up'])
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
@@ -158,7 +231,7 @@ describe('TerminalBar', () => {
     const release = slowKey()
     const view = render(bar())
     tap('Down')
-    tap('Enter')
+    tap('Up')
     type('and this')
     tap('Send')
     await settle()
@@ -200,11 +273,11 @@ describe('TerminalBar', () => {
     expect(api.sendInput).toHaveBeenCalledExactlyOnceWith('alpha001', 'stop, and do this', true)
   })
 
-  it('drops the keys behind a failed one, so Enter cannot pick the wrong line', async () => {
+  it('drops the keys behind a failed one', async () => {
     vi.mocked(api.sendKey).mockRejectedValueOnce(Object.assign(new Error('offline'), { name: 'TypeError' }))
     render(bar())
     tap('Down')
-    tap('Enter')
+    tap('Right')
     await settle()
     expect(vi.mocked(api.sendKey).mock.calls.map(call => call[1])).toEqual(['Down'])
     expect(screen.getByRole('alert')).toHaveTextContent('Delivery uncertain')

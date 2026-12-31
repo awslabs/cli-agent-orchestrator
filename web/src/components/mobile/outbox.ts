@@ -15,7 +15,10 @@ type Slot =
   | 'draft'
   /** The text on its way, or ''. */
   | 'sending'
-  /** Why the draft came back: 'unsure' whether the text arrived, or 'asking' and a number for each time the agent asked. */
+  /**
+   * Why the draft came back: 'asking' and a number for each time the agent asked,
+   * 'unsure' whether the text arrived, or both.
+   */
   | 'mark'
 
 // The key of a text on its way is no longer than the draft's: what fitted as a
@@ -71,26 +74,30 @@ function write(terminalId: string, changes: Values) {
   }
 }
 
+const isUnsure = (mark: string) => mark.endsWith('unsure')
+/** The notice that the agent asks something, without the other mark. */
+const askingPart = (mark: string) => (mark.startsWith('asking') ? mark.replace(' unsure', '') : '')
+
 const notify = () => listeners.forEach(listener => listener())
 
 export function writeDraft(terminalId: string, text: string) {
   // An edit answers no question, and does not make a text that may have arrived new.
-  const isNew = !text && read(terminalId, 'mark') === 'unsure'
-  write(terminalId, { draft: text, ...(isNew && { mark: '' }) })
+  const mark = read(terminalId, 'mark')
+  write(terminalId, { draft: text, ...(!text && isUnsure(mark) && { mark: askingPart(mark) }) })
   notify()
 }
 
 /** Drop the notice that the agent asks something, unless a newer one took its place. */
 function clearAsking(terminalId: string, notice: string) {
-  if (!notice.startsWith('asking') || read(terminalId, 'mark') !== notice) return
-  write(terminalId, { mark: '' })
+  if (!askingPart(notice) || read(terminalId, 'mark') !== notice) return
+  write(terminalId, { mark: isUnsure(notice) ? 'unsure' : '' })
   notify()
 }
 
-/** Put a text that did not surely arrive back, in front of what was typed since. Without `mark`, the mark stays. */
-function giveBack(terminalId: string, mark?: 'asking' | 'unsure') {
+/** Put a text that did not surely arrive back, in front of what was typed since. */
+function giveBack(terminalId: string, mark: string) {
   const draft = [read(terminalId, 'sending'), read(terminalId, 'draft')].filter(Boolean).join('\n')
-  write(terminalId, { draft, sending: '', ...(mark && { mark: mark === 'asking' ? `asking ${Math.random()}` : mark }) })
+  write(terminalId, { draft, sending: '', mark })
 }
 
 /** The request ended without an answer that says what happened. */
@@ -98,15 +105,16 @@ export const mayHaveArrived = (err: ApiError) => err.name === 'AbortError' || er
 
 /**
  * Send the draft with `deliver`. Rejects with its error, after the text is back in the draft.
- * A `reply` keeps the notice that the agent asks something until `answered` is called. For a
- * message the server checks again, so a refusal brings a new notice.
+ * A `reply` keeps the notice that the agent asks something. For a message the server checks
+ * again, so a refusal brings a new notice. A text that may have arrived before keeps that mark
+ * if this send fails too, whatever the reason: the first one is still unknown.
  */
 export async function sendDraft(terminalId: string, deliver: (message: string) => Promise<unknown>, reply = false): Promise<boolean> {
   const message = read(terminalId, 'draft').trim()
   if (!message || read(terminalId, 'sending')) return false
   inFlight.add(terminalId)
-  const keepMark = reply && read(terminalId, 'mark') !== 'unsure'
-  write(terminalId, { sending: message, draft: '', ...(!keepMark && { mark: '' }) })
+  const before = read(terminalId, 'mark')
+  write(terminalId, { sending: message, draft: '', mark: reply ? askingPart(before) : '' })
   notify()
   try {
     await deliver(message)
@@ -116,7 +124,8 @@ export async function sendDraft(terminalId: string, deliver: (message: string) =
     return true
   } catch (e) {
     const err = e as ApiError
-    giveBack(terminalId, mayHaveArrived(err) ? 'unsure' : err.kind === 'terminal_waiting_for_answer' ? 'asking' : undefined)
+    const asking = err.kind === 'terminal_waiting_for_answer' ? `asking ${Math.random()}` : askingPart(read(terminalId, 'mark'))
+    giveBack(terminalId, mayHaveArrived(err) ? 'unsure' : [asking, isUnsure(before) && 'unsure'].filter(Boolean).join(' '))
     throw e
   } finally {
     inFlight.delete(terminalId)
@@ -140,24 +149,32 @@ export function useOutbox(terminalId: string) {
     giveBack(terminalId, 'unsure')
     notify()
   }, [terminalId, sending])
-  const asking = mark.startsWith('asking')
-  const answered = () => clearAsking(terminalId, mark)
+  const asking = askingPart(mark) !== ''
+  // A bar that got an answer accepted says so itself, instead of the notice. For
+  // everyone else it stays until the agent stopped asking: an answer or a key that
+  // was delivered is no proof of that.
+  const [answeredMark, setAnsweredMark] = useState('')
   // The answer can come from anywhere: this page, the terminal, another device.
-  // One other status can be a passing one, so it takes two in a row.
+  // One other status can be a passing one, so it takes two in a row. And the status
+  // can be late, so the screen must not show a question either.
   const calm = useRef({ mark, reads: 0 })
   const open = useRef(false)
   useEffect(() => { open.current = true; return () => { open.current = false } }, [])
   usePoller(async () => {
     const { status } = await api.getTerminal(terminalId)
+    const asks = status === 'waiting_user_answer' || (await api.getPromptOptions(terminalId)).question_on_screen
     if (!open.current || document.visibilityState === 'hidden') return
     if (calm.current.mark !== mark) calm.current = { mark, reads: 0 }
-    calm.current.reads = status === 'waiting_user_answer' ? 0 : calm.current.reads + 1
-    if (calm.current.reads > 1) answered()
+    calm.current.reads = asks ? 0 : calm.current.reads + 1
+    if (calm.current.reads > 1) clearAsking(terminalId, mark)
   }, 3000, { enabled: asking })
   // A text that may have arrived is sent again only on a second tap.
   const [armed, setArmed] = useState(false)
   useEffect(() => { setArmed(false) }, [terminalId, mark, sending])
-  return { draft, sending, unsure: mark === 'unsure', asking, answered, armed, arm: () => setArmed(true) }
+  return {
+    draft, sending, unsure: isUnsure(mark), armed, arm: () => setArmed(true),
+    asking: asking && mark !== answeredMark, answered: () => setAnsweredMark(mark),
+  }
 }
 
 /** True once `what` has stayed the same, and not empty, for a second. */

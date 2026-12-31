@@ -98,6 +98,8 @@ describe('TerminalView on a touch screen', () => {
   // The agent's window keeps the last size it was told.
   describe('leaving with the keyboard open', () => {
     const host = () => screen.getByTestId('terminal-host')
+    // Without the keyboard, the home indicator's room is left out again.
+    const room = (px: number) => `calc(${px}px - env(safe-area-inset-bottom))`
     beforeEach(() => {
       session.fit.mockImplementation(() => { session.fittedAt(document.querySelector<HTMLElement>('[data-testid=terminal-host]')?.style.height) })
       vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300)
@@ -109,7 +111,7 @@ describe('TerminalView on a touch screen', () => {
       setViewport({ height: 464 })
       session.fittedAt.mockClear()
       view.unmount()
-      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith('680px') // 300 + 844 - 464
+      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith(room(680)) // 300 + 844 - 464
       expect(session.dispose).toHaveBeenCalledExactlyOnceWith(500)
       expect(Math.max(...session.fit.mock.invocationCallOrder)).toBeLessThan(session.dispose.mock.invocationCallOrder[0])
     })
@@ -121,7 +123,7 @@ describe('TerminalView on a touch screen', () => {
       setViewport({ height: 215 })
       session.fittedAt.mockClear()
       view.unmount()
-      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith('430px') // 300 + 390 - 215 - 45
+      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith(room(430)) // 300 + 390 - 215 - 45
     })
 
     it('does so too when the user switches to another app, and takes the room back after', () => {
@@ -132,7 +134,7 @@ describe('TerminalView on a touch screen', () => {
       vi.useFakeTimers()
       const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
       fireEvent(document, new Event('visibilitychange'))
-      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith('680px')
+      expect(session.fittedAt).toHaveBeenCalledExactlyOnceWith(room(680))
       visibility.mockReturnValue('visible')
       fireEvent(document, new Event('visibilitychange'))
       expect(host().style.height).toBe(before)

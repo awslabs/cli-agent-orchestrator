@@ -73,7 +73,8 @@ export function TerminalView({ terminalId, provider, agentProfile, onClose }: Te
     if (!touch || !host) return
     const giveBack = () => {
       if (!takenPx.current) return false
-      host.style.height = `${host.parentElement!.clientHeight + takenPx.current}px`
+      // The view leaves out the home indicator's room only while the keyboard is open.
+      host.style.height = `calc(${host.parentElement!.clientHeight + takenPx.current}px - env(safe-area-inset-bottom))`
       sessionRef.current?.fit()
       return true
     }
