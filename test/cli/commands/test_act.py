@@ -44,6 +44,9 @@ class Repo:
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
         env.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file")
         options = ["-c", "user.name=Test", "-c", "user.email=local", "-c", "commit.gpgsign=false"]
+        # No background maintenance: git 2.56 starts it detached after a commit or a
+        # clone, and its objects/maintenance.lock races the tests' before/after snapshots.
+        options += ["-c", "maintenance.auto=false", "-c", "gc.auto=0"]
         done = subprocess.run(
             ["git", "-C", str(self.path), *options, *args],
             input=stdin,
@@ -1152,13 +1155,7 @@ def test_missing_objects_are_not_fetched_and_leave_the_scan_incomplete(
     partial = Repo(tmp_path / "partial", repo.home)
     partial.path.mkdir()
     source = f"file://{repo.path}"
-    # No background maintenance: git 2.56 starts it detached after a clone, and its
-    # objects/maintenance.lock would race the snapshots below.
-    partial.git(
-        *("-c", "maintenance.auto=false", "-c", "gc.auto=0"),
-        *("clone", "-q", "--filter=blob:none", "-b", "fix/login", source, "."),
-        *("-c", "maintenance.auto=false", "-c", "gc.auto=0"),
-    )
+    partial.git("clone", "-q", "--filter=blob:none", "-b", "fix/login", source, ".")
     monkeypatch.chdir(partial.path)
     before = snapshot(partial.path)
     _, answer = check("push_branch", tmp_path, "--local-base", "HEAD~3")
