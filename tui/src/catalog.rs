@@ -2434,6 +2434,7 @@ fn entry(id: CommandId) -> Command {
             policy: Policy::Handoff,
             params: &[
                 Param { name: "run_id", required: true, kind: ParamKind::Text },
+                Param { name: "--timeout", required: false, kind: ParamKind::Text },
                 Param { name: "--json", required: false, kind: ParamKind::Flag },
             ],
             handoff_reason: Some(
