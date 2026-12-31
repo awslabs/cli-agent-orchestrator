@@ -280,7 +280,12 @@ The design behind the `release-deploy` environment and the three jobs that decla
     - `source` reports a key that is visible outside the environment, and fails for it when
       `require_environment_source` is set. It has one step, which is compared whole. The job
       runs on `ubuntu-latest` and has only the keys in `SOURCE_JOB_KEYS`, so no `container`,
-      `env` or `environment`. `proof` needs it.
+      `env` or `environment`. `proof` needs it;
+    - `python3 scripts/X.py` puts `scripts/` first on `sys.path`, so no file or folder in
+      `scripts/` may have a standard-library name, and every module that the key jobs'
+      scripts import from `scripts/`, at any depth, must have its own `@awslabs/multiq`
+      line in CODEOWNERS. The imports are read statically, so the scripts may not use
+      `importlib`, `runpy`, `pkgutil`, `zipimport` or `__import__`.
 - **How a push with the key is made:** in two jobs, so that no code from the first can run
   next to the key.
   1. A job **without the key** does all the work: the bump, `uv`, the checks, the package
