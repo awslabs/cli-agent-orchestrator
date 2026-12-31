@@ -340,3 +340,33 @@ class TestConfigPath:
         result = runner.invoke(config, ["path"])
         assert result.exit_code == 0
         assert result.output.strip() == str(_isolated_settings["settings"])
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("claude_prompt_cache_ttl", "1h"),
+        ("claude_auto_compact_tokens", "200000"),
+        ("codex_auto_compact_tokens", "200000"),
+    ],
+)
+def test_documented_provider_default_reset_edits_only_that_setting(runner, key, value):
+    path = f"server.{key}"
+    assert runner.invoke(config, ["set", "server.provider_init_timeout", "90"]).exit_code == 0
+    result = runner.invoke(config, ["set", path, value])
+    assert result.exit_code == 0, result.output
+    assert json.loads(runner.invoke(config, ["get", path]).output) is not None
+
+    docs = (Path(__file__).resolve().parents[3] / "docs/configuration.md").read_text()
+    server_docs = docs.split("### Server (", 1)[1].split("### Memory (", 1)[0]
+    assert "`cao config path`" in server_docs
+    assert "remove the key from the `server` object" in server_docs
+    assert "cao config set server.<setting> null" not in server_docs
+
+    settings_path = Path(runner.invoke(config, ["path"]).output.strip())
+    settings = json.loads(settings_path.read_text())
+    del settings["server"][key]
+    settings_path.write_text(json.dumps(settings))
+
+    assert runner.invoke(config, ["get", path]).output.strip() == "null"
+    assert runner.invoke(config, ["get", "server.provider_init_timeout"]).output.strip() == "90"

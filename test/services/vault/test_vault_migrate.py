@@ -221,6 +221,73 @@ def test_delete_source_keeps_a_note_whose_file_name_is_not_its_stored_key(
     assert "single hyphen" in migrated.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("delete_source", [False, True])
+@pytest.mark.parametrize(
+    "heading, edited",
+    [
+        (r"^## (\S+)$", r"## \1 checked by hand"),
+        (r"^## (\S+)$", r"## Overview"),
+        (r"^## (\S+)$", r"Read this first.\n\n## \1"),
+    ],
+    ids=["remark", "renamed", "text-above"],
+)
+def test_text_above_the_first_dated_entry_moves_too(
+    tmp_path, svc, heading, edited, delete_source
+) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "edited", "First text.")
+    source = svc.get_wiki_path("global", None, "edited")
+    text = re.sub(heading, edited, source.read_text(encoding="utf-8"), count=1, flags=re.M)
+    source.write_text(text, encoding="utf-8")
+    _store(svc, "edited", "Second text.")
+    authored = source.read_text(encoding="utf-8").split("-->\n", 1)[1].lstrip("\n")
+    assert authored.startswith(("## ", "Read this first."))
+
+    report = _migrate(
+        svc, fixture, apply=True, delete_source=delete_source, confirm_delete_source=delete_source
+    )
+
+    assert (report.migrated, report.failed, report.lossy_fields) == (1, 0, {})
+    moved = (fixture.root / "CAO" / "edited.md").read_text(encoding="utf-8")
+    assert moved.endswith(authored)
+    assert "First text." in moved and "Second text." in moved
+    assert source.exists() is not delete_source
+
+
+def test_header_lines_of_cao_do_not_move(tmp_path, svc) -> None:
+    """Pins the note body as it was before text above the first entry moved too."""
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "plain", "Only text.")
+    source = svc.get_wiki_path("global", None, "plain")
+    header, entries = source.read_text(encoding="utf-8").split("-->\n", 1)
+    source.write_text(
+        header
+        + "-->\n<!-- cao-kind: fact -->\n"
+        + '<!-- memory-version: {"version":"v","type":"reference","tags":""} -->\n'
+        + "<!-- source-provider: claude_code -->\n"
+        + "<!-- cao-compiled: 2026-01-01T00:00:00Z entries=1 -->\n"
+        + entries,
+        encoding="utf-8",
+    )
+
+    assert _migrate(svc, fixture, apply=True).migrated == 1
+
+    moved = (fixture.root / "CAO" / "plain.md").read_text(encoding="utf-8")
+    assert "<!--" not in moved and "# plain\n" not in moved
+    assert moved.endswith(entries.lstrip("\n"))
+
+
+def test_text_above_the_first_entry_that_does_not_fit_is_a_named_loss(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "long", "Second text.")
+    source = svc.get_wiki_path("global", None, "long")
+    above = "-->\n\n" + "a" * (fixture.vault.max_note_bytes + 1) + "\n"
+    text = source.read_text(encoding="utf-8")
+    source.write_text(text.replace("-->\n", above, 1), encoding="utf-8")
+
+    assert _migrate(svc, fixture).lossy_fields["long"]["append_only_section_history"] == 2
+
+
 def test_delete_source_targets_native_memory_not_the_new_vault_note(
     tmp_path, monkeypatch, svc
 ) -> None:
@@ -455,15 +522,13 @@ def test_secret_bearing_item_is_reported_while_later_items_migrate(tmp_path, svc
     assert not (fixture.root / "CAO" / "credential.md").exists()
 
 
-def test_more_than_maximum_links_is_reported_without_silent_truncation(tmp_path, svc) -> None:
-    fixture = build_vault_fixture(tmp_path)
-    _store(svc, "many-links")
-    rows = [
+def _link_rows(source, count):
+    return [
         RelationshipDTO(
             id=str(index),
             scope="global",
             scope_id=None,
-            source_key="many-links",
+            source_key=source,
             target_key=f"target-{index}",
             type="relates_to",
             origin="human",
@@ -475,12 +540,131 @@ def test_more_than_maximum_links_is_reported_without_silent_truncation(tmp_path,
             created_at=None,
             updated_at=None,
         )
-        for index in range(65)
+        for index in range(count)
     ]
+
+
+def test_more_than_maximum_links_is_reported_without_silent_truncation(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "many-links")
+    rows = _link_rows("many-links", 65)
 
     report = _migrate(svc, fixture, relationship_service=_Relationships(rows))
 
     assert report.lossy_fields["many-links"]["cao.links"] == 1
+
+
+class _LinksOf(_Relationships):
+    def list_relationships(self, *args, source_key, **kwargs):
+        return [row for row in self.rows if row.source_key == source_key]
+
+
+@pytest.mark.parametrize(
+    "case, reason",
+    [
+        ("too-long", "the last 2 part(s) of its text do not fit"),
+        ("links", "it has 1 link(s) more"),
+        ("kind", "cannot keep its kind"),
+    ],
+)
+def test_delete_source_leaves_a_note_that_would_lose_content(tmp_path, svc, case, reason) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "complete", "Complete text.")
+    asyncio.run(
+        svc.store(
+            "First text.", scope="global", key="partial", kind="fact" if case == "kind" else None
+        )
+    )
+    source = svc.get_wiki_path("global", None, "partial")
+    if case == "too-long":
+        with source.open("a", encoding="utf-8") as note:
+            note.write("\n## 2026-01-02T00:00:00Z\n" + "a" * fixture.vault.max_note_bytes + "\n")
+            note.write("\n## 2026-01-03T00:00:00Z\nNewest text.\n")
+    with svc._get_db_session() as db:  # what almost every note has must not keep its original
+        db.query(MemoryMetadataModel).update({"access_count": 2, "source_provider": "provider"})
+        db.commit()
+    before = source.read_bytes()
+    links = _LinksOf(_link_rows("partial", 65) if case == "links" else ())
+
+    dry_run = _migrate(svc, fixture, relationship_service=links)
+    report = _migrate(
+        svc,
+        fixture,
+        apply=True,
+        delete_source=True,
+        confirm_delete_source=True,
+        relationship_service=links,
+    )
+
+    assert dry_run.source_kept == report.source_kept
+    assert list(report.source_kept) == ["partial"]
+    assert reason in report.source_kept["partial"]
+    assert "the original stays" in report.source_kept["partial"]
+    assert (report.planned, report.migrated, report.deleted_source, report.failed) == (2, 1, 1, 0)
+    assert source.read_bytes() == before
+    assert not (fixture.root / "CAO" / "partial.md").exists()
+    assert not svc.get_wiki_path("global", None, "complete").exists()
+    assert "Complete text." in (fixture.root / "CAO" / "complete.md").read_text(encoding="utf-8")
+
+
+def test_a_note_that_was_too_long_moves_once_it_fits(tmp_path, svc) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "partial", "First text.")
+    source = svc.get_wiki_path("global", None, "partial")
+    short = source.read_text(encoding="utf-8")
+    source.write_text(
+        short + "\n## 2026-01-02T00:00:00Z\n" + "a" * fixture.vault.max_note_bytes + "\n",
+        encoding="utf-8",
+    )
+    delete = {"apply": True, "delete_source": True, "confirm_delete_source": True}
+    assert _migrate(svc, fixture, **delete).migrated == 0
+
+    source.write_text(short, encoding="utf-8")
+    report = _migrate(svc, fixture, **delete)
+
+    assert (report.migrated, report.deleted_source, report.source_kept) == (1, 1, {})
+    assert not source.exists()
+
+
+def test_without_delete_source_a_note_that_does_not_fit_still_moves_in_part(tmp_path, svc) -> None:
+    """Pins the plain move: it names the loss, and the original is there anyway."""
+    fixture = build_vault_fixture(tmp_path)
+    asyncio.run(svc.store("A fact.", scope="global", key="partial", kind="fact"))
+
+    report = _migrate(svc, fixture, apply=True)
+
+    assert (report.migrated, report.source_kept) == (1, {})
+    assert report.lossy_fields["partial"]["kind"] == 1
+    assert svc.get_wiki_path("global", None, "partial").exists()
+
+
+@pytest.mark.parametrize("when", ["unreadable", "changed"])
+def test_delete_source_keeps_an_original_it_has_not_read_completely(tmp_path, svc, when) -> None:
+    fixture = build_vault_fixture(tmp_path)
+    _store(svc, "note", "First text.")
+    source = svc.get_wiki_path("global", None, "note")
+
+    def add_text_to_the_original(_path):
+        with source.open("a", encoding="utf-8") as note:
+            note.write("\n## 2026-01-02T00:00:00Z\nAdded meanwhile.\n")
+        reconcile_module.reconcile(fixture.vault, apply=True)
+
+    kwargs = {"refresh": add_text_to_the_original}
+    if when == "unreadable":
+        source.write_bytes(source.read_bytes() + b"\xff\n")
+        kwargs = {}
+
+    report = _migrate(
+        svc, fixture, apply=True, delete_source=True, confirm_delete_source=True, **kwargs
+    )
+
+    assert report.deleted_source == 0
+    assert source.exists()
+    if when == "changed":
+        assert "Added meanwhile." in source.read_text(encoding="utf-8")
+        assert "changed during the move" in report.source_kept["note"]
+    else:
+        assert list(report.errors) == ["note"]
 
 
 def test_native_source_guard_raises_its_own_error(tmp_path, svc, monkeypatch) -> None:

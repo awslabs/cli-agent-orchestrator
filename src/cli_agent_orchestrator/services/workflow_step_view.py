@@ -22,10 +22,12 @@ to rejoin wrapped rows (tmux ``capture-pane -J``), and ``terminal_service`` save
 transcript's scrollback the same way. herdr has no rejoin option, so on herdr a secret
 split across lines is not redacted. Both redact BEFORE they cut the text to its bound: the
 screen captures more lines than it returns, the transcript reads a margin before the bytes
-it returns. Both drop a first line that can start in the middle of a line, before
-redaction: the screen always, because joined rows begin wherever its capture window does,
-and the transcript when its read starts inside the file. A secret straddling the edge of
-what is returned is therefore redacted whole and never returned in part.
+it returns. What they read can itself start inside a secret, or between a keyword and its
+value on the next line: the screen always, because joined rows begin wherever its capture
+window does, and the transcript when its read starts inside the file. So before redaction
+both drop at least the first line, through ``secret_gate.redactable_tail``. A secret
+straddling the edge of what is returned is therefore redacted whole and never returned in
+part.
 
 Every function here is synchronous (sqlite, tmux or herdr, and file I/O): callers on the
 event loop run them through ``asyncio.to_thread``.
@@ -53,7 +55,7 @@ from cli_agent_orchestrator.constants import (
     WORKFLOW_STEP_TRANSCRIPT_MAX_BYTES,
 )
 from cli_agent_orchestrator.services import workflow_journal
-from cli_agent_orchestrator.services.secret_gate import redact_secrets
+from cli_agent_orchestrator.services.secret_gate import redact_secrets, redactable_tail
 from cli_agent_orchestrator.services.step_output_store import _validate_key_part
 
 # The ``TerminalId`` pattern (``models/terminal.py``), as a plain regex. It is repeated
@@ -127,8 +129,8 @@ def capture_screen(terminal_id: str) -> ScreenCapture:
     """Capture the step's live screen: the visible pane plus scrollback above it.
 
     Takes the last ``WORKFLOW_STEP_SCREEN_CAPTURE_LINES`` rows of history (tmux counts
-    them above the visible pane) with wrapped rows rejoined, drops the first line, strips
-    trailing spaces, redacts the whole capture, drops the empty rows below the last
+    them above the visible pane) with wrapped rows rejoined, strips trailing spaces, drops
+    the first line (more if ``redactable_tail`` needs it), redacts the rest, drops the empty rows below the last
     output, then returns the last ``WORKFLOW_STEP_SCREEN_MAX_LINES`` lines, at most
     ``WORKFLOW_STEP_SCREEN_MAX_BYTES``. ``truncated`` is True when the line or byte bound
     dropped text. Read-only: no client attaches and no key is sent.
@@ -163,14 +165,15 @@ def capture_screen(terminal_id: str) -> ScreenCapture:
 
     # The capture starts at a row, and joined rows begin there even when it is the middle
     # of a line that started above the window, such as the second half of a secret that
-    # no pattern matches. So the first line is dropped BEFORE redaction and never
-    # returned in part. When the whole history fits in the window, it is the terminal's
-    # first line. -J also keeps the trailing spaces a program wrote, which the default
-    # capture trims: strip them, so lines read as they would without -J.
-    captured = [line.rstrip(" ") for line in raw.split("\n")[1:]]
+    # no pattern matches, or the value of a keyword that is above it. So the first line is
+    # dropped BEFORE redaction and never returned in part, and more lines if a value may
+    # follow. When the whole history fits in the window, it is the terminal's first line.
+    # -J also keeps the trailing spaces a program wrote, which the default capture trims:
+    # strip them, so lines read as they would without -J.
+    captured = "\n".join(line.rstrip(" ") for line in raw.split("\n"))
 
     # Redact the whole capture first, then cut.
-    text, fired = redact_secrets("\n".join(captured))
+    text, fired = redact_secrets(redactable_tail(captured.encode("utf-8"), dropped=True))
     lines = text.split("\n")
     while lines and not lines[-1].strip():
         lines.pop()  # the empty rows of the visible pane below the last output
@@ -191,8 +194,8 @@ def read_transcript(terminal_id: str) -> Transcript:
     """Return the tail of the step's saved transcript, ``<terminal_id>.scrollback``.
 
     Reads the last ``WORKFLOW_STEP_TRANSCRIPT_MAX_BYTES`` plus a
-    ``WORKFLOW_STEP_TRANSCRIPT_MARGIN_BYTES`` margin, drops the partial first line when
-    the read starts inside the file, redacts, then keeps the last
+    ``WORKFLOW_STEP_TRANSCRIPT_MARGIN_BYTES`` margin, drops the partial first line (more if
+    ``redactable_tail`` needs it) when the read starts inside the file, redacts, then keeps the last
     ``WORKFLOW_STEP_TRANSCRIPT_MAX_BYTES`` starting at a line boundary. ``truncated`` is
     True when the file holds more than the returned text.
 
@@ -239,9 +242,10 @@ def read_transcript(terminal_id: str) -> Transcript:
     if start > 0:
         # The read began inside a line. Drop that partial line BEFORE redaction, so a
         # credential cut by the read's own start is never returned in part.
-        newline = data.find(b"\n")
-        data = data[newline + 1 :] if newline != -1 else b""
-    text, fired = redact_secrets(data.decode("utf-8", errors="replace"))
+        window_text = redactable_tail(data, dropped=True)
+    else:
+        window_text = data.decode("utf-8", errors="replace")
+    text, fired = redact_secrets(window_text)
     kept, cut = _keep_tail(text, WORKFLOW_STEP_TRANSCRIPT_MAX_BYTES)
     return Transcript(
         terminal_id=terminal_id,

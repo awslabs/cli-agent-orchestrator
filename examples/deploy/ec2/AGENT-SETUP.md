@@ -1049,7 +1049,8 @@ aws iam delete-role --role-name <cao-box-role>
 ```
 
 On the laptop: remove the `cao-box`, `cao-box-dash` and `cao-box-admin` entries from
-`~/.ssh/config`, and run `herdr machine remove cao-box`.
+`~/.ssh/config`, and run `herdr machine remove <profile-id>` with the ID that
+`herdr machine list` shows beside `cao-box` (the command takes the ID, not the label).
 
 **Check:** `aws ec2 describe-volumes --region <region> --volume-ids <data-volume-id>` says the
 volume doesn't exist, and `aws ec2 describe-instances` shows the instance as `terminated`.

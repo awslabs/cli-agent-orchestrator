@@ -2,6 +2,10 @@
 
 This document has moved. See [configuration.md](configuration.md) for the unified `settings.json` schema and [Obsidian Vault](obsidian-vault.md) for vault configuration.
 
+For provider launch defaults, see [Server settings](configuration.md#server-server).
+Claude Code cache lifetime and both providers' compaction thresholds inherit
+provider settings until configured.
+
 For the on-demand memory ranking diagnostic, see [Memory explain](memory.md#on-demand-relevance-explain). The `memory.explain_enabled` setting defaults to `true`, with `CAO_MEMORY_EXPLAIN_ENABLED` taking precedence.
 
 `memory.parser.lenient` defaults to `true`; see [Native topic visibility](memory.md#native-topic-visibility). Set it to `false` to restore legacy parsing that skips topics without canonical entry headings.

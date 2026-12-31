@@ -8,6 +8,7 @@ import tomllib
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -434,19 +435,30 @@ async def test_problem(server, fake, program, steps, error):
     "name, steps", [("claude", claude(SESSION)), ("copilot", copilot(monthly_snapshot()))]
 )
 @pytest.mark.asyncio
-async def test_only_a_good_reading_is_kept(server, fake, monkeypatch, name, steps):
+async def test_success_and_failure_share_cache_lifetime(server, fake, monkeypatch, name, steps):
+    """Keep errors and readings for five minutes and share one refresh across callers."""
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = NOW
+    monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
+    monkeypatch.setattr("cao_account_quotas.readers.datetime", clock)
     provider = PROVIDERS[name]
     not_installed = f"{name} is not installed, or not on the PATH of the MCP server"
-    assert (await call(server))[provider]["error"] == not_installed
-    program = fake(name, *steps)
-    # Two calls at the same time share one reading.
+    failed = (await call(server))[provider]
+    assert failed["error"] == not_installed
+    program = fake(name, 'echo start >> "$0.starts"', *steps)
+    clock.now.return_value += timedelta(minutes=4, seconds=59)
+    assert (await call(server))[provider] == failed
+
+    clock.now.return_value += timedelta(seconds=2)
     calls = await asyncio.gather(call(server), call(server))
     first = calls[0][provider]
     assert first["error"] is None
     assert calls[1][provider] == first
+    assert Path(f"{program}.starts").read_text() == "start\n"
     program.unlink()
+    clock.now.return_value += timedelta(minutes=4, seconds=59)
     assert (await call(server))[provider] == first
-    monkeypatch.setattr("cao_account_quotas.plugin.MAX_AGE", timedelta(0))
+    clock.now.return_value += timedelta(seconds=2)
     assert (await call(server))[provider]["error"] == not_installed
 
 
@@ -492,3 +504,177 @@ async def test_program_gets_no_session_variable(server, fake, monkeypatch, cli):
     names = Path(f"{program}.names").read_text().splitlines()
     assert account_dirs <= set(names)
     assert not [name for name in names if name == "CLAUDECODE" or name.startswith("CAO_")]
+
+
+NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
+RANK = "rank_profiles_by_quota"
+
+
+def test_quota_ranking(monkeypatch):
+    """Rank by the last reset of the best eligible group and explain every blocked group."""
+    monkeypatch.syspath_prepend(str(PLUGIN))
+    from cao_account_quotas.ranking import rank_profiles
+    from cao_account_quotas.readers import Account
+
+    def after(hours):
+        """Return the time this many hours after the reading."""
+        return NOW + timedelta(hours=hours)
+
+    short = quota("5h", "all", 60, after(3))
+    low = quota("5h", "all", 4)
+    a = quota("week", "Group A", 5)
+    b = quota("week", "Group B", 70, after(48))
+    windows = {
+        "two": [quota("week", "all", 35, after(72)), short],
+        "low": [low, quota("week", "all", 80)],
+        "full": [quota("week", "all", 100)],
+        "both": [a, quota("week", "Group B", 0)],
+        "past": [quota("week", "all", 0, after(-1 / 60))],
+        "long": [quota("week", "all", 95, after(144))],
+        "idle": [
+            quota("5h", "all", 0, NOW),
+            quota("day", "all", 100),
+            quota("week", "all", 50, after(100)),
+        ],
+        "slow": [quota("90 days", "all", 10, after(2160))],
+        "mixed": [short, quota("week", "all", 80, after(80)), quota("week", "fable", 0)],
+        "groups": [a, quota("week", "Group C", 10, after(20)), b],
+        "blocked": [low, b],
+        "reset": [quota("week", "all", 0, NOW)],
+        "general": [quota("week", "all", 10, after(30)), b],
+        "equal": [quota("week", "all", 70, after(144))],
+    }
+    accounts = {
+        name: Account(provider=name, quotas=qs, read_at=NOW) for name, qs in windows.items()
+    }
+    accounts["unlimited"] = Account(provider="unlimited", error=NOTICE, read_at=NOW)
+    accounts["error"] = Account(provider="error", error="refused", read_at=NOW)
+    rows = rank_profiles([(name, name) for name in accounts], accounts, 10, NOW)
+    positive = ["groups", "mixed", "long", "idle", "two", "equal", "general", "slow"]
+    zero = ["full", "past", "reset", "unlimited"]
+    assert [r.profile for r in rows if r.suggested] == positive + zero
+    assert [r.profile for r in rows if not r.suggested] == ["low", "both", "blocked", "error"]
+    reasons = {r.profile: r.reason for r in rows}
+    assert "0.486%/h" in reasons["two"] and "35%" in reasons["two"] and "72 h" in reasons["two"]
+    assert "0.66%/h" in reasons["long"]
+    assert "week" in reasons["idle"] and "0.5%/h" in reasons["idle"]
+    assert "0.00463%/h" in reasons["slow"]
+    assert all(word in reasons["low"] for word in ("5h", "4%", "10%"))
+    assert "fable" in reasons["mixed"] and "0%" in reasons["mixed"]
+    assert all(word in reasons["groups"] for word in ("Group A", "5%", "Group B", "1.46%/h"))
+    assert "Group A" in reasons["both"] and "Group B" in reasons["both"]
+    assert "100%" in reasons["full"]
+    assert all("0%/h" in reasons[name] for name in zero)
+    assert NOTICE in reasons["unlimited"]
+    assert "unknown" in reasons["error"] and "refused" in reasons["error"]
+
+
+@given(st.lists(st.integers(0, 100)))
+def test_ranking_ties(balances):
+    """With no known resets, preserve caller order on each side of the threshold."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(PLUGIN))
+        from cao_account_quotas.ranking import rank_profiles
+        from cao_account_quotas.readers import Account
+
+    accounts = {
+        str(n): Account(provider=str(n), quotas=[quota("week", "all", n)], read_at=NOW)
+        for n in set(balances)
+    }
+    profiles = [(str(i), str(n)) for i, n in enumerate(balances)]
+    rows = rank_profiles(profiles, accounts, 10, NOW)
+    assert [(int(r.profile), r.suggested) for r in rows] == [
+        (i, True) for i, n in enumerate(balances) if n >= 10
+    ] + [(i, False) for i, n in enumerate(balances) if n < 10]
+
+
+@pytest.fixture
+def profiles(tmp_path, monkeypatch):
+    """Install synthetic profiles in a temporary CAO store."""
+    store = tmp_path / "agent-store"
+    store.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
+    monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", store)
+    for name, fields in {
+        "first": "provider: claude_code",
+        "second": "provider: codex",
+        "third": "provider: copilot_cli",
+        "other": "provider: kiro_cli",
+        "inherit": "name: inherit",
+        "broken": "provider: [private",
+        "invalid": "provider: [private]",
+    }.items():
+        (store / f"{name}.md").write_text(f"---\n{fields}\n---\nSynthetic worker.")
+
+
+@pytest.mark.asyncio
+async def test_rank_profiles_by_quota(server, profiles, fake):
+    """Resolve each profile independently and read only the accounts the caller needs."""
+    unused = fake("agy", *agy())
+    fake("claude", *claude(SESSION | {"percent": 91}))
+    fake("codex", *codex(rateLimits={"primary": {"usedPercent": 90}}))
+    fake("copilot", *copilot({"meters": [UNLIMITED]}))
+    unresolved = ["missing-quota-test", "inherit", "../bad", "broken", "invalid"]
+    names = ["first", *unresolved, "third", "other", "second", "third"]
+    async with Client(server) as client:
+        result = await client.call_tool(RANK, {"profiles": names})
+    rows = result.structured_content["result"]
+    expected = ["third", "second", "third", "first", *unresolved, "other"]
+    assert [r["profile"] for r in rows] == expected
+    assert [r["suggested"] for r in rows] == [True] * 3 + [False] * (len(names) - 3)
+    assert rows[0]["provider"] == "copilot_cli" and NOTICE in rows[0]["reason"]
+    assert rows[1]["provider"] == "codex" and "10%" in rows[1]["reason"]
+    assert rows[3]["provider"] == "claude_code" and "9%" in rows[3]["reason"]
+    for row in rows[4:-1]:
+        assert row["provider"] is None
+        assert row["reason"] == (
+            "This tool could not load the profile, or the profile has no valid provider. "
+            "In the second case, the worker uses the assigning terminal's provider."
+        )
+    assert "private" not in str(rows)
+    assert rows[-1]["provider"] == "kiro_cli" and "unknown" in rows[-1]["reason"]
+    assert not Path(f"{unused}.log").exists()
+
+
+@pytest.mark.asyncio
+async def test_rank_cache(server, profiles, fake):
+    """Concurrent calls to both tools share one CLI start per account, even on failure."""
+    first = fake("claude", *claude(SESSION))
+    second = fake("codex", *codex())
+    third = fake("copilot", *copilot({"meters": [UNLIMITED]}))
+    async with Client(server) as client:
+        rank = client.call_tool(RANK, {"profiles": ["second", "first", "first", "third"]})
+        result, accounts = await asyncio.gather(rank, call(server))
+    rows = result.structured_content["result"]
+    assert [r["profile"] for r in rows] == ["first", "first", "third", "second"]
+    assert "unknown" in rows[-1]["reason"] and accounts["codex"]["error"] in rows[-1]["reason"]
+    for program, request in (
+        (first, "skip_behaviors"),
+        (second, "account/rateLimits/read"),
+        (third, "account.getQuota"),
+    ):
+        assert Path(f"{program}.log").read_text().count(request) == 1
+
+
+@pytest.mark.asyncio
+async def test_rank_threshold(server, profiles, fake):
+    """Advertise and enforce inclusive bounds while accepting fractional thresholds."""
+    fake("claude", *claude(SESSION))
+    fake("codex", *codex(rateLimits={"primary": {"usedPercent": 0}}))
+    async with Client(server) as client:
+        tool = next(t for t in await client.list_tools() if t.name == RANK)
+        assert tool.annotations.read_only_hint
+        limits = tool.input_schema["properties"]["min_percent_left"]
+        assert limits["minimum"] == 1 and limits["maximum"] == 100
+        assert "exclusiveMinimum" not in limits
+        for threshold in (0, 0.9, 100.1):
+            args = {"profiles": ["first"], "min_percent_left": threshold}
+            assert (await client.call_tool(RANK, args, raise_on_error=False)).is_error
+        for threshold, expected in ((1, True), (60, True), (60.1, False), (100, False)):
+            args = {"profiles": ["first", "second"], "min_percent_left": threshold}
+            rows = (await client.call_tool(RANK, args)).structured_content["result"]
+            assert {r["profile"]: r["suggested"] for r in rows} == {
+                "first": expected,
+                "second": True,
+            }

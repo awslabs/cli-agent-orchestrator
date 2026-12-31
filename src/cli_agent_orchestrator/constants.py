@@ -382,6 +382,12 @@ INBOX_MAX_DELIVERY_ATTEMPTS = 3
 # handoff timeout, WORKFLOW_STEP_TIMEOUT), and few turns take longer.
 INBOX_LATE_MESSAGE_SECONDS = 600
 
+# How long the native-status pane check may hold a terminal's messages before
+# one WARNING says so (issue #2126). It only logs: a hold is never delivered on
+# a timeout, because the text would be typed into the dialog. 10 minutes is what
+# CAO calls a long wait for a message elsewhere (INBOX_LATE_MESSAGE_SECONDS).
+INBOX_HOLD_WARNING_MINUTES = _env_positive_float("CAO_INBOX_HOLD_WARNING_MINUTES", 10.0)
+
 # Waiting messages are typed together (issue #1904) up to this many characters,
 # labels included. A single message can be longer.
 INBOX_BATCH_MAX_CHARS = 30_000
@@ -394,6 +400,11 @@ INBOX_BATCH_MIN_AGE_SECONDS = 5
 # key, the mouse), unless its input box is empty: the paste would join their draft, and
 # the Enter would submit both. 0 or less turns the check off.
 INBOX_TYPING_QUIET_SECONDS = _env_int("CAO_INBOX_TYPING_QUIET_SECONDS", 60)
+# If CAO cannot read that box, the wait ends after this many times the quiet time, also
+# while somebody is still active: 5 minutes with the default. That is time to finish and send
+# a normal prompt (an assumption), and less than INBOX_LATE_MESSAGE_SECONDS. A fixed number
+# would end the wait before a longer quiet time does.
+INBOX_TYPING_MAX_QUIET_TIMES = 5
 
 # Inbox submit confirmation (issue #78). send_input delivers a message as
 # paste-buffer -> fixed submit delay -> Enter. That delay only GUESSES when the

@@ -152,6 +152,15 @@ were not run in this check.
   terminal's pending message is not dropped before it can suppress a stale idle notice
   (`api/main.py:11675-11689`, [inbox-delivery.md](../inbox-delivery.md#reading-and-marking-messages)).
   **Fix:** Only call `mark_read` while the agent is actively in a turn (`PROCESSING`).
+- **Symptom:** On herdr, messages to a Claude Code terminal stay `pending` while its status
+  reads `idle` or `completed`.
+  **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
+  show this hold; the server log has `Native-status pane check held input to <terminal>`, and
+  one WARNING once it has lasted 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`).
+  While the hold is on, a failed pane read keeps it on.
+  **Fix:** Look at the pane and type into it to clear the dialog. CAO does not deliver a held
+  message because time has passed. With no hold on, a pane that cannot be read does not stop a
+  delivery ([inbox-delivery.md](../inbox-delivery.md#standard-delivery)).
 - **Symptom:** Calling `read_inbox` without `mark_read` still causes the same message to
   be typed into the pane later.
   **Cause:** Reading is non-destructive and leaves messages `PENDING`; only a second
@@ -167,8 +176,10 @@ were not run in this check.
   message at most about 90 seconds after the last activity, or 60 seconds after the message
   was sent if that is later. New work, older messages or a late sweep can make it longer.
   If CAO can read the input box of this CLI, you can also empty it: the next trigger then
-  types the message. For another CLI, the keys that clear the box start the 60 s again.
-  `0` turns the check off.
+  types the message. For another CLI, the keys that clear the box start the 60 s again. But
+  the wait has a limit there: 5 minutes (5 times the 60 s) after the first check that held
+  the message, the next trigger types it, also into an unsent draft. The log then says
+  `Message <id> waits no longer`. `0` turns the check off.
 - **Symptom:** `handoff` or `assign` launches a different CLI than the caller's provider.
   **Cause:** Neither `handoff` nor `assign` accepts a `provider` argument; the target
   profile's `provider:` field decides (`mcp_server/server.py:400-532`, `766-812`).

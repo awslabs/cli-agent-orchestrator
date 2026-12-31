@@ -35,7 +35,7 @@ def test_create_terminal_with_expect_callback_opens_edge(client):
                 "expect_callback": "true",
             },
         )
-    create_edge.assert_called_once_with(CALLER, WORKER, EdgeSource.ASSIGN)
+    create_edge.assert_called_once_with(CALLER, WORKER, EdgeSource.ASSIGN, once=True)
 
 
 def test_create_terminal_default_opens_no_edge(client):
