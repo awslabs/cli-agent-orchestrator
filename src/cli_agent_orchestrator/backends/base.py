@@ -435,7 +435,8 @@ class TerminalBackend(ABC):
                 nothing load-bearing from it (see codex._find_config_rejection).
             input_pane: If True, return ``""`` when ``send_keys`` would type into
                 another pane than the one read here, as in a tmux window that a person
-                has split. The herdr backends ignore it.
+                has split, and only then: a screen without text gives a line break.
+                The herdr backends ignore it.
 
         Returns:
             Terminal output as a string

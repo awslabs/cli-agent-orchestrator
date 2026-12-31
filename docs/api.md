@@ -190,9 +190,11 @@ In this table, `WPATH` is `/backlog/workplaces/{workplace}`.
 | Method | Path | Result |
 |---|---|---|
 | GET | `/backlog/status` | Activation or `?workplace=SLUG` refresh status |
+| GET | `/backlog/workplaces` | The registered workplaces by name, as `{"workplaces": [{"slug": ...}]}` |
 | POST | `/backlog/workplaces` | Register the supplied `slug` and `root` |
 | GET | `WPATH` | Workplace registration |
 | GET | `WPATH/github` | Stored [GitHub facts](backlog.md#github-checks), wanted PRs and stuck items |
+| GET | `WPATH/overview` | [Every open item with what it waits for](#backlog-overview), and the last 10 done |
 | GET | `WPATH/items` | Projected items, with optional `key`, `state`, `after`, and `limit` |
 | GET | `WPATH/items/{item_id}` | One item and its check receipt |
 | GET | `WPATH/items/{item_id}/history` | Item metadata events with an `after` cursor and `limit` |
@@ -250,6 +252,57 @@ The item routes use opaque item UUIDs. Resolve display keys with the exact
 The `unpark` request takes `key`. New requests return 202 pending. A replay returns the
 stored receipt: 202 while the request is still pending, and 200 once it is
 applied or rejected. An incompatible replay or stale refresh returns 409.
+
+#### Backlog overview
+
+`GET WPATH/overview` is for a page that shows the open items and refreshes often. One read
+transaction builds the answer, so its counts and rows agree. It writes nothing, and it takes the
+access rule of the other backlog reads: the same readers, with the same scopes, as the single item.
+
+| Field | Meaning |
+|---|---|
+| `workplace`, `computed_at`, `counts` | The name, when the last refresh ran (epoch ms, or null before the first), and the number of items per state |
+| `needs_you` | Everything that waits for the user, with no cap |
+| `open` | Up to 500 items that are not `done` or `cancelled`, highest priority first, then by key |
+| `open_truncated` | True when there are more open items than that. `counts` is always complete |
+| `done` | The last 10 done items, newest first: `item_id`, `key`, `title` and `done_at` |
+
+Each open item has `item_id`, `key`, `title`, `group`, `state`, `rule`, `ready_since` and
+`park_reason` as the single item shows them, and:
+
+| Field | Meaning |
+|---|---|
+| `since` | When the item got its current `rule` (epoch ms) |
+| `ask` | What its check asks the local operator to accept, or null |
+| `dependencies`, `dependency_count` | The first 5 prerequisites that aren't done, as `key` and `title`, and how many there are |
+| `holds`, `hold_count` | The first 5 active holds, as the single item shows them, and how many there are |
+| `pull_requests` | For `github_pending` and `ci_repo_wide`, the pull requests that its check names, as `repo` and `pr`. Otherwise empty |
+| `attempt` | The live attempt's `kind`, `status`, `opened_at` and `assigned_at` (null before a worker has the task), or null |
+| `agent` | The worker's `terminal_id` and `profile`, while the task is still assigned to the worker that CAO verified and its launch is live. Otherwise null |
+| `late` | Only while [wakes](backlog.md#late-items) are active: as in the item list |
+
+`needs_you` has the rows of [`needs-you`](backlog.md#what-needs-you), in the same order, without the
+late items: their own rows show `late`. It is there with wakes off too, without the reasons that
+only a wake pass finds. A row for an item also has its `title`, and:
+
+| Field | Meaning |
+|---|---|
+| `ask` | For `person_accept`, what the check asks |
+| `approves` | For `approval_required`, how many items the approval covers |
+| `without_check` | For `approval_required`, the title of a covered item that has no check, or null. The server refuses the approval until it has one |
+
+A row has an `action` only if the server would accept that command from this reader. The local
+operator gets every command, except an approval that `without_check` blocks. With an identity
+provider, a login gets only the `release` of a hold that it filed itself, and only with write or
+admin scope. All its other rows come without `action`: the server takes a release from the filer or
+the local operator, and the other commands from the local operator only.
+
+The caps are 500 items in `open`, 5 `dependencies` and 5 `holds` on each of them, and 10 items in
+`done`. `needs_you` has no cap, so the answer grows with what waits for the user. It can also show
+a hold on the user that the single item leaves out, because that read stops at 200 holds.
+
+Titles, asks, reasons, groups and hold texts were written by people or agents. Show them as
+plain text.
 
 ### Profiles, providers, and settings
 

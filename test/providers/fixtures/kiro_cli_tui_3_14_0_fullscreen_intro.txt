@@ -1,0 +1,16 @@
+ Fullscreen is here. We suggest it:
+ • Input stays at the bottom while replies scroll above
+ • No flicker while replies stream
+ • Scroll with the wheel, drag to copy, click to expand
+ • Your terminal is left clean when you exit
+ Switch any time with /fullscreen.
+
+ ❯ Use fullscreen
+   Skip for now
+   Keep inline, don't ask again
+ ──────────────────────────────────────────────
+ esc to skip · ↑↓ to navigate · ↵ to select
+
+ Fullscreen                          Inline
+ (two small preview boxes)
+ The reply scrolls; the input stays put.
