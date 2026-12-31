@@ -90,7 +90,7 @@ first.
   checks and clear waits on a pull request or issue. Fix-CI items wait while
   CI is running or while failures are shared across the repository. Inspect
   freshness and wanted PRs and issues at `GET /backlog/workplaces/{workplace}/github`.
-- Backlog startup checks installed components against the workplace schema. A mixed layout stops startup.
+- Backlog startup checks enabled components against the workplace schema and refuses mixed ownership layouts.
 
 ## How a user reaches it
 

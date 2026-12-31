@@ -1916,7 +1916,7 @@ def _apply_legacy_schema() -> None:
         try:
             step()
         except Exception as error:
-            raise LegacyMigratorError(f"{step.__name__}: {error}") from error
+            raise LegacyMigratorError(f"{step.__name__}: {error}", step=step.__name__) from error
 
     run_step(_migrate_project_aliases_schema)
     run_step(_create_orm_tables)

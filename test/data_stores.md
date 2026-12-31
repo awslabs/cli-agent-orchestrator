@@ -12,6 +12,12 @@ For #775, a new table with Organisation `yes` also needs an ownership migration 
 `test/clients/test_owner_columns.py` checks the migration's table lists and the reasons in
 `EXCEPTIONS`.
 
+A table with Key changes `yes` needs an owner-scoped rebuild in `_OWNER_KEY_DEFINITIONS`
+or an explanation of how its key becomes internal. The workflow run tables keep their
+stored keys in `_OWNER_ROOT_TABLES` and `_OWNER_CHILD_TABLES`. Backlog children keep their
+workplace key and are covered by `BACKLOG_CHILD_TENANT_TABLES` and the existing-column
+backfill for `backlog_items`.
+
 | Column | Meaning | Allowed |
 |---|---|---|
 | Organisation | Would a row have to say which organisation it belongs to? | `yes`, `no`, `not decided` |

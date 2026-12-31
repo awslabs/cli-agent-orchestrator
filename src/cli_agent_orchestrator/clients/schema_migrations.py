@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 from uuid import uuid4
 
-from sqlalchemy.exc import DBAPIError, StatementError
+from sqlalchemy.exc import StatementError
 
 from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.clients.schema_manifest import (
@@ -103,6 +103,10 @@ class _MigrationSQLiteError(MigrationFailedError):
 
 class LegacyMigratorError(SchemaError):
     """A legacy schema step failed independently of manifest verification."""
+
+    def __init__(self, message: str, *, step: str | None = None) -> None:
+        super().__init__(message)
+        self.step = step
 
 
 class SchemaBackupError(SchemaError):
@@ -838,7 +842,11 @@ def _check_new_foreign_key_violations(
 
 
 def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
-    """Scope legacy names to the local identity using the migration's transaction."""
+    """Scope legacy names to the local identity using the migration's transaction.
+
+    Update the workplace INSERT in services/backlog/refresh.py when schema
+    version 2 activates this rebuild (#775).
+    """
     if not connection.in_transaction:
         raise MigrationFailedError("Cannot rebuild owner keys: an active transaction is required")
     if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
@@ -1068,11 +1076,6 @@ def backfill_journal_task_backlog_ownership(connection: sqlite3.Connection) -> N
                 installation_event = "target.kind IN ('store.gap', 'store.pruned')"
                 tenant = f"CASE WHEN {installation_event} THEN NULL ELSE :tenant END"
                 owner = f"CASE WHEN {installation_event} THEN NULL ELSE :principal END"
-            elif table in _TASK_CHILD_TABLES and "tasks" in present:
-                tenant = (
-                    "COALESCE((SELECT parent.tenant_id FROM main.tasks AS parent "
-                    "WHERE parent.id=target.task_id), :tenant)"
-                )
             elif not root and table not in _TASK_CHILD_TABLES and "backlog_workplaces" in present:
                 tenant = (
                     "COALESCE((SELECT parent.tenant_id FROM main.backlog_workplaces AS parent "
@@ -1116,19 +1119,38 @@ def _writer_version() -> str:
         return "unknown"
 
 
-def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
+def _exception_causes(error: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
+        yield current
+        current = current.__cause__
+
+
+def _sqlite_cause(error: BaseException) -> sqlite3.DatabaseError | None:
+    for current in _exception_causes(error):
         if isinstance(current, sqlite3.DatabaseError):
             return current
-        if isinstance(current, DBAPIError) and isinstance(current.orig, sqlite3.DatabaseError):
+        if isinstance(current, StatementError) and isinstance(current.orig, sqlite3.DatabaseError):
             return current.orig
-        current = current.__cause__
     return None
 
 
+def _reported_failure(error: Exception) -> tuple[str, BaseException | None]:
+    # A legacy step can wrap SQLAlchemy's statement and bound parameters.
+    for current in _exception_causes(error):
+        if isinstance(current, StatementError):
+            original = current.orig
+            detail = str(original) if original is not None else type(current).__name__
+            if isinstance(error, LegacyMigratorError) and error.step:
+                detail = f"{error.step}: {detail}"
+            return detail, original
+    return str(error), error
+
+
+# A new connection can clear a WAL locking race (PROTOCOL) or stale schema (SCHEMA).
+# Plain ABORT can be an application-requested cancellation. Restarting need not clear it.
 _RETRYABLE_UPGRADE_CODES = frozenset(
     {
         sqlite3.SQLITE_BUSY,
@@ -1140,6 +1162,8 @@ _RETRYABLE_UPGRADE_CODES = frozenset(
         sqlite3.SQLITE_READONLY,
         sqlite3.SQLITE_CANTOPEN,
         sqlite3.SQLITE_PERM,
+        sqlite3.SQLITE_PROTOCOL,
+        sqlite3.SQLITE_SCHEMA,
     }
 )
 
@@ -1153,7 +1177,9 @@ _UPGRADE_RETRY_ADVICE = {
 }
 
 
-def _numbered_upgrade_retry(error: Exception, path: Path) -> SchemaRetryableError | None:
+def _numbered_upgrade_retry(
+    error: Exception, path: Path, reported_detail: str, *, redacted: bool
+) -> SchemaRetryableError | None:
     detail: str | None
     diagnostic = error if isinstance(error, _MigrationSQLiteError) else _sqlite_cause(error)
     if isinstance(error, MemoryError) or isinstance(error.__cause__, MemoryError):
@@ -1175,7 +1201,9 @@ def _numbered_upgrade_retry(error: Exception, path: Path) -> SchemaRetryableErro
         f"Cannot migrate CAO schema in {path}{diagnostic_text}; {advice} (see docs/updating.md)"
     )
     if isinstance(error, LegacyMigratorError):
-        message += f"; legacy step: {error}"
+        message += f"; legacy step: {reported_detail}"
+    elif redacted:
+        message += f"; {reported_detail}"
     return SchemaRetryableError(message)
 
 
@@ -1629,12 +1657,12 @@ def migrate(*, caller: str = "cli") -> None:
                 except Exception as error:
                     if step.transactional and connection.in_transaction:
                         connection.execute("ROLLBACK")
-                    retry_refusal = _numbered_upgrade_retry(error, path)
+                    detail, failure = _reported_failure(error)
+                    retry_refusal = _numbered_upgrade_retry(
+                        error, path, detail, redacted=failure is not error
+                    )
                     if retry_refusal is not None:
-                        raise retry_refusal from error
-                    # SQLAlchemy's wrapper prints the full statement and bound parameters.
-                    failure = error.orig if isinstance(error, StatementError) else error
-                    detail = str(failure) if failure is not None else type(error).__name__
+                        raise retry_refusal from failure
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {detail}; "
                         f"restore {backup_path or 'a known-good backup'} "
@@ -1644,33 +1672,35 @@ def migrate(*, caller: str = "cli") -> None:
                 try:
                     _apply_baseline(connection)
                 except LegacyMigratorError as error:
+                    detail, failure = _reported_failure(error)
                     cause = _sqlite_cause(error)
                     if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
                             raise SchemaRetryableError(
-                                f"{refusal}; legacy step: {error}"
+                                f"{refusal}; legacy step: {detail}"
                             ) from cause
                     raise MigrationFailedError(
-                        f"Legacy schema step failed: {error}; the failed step may be partly applied, "
+                        f"Legacy schema step failed: {detail}; the failed step may be partly applied, "
                         "and earlier legacy steps of this start may already be committed. Retry; "
                         "if it fails again, reinstall the CAO 3.x release run before this one; "
                         "if this release applied the baseline, do not downgrade. Report this "
                         "(see docs/updating.md); "
                         f"database: {path}"
-                    ) from error
+                    ) from failure
                 except Exception as error:
+                    detail, failure = _reported_failure(error)
                     cause = _sqlite_cause(error)
                     if cause is not None:
                         refusal = _schema_read_error(cause, path)
                         if isinstance(refusal, SchemaRetryableError):
                             raise refusal from cause
                     raise MigrationFailedError(
-                        f"Baseline verification failed: {error}; do not replace the current "
+                        f"Baseline verification failed: {detail}; do not replace the current "
                         "database with an older backup. Retry, or reinstall the CAO 3.x release "
                         "run before this one; if this release applied the baseline, do not downgrade. "
                         f"Report this (see docs/updating.md); database: {path}"
-                    ) from error
+                    ) from failure
             from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
 
             _restrict_db_file_permissions()

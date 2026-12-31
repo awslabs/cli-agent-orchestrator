@@ -1635,6 +1635,9 @@ def test_a_pre_baseline_table_beside_a_foreign_one_is_still_refused(schema_db):
         sqlite3.SQLITE_READONLY,
         sqlite3.SQLITE_CANTOPEN,
         sqlite3.SQLITE_PERM,
+        sqlite3.SQLITE_PROTOCOL,
+        sqlite3.SQLITE_SCHEMA,
+        sqlite3.SQLITE_ABORT,
         sqlite3.SQLITE_CONSTRAINT_CHECK,
         sqlite3.SQLITE_CORRUPT,
         sqlite3.SQLITE_MISMATCH,
@@ -1657,8 +1660,10 @@ def test_numbered_upgrade_uses_safe_sqlite_code_from_rebuild(schema_db, monkeypa
     step = migrations.Migration(2, "retry_probe", setup_and_rebuild, True, False)
     monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
     monkeypatch.setattr(migrations, "HEAD", 2)
+    rebuild_shape = migrations._rebuild_shape
     monkeypatch.setattr(migrations, "_rebuild_shape", fail)
     retry = code not in (
+        sqlite3.SQLITE_ABORT,
         sqlite3.SQLITE_CONSTRAINT_CHECK,
         sqlite3.SQLITE_CORRUPT,
         sqlite3.SQLITE_MISMATCH,
@@ -1686,6 +1691,11 @@ def test_numbered_upgrade_uses_safe_sqlite_code_from_rebuild(schema_db, monkeypa
             connection.execute("SELECT 1 FROM sqlite_master WHERE name='retry_probe'").fetchone()
             is None
         )
+    if code in (sqlite3.SQLITE_PROTOCOL, sqlite3.SQLITE_SCHEMA):
+        monkeypatch.setattr(migrations, "_rebuild_shape", rebuild_shape)
+        database_module.init_db(caller="server")
+        assert records(schema_db)[-1][:2] == (2, "applied")
+        assert len(list((schema_db.parent / "backups").glob("*.db"))) == 1
 
 
 def _install_numbered_step(monkeypatch, apply):
@@ -1794,6 +1804,44 @@ def test_numbered_upgrade_reports_sqlalchemy_original_error(schema_db, monkeypat
     message = str(refusal.value)
     assert "no such table: missing_probe" in message
     assert "restore" in message
+    chain = "".join(traceback.format_exception(refusal.value))
+    assert statement not in chain
+    assert parameter not in chain
+
+
+@pytest.mark.parametrize("already_applied", [False, True], ids=["numbered", "restart"])
+@pytest.mark.parametrize("retryable", [False, True], ids=["bad-statement", "busy"])
+def test_baseline_reports_only_the_original_statement_error(
+    schema_db, monkeypatch, already_applied, retryable
+):
+    from sqlalchemy.exc import OperationalError
+
+    if already_applied:
+        database_module.init_db()
+    else:
+        with closing_transaction(sqlite3.connect(schema_db)) as connection:
+            connection.executescript((SCHEMAS / "v2.4.1.sql").read_text())
+
+    statement = "UPDATE baseline_probe SET value=?"
+    parameter = "private-legacy-step-value"
+    original = sqlite3.OperationalError("safe driver explanation")
+    original.sqlite_errorcode = sqlite3.SQLITE_BUSY if retryable else sqlite3.SQLITE_ERROR
+
+    def fail_create_all(*args, **kwargs):
+        raise OperationalError(statement, (parameter,), original) from original
+
+    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    error_type = migrations.SchemaRetryableError if retryable else migrations.MigrationFailedError
+    with pytest.raises(error_type) as refusal:
+        database_module.init_db()
+    message = str(refusal.value)
+    assert "_create_orm_tables: safe driver explanation" in message
+    if retryable:
+        assert "retry when SQLite is available" in message
+    elif already_applied:
+        assert "earlier legacy steps of this start may already be committed" in message
+    else:
+        assert "restore" in message
     chain = "".join(traceback.format_exception(refusal.value))
     assert statement not in chain
     assert parameter not in chain

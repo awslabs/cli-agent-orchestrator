@@ -236,10 +236,14 @@ def _expected(statements: tuple[str, ...], *, owned: bool = False) -> dict[str, 
 def _compatible(connection: sqlite3.Connection, names: set[str]) -> bool:
     actual = _schema(connection)
     owned = actual.get("backlog_workplaces") == _OWNED_WORKPLACES
-    expected = _expected((*ATTEMPTS_DDL, *WAKES_DDL), owned=owned)
-    # Optional components can be absent. The known objects that are present must all agree.
-    return all(
-        actual.get(name) == expected[name] for name in names | (actual.keys() & expected.keys())
+    statements = (*ATTEMPTS_DDL, *WAKES_DDL)
+    expected = _expected(statements, owned=owned)
+    if not all(actual.get(name) == expected[name] for name in names):
+        return False
+    # A disabled component may have a newer schema. Refuse only a known mixed layout here.
+    other = _expected(statements, owned=not owned)
+    return not any(
+        actual[name] == other[name] != expected[name] for name in actual.keys() & expected.keys()
     )
 
 

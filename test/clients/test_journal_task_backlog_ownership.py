@@ -332,6 +332,28 @@ def test_backlog_rejects_mixed_shapes_even_if_optional_components_are_disabled(l
         backlog.migrate(release_db)
 
 
+@pytest.mark.parametrize("part", ["attempts", "wakes"])
+@pytest.mark.parametrize("changed", ["table", "index"])
+def test_disabled_component_keeps_its_own_schema_check(release_db, part, changed):
+    for migrate in BACKLOG_MIGRATORS:
+        migrate(release_db)
+    table, index = {
+        "attempts": ("backlog_attempts", "backlog_attempts_live_item"),
+        "wakes": ("backlog_wakes", "backlog_wakes_pass"),
+    }[part]
+    with closing(sqlite3.connect(release_db)) as connection, connection:
+        if changed == "table":
+            connection.execute(f"ALTER TABLE {table} ADD COLUMN later_release TEXT")
+        else:
+            connection.execute(f"DROP INDEX {index}")
+            connection.execute(f"CREATE INDEX {index} ON {table}(workplace)")
+
+    backlog.migrate(release_db)
+    migrate_component = {"attempts": backlog.migrate_attempts, "wakes": backlog.migrate_wakes}[part]
+    with pytest.raises(sqlite3.DatabaseError, match=f"incompatible backlog {part} schema"):
+        migrate_component(release_db)
+
+
 def test_missing_optional_components_are_created_in_the_upgraded_shape(release_db):
     backlog.migrate(release_db)
     with closing(sqlite3.connect(release_db)) as connection, connection:
@@ -431,28 +453,42 @@ async def test_server_starts_and_reads_before_and_after_upgrade(legacy, release_
     assert after[3:] == before[3:]
 
 
-def test_content_validation_catches_unexpected_changes(legacy):
+def _assert_damaged_backfill_rolls_back(legacy, table, field, value, reason):
     class DamagingConnection(sqlite3.Connection):
         damage = False
 
         def execute(self, sql, parameters=()):
             cursor = super().execute(sql, parameters)
-            if self.damage and sql.startswith('UPDATE main."tasks" AS target SET tenant_id'):
+            if self.damage and sql.startswith(f'UPDATE main."{table}" AS target SET tenant_id'):
                 super().execute(
-                    "UPDATE tasks SET title='changed' WHERE rowid=(SELECT min(rowid) FROM tasks)"
+                    f'UPDATE "{table}" SET "{field}"=? WHERE rowid=(SELECT min(rowid) FROM "{table}")',
+                    (value,),
                 )
             return cursor
 
     with closing(sqlite3.connect(":memory:", factory=DamagingConnection)) as connection:
         legacy.backup(connection)
-        before = connection.execute("SELECT rowid, title FROM tasks ORDER BY rowid").fetchall()
-        with pytest.raises(
-            migrations.MigrationFailedError, match="tasks.*old column content changed"
-        ):
+        select = f'SELECT rowid, "{field}" FROM "{table}" ORDER BY rowid'
+        before = connection.execute(select).fetchall()
+        with pytest.raises(migrations.MigrationFailedError, match=f"{table}.*{reason}"):
             with connection:
                 connection.execute("BEGIN IMMEDIATE")
                 connection.damage = True
                 _apply(connection)
-        assert (
-            connection.execute("SELECT rowid, title FROM tasks ORDER BY rowid").fetchall() == before
-        )
+        assert connection.execute(select).fetchall() == before
+
+
+@pytest.mark.parametrize(
+    ("table", "field"),
+    [("tasks", "title"), ("cao_events", "payload"), ("backlog_history", "payload")],
+)
+def test_content_validation_catches_unexpected_changes(legacy, table, field):
+    _assert_damaged_backfill_rolls_back(
+        legacy, table, field, "changed", "old column content changed"
+    )
+
+
+def test_validation_refuses_an_incomplete_backfill_without_a_foreign_key(legacy):
+    _assert_damaged_backfill_rolls_back(
+        legacy, "tasks", "tenant_id", None, "backfill is incomplete"
+    )
