@@ -863,6 +863,56 @@ def test_omp_second_send_waits_for_its_own_idle(omp_retry):
     assert world.monitor.get_status(TID) == TerminalStatus.COMPLETED
 
 
+def test_omp_two_messages_accepted_late_read_completed_while_the_turn_runs(omp_retry):
+    """Pins a known limit, not a goal: only the first ``idle`` after the last message is ignored.
+
+    OMP accepts both messages after the timeout. The second ``idle`` lifts ERROR although the
+    turn is about to run, so a peer's message is typed into it. See docs/omp-cli.md.
+    """
+    world, clock = omp_retry
+    clock[0] += 5.0
+    terminal_service.dispatch_input(TID, "second")
+    clock[0] += 16.0
+    seen = []
+    for state in ("idle", "idle", "working"):
+        reports(world, state)
+        seen.append(world.monitor.get_status(TID))
+    assert seen == [ERROR, TerminalStatus.COMPLETED, TerminalStatus.COMPLETED]
+
+    world.backend.send_keys.reset_mock()
+    terminal_service.dispatch_input(
+        TID, "from a peer", orchestration_type=OrchestrationType.SEND_MESSAGE, sender_id="peer"
+    )
+    world.backend.send_keys.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        pytest.param([("idle", "idle")], ERROR, id="one-chunk"),
+        pytest.param([("idle",), ("idle",)], TerminalStatus.COMPLETED, id="two-chunks"),
+    ],
+)
+def test_omp_two_late_idles_lift_error_only_in_separate_chunks(omp_retry, chunks, expected):
+    """``idle`` reports that CAO reads together count as one."""
+    world, clock = omp_retry
+    clock[0] += 16.0
+    for states in chunks:
+        world.monitor._process_chunk(TID, "".join(report(state, "omp") for state in states))
+    assert world.monitor.get_status(TID) == expected
+    assert (world.provider._retry_since is not None) is (expected == ERROR)
+
+
+def test_omp_late_first_idle_is_no_execution_evidence(omp_retry):
+    """OMP accepted the message, but no turn was seen running yet."""
+    world, clock = omp_retry
+    clock[0] += 16.0
+    reports(world, "idle")
+    assert world.monitor.probe_execution_evidence(TID, world.provider) is False
+    reports(world, "working")
+    assert world.monitor.probe_execution_evidence(TID, world.provider) is True
+
+
 @pytest.mark.parametrize("state", ["idle", "done"])
 def test_omp_ready_report_inside_the_window_does_not_end_the_wait(omp_retry, state):
     """OMP reports ``idle`` as it accepts a paste, so early it says nothing of the new turn."""

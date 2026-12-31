@@ -146,12 +146,22 @@ After that `ERROR`:
 
 - The next `done` report lifts the `ERROR`. An `idle` report lifts it only if OMP
   already sent an `idle` since the message. OMP sends the first one as it accepts the
-  message, and the turn can start right after it.
-- A turn that you then start by hand in the pane can read `COMPLETED` while it runs,
-  because its first `idle` lifts the `ERROR`. The same happens after any failed turn.
+  message, and the turn can start right after it. Several `idle` reports that CAO
+  reads in one chunk of output count as one.
+- If you then start a turn by hand in the pane, the status depends on the message. If
+  OMP sent an `idle` since the message, the turn's own `idle` lifts the `ERROR`, and the
+  status reads `COMPLETED` while the turn runs. If OMP never accepted the message, the
+  status stays `ERROR` until the turn ends or asks something.
 - A `working` report does not lift the `ERROR`. The status stays `ERROR` until the
   turn ends or asks something.
 - CAO types nothing more until OMP sends a new `error` report or leaves `ERROR`.
+
+Known limit: CAO assumes that OMP sends one `idle` for each message it accepts, and it
+ignores only the first `idle` after the latest message. If you send a second message
+within the 15 seconds and OMP accepts both only after the wait, the second `idle` lifts
+the `ERROR`. The status then reads `COMPLETED` while the turn runs, and CAO can type
+an inbox message into that turn. The same happens if OMP sends two `idle` reports for
+one message.
 
 If a late `working` report arrives before any status read gave `ERROR`, the status
 stays `PROCESSING` until the turn ends or asks something.
