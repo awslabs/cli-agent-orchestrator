@@ -25,14 +25,19 @@ import logging
 import os
 import stat
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, List, Mapping, Optional
 
+from cli_agent_orchestrator.agent_plugins.untrusted_text import escape_and_cap
 from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError, find_kiro_agent
+from cli_agent_orchestrator.providers.kiro_launch_home import kiro_home_ignored_reason
 from cli_agent_orchestrator.providers.kiro_v3_schema import KiroV3Refusal
+from cli_agent_orchestrator.utils.path_validation import flatten_path_separators
 
 logger = logging.getLogger(__name__)
 
 KIRO_WORKSPACE_DIR = ".kiro"
+#: The most characters of an escaped path in the refusal and in the log.
+_MAX_PATH_CHARS = 4096
 #: Content Kiro reads as text, never as configuration that runs or grants anything.
 CONTENT_DIRS = frozenset({"steering", "specs", "skills"})
 CONTENT_FILES = frozenset({"AGENTS.md"})
@@ -154,43 +159,72 @@ def _check_workspace_dirs(cwd: str, home: Optional[str]) -> None:
         _scan(str(kiro_dir))
 
 
-def check_kiro_workspace_agent(agent: str, cwd: str, user_agent_dirs: Iterable[Path]) -> None:
+def kiro_launch_agent_dirs(
+    installed_dir: os.PathLike[str] | str, env_vars: Optional[Mapping[str, str]] = None
+) -> List[Path]:
+    """The installed agents of one launch: ``cao install``'s folder and its Kiro home's.
+
+    That home is the launch env's ``KIRO_HOME``, else the server's. Without one,
+    or with one Kiro ignores, it is ``~/.kiro``.
+    """
+    home = Path.home()
+    kiro_home = {**os.environ, **(env_vars or {})}.get("KIRO_HOME", "")
+    used = home / ".kiro" if kiro_home_ignored_reason(kiro_home, str(home)) else Path(kiro_home)
+    return [Path(installed_dir), used / "agents"]
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    """True when both are the same existing folder, however each is written."""
+    try:
+        return os.path.samefile(one, other)
+    except OSError:
+        return False
+
+
+def check_kiro_workspace_agent(agent: str, cwd: str, installed_dirs: Iterable[Path]) -> None:
     """Refuse when ``cwd`` or a parent up to the home folder defines ``agent`` itself (#1130).
 
-    kiro-cli runs the workspace definition instead of the installed one, with
-    whatever tools it lists, and its header shows the same name.
-    ``user_agent_dirs`` are the installed ones: they are never a workspace, also
-    when the launch folder is the home folder or a link leads to them.
+    kiro-cli runs the launch folder's definition instead of the installed one,
+    with whatever tools it lists, and its header shows the same name. The parents
+    are CAO's own addition. ``installed_dirs`` (``kiro_launch_agent_dirs``) are
+    never a workspace, also when the launch folder is the home folder or a link
+    leads to them.
 
     The message names the file from the launch folder, because it is the API's
     400 body; the full path is in the server log. Raises ``KiroAgentIdentityError``:
     ``workspace_agent``, or ``workspace_agent_unreadable`` when CAO cannot tell.
     """
-    installed = {os.path.realpath(directory) for directory in user_agent_dirs}
-    home = os.path.realpath(Path.home())
+    installed = list(installed_dirs)
     for directory in _workspace_dirs(cwd):
         agents = directory / KIRO_WORKSPACE_DIR / "agents"
-        if os.path.realpath(agents) not in installed:
+        if not any(_same_folder(agents, folder) for folder in installed):
             kind = "workspace_agent"
             try:
                 found = find_kiro_agent(agent, agents, strict=True)
-                problem = "defines an agent of the same name, and Kiro would run it instead"
+                problem = (
+                    "defines an agent of the same name, and Kiro runs a project folder's "
+                    "agent instead of the installed one"
+                )
                 remedy = "Rename the agent in that file"
+                if found is not None and found.parent == agents / flatten_path_separators(agent):
+                    remedy += " and the folder it is in"
             except OSError as exc:
                 kind = "workspace_agent_unreadable"
                 found = Path(exc.filename or agents)
                 problem = f"could not be read ({exc.strerror}), so CAO cannot tell which agent runs"
                 remedy = "Make it readable or remove it"
             if found is not None:
-                logger.warning("Kiro agent %r refused (%s): %s", agent, kind, found)
+                full = escape_and_cap(str(found), _MAX_PATH_CHARS)
+                shown = os.path.relpath(found, os.path.realpath(cwd))
+                logger.warning("Kiro agent %r refused (%s): %s", agent, kind, full)
                 raise KiroAgentIdentityError(
                     kind,
                     agent,
                     f"Kiro agent '{agent}' was not launched: "
-                    f"'{os.path.relpath(found, os.path.realpath(cwd))}', seen from the launch "
+                    f"'{escape_and_cap(shown, _MAX_PATH_CHARS)}', seen from the launch "
                     f"folder, {problem}. {remedy}, or launch from another folder.",
                 )
-        if str(directory) == home:
+        if _same_folder(directory, Path.home()):
             return
 
 
@@ -227,4 +261,5 @@ __all__ = [
     "check_kiro_helper_workspace",
     "check_kiro_workspace",
     "check_kiro_workspace_agent",
+    "kiro_launch_agent_dirs",
 ]

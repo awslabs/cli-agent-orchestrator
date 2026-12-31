@@ -3860,8 +3860,7 @@ async def _create_terminal_unguarded(
                 # #1167: from the same cwd and env, a v3 launch needs the default
                 # Kiro home, an installed agent file that passes the validator
                 # for this launch's grant, and a workspace whose .kiro/ v3 would
-                # not load as configuration. First, so a missing file refuses
-                # with the v3 install remedy rather than the v2 resolver's.
+                # not load as configuration. It covers the v2 check below.
                 from cli_agent_orchestrator.services import install_service
 
                 await asyncio.to_thread(
@@ -3873,9 +3872,13 @@ async def _create_terminal_unguarded(
                     kiro_v3_admission.schema,
                     Path(install_service.KIRO_AGENTS_DIR),
                 )
-            await asyncio.to_thread(
-                require_kiro_agent_resolves, agent_profile, resolved_working_directory, check_env
-            )
+            else:
+                await asyncio.to_thread(
+                    require_kiro_agent_resolves,
+                    agent_profile,
+                    resolved_working_directory,
+                    check_env,
+                )
 
         # Normalize the session name BEFORE anything keys off it: the lifecycle
         # lock below is per session NAME, so it must be taken on the SAME string

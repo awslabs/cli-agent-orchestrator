@@ -12729,6 +12729,8 @@ async def run_flow(
     try:
         executed = await flow_service.execute_flow(name)
         return {"executed": executed}
+    except KiroAgentIdentityError as e:  # a refused launch; the flow exists
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:

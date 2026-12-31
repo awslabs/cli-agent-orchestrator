@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from cli_agent_orchestrator.models.flow import Flow
+from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
 
 
 @pytest.fixture
@@ -504,6 +505,18 @@ class TestRunFlow:
 
             assert response.status_code == 404
             assert "not found" in response.json()["detail"]
+
+    def test_run_flow_with_a_refused_kiro_agent(self, client):
+        """A refused launch is a 400 with its sentence: the flow itself exists (#1130)."""
+        with patch("cli_agent_orchestrator.api.main.flow_service") as mock_svc:
+            mock_svc.execute_flow.side_effect = KiroAgentIdentityError(
+                "workspace_agent", "developer", "Kiro agent 'developer' was not launched"
+            )
+
+            response = client.post("/flows/test-flow/run")
+
+            assert response.status_code == 400
+            assert response.json()["detail"] == "Kiro agent 'developer' was not launched"
 
     def test_run_flow_server_error(self, client):
         """POST /flows/{name}/run returns 500 on internal error."""

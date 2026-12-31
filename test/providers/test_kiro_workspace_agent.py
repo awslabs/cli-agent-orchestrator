@@ -6,6 +6,7 @@ of that name, with whatever tools it lists, and the header shows the same name.
 
 import json
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -46,17 +47,17 @@ def _define(folder, file="developer.json", content=None):
 
 
 @pytest.mark.parametrize(
-    ("file", "content"),
+    ("file", "content", "remedy"),
     [
-        ("developer.json", {"name": "something-else"}),  # by file name
-        ("team.json", {"name": "developer"}),  # by the name inside
-        ("pack/agent.json", {"name": "developer"}),
-        ("developer/agent-spec.json", {"description": "no name"}),
+        ("developer.json", {"name": "something-else"}, ""),  # by file name
+        ("team.json", {"name": "developer"}, ""),  # by the name inside
+        ("pack/agent.json", {"name": "developer"}, ""),
+        ("developer/agent-spec.json", {"description": "no name"}, " and the folder it is in"),
     ],
 )
 @pytest.mark.parametrize(("folder", "up"), [("pkg", ""), (".", "../"), ("..", "../../")])
 def test_the_same_name_in_the_launch_folder_or_a_parent_refuses(
-    tree, caplog, file, content, folder, up
+    tree, caplog, file, content, remedy, folder, up
 ):
     repo = tree / "src" / "repo"
     path = _define((repo / folder).resolve(), file, content)
@@ -66,7 +67,7 @@ def test_the_same_name_in_the_launch_folder_or_a_parent_refuses(
     assert error.kind == "workspace_agent"
     message = str(error)
     assert f"'{up}.kiro/agents/{file}'" in message
-    assert "Rename the agent in that file, or launch from another folder" in message
+    assert f"Rename the agent in that file{remedy}, or launch from another folder" in message
     # The API's 400 body has no absolute path; the server log has it.
     assert str(tree) not in message
     assert str(path) in caplog.text
@@ -122,6 +123,56 @@ def test_a_folder_the_user_chose_for_installed_agents_is_no_shadow(tree, monkeyp
         _launch(repo, env_vars={"KIRO_HOME": str(repo / ".kiro")})
 
 
+def _use_kiro_homes(tree, monkeypatch, server, launch):
+    """Install elsewhere, so only a Kiro home can exempt a folder; None leaves one unset."""
+    store = tree.parent / "store"
+    store.mkdir()
+    (store / "developer.json").write_text("{}")
+    monkeypatch.setattr(install_service, "KIRO_AGENTS_DIR", store)
+    if server is not None:
+        monkeypatch.setenv("KIRO_HOME", server)
+    return {} if launch is None else {"KIRO_HOME": launch}
+
+
+@pytest.mark.parametrize("launch", ["/elsewhere", "relative/.kiro", ""])
+def test_a_kiro_home_the_launch_does_not_use_is_no_installed_folder(tree, monkeypatch, launch):
+    """The launch env's ``KIRO_HOME`` replaces the server's."""
+    repo = tree / "src" / "repo"
+    _define(repo)
+    (tree / ".kiro" / "agents" / "developer.json").unlink()
+    env = _use_kiro_homes(tree, monkeypatch, str(repo / ".kiro"), launch)
+    _launch(repo)
+    assert _refusal(repo, env_vars=env).kind == "workspace_agent"
+
+
+def test_the_default_kiro_home_is_a_project_folder_when_another_one_is_used(tree, monkeypatch):
+    env = _use_kiro_homes(tree, monkeypatch, None, str(tree.parent / "other"))
+    _launch(tree)
+    assert _refusal(tree, env_vars=env).kind == "workspace_agent"
+
+
+@pytest.mark.parametrize("ignored", ["", "relative", "/", "HOME"])
+def test_the_default_kiro_home_is_used_when_kiro_ignores_the_one_set(tree, monkeypatch, ignored):
+    home = str(tree) if ignored == "HOME" else ignored
+    _launch(tree, env_vars=_use_kiro_homes(tree, monkeypatch, None, home))
+
+
+@pytest.mark.parametrize("folder", ["installed", "home"])
+def test_a_folder_is_the_same_one_however_it_is_written(tree, monkeypatch, folder):
+    """As on a disk that ignores case: two spellings that resolving does not make equal."""
+    alias = tree.parent / "Alias"
+    repo = tree / "src" / "repo"
+    if folder == "installed":
+        alias.symlink_to(_define(repo).parent)
+        monkeypatch.setattr(install_service, "KIRO_AGENTS_DIR", alias)
+    else:
+        _define(tree.parent)
+        alias.symlink_to(tree)
+        monkeypatch.setenv("HOME", str(alias))
+    monkeypatch.setattr(os.path, "realpath", lambda path, **_: os.path.abspath(path))
+    _launch(repo)
+
+
 @pytest.mark.parametrize("unreadable", ["agents", "agents/pack", "agents/team.json"])
 def test_what_cannot_be_read_refuses_and_is_named(tree, monkeypatch, unreadable):
     """Patched rather than chmod, so the test also holds when run as root."""
@@ -130,18 +181,18 @@ def test_what_cannot_be_read_refuses_and_is_named(tree, monkeypatch, unreadable)
     _define(repo, "team.json", {"name": "reviewer"})
     target = repo / ".kiro" / unreadable
 
-    def deny(name):
-        real = getattr(Path, name)
+    def deny(owner, name):
+        real = getattr(owner, name)
 
         def denied(path, *args, **kwargs):
-            if path == target:
+            if str(path) == str(target):
                 raise PermissionError(13, "Permission denied", str(path))
             return real(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, name, denied)
+        monkeypatch.setattr(owner, name, denied)
 
-    deny("iterdir")
-    deny("read_text")
+    deny(Path, "iterdir")
+    deny(os, "open")
 
     error = _refusal(repo)
 
@@ -168,6 +219,63 @@ def test_a_file_too_large_to_check_refuses(tree):
     error = _refusal(repo)
     assert error.kind == "workspace_agent_unreadable"
     assert "'.kiro/agents/big.json'" in str(error)
+
+
+def test_a_pipe_refuses_and_is_not_waited_for(tree):
+    repo = tree / "src" / "repo"
+    os.mkfifo(_define(repo, "reviewer.json", {"name": "reviewer"}).with_name("pipe.json"))
+    errors = []
+    check = threading.Thread(target=lambda: errors.append(_refusal(repo)), daemon=True)
+    check.start()
+    check.join(timeout=20)
+    assert [error.kind for error in errors] == ["workspace_agent_unreadable"]
+    assert "'.kiro/agents/pipe.json'" in str(errors[0])
+    assert "not a regular file" in str(errors[0])
+
+
+@pytest.mark.parametrize("change", ["grows", "is replaced"])
+def test_the_file_that_was_checked_is_the_one_read(tree, monkeypatch, change):
+    """The file changes right after its type and size were looked at."""
+    repo = tree / "src" / "repo"
+    path = _define(repo, "team.json")
+    other = _define(repo, "other.txt", {"name": "reviewer"})
+    real = os.fstat
+
+    def changed_after(fd):
+        info = real(fd)
+        if os.path.samestat(info, path.stat()):
+            if change == "grows":
+                with path.open("a") as file:
+                    file.write(" " * (1024 * 1024))
+            else:
+                other.replace(path)
+        return info
+
+    monkeypatch.setattr(os, "fstat", changed_after)
+    expected = "workspace_agent_unreadable" if change == "grows" else "workspace_agent"
+    assert _refusal(repo).kind == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "shown"),
+    [
+        (b"a\nb\x1b[31m.json", "a\\nb\\x1b[31m.json"),
+        (b"a\xff.json", "a\\udcff.json"),
+    ],
+)
+def test_a_file_name_is_shown_escaped_on_one_line(tree, caplog, name, shown):
+    repo = tree / "src" / "repo"
+    try:
+        _define(repo, os.fsdecode(name))
+    except OSError:
+        pytest.skip("this disk stores only names that are text")
+
+    message = str(_refusal(repo))
+
+    assert f"'.kiro/agents/{shown}'" in message
+    logged = caplog.records[-1].getMessage()
+    assert logged.endswith(f"/.kiro/agents/{shown}")
+    assert message.isprintable() and logged.isprintable()
 
 
 def test_a_fallback_name_keeps_its_own_refusal(tree):

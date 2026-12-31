@@ -142,7 +142,9 @@ def kiro_agent_dirs(
     Duplicates are dropped and order is kept.
 
     kiro-cli also reads the launch folder's ``.kiro/agents``. An agent there
-    refuses the launch (#1130), so it is not a place to find one.
+    refuses the launch (#1130), so it is not a place to find one. This list only
+    finds agents: ``kiro_workspace.kiro_launch_agent_dirs`` names the folders that
+    check exempts.
     """
     candidates = [Path(installed_dir), Path.home() / ".kiro" / "agents"]
     for kiro_home in ((env_vars or {}).get("KIRO_HOME"), os.environ.get("KIRO_HOME")):
@@ -158,20 +160,32 @@ def kiro_agent_dirs(
     return unique
 
 
+def _open_without_waiting(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NONBLOCK)  # never waits for a pipe's writer
+
+
+def _read_agent_file(path: Path) -> bytes:
+    """The content of ``path``; type and size are checked on the file that is read."""
+    with open(path, "rb", opener=_open_without_waiting) as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file")
+        if info.st_size <= _MAX_AGENT_FILE_BYTES:
+            content = file.read(_MAX_AGENT_FILE_BYTES + 1)
+            if len(content) <= _MAX_AGENT_FILE_BYTES:
+                return content
+    raise OSError(errno.EFBIG, "too large to check")
+
+
 def _declares_name(path: Path, agent: str, strict: bool) -> bool:
     """True when ``path`` is a JSON agent spec whose ``name`` is ``agent``."""
     try:
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode):
-            return False
-        if info.st_size > _MAX_AGENT_FILE_BYTES:
-            raise OSError(errno.EFBIG, "too large to check", str(path))
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return False  # a dangling link
-    except OSError:
+        data = json.loads(_read_agent_file(path).decode("utf-8"))
+    except (FileNotFoundError, IsADirectoryError):
+        return False  # a dangling link, or a folder
+    except OSError as exc:
         if strict:
-            raise
+            raise OSError(exc.errno, exc.strerror, str(path)) from exc
         return False
     except (ValueError, RecursionError):
         # RecursionError: deeply nested JSON. An unparsable file declares nothing.
