@@ -1114,6 +1114,9 @@ def record_step_completion(
         st.terminal_id = terminal_id
         st.attempts += 1
         st.produces = None
+        # A refused rerun can settle before the terminal-ready callback.
+        # Only this attempt's successful workflow_return may publish output.
+        st.output = None
 
         if error is not None:
             st.state = StepState.FAILED

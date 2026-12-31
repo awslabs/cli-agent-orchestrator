@@ -1925,6 +1925,36 @@ class TestProducesInAScript:
         row = workflow_journal.get_step(run, "s1")
         assert (row.state, row.attempts, row.output_json) == ("completed", 2, None)
 
+    def test_a_refused_rerun_does_not_publish_an_earlier_attempts_output(self, tmp_path, run):
+        from cli_agent_orchestrator.services.step_output_store import record_step_output
+
+        plan = tmp_path / "plan.md"
+
+        def call():
+            return cao_workflow.run_step(
+                "kiro_cli", "developer", "draft", step_id="s1", produces=["plan.md"]
+            )
+
+        def write():
+            plan.write_text("original")
+            record_step_output(run, "s1", {"version": "old"})
+
+        with self._agent(writes=write):
+            call()
+        assert workflow_journal.get_step(run, "s1").output_json is not None
+
+        plan.unlink()
+        plan.mkdir()
+        workflow_journal.apply_decisions(run, {"s1": "rerun"})
+        with (
+            self._agent() as created,
+            pytest.raises(cao_workflow.ShimHTTPError, match="produces_failed"),
+        ):
+            call()
+        created.assert_not_awaited()
+        assert workflow_journal.get_step(run, "s1").output_json is None
+        assert workflow_service.run_registry[run].step_states["s1"].output is None
+
     def test_a_rerun_needs_the_finished_files_deleted_or_changed(self, tmp_path, run):
         """The way out that the authoring guide names for a step that wrote only some files."""
         first, second = tmp_path / "first.md", tmp_path / "second.md"
