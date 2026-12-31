@@ -112,9 +112,9 @@ READERS: Set[Tuple[str, str]] = {
             id="spaces-around-dot",
         ),
         pytest.param(
-            "value: \"${{ secrets[ 'SPACED_BRACKET' ] }}\"\n",
+            "value: \"${{ secrets [ 'SPACED_BRACKET' ] }}\"\n",
             {"spaced_bracket"},
-            id="spaces-inside-brackets",
+            id="spaces-around-brackets",
         ),
     ],
 )
