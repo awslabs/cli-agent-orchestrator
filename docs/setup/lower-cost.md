@@ -67,7 +67,8 @@ Follow [Back up `settings.json`](snippets.md#back-up-settingsjson). Keep the pri
 
 ## 2. Preflight
 
-Follow [Find the server's Python](snippets.md#find-the-servers-python). It sets `CAO_PY` and `PID`. Then:
+Follow [Find the server's Python](snippets.md#find-the-servers-python). It sets `CAO_PY` and `PID`.
+If your shell drops variables between commands, set them again before each block. Then:
 
 ```bash
 cao config list | grep -E '^server\.(claude_prompt_cache_ttl|claude_auto_compact_tokens|codex_auto_compact_tokens) = '
@@ -96,7 +97,8 @@ Then ask the user, one question at a time:
 2. Which agents stay open for hours or days, and in which folder does each work?
 3. What wakes each of them, and how long is it usually quiet in between?
 
-If the user doesn't know an answer, say so in step 4 and don't guess. For each folder, look at what counts today. The script prints these settings and variable names only:
+If the user doesn't know an answer, say so in step 4 and don't guess. For each folder, look at what counts today.
+The script prints these settings and variable names only:
 
 ```bash
 AGENT_DIR='<folder the agent works in>'
@@ -140,6 +142,7 @@ about their file first. An organization can also set these where the script can'
 
 **Cache time (Claude Code).** After a pause longer than the cache time, the next request writes the whole
 conversation to the cache again. An hour covers longer pauses, but each cache write costs more.
+With an hour, Claude Code can also [summarize a long conversation](https://code.claude.com/docs/en/settings-reference#idlecompaction) that stays idle for about an hour.
 [Which cache time each request gets](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
 
 | What you found | Recommend |
@@ -201,11 +204,11 @@ cao config set server.codex_auto_compact_tokens 200000
 ```
 
 **What you should see:** for A, only your lines in the diff, and a validation without errors. For B, each value printed
-back. Then run the second script of step 3 again: it must show your value, with `profile` or `server default` as you chose.
+back. Then run the script of step 3 again: it must show your value, with `profile` or `server default` as you chose.
 
 ## 6. Start a test agent
 
-This leaves the running agents alone. With the user's OK, use the same profile, provider and folder as the real agent:
+This leaves the running agents alone. With the user's OK, use the same profile, provider (`codex` for Codex) and folder as the real agent:
 
 ```bash
 cao launch --agents '<profile name>' --provider claude_code --headless --auto-approve \
@@ -272,7 +275,8 @@ _mutate(lambda data: any([data.get("server", {}).pop(key, None) is not None for 
 PY
 ```
 
-**What you should see:** the first command of step 2 prints the values you wrote down there.
+**What you should see:** the first command of step 2 prints the values you wrote down there. If it doesn't, use the backup from
+step 1 with [the whole-file Undo](snippets.md#back-up-settingsjson); that one needs a server stop.
 
 ## Symptom → fix
 
