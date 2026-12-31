@@ -17,7 +17,7 @@ from cli_agent_orchestrator.services.done_checks import git as git_facts
 from cli_agent_orchestrator.services.settings_service import get_event_settings
 from cli_agent_orchestrator.utils.backlog_mode import attempts_active
 
-from . import conductor, history, person_rows, projector, requests, store, tasks, wakes
+from . import conductor, history, overview, person_rows, projector, requests, store, tasks, wakes
 from .migration import connect
 from .models import (
     CONDUCTOR_KINDS,
@@ -349,6 +349,26 @@ class RefreshCoordinator:
                 for item in page["items"]:
                     item["late"] = late.get(item["item_id"])
             return page
+
+    def workplaces(self) -> dict:
+        return {"workplaces": [{"slug": slug} for slug in self._slugs()]}
+
+    def overview(self, slug: str, *, reader: Principal | None = LOCAL_OPERATOR) -> dict:
+        """Every open item and the last ones done, from one read transaction. Writes nothing."""
+        with connect(self.database, "read") as connection:
+            body = overview.read(
+                connection,
+                slug,
+                now_ms(),
+                attempts=self.attempts is not None,
+                settings=self.wakes,
+                reader=reader,
+            )
+            if self.wakes is not None:
+                late = wakes.late_items(connection, slug, self.wakes)
+                for item in body["open"]:
+                    item["late"] = late.get(item["item_id"])
+            return body
 
     def show(self, slug: str, item_id: str) -> dict:
         with connect(self.database, "read") as connection:

@@ -55,6 +55,78 @@ for (const view of ['Home', 'Agents']) {
       await waitFor(() => expect(send).toHaveBeenCalledWith('abcd1234', '3', true))
       expect(useStore.getState().snackbar?.message).toContain('open it to answer')
     })
+
+    async function open(terminals = 1) {
+      for (let i = 1; i < terminals; i++) detail.terminals.push({ ...detail.terminals[0], id: `abcd000${i}`, description: null })
+      useStore.setState({ activeSessionDetail: detail })
+      render(view === 'Home' ? <DashboardHome onNavigate={vi.fn()} /> : <AgentPanel />)
+      await screen.findByText('Original responsibility')
+      for (const button of screen.getAllByText('Message agent...')) fireEvent.click(button)
+      return screen.getAllByPlaceholderText('Type a message...')
+    }
+    function held() {
+      const finish: (() => Promise<void>)[] = []
+      const send = vi.spyOn(api, 'sendInput').mockImplementation(() => new Promise(resolve => {
+        finish.push(() => act(async () => resolve({ success: true })))
+      }))
+      return { send, finish }
+    }
+    const enter = (field: HTMLElement) => fireEvent.keyDown(field, { key: 'Enter' })
+
+    it('sends once on a double Enter, says so, and keeps what is typed meanwhile', async () => {
+      const { send, finish } = held()
+      const [field] = await open()
+      fireEvent.change(field, { target: { value: 'first' } })
+      enter(field)
+      enter(field)
+      expect(screen.getByRole('button', { name: /^Sending(…|\.\.\.)$/ })).toBeDisabled()
+      fireEvent.change(field, { target: { value: 'second, unsent' } })
+      enter(field)
+      expect(send.mock.calls).toEqual([['abcd1234', 'first', true]])
+      await finish[0]()
+      expect(field).toHaveValue('second, unsent')
+      expect(screen.queryByText(/^Sending/)).toBeNull()
+      enter(field)
+      await finish[1]()
+      expect(send.mock.calls[1]).toEqual(['abcd1234', 'second, unsent', true])
+      expect(field).toHaveValue('')
+    })
+
+    it.each(['run tests ', ' run tests', 'run tests n'])('keeps "%s", typed on while "run tests" was being sent', async typed => {
+      const { finish } = held()
+      const [field] = await open()
+      fireEvent.change(field, { target: { value: 'run tests' } })
+      enter(field)
+      fireEvent.change(field, { target: { value: typed } })
+      await finish[0]()
+      expect(field).toHaveValue(typed)
+    })
+
+    it('sends without the spaces around, and clears the field with them', async () => {
+      const { send, finish } = held()
+      const [field] = await open()
+      fireEvent.change(field, { target: { value: ' run tests ' } })
+      enter(field)
+      await finish[0]()
+      expect(send).toHaveBeenCalledExactlyOnceWith('abcd1234', 'run tests', true)
+      expect(field).toHaveValue('')
+    })
+
+    it('still guards one agent when another one is through', async () => {
+      const { send, finish } = held()
+      const [one, two] = await open(2)
+      for (const field of [one, two]) {
+        fireEvent.change(field, { target: { value: 'go' } })
+        enter(field)
+      }
+      await finish[0]()
+      expect(one).toHaveValue('')
+      expect(screen.getAllByText(/^Sending/)).toHaveLength(1)
+      enter(two)
+      expect(send.mock.calls.map(call => call[0])).toEqual(['abcd1234', 'abcd0001'])
+      await finish[1]()
+      expect(two).toHaveValue('')
+    })
   })
   describe(`${view} descriptions`, () => {
     it('renders, saves, clears and revalidates the confirmed value', async () => {

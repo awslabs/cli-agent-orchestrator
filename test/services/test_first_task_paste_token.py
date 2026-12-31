@@ -565,6 +565,41 @@ async def test_a_refused_re_send_still_reports_a_provider_that_exited(composer, 
     assert "Re-assign the task" not in kwargs["message"]
 
 
+@pytest.mark.asyncio
+async def test_a_refused_bare_enter_reports_a_provider_that_exited():
+    # The CLI exited after the paste, but its last frame still shows the task in the box (#2166).
+    with deferred_first_task(TASK) as worker:
+        typed = worker.backend.send_keys
+        worker.backend.get_pane_current_command.side_effect = lambda *a, **k: (
+            "bash" if typed.called else "kiro-cli"
+        )
+        await ts._schedule_deferred_init(worker.provider, "t1", TASK, None, None)
+
+    typed.assert_called_once()
+    worker.backend.send_special_key.assert_not_called()
+    worker.surface.assert_awaited_once()
+    assert worker.surface.await_args.kwargs["kind"] == "provider_exited_after_dispatch"
+
+
+@pytest.mark.asyncio
+async def test_a_live_worker_that_reads_error_still_gets_the_bare_enter():
+    # Pins existing behavior: a swallowed Enter can read ERROR. The Enter starts the
+    # task, so the worker must be kept and no failure reported.
+    with deferred_first_task(TASK) as worker:
+        typed, enter = worker.backend.send_keys, worker.backend.send_special_key
+        worker.status_monitor.get_status.side_effect = lambda *a, **k: (
+            TerminalStatus.PROCESSING
+            if enter.called
+            else TerminalStatus.ERROR if typed.called else TerminalStatus.IDLE
+        )
+        ts._wait_for_post_dispatch_start.side_effect = lambda *a, **k: enter.called
+        await ts._schedule_deferred_init(worker.provider, "t1", TASK, None, None)
+
+    typed.assert_called_once()
+    enter.assert_called_once_with("s", "w", "Enter")
+    worker.surface.assert_not_awaited()
+
+
 def test_a_step_recovery_with_a_probe_pastes_nothing_onto_other_text():
     # A provider with both a reader and a probe (Kimi has both) must not paste over text.
     provider = reader(CodexProvider)

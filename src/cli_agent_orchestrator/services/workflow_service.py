@@ -232,6 +232,9 @@ class RunRecord:
     # takes the resumer's bound. None for operator-started runs (CLI, curl),
     # which are unbounded.
     caller_id: Optional[str] = None
+    # A resume clears the previous terminal row before using its state during
+    # settlement.
+    journal_reopened: bool = True
 
 
 # Process-local run registry (ADR-8, B3-LC-2 singleton). A process restart loses
@@ -452,11 +455,9 @@ def _journal_current_step(record: RunRecord) -> None:
 def _journal_run_state(record: RunRecord, state: RunState) -> None:
     """Best-effort terminal state write; called off the loop by _ajournal.
 
-    ``state`` is passed explicitly rather than read off ``record`` so this write can
-    land BEFORE the live record is settled: ``GET /workflows/runs/{id}`` answers from
-    the record and ``/result`` from the journal row, so a record settled first makes
-    the status route advertise a terminal state the result route cannot answer yet
-    (issue #1514).
+    ``state`` is passed explicitly so the journal can settle before the live
+    record. Inspection can read the committed state as soon as the result can
+    answer it (issue #1514).
     """
     from cli_agent_orchestrator.services.terminal_run_write import write_terminal_run_state
 
@@ -1793,14 +1794,9 @@ async def _drive(record: RunRecord, order: List[WorkflowStep]) -> WorkflowRunRes
     # are retried, but a persistent failure leaves the journal non-terminal and
     # _follow_run_events waiting; a reconciler is a follow-up.
     #
-    # THE LIVE RECORD IS SETTLED AFTER THIS WRITE, not before (issue #1514):
-    # ``GET /workflows/runs/{id}`` answers from the record and ``/result`` from the
-    # journal row, so a record settled first made the status route report a terminal
-    # state for the whole span of the three journal awaits above, while ``cao
-    # workflow wait`` / MCP ``workflow_wait`` -> ``workflow_result`` still read
-    # ``running`` with no step outputs. ``finished_at`` is already set, and
-    # ``cancel_run`` refuses a run whose settlement has begun, so the overlapping
-    # request is answered 409 rather than racing the terminal row.
+    # Settle the live record after the journal can answer /result (issue #1514).
+    # During that handoff inspection reads the terminal journal row. The existing
+    # finished_at marker keeps cancel_run from accepting a cancel during settlement.
     await _ajournal(_journal_run_state, record, terminal_state)
     record.state = terminal_state
 
@@ -2009,19 +2005,24 @@ def get_run_status(run_id: str) -> RunStatus:
     ``KeyError`` (-> 404) for an unknown run.
     """
     record = run_registry.get(run_id)
+    row = None
+    if record is None or (
+        record.state == RunState.RUNNING
+        and record.finished_at is not None
+        and record.journal_reopened
+    ):
+        try:
+            row = workflow_journal.get_run(run_id)
+        except (
+            Exception
+        ) as e:  # noqa: BLE001 — journal read is best-effort on a status read (B4-RD-4)
+            logger.debug("journal: get_run('%s') failed on status read: %s", run_id, e)
     if record is None:
         # Cache miss (cold read / after a restart). U5-Q1=A: a script-tier run's
         # cold-miss fallback must NOT attempt ``_rebuild_record_from_journal``
         # (YAML-only, ``WorkflowSpec.model_validate_json`` would corrupt-degrade
         # a ScriptSpec snapshot) — short-circuit to the journal row's last-known
         # state directly, without the fast path gaining any new dispatch branch.
-        row = None
-        try:
-            row = workflow_journal.get_run(run_id)
-        except (
-            Exception
-        ) as e:  # noqa: BLE001 — journal read is best-effort on a status read (B4-RD-4)
-            logger.debug("journal: get_run('%s') failed on cold status read: %s", run_id, e)
         if row is not None and row.tier == "script":
             return RunStatus(
                 run_id=row.run_id,
@@ -2038,9 +2039,20 @@ def get_run_status(run_id: str) -> RunStatus:
             run_registry[run_id] = record
     if record is None:
         raise KeyError(f"unknown run_id '{run_id}'")
+    state = record.state
+    # The journal can commit while the worker still owns the write and the loop
+    # has yet to settle the record. Match the finish time to the active record.
+    if (
+        state == RunState.RUNNING
+        and row is not None
+        and row.finished_at is not None
+        and row.finished_at == record.finished_at
+        and row.state in (RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED)
+    ):
+        state = RunState(row.state)
     return RunStatus(
         run_id=record.run_id,
-        state=record.state,
+        state=state,
         current_step_id=record.current_step_id,
         steps=[
             StepStatus(id=sid, state=st.state, attempts=st.attempts)
@@ -2455,6 +2467,7 @@ async def resume_from_last_completed(
     record.cancelled = False
     record.current_step_id = None
     record.finished_at = None
+    record.journal_reopened = False
     # The ORIGINAL caller (journaled at start) keeps bounding the run; a resume by
     # a different actor must not widen it. Only a run that was started with no
     # caller (operator) takes the resumer's bound.
@@ -2474,6 +2487,7 @@ async def resume_from_last_completed(
             await asyncio.to_thread(
                 workflow_journal.update_run_state, run_id, RunState.RUNNING.value, None
             )
+            record.journal_reopened = True
         except (
             Exception
         ) as e:  # noqa: BLE001 — journal write is best-effort; in-memory floor still serves live reads

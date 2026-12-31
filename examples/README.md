@@ -49,6 +49,7 @@ start with **basics**, end with **showcases**.
 - [`serply-research/`](integrations/serply-research/README.md): research with Scholar and News
 - [`firecrawl-research/`](integrations/firecrawl-research/README.md): research with the web and Firecrawl Alexandria
 - [`tinyfish-research/`](integrations/tinyfish-research/README.md): research with web, news and research-paper search
+- [`searchapi-research/`](integrations/searchapi-research/README.md): research with Google web, News and Scholar search
 - [`health-vietnam/`](integrations/health-vietnam/README.md): zero-auth medical reference and clinical calculators over remote MCP
 - [`magic-hour-media/`](integrations/magic-hour-media/README.md): images, short clips and voiceovers from a brief
 - [`flatkey-media/`](integrations/flatkey-media/README.md): images and short clips with a key that has its own spending limit

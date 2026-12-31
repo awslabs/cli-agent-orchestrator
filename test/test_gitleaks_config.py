@@ -2,8 +2,8 @@
 # ABOUTME: Skips when the gitleaks binary is absent (e.g. the pip-only CI test job).
 """Lock in the behaviour of the hand-written gitleaks rules (issue #457).
 
-The two custom rules in ``.gitleaks.toml`` (AWS secret access keys; GitHub
-fine-grained PATs) and the AWS-example allowlist were tuned by hand against
+The custom rules in ``.gitleaks.toml`` (AWS secret access keys; GitHub
+fine-grained PATs; CAO run tokens) and the AWS-example allowlist were tuned by hand against
 gitleaks 8.30.1 during review — closing real gaps in the default ruleset while
 avoiding false positives on placeholders, hashes, and the repo's live-TUI
 fixtures. These tests pin that boundary so a later config edit can't silently
@@ -141,6 +141,20 @@ def test_github_fine_grained_pat_caught():
     # github_pat_ + 22 chars + _ + 59 chars, random/high-entropy (real shape).
     tok = f"github_pat_{_rand(22)}_{_rand(59)}"
     assert _caught(f'token = "{tok}"')
+
+
+def test_cao_run_token_caught():
+    # cao-run- + 32 random bytes as base64url (43 chars), as run_tokens.mint builds it.
+    import secrets
+
+    assert _caught("CAO_WORKFLOW_RUN_TOKEN=cao-run-" + secrets.token_urlsafe(32))
+    assert _caught("stderr: cao-run-" + secrets.token_urlsafe(32))
+
+
+def test_cao_run_token_placeholder_not_flagged():
+    # The right length but no entropy, and the bare prefix as the docs write it.
+    assert not _caught("Authorization: Bearer cao-run-" + "x" * 43)
+    assert not _caught("a bearer that starts with cao-run- is a run token")
 
 
 # --- must NOT fire on placeholders / non-secrets ---

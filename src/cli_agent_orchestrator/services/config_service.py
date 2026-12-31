@@ -31,6 +31,10 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from pydantic import BaseModel, Field
 
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
+from cli_agent_orchestrator.models.provider_context import (
+    SERVER_CONTEXT_DEFAULTS,
+    validate_context_value,
+)
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_injection_v2 import PROVIDER_BUDGETS
 from cli_agent_orchestrator.services.vault.config import VaultConfig
@@ -62,6 +66,9 @@ class ServerConfig(BaseModel):
     mcp_request_timeout: int = 30
     event_bus_max_queue_size: int = 1024
     provider_init_timeout: int = 60
+    claude_prompt_cache_ttl: Optional[Literal["5m", "1h"]] = None
+    claude_auto_compact_tokens: Optional[int] = None
+    codex_auto_compact_tokens: Optional[int] = None
     startup_prompt_handler_timeout: int = 20
 
 
@@ -807,6 +814,9 @@ def _set_value(path: str, value: Any) -> Any:
     ):
         raise ValueError("telemetry has one setting: telemetry.enabled, true or false")
 
+    section, _, key = path.partition(".")
+    if section == "server" and key in SERVER_CONTEXT_DEFAULTS:
+        validate_context_value(key, value, path)
     keys = _LEGACY_KEY_MAP.get(path, tuple(path.split(".")))
     _mutate_raw(lambda data: _set_nested(data, keys, value))
     return value
@@ -862,6 +872,7 @@ def _set_validated_terminal_value(path: str, value: Any) -> Any:
 
 _ALL_PATHS = sorted(
     set(_PATH_TO_ENV.keys())
+    | {f"server.{key}" for key in SERVER_CONTEXT_DEFAULTS}
     | {f"memory.injection.{key}" for key in settings_service.MEMORY_INJECTION_DEFAULTS}
     | {f"memory.injection.{key}" for key in _INJECTION_V2_DEFAULTS}
     | {
@@ -988,6 +999,9 @@ class ConfigService:
                     "server.event_bus_max_queue_size", default=1024
                 ),
                 provider_init_timeout=_get_value("server.provider_init_timeout", default=60),
+                claude_prompt_cache_ttl=_get_value("server.claude_prompt_cache_ttl"),
+                claude_auto_compact_tokens=_get_value("server.claude_auto_compact_tokens"),
+                codex_auto_compact_tokens=_get_value("server.codex_auto_compact_tokens"),
                 startup_prompt_handler_timeout=_get_value(
                     "server.startup_prompt_handler_timeout", default=20
                 ),

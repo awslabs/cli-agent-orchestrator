@@ -29,7 +29,11 @@ from cli_agent_orchestrator.models.terminal import (
 )
 from cli_agent_orchestrator.providers.manager import ProviderManager
 from cli_agent_orchestrator.services import terminal_service
-from cli_agent_orchestrator.services.terminal_service import dispatch_input, send_input
+from cli_agent_orchestrator.services.terminal_service import (
+    dispatch_input,
+    send_input,
+    send_special_key,
+)
 
 METADATA = {
     "tmux_session": "cao-session",
@@ -177,6 +181,83 @@ class TestDispatchRefusesBareShell:
         harness.backend.send_keys.assert_called_once()
 
 
+class TestSpecialKeyRefusesBareShell:
+    """A special key is typed input too, so a bare shell refuses it (#2166).
+
+    Only the shell check applies. Status ERROR alone does not refuse a key: a
+    live CLI can read ERROR after a swallowed Enter, and it still needs keys.
+    """
+
+    @pytest.mark.parametrize("status", [TerminalStatus.IDLE, TerminalStatus.ERROR])
+    @pytest.mark.parametrize("key", ["Enter", "Space", "y", "C-d", "C-c"])
+    def test_refuses_when_pane_is_back_at_the_shell(self, harness, key, status):
+        """Whatever the cached status says, the foreground process is the pre-launch shell."""
+        harness.status_monitor.get_status.return_value = status
+        harness.backend.get_pane_current_command.return_value = "bash"
+
+        with pytest.raises(ProviderExitedInputBlockedError, match="bare shell"):
+            send_special_key("1e293d67", key)
+
+        harness.backend.send_special_key.assert_not_called()
+        harness.status_monitor.notify_input_sent.assert_not_called()
+        harness.update_last_active.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "lookup",
+        [{"return_value": None}, {"side_effect": RuntimeError("cannot rebuild the provider")}],
+        ids=["no-provider", "lookup-raises"],
+    )
+    def test_uses_persisted_shell_command_without_a_provider(self, harness, lookup):
+        """After a restart the provider may not be rebuilt; the terminal's row still has the shell."""
+        harness.provider_manager.get_provider.configure_mock(**lookup)
+        harness.metadata.return_value = dict(METADATA, shell_command="zsh")
+        harness.backend.get_pane_current_command.return_value = "zsh"
+
+        with pytest.raises(ProviderExitedInputBlockedError, match="zsh"):
+            send_special_key("1e293d67", "Enter")
+
+        harness.backend.send_special_key.assert_not_called()
+
+    def test_a_provider_that_cannot_be_rebuilt_still_gets_keys(self, harness):
+        """Pins existing behavior: a failed provider lookup does not fail the key."""
+        harness.provider_manager.get_provider.side_effect = RuntimeError("cannot rebuild")
+        harness.metadata.return_value = dict(METADATA, shell_command="zsh")
+        harness.backend.get_pane_current_command.return_value = "codex"
+
+        assert send_special_key("1e293d67", "Enter") is True
+
+        harness.backend.send_special_key.assert_called_once()
+
+    @pytest.mark.parametrize("status", [TerminalStatus.IDLE, TerminalStatus.ERROR])
+    def test_sends_when_the_cli_is_in_the_foreground(self, harness, status):
+        """Pins existing behavior: a live CLI gets its key, on status ERROR too."""
+        harness.status_monitor.get_status.return_value = status
+        harness.backend.get_pane_current_command.return_value = "codex"
+
+        assert send_special_key("1e293d67", "C-c") is True
+
+        harness.backend.send_special_key.assert_called_once_with(
+            "cao-session", "developer-abcd", "C-c"
+        )
+
+    def test_no_baseline_anywhere_still_sends(self, harness):
+        """Pins existing behavior: a provider with no recorded shell has nothing to compare."""
+        harness.provider.shell_baseline = None
+        harness.backend.get_pane_current_command.return_value = "bash"
+
+        assert send_special_key("1e293d67", "Enter") is True
+
+        harness.backend.send_special_key.assert_called_once()
+
+    def test_pane_lookup_failure_does_not_block_the_key(self, harness):
+        """Pins existing behavior: a failed foreground lookup is not evidence of an exit."""
+        harness.backend.get_pane_current_command.side_effect = RuntimeError("tmux gone")
+
+        assert send_special_key("1e293d67", "Enter") is True
+
+        harness.backend.send_special_key.assert_called_once()
+
+
 def _every_provider_class():
     return [
         pytest.param(ProviderManager.provider_class(provider_type.value), id=provider_type.value)
@@ -202,8 +283,9 @@ class TestEveryProviderIsRefusedIntoABareShell:
     on that attribute, so no provider type can be special-cased out of it.
 
     What this does NOT test (#1018 review, P3-1): that every provider records a
-    baseline. Each case sets ``shell_baseline`` itself. In production only codex,
-    kiro_cli and omp capture one in ``initialize()``; the other providers reach
+    baseline. Each case sets ``shell_baseline`` itself. In production only
+    claude_code (see test_claude_exit_guard.py), codex, kiro_cli, omp, opencode_cli
+    and vibe capture one in ``initialize()``; the other providers reach
     ``dispatch_input`` with ``shell_baseline`` None and get the status-only
     guard, as the CHANGELOG states. Capturing the baseline for every provider in
     ``terminal_service`` before ``provider.initialize()`` is the follow-up that

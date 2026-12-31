@@ -95,12 +95,14 @@ def said():
     return found and (found["state"], found.get("reason"))
 
 
-async def launch(home, hook=None, shell="bash", start_up=None, **variables):
+async def launch(home, hook=None, shell="bash", start_up=None, *, pane=None, **variables):
     """Run the provider's real ``initialize``, with the line that it types in a real shell.
 
     Returns that line, and what Claude Code got as settings. ``start_up``: the shell's own file.
     """
-    pane, seen = MagicMock(), home / "seen"
+    if pane is None:
+        pane = MagicMock()
+    seen = home / "seen"
     pane.get_pane_working_directory.return_value = str(Path.home() / "work")
     pane.get_pane_shell.return_value = shell
     environment = {"PATH": str(home / "bin"), "HOME": str(Path.home()), "SEEN": str(seen)}
@@ -130,6 +132,7 @@ async def launch(home, hook=None, shell="bash", start_up=None, **variables):
         patch.object(provider, "_ensure_skip_bypass_prompt_setting"),
     ):
         assert await provider.initialize() is True
+    pane.shell_baseline = provider.shell_baseline
     return pane.send_keys.call_args.args[2], json.loads(seen.read_text().strip() or "null")
 
 
@@ -201,6 +204,16 @@ async def test_on_from_the_launch_to_the_file(on, monkeypatch):
     for file in (on / "cao").rglob("*"):  # The key was only in that one file.
         assert file.is_dir() or key not in file.read_text(), file
     assert key not in command
+
+
+@pytest.mark.asyncio
+async def test_a_telemetry_launch_settles_and_keeps_the_exit_guard(running):
+    pane = MagicMock()
+    pane.get_pane_current_command.side_effect = ["bash", "claude"]
+    await launch(running, pane=pane, http_proxy="example.invalid")
+    assert said() == ("kept_elsewhere", telemetry.OTHER_ROUTE)
+    assert not (intake.launches_dir() / f"{AGENT}.key.json").exists()
+    assert pane.shell_baseline == "bash"
 
 
 HOW = ("missing", "false", "true")  # What stands in its place.

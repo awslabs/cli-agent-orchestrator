@@ -25,7 +25,7 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from test._support.workflow_secrets import secret_names
+from test._support.workflow_secrets import load_workflow, secret_names
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 import pytest
@@ -35,9 +35,10 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 
 
-def _load(name: str) -> Dict[Any, Any]:
-    document = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
-    assert True in document, "PyYAML folds `on:` to True; read the triggers from it"
+def _load(name: str) -> Dict[str, Any]:
+    """One workflow, every scalar a string: ``on`` is a key, and an empty value is ``""``."""
+    document = load_workflow((WORKFLOWS / name).read_text(encoding="utf-8"), name)
+    assert "on" in document
     return document
 
 
@@ -267,9 +268,9 @@ class TestTheGatesAreUnchanged:
     """Every gate the release event had is on the new path, configured as before."""
 
     def test_the_dispatch_offers_the_release_mode(self):
-        options = PUBLISH[True]["workflow_dispatch"]["inputs"]["environment"]["options"]
+        options = PUBLISH["on"]["workflow_dispatch"]["inputs"]["environment"]["options"]
         assert options == ["testpypi", "pypi", "release"]
-        assert PUBLISH[True]["release"] == {"types": ["published"]}
+        assert PUBLISH["on"]["release"] == {"types": ["published"]}
 
     def test_the_environments_and_oidc_are_where_they_were(self):
         jobs = PUBLISH["jobs"]
@@ -544,9 +545,9 @@ class TestTheRepinRunsFromMain:
     def test_it_starts_only_after_a_publish_run_or_by_hand(self):
         """No `push`, `release` or tag trigger: those would run the file from a tag's
         commit. `workflow_run` and `workflow_dispatch` are all it answers."""
-        assert REPIN[True] == {
+        assert REPIN["on"] == {
             "workflow_run": {"workflows": [PUBLISH["name"]], "types": ["completed"]},
-            "workflow_dispatch": None,
+            "workflow_dispatch": "",
         }
 
     def test_the_jobs_are_the_gate_and_the_repin(self):
@@ -648,7 +649,7 @@ class TestTheRepinRunsFromMain:
     def test_two_repins_never_run_at_once(self):
         assert REPIN["jobs"]["regenerate-agent-plugin"]["concurrency"] == {
             "group": "repin-agent-plugin",
-            "cancel-in-progress": False,
+            "cancel-in-progress": "false",
         }
 
     def test_only_a_run_that_will_repin_queues_for_the_push(self):
