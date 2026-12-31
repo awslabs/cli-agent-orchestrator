@@ -2052,6 +2052,19 @@ class TestPersonTypingHoldsDelivery:
         assert receiver.confirm.called is confirmation
         receiver.box.assert_called_once()  # only after a recent key
 
+    def test_a_hint_that_the_cli_shows_in_its_empty_box_holds_no_message(self, receiver):
+        """The real box reader gets a screen where Antigravity CLI left its mode hint."""
+        from cli_agent_orchestrator.providers.antigravity_cli import AntigravityCliProvider
+
+        screen = TestInboxRecoveryNeverDuplicates.FIXTURES / "agy_composer_mode_hint.txt"
+        receiver.backend.get_history.return_value = screen.read_text()
+        reader = AntigravityCliProvider("term-1", "cao-s", "w1").extract_current_composer
+        receiver.box.side_effect = reader
+
+        assert InboxService().deliver_pending("term-1") == 1
+        receiver.box.assert_called_once()
+        assert receiver.paste.call_args.args == ("term-1", "report")
+
     @pytest.fixture
     def check(self, receiver, monkeypatch):
         """A function for one delivery attempt of one service, while the person types or pauses."""

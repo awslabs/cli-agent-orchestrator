@@ -97,6 +97,7 @@ def make_provider(
         ("empty", ""),
         ("draft", "Reply with exactly one word: PONG"),
         ("transcript_only", ""),
+        ("mode_hint", ""),
         ("transcript_and_draft", "Reply with exactly one word: PONG"),
         ("multiline", "Line one of a test message.\nLine two of a test message."),
         (
@@ -109,6 +110,31 @@ def make_provider(
 )
 def test_extract_current_composer_fixture(fixture, expected):
     pane = load_fixture(f"agy_composer_{fixture}.txt")
+    assert make_provider().extract_current_composer(pane) == expected
+
+
+def test_extract_current_composer_reads_the_hint_of_another_mode_as_empty():
+    pane = load_fixture("agy_composer_mode_hint.txt").replace(
+        "Auto mode: edits", "Sample mode: edits"
+    )
+    assert make_provider().extract_current_composer(pane) == ""
+
+
+@pytest.mark.parametrize(
+    ("box", "footer"),
+    [
+        pytest.param("{hint}", "", id="no-shortcuts-footer"),
+        pytest.param("{hint}\n  What does it mean?", "? for shortcuts", id="more-rows"),
+        pytest.param("{hint} is what I see", "? for shortcuts", id="text-after-the-hint"),
+        pytest.param("Fix the cycle bug", "? for shortcuts", id="other-text"),
+    ],
+)
+def test_extract_current_composer_keeps_a_draft_that_is_not_the_mode_hint(box, footer):
+    hint = "Auto mode: edits & safe commands auto-approved (shift+tab to cycle)"
+    box = box.format(hint=hint)
+    rail = "─" * 100
+    pane = f"{rail}\n> {box}\n{rail}\n{footer}"
+    expected = "\n".join(row.removeprefix("  ") for row in box.splitlines())
     assert make_provider().extract_current_composer(pane) == expected
 
 
