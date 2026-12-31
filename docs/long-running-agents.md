@@ -3,7 +3,8 @@
 Supervisors and watchers can cost the most when they take many turns in the
 same growing conversation. Each turn can add earlier messages and tool
 results to the input bill again. A routine check that wakes the agent starts
-another turn even when there is nothing to do.
+another turn even when there is nothing to do. Our [field report](long-running-agents-report.md)
+shows what these steps did for one team, and what they have not proven.
 
 ## Keep context ready for an hour
 
