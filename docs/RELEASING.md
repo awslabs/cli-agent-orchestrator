@@ -309,9 +309,10 @@ The design behind the `release-deploy` environment and the three jobs that decla
   someone reset it to an older commit. Nothing lands: start a new run. Re-running the failed one
   keeps the old commit, so it fails again. `--force-with-lease` would also replace `main` with a
   commit that is not on top of it, but the bundle check refuses such a commit before the push.
-  One case ends green with nothing pushed: `push-repin` finds that `main` is on top of the
-  commit that the run started from and already has the same files under `REPIN_PATHS` as the
-  repin. That is what an overlapping repin run leaves behind.
+  One case ends green although the push failed: `push-repin` finds that `main` is on top of the
+  commit that the run started from and has the same files under `REPIN_PATHS` as the repin. So
+  `main` already holds this repin or an equal one: the push landed and only GitHub's reply was
+  lost, or an overlapping repin run got there first.
   The bundle is kept for one day, so re-running only the key job after that fails at the
   download: start a new run.
 - **What the bundle check guarantees:** what is pushed is one commit on top of the
@@ -511,8 +512,8 @@ again without the odd entry. A branch made before the entry landed can keep it w
 **The push fails because `main` moved or was reset:**
 A commit landed on `main` after the run started, or someone reset `main` to another commit.
 Git then says `stale info`. Nothing was pushed. If "Push the repin commit" is green all the
-same, `main` already holds an equal repin and there is nothing to do. Otherwise start **Release** or
-**Repin agent-plugin packages** again as a new run. Do not re-run the failed one.
+same, `main` already holds this repin or an equal one and there is nothing to do. Otherwise start
+**Release** or **Repin agent-plugin packages** again as a new run. Do not re-run the failed one.
 
 **"pending publisher" error on first publish:**
 Expected. PyPI marks the publisher pending until the first successful run. After

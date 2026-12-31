@@ -73,6 +73,18 @@ def world(tmp_path: Path) -> World:
     return World(tmp_path)
 
 
+def test_a_push_that_landed_without_a_reply_is_green(world: World) -> None:
+    """GitHub moved ``main``, and then the connection dropped, so git reports a failure."""
+    hook = world.origin / "hooks" / "post-receive"
+    hook.write_text("#!/bin/sh\nkill -9 $PPID\n", encoding="utf-8")
+    hook.chmod(0o755)
+    commit = world.repin()
+    result = world.push_repin(commit, world.base)
+    assert result.returncode == 0, result.stderr
+    assert world.main() == commit
+    assert result.stdout == "::notice::main already holds this repin or an equal one\n"
+
+
 @pytest.mark.parametrize("root", ROOTS)
 @pytest.mark.parametrize("kind", ["nothing", "file", "symlink"])
 def test_a_whole_root_that_the_repin_deleted_is_compared(
