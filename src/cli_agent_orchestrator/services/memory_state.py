@@ -75,6 +75,8 @@ def read_state_topic(text: str) -> StateTopic | None:
     value = value.removesuffix("\r")
     if not marker or not heading or "\n" in value or not value.endswith(" -->"):
         return None
+    if has_state_archive(header):  # a second archive line: nobody can say which one is right
+        return None
     try:
         first, count, lengths, archive = value[:-4].split(" ", 3)
         earlier = int(count)

@@ -11,6 +11,7 @@ from click.testing import CliRunner
 from cli_agent_orchestrator.cli.commands import memory as memory_commands
 from cli_agent_orchestrator.clients.database import MemoryMetadataModel
 from cli_agent_orchestrator.services import audit_log, settings_service, wiki_compiler, wiki_healer
+from cli_agent_orchestrator.services.memory_archive.okf import OkfArchiveBackend
 from cli_agent_orchestrator.services.memory_kind import set_kind
 from cli_agent_orchestrator.services.memory_reconciliation import MemoryReconciliationService
 from cli_agent_orchestrator.services.memory_state import archive_hint, has_state_archive
@@ -202,6 +203,26 @@ def test_the_rule_for_the_line(text, line):
     assert has_state_archive(text) is (line is not None)
     if line:
         assert archive_hint(text).startswith(f"line {line} of the note")
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["empty-last", "empty-first"])
+def test_more_than_one_history_line_counts_as_unreadable(service, tmp_path, order):
+    path = note_with(service, "top")
+    [line] = MARKER.findall(path.read_text())
+    empty = "<!-- cao-state-history: 2026-01-01T00:00:00Z 0  W10= -->"
+    path.write_text(path.read_text().replace(line, "\n".join([line, empty][::order])))
+    before = path.read_bytes()
+
+    moved = _migrate(service, build_vault_fixture(tmp_path), apply=True)
+    assert moved.migrated == 0 and "cannot preserve state history" in moved.errors["note"]
+    exported = OkfArchiveBackend(service).export_bundle(
+        "global", None, tmp_path / "out", True, False
+    )
+    assert list(exported.incomplete_history) == ["note.md"]
+    as_state(path)
+    with pytest.raises(ValueError, match="can't read its earlier texts"):
+        save(service, "Next.", kind="state")
+    assert MARKER.findall(path.read_text()) == MARKER.findall(before.decode())
 
 
 def test_every_refusal_names_the_line_and_the_way_out(service, monkeypatch, tmp_path):

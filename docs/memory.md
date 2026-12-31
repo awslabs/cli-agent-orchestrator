@@ -427,8 +427,9 @@ instead. Only then does a line shaped like a dated heading also split the curren
 text: the text after the last such line appears as current and the preceding text
 remains in history. Without such an edit, text with dated lines stays whole.
 
-If CAO can't read the archive line, for example after a hand edit, a save that would
-replace the text is refused and the file stays as it is. Repair the line, or set `memory.state.replace` to
+If CAO can't read the archive line, for example after a hand edit, or if there is more
+than one above the first entry, a save that would replace the text is refused and the
+file stays as it is. Repair the line, or set `memory.state.replace` to
 `false`: the save then adds a new entry and keeps the line.
 Every line that starts with `<!-- cao-state-history:`, also after spaces or tabs
 or in a code block, counts as an archive, so a note that shows such a line as an
