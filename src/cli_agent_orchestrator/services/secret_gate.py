@@ -243,9 +243,10 @@ def _strip_invisible_inside_matches(content: str) -> str:
 # both serve it. A fault in this search can hide too much. It can not show what the cascade hides.
 #
 # KNOWN LIMIT: a value can be long enough, or be cut off from what follows, only because of an
-# invisible character in it or next to it. A match before it can remove that character. The
-# cascade has the same limit, and this search does not read the text in a second way to get
-# around it.
+# invisible character in it, in its keyword, or next to it. A match before it can remove that
+# character. Or the character makes the value just before it, on the same line, long enough to use
+# its keyword up. The cascade has the same limit, and this search does not read the text in a
+# second way to get around it. An invisible character anywhere else makes no difference.
 _AWS_SECRET_NAME = "aws_secret_access_key"
 _AWS_SECRET_REACH = 50  # the most characters from "aws" to the value: 3 + 20 + 6 + 20 + 1
 # The marker of a key ID is the context of an AWS secret after it. This has the length of a key ID.

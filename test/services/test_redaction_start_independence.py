@@ -437,6 +437,13 @@ def test_a_value_long_enough_only_by_an_invisible_character_is_a_known_limit():
     assert VALUE[:15] in cascade(text)[0]
 
 
+def test_an_invisible_character_in_the_value_before_is_a_known_limit():
+    """It makes the first value long enough to use up the second keyword. As in the cascade."""
+    text = f"prod/x_api_key: {VALUE[:5]}\u200b{VALUE[5:7]}api_key:\n{VALUE}\n"
+    assert VALUE in redact_secrets(text)[0]
+    assert VALUE in cascade(text)[0]
+
+
 def cascade(text, accepted=()):
     """The cascade alone: the text, the patterns, what is shown, and the fingerprints.
 
