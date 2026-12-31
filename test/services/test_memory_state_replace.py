@@ -940,7 +940,9 @@ def test_merge_import_never_replaces_a_note_of_another_kind(service, monkeypatch
     assert result.exit_code == 0, result.output
     [note] = asyncio.run(service.recall(scope="global"))
     assert note.kind == "fact"
-    assert [entry["content"] for entry in history(service)["history"]] == ["Progress.", "Known."]
+    # A text older than the newest entry gets an "_Originally recorded: ..._" line above it.
+    texts = [entry["content"].splitlines()[-1] for entry in history(service)["history"]]
+    assert texts == ["Progress.", "Known."]
 
 
 def test_compaction_leaves_a_state_note_without_an_archive_alone(service, monkeypatch):
