@@ -17,13 +17,13 @@ def test_only_the_last_serial_writer_can_supply_the_expected_bytes(ids, data):
     key = "f" * 64
     writers = {}
     for i, step_id in enumerate(ids):
-        file = FileEffect(
-            path="plan.md", before=f"{i:064x}" if i else None, sha256=f"{i+1:064x}", size=i + 1
-        )
+        file = FileEffect(before=f"{i:064x}" if i else None, sha256=f"{i+1:064x}", size=i + 1)
         effects = StepEffects(version=1, first=i, started=i, settled=i + 1, files={key: file})
         writers[str(step_id)] = ("completed", effects)
     shuffled = dict(data.draw(st.permutations(list(writers.items()))))
-    owner, latest = _last_writer(shuffled, key, "file")
+    final = _last_writer(shuffled, key, "file")
+    assert final is not None
+    owner, latest = final
     assert (owner, latest.size) == (str(ids[-1]), len(ids))
 
     i = data.draw(st.integers(min_value=1, max_value=len(ids) - 1))
@@ -37,3 +37,8 @@ def test_only_the_last_serial_writer_can_supply_the_expected_bytes(ids, data):
     with pytest.raises(RecoveryDecisionRequired) as gap:
         _last_writer(shuffled, key, "file")
     assert gap.value.rule == HaltRule.PRODUCES_UNVERIFIABLE
+    shuffled[str(ids[i])] = ("replay_authorized", current)
+    assert _last_writer(shuffled, key, "file") == final
+    current.started = i - 1
+    with pytest.raises(RecoveryDecisionRequired):
+        _last_writer(shuffled, key, "file")

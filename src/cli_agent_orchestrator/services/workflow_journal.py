@@ -1193,15 +1193,15 @@ def append_step(
 # nothing in production calls either function until ``settlement-rewire``
 # (unit 8) rewires ``record_step_completion``.
 # ---------------------------------------------------------------------------
-def get_effects(run_id: str) -> dict[str, tuple[str, str]]:
+def get_effects(run_id: str) -> dict[str, tuple[str, str, int]]:
     """Read only writer claims, without loading every step's output or envelope."""
     with closing_transaction(_connect()) as conn:
         rows = conn.execute(
-            "SELECT step_id, state, effects_json FROM workflow_run_step "
+            "SELECT step_id, state, effects_json, attempts FROM workflow_run_step "
             "WHERE run_id = ? AND effects_json IS NOT NULL",
             (run_id,),
         )
-        return {step: (state, raw) for step, state, raw in rows}
+        return {step: (state, raw, attempts) for step, state, raw, attempts in rows}
 
 
 def _settled_count(conn: sqlite3.Connection, run_id: str) -> int:
@@ -1400,15 +1400,17 @@ def settle_step(
     with closing_transaction(_connect()) as conn:
         finished = _settled_count(conn, run_id) + 1 if effects else None
         current = conn.execute(
-            "SELECT state, terminal_id FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
+            "SELECT state, terminal_id, attempts FROM workflow_run_step WHERE run_id = ? AND step_id = ?",
             (run_id, step_id),
         ).fetchone()
-        if (
-            effects
-            and current == ("running", terminal_id)
-            and state in ("completed", "completed_unvalidated")
-        ):
-            effects.settled = finished
+        if effects:
+            effects.attempt = current[2] + 1 if current else 1
+            if (
+                current
+                and current[:2] == ("running", terminal_id)
+                and state in ("completed", "completed_unvalidated")
+            ):
+                effects.settled = finished
         conn.execute(
             "INSERT INTO workflow_run_step "
             "(run_id, step_id, state, attempts, output_json, error, error_kind, "

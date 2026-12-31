@@ -312,7 +312,10 @@ one on every attempt.
   Restore the expected content and resume, or [authorize a rerun](#resolving-a-halt).
   Before rerunning `edit` alone, restore the draft it will read. To use the stored
   result despite missing or changed content, explicitly choose `skip` for the named
-  writer. This accepts the result once and leaves the files as they are.
+  writer. This accepts the result once and leaves the files as they are. It also lets
+  you accept a change made between two ordered writes. It does not waive checks on
+  files owned by another step. If writes overlap or an older server has rerun a step
+  without updating its file evidence, restore the inputs and authorize a rerun.
 - **Runs saved without file evidence** keep their previous replay behavior. CAO
   cannot reconstruct their earlier content. Check files manually before resuming them.
 - **After an upgrade, restart `cao-server`.** A server from before this option ignores it

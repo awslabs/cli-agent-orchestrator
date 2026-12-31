@@ -9627,7 +9627,7 @@ async def get_workflow_run_endpoint(
                 reprompted=srow.reprompted if srow else None,
                 call_fingerprint=srow.call_fingerprint if srow else None,
                 result=_step_result_view(srow.result_json) if srow else None,
-                produces=observed_files(srow.effects_json) if srow else None,
+                produces=observed_files(srow),
             )
         )
         seen.add(st.id)
@@ -9646,7 +9646,7 @@ async def get_workflow_run_endpoint(
                 reprompted=srow.reprompted,
                 call_fingerprint=srow.call_fingerprint,
                 result=_step_result_view(srow.result_json),
-                produces=observed_files(srow.effects_json),
+                produces=observed_files(srow),
             )
         )
 
@@ -10862,7 +10862,7 @@ async def get_workflow_run_result_endpoint(
             # a cold read distinguishes a provider refusal from a crash or a
             # timeout exactly as the live run and the failure envelope do.
             error_kind=getattr(s, "error_kind", None),
-            produces=observed_files(getattr(s, "effects_json", None)),
+            produces=observed_files(s),
         )
         for s in steps
     ]

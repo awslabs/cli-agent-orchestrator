@@ -1997,14 +1997,23 @@ class TestProducesInAScript:
             assert call().json()["replayed"] is True
         created.assert_not_awaited()
 
-    def test_later_writer_supersedes_only_the_file_it_changed(self, client, tmp_path, run):
-        plan, notes = tmp_path / "plan.md", tmp_path / "notes.md"
+    @pytest.mark.parametrize("nested", [False, True])
+    def test_later_writer_supersedes_only_the_file_it_changed(self, client, tmp_path, run, nested):
+        root = tmp_path / "docs" if nested else tmp_path
+        root.mkdir(exist_ok=True)
+        plan, notes = root / "plan.md", tmp_path / "notes.md"
 
         def call(step_id):
-            files = ["plan.md", "notes.md"] if step_id == "z-draft" else ["./plan.md"]
+            if step_id == "z-draft":
+                files = ["notes.md", str(plan.relative_to(tmp_path))]
+                directory = tmp_path
+            else:
+                files, directory = ["./plan.md"], root
             return client.post(
                 TERMINALS_RUN_STEP_ROUTE,
-                json=_body(env_vars=_env(run, step_id), produces=files),
+                json=_body(
+                    env_vars=_env(run, step_id), produces=files, working_directory=str(directory)
+                ),
             )
 
         with self._agent(writes=lambda: (plan.write_text("one"), notes.write_text("note"))):
@@ -2016,11 +2025,15 @@ class TestProducesInAScript:
             assert call("a-edit").json()["replayed"]
             notes.unlink()
             assert call("z-draft").json()["detail"]["rule"] == "produces_missing"
-            notes.write_text("note")
-            # Even restoring the draft fails. Only the last writer's version is current.
+            # Accepting the missing notes must not accept an earlier version of the plan.
+            prior = workflow_journal.apply_decisions(run, {"z-draft": "skip"})
+            assert call("z-draft").json()["replayed"]
             plan.write_text("one")
             detail = call("z-draft").json()["detail"]
             assert (detail["rule"], detail["step_id"]) == ("produces_changed", "a-edit")
+            workflow_journal.revoke_unconsumed_decisions(run, prior)
+            notes.write_text("note")
+            assert call("z-draft").json()["detail"]["step_id"] == "a-edit"
         created.assert_not_awaited()
 
         # Only the explicitly authorized writer runs, exactly once.
@@ -2032,6 +2045,82 @@ class TestProducesInAScript:
             assert call("a-edit").json()["replayed"]
         created.assert_awaited_once()
         assert workflow_journal.get_step(run, "a-edit").attempts == 2
+
+    def test_skip_accepts_a_gap_between_ordered_writes_only_once(self, client, tmp_path, run):
+        plan = tmp_path / "plan.md"
+
+        def call(name):
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run, name), produces=["plan.md"]),
+            )
+
+        with self._agent(writes=lambda: plan.write_text("one")):
+            assert call("draft").status_code == 200
+        plan.write_text("manual edit")
+        with self._agent(writes=lambda: plan.write_text("two")):
+            assert call("edit").status_code == 200
+        with self._agent() as created:
+            detail = call("draft").json()["detail"]
+            assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+            prior = workflow_journal.apply_decisions(run, {detail["step_id"]: "skip"})
+            assert call("draft").json()["replayed"]
+            assert call("edit").json()["replayed"]
+            workflow_journal.revoke_unconsumed_decisions(run, prior)
+            assert call("draft").status_code == 409
+        created.assert_not_awaited()
+
+    def test_a_rerun_by_an_older_server_leaves_stale_evidence(
+        self, client, tmp_path, run, _isolated_journal
+    ):
+        plan = tmp_path / "plan.md"
+
+        def call(name):
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE,
+                json=_body(env_vars=_env(run, name), produces=["plan.md"]),
+            )
+
+        with self._agent(writes=lambda: plan.write_text("one")):
+            assert call("draft").status_code == 200
+        with self._agent(writes=lambda: plan.write_text("two")):
+            assert call("edit").status_code == 200
+        # Older upserts increment attempts and leave the new effects column untouched.
+        with closing_transaction(sqlite3.connect(_isolated_journal)) as conn:
+            conn.execute("UPDATE workflow_run_step SET attempts=attempts+1 WHERE step_id='edit'")
+        with self._agent() as created:
+            for name in ("draft", "edit"):
+                detail = call(name).json()["detail"]
+                assert (detail["rule"], detail["step_id"]) == ("produces_unverifiable", "edit")
+            for suffix in ("", "/result"):
+                response = client.get(f"/workflows/runs/{run}{suffix}")
+                steps = {step["id"]: step for step in response.json()["steps"]}
+                assert "produces" in steps["draft"] and "produces" not in steps["edit"]
+        created.assert_not_awaited()
+
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_each_declared_name_stays_bound_to_its_target(self, client, tmp_path, run, shared):
+        plan, notes = tmp_path / "plan.md", tmp_path / "notes.md"
+        plan.symlink_to("left")
+        notes.symlink_to("left" if shared else "right")
+
+        def call(*paths):
+            return client.post(
+                TERMINALS_RUN_STEP_ROUTE, json=_body(env_vars=_env(run), produces=paths)
+            )
+
+        with self._agent(writes=lambda: (plan.write_text("one"), notes.write_text("two"))):
+            assert call("plan.md", "notes.md").status_code == 200
+        step = client.get(f"/workflows/runs/{run}").json()["steps"][0]
+        assert {file["path"] for file in step["produces"]} == {"plan.md", "notes.md"}
+        with self._agent() as created:
+            assert call("notes.md", "plan.md").json()["replayed"]
+            plan.unlink()
+            notes.unlink()
+            plan.symlink_to("right")
+            notes.symlink_to("left")
+            assert call("plan.md", "notes.md").json()["detail"]["rule"] == "produces_unverifiable"
+        created.assert_not_awaited()
 
     def test_completion_keeps_the_checked_bytes_and_reports_only_the_redacted_name_and_size(
         self, client, tmp_path, run

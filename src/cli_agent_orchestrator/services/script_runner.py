@@ -841,7 +841,7 @@ def record_step_replay(env_vars: Optional[Dict[str, str]]) -> Optional[Callable[
             # and rule 8 of the replay gate is the reminder that a state set can gain members.
             terminal_id=None,
             call_fingerprint=row.call_fingerprint,
-            produces=observed_files(row.effects_json),
+            produces=observed_files(row),
         )
         record.step_states[step_id] = st
 
