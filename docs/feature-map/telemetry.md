@@ -40,10 +40,13 @@ fake claude ready
 
 ## What usually lies
 
-- **The port answers, but it is not CAO.** Another program took the saved port. `receiver_port()`
-  in `intake.py` trusts only the lock file of the process that holds the lock.
-- **A session ID can change within one sequence.** After `/clear`, CAO can count both IDs together
-  when the same export and scope contain the consecutive boundary records in rising time order.
-- **No record arrives and Claude Code says nothing.** The state is `silent` after 2 minutes. A managed
-  policy that CAO can't see can keep records away; Claude Code shows no error for that (unverified
-  with the real CLI).
+- **The port can answer before the receiver is ready.** Another program can take the saved port.
+  CAO checks the lock holder (`telemetry/intake.py:142`). Free the port, or follow the steps for
+  changing it in [the receiver guide](../telemetry.md#the-receiver).
+- **Coverage can show uncertainty after `/clear`.** CAO joins the two IDs when one export and scope
+  contain the consecutive boundary records in rising time order (`telemetry/coverage.py:79`). Check
+  the sequence numbers in the stored records before counting missing records.
+- **No record arrives and Claude Code says nothing.** CAO shows `silent` after two minutes or
+  once the launch ends if that happens sooner
+  (`telemetry/coverage.py:127`). An unseen managed policy could prevent export (unverified with the
+  real CLI). Check Claude Code's effective settings and `telemetry/receiver.log`.

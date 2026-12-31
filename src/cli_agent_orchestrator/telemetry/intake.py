@@ -40,9 +40,10 @@ OTHER_VERSION = "another version of the receiver is running, restart it"
 NO_EXTRA = "the otel extra is not installed: pip install 'cli-agent-orchestrator[otel]'"
 
 
-def enabled() -> bool:
+def enabled(*, strict: bool = False) -> bool:
     """The one switch: ``telemetry.enabled`` in settings.json, exactly ``true``."""
-    block = settings_service._load().get("telemetry")
+    load = settings_service._load_or_raise if strict else settings_service._load
+    block = load().get("telemetry")
     return isinstance(block, dict) and block.get("enabled") is True
 
 

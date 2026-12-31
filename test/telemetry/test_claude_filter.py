@@ -94,6 +94,18 @@ def test_a_dropped_cache_outcome_is_named():
     assert "cao.dropped.other" not in resource
 
 
+def test_trace_span_and_severity_are_kept():
+    request = export([0])
+    raw = request.resource_logs[0].scope_logs[0].log_records[0]
+    raw.trace_id = bytes(range(1, 17))
+    raw.span_id = bytes(range(1, 9))
+    raw.severity_number = 9
+    _, record, _ = parts(request)
+    assert record["traceId"] == "0102030405060708090a0b0c0d0e0f10"
+    assert record["spanId"] == "0102030405060708"
+    assert record["severityNumber"] == 9
+
+
 @pytest.mark.parametrize(
     "model",
     "claude-sonnet-5 claude-3-5-haiku-20241022 global.anthropic.claude-opus-5-6[1m] "

@@ -12,7 +12,9 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -100,9 +102,11 @@ def process(home):
     """Starts the real process; every one is killed at the end."""
     started = []
 
-    def start(wait=True):
+    def start(wait=True, entrypoint=None):
         env = {**os.environ, "CAO_HOME_DIR": str(home)}
         command = [sys.executable, "-m", "cli_agent_orchestrator.telemetry.receiver"]
+        if entrypoint:
+            command = [sys.executable, "-c", dedent(entrypoint)]
         started.append(subprocess.Popen(command, env=env, cwd=home, stderr=subprocess.PIPE))
         if wait:
             wait_for(intake.receiver_port)
@@ -191,6 +195,8 @@ def test_no_answer_repeats_the_request(server, start):
 def test_a_full_disk_is_a_retry_and_leaves_whole_lines(server, home, monkeypatch, capsys):
     body, write = export([0]).SerializeToString(), os.write
     assert send(url(), body) == 200
+    for _ in range(100):
+        receiver.say("repeated request")
     monkeypatch.setattr(receiver.os, "write", lambda fd, data: write(fd, data[: len(data) // 2]))
     assert send(url(), body) == 503
     monkeypatch.setattr(receiver.os, "write", write)
@@ -221,6 +227,8 @@ def test_a_slow_disk_and_too_many_connections_get_a_quick_answer(server, monkeyp
 
 
 def test_archives_have_rising_numbers_and_the_oldest_goes(home, monkeypatch, capsys):
+    for _ in range(100):
+        receiver.say("repeated request")
     monkeypatch.setattr(receiver, "MAX_FILE", 250)
     monkeypatch.setattr(receiver, "MAX_FILES", 3)
     monkeypatch.setattr(receiver.time, "time_ns", lambda: 5)  # The clock doesn't matter.
@@ -362,6 +370,49 @@ def test_the_log_is_bounded_in_an_hour_and_not_for_ever(home, monkeypatch, capsy
 # ------------------------------------------------------------------ the process
 
 
+def test_sigterm_waits_for_a_record_to_finish_writing(process, home):
+    one = process(entrypoint="""
+        import signal
+        import time
+        from pathlib import Path
+        from cli_agent_orchestrator.telemetry import receiver
+
+        sync, install = receiver._sync, signal.signal
+
+        def pause(fd):
+            Path("writing").touch()
+            while not Path("release").exists():
+                time.sleep(0.01)
+            sync(fd)
+            Path("synced").touch()
+
+        def observe(signum, handler):
+            def stop(*args):
+                Path("stopping").touch()
+                handler(*args)
+            return install(signum, stop if signum == signal.SIGTERM else handler)
+
+        receiver._sync = pause
+        receiver.BUSY_SECONDS = 10
+        signal.signal = observe
+        raise SystemExit(receiver.main())
+        """)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(send, url(), export([0]).SerializeToString())
+        try:
+            wait_for((home / "writing").exists)
+            one.send_signal(signal.SIGTERM)
+            wait_for((home / "stopping").exists)
+            with pytest.raises(subprocess.TimeoutExpired):
+                one.wait(0.1)
+        finally:
+            (home / "release").touch()
+        request.result(timeout=10)
+    assert one.wait(10) == 0
+    assert (home / "synced").exists() and numbers(home) == [0]
+    assert (home / "telemetry/receiver.lock").read_bytes() == b""
+
+
 def test_a_kill_at_any_moment_keeps_every_answered_record_and_the_address(process, home):
     """Kill -9 during a stream of requests, three times: same port, whole lines, nothing lost."""
     answered, stop = [], threading.Event()
@@ -420,8 +471,10 @@ def test_a_start_needs_private_files(home, tmp_path, monkeypatch, name, fault, c
         os.mkfifo(path, 0o600)
     else:
         other.hardlink_to(path)
-    assert receiver.main([]) == receiver.main(["--connect-claude"]) == 1
-    assert f"{path} must be" in capsys.readouterr().err
+    monkeypatch.setattr(intake, "receiver_port", lambda: 1)
+    for arguments in ([], ["--connect-claude"]):
+        assert receiver.main(arguments) == 1
+        assert f"{path} must be" in capsys.readouterr().err
     if path.name == "records.jsonl":
         with pytest.raises(OSError):  # The opened file is checked, too.
             receiver.Output(home / "telemetry")
@@ -573,3 +626,18 @@ def test_a_missing_extra_is_said(home, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "opentelemetry.proto.collector.logs.v1", None)
     assert receiver.main([]) == 2
     assert "pip install 'cli-agent-orchestrator[otel]'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arguments", [[], ["--connect-claude"]])
+@pytest.mark.parametrize("malformed", [True, False])
+def test_unreadable_settings_are_reported(home, capsys, arguments, malformed):
+    path = home / "settings.json"
+    if malformed:
+        path.write_text("{")
+    else:
+        path.unlink()
+        path.mkdir()
+    assert receiver.main(arguments) == 1
+    stderr = capsys.readouterr().err
+    assert "CAO settings.json could not be read" in stderr
+    assert "telemetry is off" not in stderr

@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
 
+from cli_agent_orchestrator.services.settings_service import SettingsUnreadableError
 from cli_agent_orchestrator.telemetry import coverage, intake
 from cli_agent_orchestrator.telemetry.claude_filter import SCOPE, attribute, filter_logs
 
@@ -52,11 +53,13 @@ _sync = getattr(os, "fdatasync", os.fsync)
 _said: collections.deque[float] = collections.deque(maxlen=100)
 
 
-def say(text: str) -> None:
-    now = time.monotonic()  # Bounded: a faulty client must not fill the log.
-    if len(_said) < 100 or now - _said[0] > 3_600:
+def say(text: str, *, always: bool = False) -> None:
+    if not always:
+        now = time.monotonic()  # Bounded: a faulty client must not fill the log.
+        if len(_said) == 100 and now - _said[0] <= 3_600:
+            return
         _said.append(now)
-        print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {text}", file=sys.stderr, flush=True)
+    print(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {text}", file=sys.stderr, flush=True)
 
 
 class Output:
@@ -104,7 +107,7 @@ class Output:
             self.fd, size, self.whole = fresh, os.fstat(fresh).st_size, True
             for _, old in self._archives()[: -(MAX_FILES - 1)]:
                 old.unlink(missing_ok=True)
-                say(f"deleted {old.name}: more than {MAX_FILES} files")
+                say(f"deleted {old.name}: more than {MAX_FILES} files", always=True)
         self.whole = False
         try:
             if os.write(self.fd, line) != len(line):
@@ -238,7 +241,8 @@ class Receiver(socketserver.ThreadingTCPServer):
             self.output.append(line.encode())
         except OSError as exc:
             if not self.failing:
-                say(f"records can't be stored: {errno.errorcode.get(exc.errno or 0, str(exc))}")
+                reason = errno.errorcode.get(exc.errno or 0, str(exc))
+                say(f"records can't be stored: {reason}", always=True)
             self.failing = True
             return 503
         if self.failing:
@@ -412,7 +416,12 @@ def main(arguments: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="cao-telemetry-receiver", description=main.__doc__)
     parser.add_argument("--connect-claude", action="store_true", help=_CONNECT_HELP)
     connect = parser.parse_args(arguments).connect_claude
-    if not intake.enabled():
+    try:
+        enabled = intake.enabled(strict=True)
+    except SettingsUnreadableError as exc:
+        say(exc.redacted_detail())
+        return 1
+    if not enabled:
         intake.clean_up()
         say("telemetry is off. Turn it on: cao config set telemetry.enabled true")
         return 2

@@ -9,6 +9,10 @@ This is not CAO's own tracing; for that see [OpenTelemetry setup](setup/otel.md)
 
 ## Turn it on
 
+**On a machine that you share with other people, don't turn it on.** If the receiver is stopped and
+another program on this machine takes its port, that program gets the records that a running Claude
+Code sends.
+
 ```bash
 pip install 'cli-agent-orchestrator[otel]'   # in the environment of cao-server; then restart it
 cao config set telemetry.enabled true
@@ -17,10 +21,6 @@ cao config set telemetry.enabled true
 Within about a minute cao-server starts the receiver. Claude Code agents that you launch after that send
 their records to it, if [nothing is in the way](#when-cao-leaves-an-agent-alone). The records are in
 `~/.aws/cli-agent-orchestrator/telemetry/records.jsonl`. Agents that already run are not changed.
-
-**On a machine that you share with other people, don't turn it on.** If the receiver is stopped and
-another program on this machine takes its port, that program gets the records that a running Claude
-Code sends.
 
 To turn it off, set `telemetry.enabled` to `false`. New agents then start as before. Agents that
 already send go on until they end, and then the receiver ends too.
@@ -113,7 +113,7 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
   and the record is marked with `cao.time.replaced`.
 - IDs of sessions, prompts, requests, tool calls and agents stay as Claude Code sends them. CAO
   checks their shape, not what they mean.
-- `cao.dropped.names` names fields that were left out, if they are on a fixed list of documented
+- `cao.dropped.names` names fields that were left out, if they are on a fixed list of known
   names. `cao.dropped.other` counts the rest.
 
 ## Limits
@@ -125,6 +125,8 @@ stored. CAO keeps only fields on a fixed list, and checks each value:
 - A record can be in the file twice, if the receiver was killed after the write and before the
   answer. Claude Code numbers its records in each process and gives no process ID, so compare
   `session.id`, `event.sequence` and `timeUnixNano` together.
+- If a second Claude Code process in the same terminal resumes the same session and loses its first
+  records, CAO can take both processes for one and miss the loss.
 - The receiver answers only after a record is on disk, so a slow disk can delay its answers.
 - Records from an outage can be lost. In one test, records that were almost 10 seconds old still
   arrived, and stops of a minute and more left gaps. That is no promise.
@@ -173,4 +175,4 @@ RestartPreventExitStatus=2
 
 If cao-server was faster and started one itself, this service tries again every 30 seconds and takes
 over when that one ends. Exit code 2 means that telemetry is off or the extra is missing; start the
-service again after you turn telemetry on.
+service again after you turn telemetry on. An unreadable settings file exits with code 1.
