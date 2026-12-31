@@ -124,6 +124,7 @@ def test_extract_current_composer_reads_the_hint_of_another_mode_as_empty():
     ("box", "footer"),
     [
         pytest.param("{hint}", "", id="no-shortcuts-footer"),
+        pytest.param("{hint}", "Gemini 4 Neon · high".rjust(100), id="model-only-footer"),
         pytest.param("{hint}\n  What does it mean?", "? for shortcuts", id="more-rows"),
         pytest.param("{hint} is what I see", "? for shortcuts", id="text-after-the-hint"),
         pytest.param("Fix the cycle bug", "? for shortcuts", id="other-text"),
