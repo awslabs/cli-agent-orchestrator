@@ -63,6 +63,11 @@ LAZY_MIGRATORS = {
 # Openings checked with ``require_writable`` on the next statement. The receipt writer
 # opens its own connection so its lock waits stay under its own control.
 CHECKED_OPENINGS = {("services/memory_usage_receipt.py", "_transaction")}
+READ_ONLY_DIAGNOSTICS = {
+    ("cli/commands/db.py", "_read_only"): {"uri": True},
+    # Status must report even when the schema history forbids runtime writes.
+    ("decisions/store.py", "read_decider_status"): {"uri": True, "isolation_level": None},
+}
 ENGINE_FACTORIES = {"create_engine", "create_async_engine", "engine_from_config"}
 
 
@@ -137,19 +142,22 @@ def _unguarded_openings(source: str, filename: str) -> list[str]:
             migrator = name.split(".")[-1] if name.split(".")[-1].startswith("_migrate_") else None
             if is_sqlite or is_engine:
                 database_key = (self.function, name)
+                expected_keywords = READ_ONLY_DIAGNOSTICS.get((filename, self.function))
                 read_only_diagnostic = (
-                    filename == "cli/commands/db.py"
-                    and self.function == "_read_only"
+                    expected_keywords is not None
                     and name == "sqlite3.connect"
                     and len(node.args) == 1
                     and isinstance(node.args[0], ast.BinOp)
                     and isinstance(node.args[0].op, ast.Add)
                     and isinstance(node.args[0].right, ast.Constant)
                     and node.args[0].right.value == "?mode=ro"
-                    and len(node.keywords) == 1
-                    and node.keywords[0].arg == "uri"
-                    and isinstance(node.keywords[0].value, ast.Constant)
-                    and node.keywords[0].value.value is True
+                    and len(node.keywords) == len(expected_keywords)
+                    and all(
+                        keyword.arg in expected_keywords
+                        and isinstance(keyword.value, ast.Constant)
+                        and keyword.value.value is expected_keywords[keyword.arg]
+                        for keyword in node.keywords
+                    )
                 )
                 # An in-memory database is never the CAO database.
                 in_memory = (

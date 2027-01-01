@@ -1414,19 +1414,31 @@ def _sqlite_temp_directory() -> Path:
     raise SchemaBackupError("No usable SQLite temporary directory. Set SQLITE_TMPDIR and retry.")
 
 
-def _check_ownership_space(connection: sqlite3.Connection, path: Path) -> None:
+def _check_ownership_space(
+    connection: sqlite3.Connection,
+    path: Path,
+    *,
+    backup_space_paid: Mapping[int, int] | None = None,
+) -> None:
     size = (
         connection.execute("PRAGMA page_count").fetchone()[0]
         * connection.execute("PRAGMA page_size").fetchone()[0]
     )
     temporary = _sqlite_temp_directory()
-    requirements = (
-        ((path.parent, 6),)
-        if path.parent.stat().st_dev == temporary.stat().st_dev
-        else ((path.parent, 3), (temporary, 4))
-    )
+    backup_dir = path.parent / "backups"
+    if backup_dir.is_symlink() or not backup_dir.is_dir():
+        backup_dir = path.parent
+    shared_temp = path.parent.stat().st_dev == temporary.stat().st_dev
+    requirements = [(path.parent, 5 if shared_temp else 2), (backup_dir, 1)]
+    if not shared_temp:
+        requirements.append((temporary, 4))
+    volumes: dict[int, tuple[Path, int]] = {}
     for directory, multiplier in requirements:
-        needed = multiplier * size
+        device = directory.stat().st_dev
+        volume, total = volumes.get(device, (directory, 0))
+        volumes[device] = (volume, total + multiplier * size)
+    for device, (directory, total) in volumes.items():
+        needed = max(0, total - (backup_space_paid or {}).get(device, 0))
         if shutil.disk_usage(directory).free < needed:
             raise SchemaBackupError(
                 f"Insufficient free space for schema version 2 in {directory}. "
@@ -1461,7 +1473,12 @@ def _discard_staged_backup(path: Path) -> None:
 
 
 def _backup(
-    source: sqlite3.Connection, path: Path, from_version: int, *, check_space: bool = True
+    source: sqlite3.Connection,
+    path: Path,
+    from_version: int,
+    *,
+    check_space: bool = True,
+    backup_space_paid: dict[int, int] | None = None,
 ) -> Path:
     backup_dir = path.parent / "backups"
     destination = backup_dir / (
@@ -1498,6 +1515,9 @@ def _backup(
             if destination.exists() or destination.is_symlink():
                 raise SchemaBackupError(f"Schema backup already exists at {destination}")
             partial.rename(destination)
+            if backup_space_paid is not None:
+                allocation = destination.stat()
+                backup_space_paid[allocation.st_dev] = allocation.st_blocks * 512
             # Persist the published name and the backup directory if it was just created.
             for directory in (backup_dir, path.parent):
                 try:
@@ -1868,6 +1888,7 @@ def migrate(*, caller: str = "cli") -> None:
             ):
                 pending_backup = None
             backup_path = pending_backup
+            backup_space_paid: dict[int, int] = {}
             make_backup = not fresh and bool(steps) and backup_path is None
             if make_backup:
                 _discard_staged_backup(path)
@@ -1877,7 +1898,13 @@ def migrate(*, caller: str = "cli") -> None:
                 _lock_phase(lock_descriptor, "backing up")
                 try:
                     backup_path = str(
-                        _backup(connection, path, current, check_space=False)
+                        _backup(
+                            connection,
+                            path,
+                            current,
+                            check_space=False,
+                            backup_space_paid=backup_space_paid,
+                        )
                         if OWNERSHIP in steps
                         else _backup(connection, path, current)
                     )
@@ -1942,7 +1969,9 @@ def migrate(*, caller: str = "cli") -> None:
                                     str(error), step="verify version 1"
                                 ) from error
                     if step == OWNERSHIP and (current != 1 or repair_baseline):
-                        _check_ownership_space(connection, path)
+                        _check_ownership_space(
+                            connection, path, backup_space_paid=backup_space_paid
+                        )
                     if step.transactional:
                         connection.execute("BEGIN IMMEDIATE")
                     if (

@@ -693,6 +693,37 @@ def test_status_reads_a_database_from_before_the_migration(tmp_path, monkeypatch
     assert "target_kind" not in columns
 
 
+@pytest.mark.parametrize("state", ["newer", "started"])
+def test_cli_status_reads_when_schema_history_blocks_writes(setup_engine, monkeypatch, state):
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.cli.commands.decisions import decisions
+    from cli_agent_orchestrator.clients import schema_migrations as migrations
+
+    _, _, _, store, _, _ = setup_engine
+    _seed(store, _status_rows(datetime.now(timezone.utc)))
+    path = Path(store.sessions.kw["bind"].url.database)
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
+    with sqlite3.connect(path) as connection:
+        connection.execute(migrations.CREATE_RECORD)
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES (?, ?, ?, 'test', 'now', NULL, NULL)",
+            (
+                (migrations.HEAD + 1, "future", "applied")
+                if state == "newer"
+                else (migrations.OWNERSHIP.version, migrations.OWNERSHIP.name, state)
+            ),
+        )
+        with pytest.raises(migrations.SchemaError):
+            migrations.require_writable(connection, path)
+    connection.close()
+    before = path.read_bytes()
+    result = CliRunner().invoke(decisions, ["status"])
+    assert result.exit_code == 0, result.output
+    status = json.loads(result.output)["decider_status"]
+    assert status["available"] and status["deciders"]["fixture"]["counts"]
+    assert path.read_bytes() == before
+
+
 def test_cli_status_counts_match_cli_list(setup_engine, monkeypatch):
     from test.decisions.test_external_controls import package
 
