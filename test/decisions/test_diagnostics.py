@@ -703,7 +703,7 @@ def test_cli_status_reads_when_schema_history_blocks_writes(setup_engine, monkey
     _seed(store, _status_rows(datetime.now(timezone.utc)))
     path = Path(store.sessions.kw["bind"].url.database)
     monkeypatch.setattr(constants, "DATABASE_FILE", path)
-    with sqlite3.connect(path) as connection:
+    with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(migrations.CREATE_RECORD)
         connection.execute(
             "INSERT INTO cao_schema_migrations VALUES (?, ?, ?, 'test', 'now', NULL, NULL)",
@@ -715,7 +715,6 @@ def test_cli_status_reads_when_schema_history_blocks_writes(setup_engine, monkey
         )
         with pytest.raises(migrations.SchemaError):
             migrations.require_writable(connection, path)
-    connection.close()
     before = path.read_bytes()
     result = CliRunner().invoke(decisions, ["status"])
     assert result.exit_code == 0, result.output
