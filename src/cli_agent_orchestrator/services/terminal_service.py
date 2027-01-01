@@ -66,6 +66,7 @@ from cli_agent_orchestrator.clients.database import (
     LAUNCH_TARGET_KINDS,
     SPAWN_PRIMITIVES,
     SpawnEdgeInput,
+    TerminalRecordCorruptError,
     close_open_edges_for_terminal,
     count_runtime_allocated_terminals,
     create_inbox_message,
@@ -840,25 +841,18 @@ def _failed_replay_error(
         get_terminal(terminal_id)
     except ValueError:
         return IdempotentCreateFailed(message)
+    except TerminalRecordCorruptError as exc:
+        # The row exists, so it was retained, but a DELETE reads it and fails too.
+        return IdempotentCreateFailed(
+            f"{message}; its terminal record was retained but cannot be deleted until it "
+            f"is repaired: {exc}",
+            terminal_id=terminal_id,
+        )
     return IdempotentCreateFailed(
         f"{message}; its terminal record was retained because provider cleanup was "
         "deferred: delete it using this terminal_id",
         terminal_id=terminal_id,
     )
-
-
-class TerminalRecordCorruptError(Exception):
-    """A stored terminal row exists but does not satisfy the ``Terminal`` model.
-
-    Review on PR #634. Raised in place of the bare pydantic
-    ``ValidationError`` so the failure cannot be mistaken for a client error:
-    ``ValidationError`` subclasses ``ValueError``, so letting it escape would
-    surface as 400 from ``create_session`` and 404 from
-    ``create_terminal_in_session`` -- both of which blame the caller for a
-    corrupt server-side row. As a plain ``Exception`` it reaches each
-    endpoint's catch-all and is reported as a 500, which is what a
-    server-data fault is, and needs no new ``except`` arm to do it.
-    """
 
 
 # Upper bound (bytes) on a single offset-ranged read of a terminal log
@@ -3194,9 +3188,9 @@ async def _create_terminal_unguarded(
             _repair_damaged_initial_delivery(existing_terminal_id)
             try:
                 row = get_terminal(existing_terminal_id)
-            except ValueError as exc:
-                # A row that is there but cannot be read raises a ValueError too
-                # (a JSONDecodeError is one). Only a missing row is absent: for
+            except (ValueError, TerminalRecordCorruptError) as exc:
+                # A row that is there but cannot be read raises
+                # TerminalRecordCorruptError. Only a missing row is absent: for
                 # the other one the worker may be live, and a second one would
                 # run the same task.
                 if existing_terminal_id in list_terminal_ids():
@@ -3866,8 +3860,8 @@ async def _create_terminal_unguarded(
         # Step 1c: a Kiro launch must name an agent kiro-cli will load. kiro-cli
         # does not refuse an unknown --agent; it starts its built-in kiro_default
         # with every built-in tool (#1074). Refused here, before any window or
-        # row exists, from the launch cwd (workspace agents live under it). The
-        # provider re-checks the pane header before any task is typed.
+        # row exists, like a workspace agent of the same name, which would win
+        # (#1130). The provider re-checks the header before any task is typed.
         # Provisional (#1074): installed launches refuse rather than warn.
         #
         # A Kiro helper replaces this check (#1167 Phase 2): it has no installed
@@ -3904,8 +3898,7 @@ async def _create_terminal_unguarded(
                 # #1167: from the same cwd and env, a v3 launch needs the default
                 # Kiro home, an installed agent file that passes the validator
                 # for this launch's grant, and a workspace whose .kiro/ v3 would
-                # not load as configuration. First, so a missing file refuses
-                # with the v3 install remedy rather than the v2 resolver's.
+                # not load as configuration. It covers the v2 check below.
                 from cli_agent_orchestrator.services import install_service
 
                 await asyncio.to_thread(
@@ -3917,9 +3910,13 @@ async def _create_terminal_unguarded(
                     kiro_v3_admission.schema,
                     Path(install_service.KIRO_AGENTS_DIR),
                 )
-            await asyncio.to_thread(
-                require_kiro_agent_resolves, agent_profile, resolved_working_directory, check_env
-            )
+            else:
+                await asyncio.to_thread(
+                    require_kiro_agent_resolves,
+                    agent_profile,
+                    resolved_working_directory,
+                    check_env,
+                )
 
         # Normalize the session name BEFORE anything keys off it: the lifecycle
         # lock below is per session NAME, so it must be taken on the SAME string
@@ -5818,6 +5815,7 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
 
     Raises:
         ValueError: No terminal row has this id.
+        TerminalRecordCorruptError: The row exists but cannot be read.
         TerminalReattachError: The backend has no pipe-pane, the row is not
             eligible, or the window cannot be proven to be this terminal's.
     """
@@ -5827,9 +5825,12 @@ def reattach_terminal(terminal_id: str, *, adopt: bool = False) -> Dict[str, Any
             "this backend delivers output through its own events; there is no pipe to re-attach"
         )
 
-    row = next((r for r in list_all_terminals() if r.get("id") == terminal_id), None)
+    # This terminal's row only: another terminal's damaged row must not fail it.
+    row = get_terminal_metadata(terminal_id)
     if row is None:
         raise ValueError(f"Terminal '{terminal_id}' not found")
+    kept = get_kept_terminal(terminal_id)
+    row["kept_until"] = kept["kept_until"] if kept is not None else None
     session_name = str(row.get("tmux_session") or "")
     window_name = str(row.get("tmux_window") or "")
     if not session_name or not window_name:
@@ -6484,7 +6485,7 @@ def inbox_draft_pending(terminal_id: str) -> Optional[bool]:
     """
     try:
         provider = provider_manager.get_provider(terminal_id)
-    except ValueError:
+    except (ValueError, TerminalRecordCorruptError):
         return False
     if getattr(provider, "requires_whole_draft_for_inbox", False) is not True:
         return False
@@ -7867,7 +7868,12 @@ def with_live_status(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def get_terminal(terminal_id: str) -> Dict:
-    """Get terminal data."""
+    """Get terminal data.
+
+    Raises:
+        ValueError: the terminal has no stored row.
+        TerminalRecordCorruptError: the row exists but cannot be read.
+    """
     try:
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
@@ -8095,6 +8101,8 @@ def send_input(
     sender_id: str | None = None,
     orchestration_type: OrchestrationType | None = None,
     redelivery: bool = False,
+    *,
+    allow_failed_turn: bool = False,
     frozen_memory: str | None = None,
 ) -> bool:
     """Send input to terminal via tmux paste buffer.
@@ -8106,7 +8114,7 @@ def send_input(
     dispatch, whose boundary is 0, would read as ``"success": 0``. A caller that
     must later prove the terminal produced output FOR THIS SEND (the deferred
     initial-message path) calls ``dispatch_input`` directly and keeps the
-    boundary it returns.
+    boundary it returns. ``allow_failed_turn`` is described there too.
     """
     dispatch_input(
         terminal_id,
@@ -8116,6 +8124,7 @@ def send_input(
         orchestration_type=orchestration_type,
         redelivery=redelivery,
         frozen_memory=frozen_memory,
+        allow_failed_turn=allow_failed_turn,
     )
     return True
 
@@ -8154,7 +8163,51 @@ def _pane_back_at_shell(provider: Any, metadata: Dict[str, Any]) -> Optional[str
     return None
 
 
-def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str, Any]) -> None:
+def _runs_after_failed_turn(provider: Any, metadata: Dict[str, Any]) -> bool:
+    """Return True only when an ERROR is a failed turn of a CLI that still runs (#2132).
+
+    Needs both the provider's word that the ERROR is the agent's own turn report
+    (``error_is_failed_turn``) and a foreground process that is one of the
+    provider's ``foreground_commands`` and not the pre-launch shell. Fails
+    closed: a lookup that raises, or returns nothing or any other name, is
+    False, and the caller refuses as for every other ERROR (#1018).
+    """
+    if getattr(provider, "error_is_failed_turn", False) is not True:
+        return False
+    return _cli_in_foreground(provider, metadata)
+
+
+def _cli_in_foreground(provider: Any, metadata: Dict[str, Any]) -> bool:
+    """Return True only when the pane's foreground process is exactly the provider's CLI."""
+    try:
+        current = get_backend().get_pane_current_command(
+            metadata["tmux_session"], metadata["tmux_window"]
+        )
+    except Exception as exc:  # noqa: BLE001 - no answer is not proof that the CLI runs
+        logger.warning(
+            "Could not read the pane's foreground process after a failed turn (%r); "
+            "refusing input",
+            exc,
+        )
+        return False
+    shells = (provider.shell_baseline, metadata.get("shell_command"))
+    if current in provider.foreground_commands and current not in shells:
+        return True
+    logger.info(
+        "Refusing input after a failed turn: the pane's foreground process is %r, not one of %s",
+        current,
+        sorted(provider.foreground_commands),
+    )
+    return False
+
+
+def _refuse_if_provider_gone(
+    terminal_id: str,
+    provider: Any,
+    metadata: Dict[str, Any],
+    allow_failed_turn: bool = False,
+    passed_error: bool = False,
+) -> bool:
     """Raise ``TerminalInputBlockedError`` unless the terminal can safely receive typed input.
 
     Called immediately before the keystroke is sent (#1018). Two independent
@@ -8163,19 +8216,35 @@ def _refuse_if_provider_gone(terminal_id: str, provider: Any, metadata: Dict[str
     1. The monitor's current status is ERROR -- the same guard that already ran
        at the top of ``dispatch_input``, re-read now because the first read is
        stale by the time we type (the reporter measured 150 ms between readiness
-       and ERROR, and 700 ms more before the send).
+       and ERROR, and 700 ms more before the send). With ``allow_failed_turn``,
+       an ERROR that ``_runs_after_failed_turn`` accepts does not refuse. The
+       pane's foreground process must then be the CLI itself, also when the status
+       left ERROR after the first guard let the send through (``passed_error``).
     2. The pane's foreground process is the shell that was running before the
        CLI launched. This does not consult the provider's own ``get_status`` or
        its ``_initialized`` flag, so it holds during startup, after a restart,
        and for every provider that records a baseline, whatever its frame parser
        made of the pane.
+
+    Returns True when it let an ERROR through, else False.
     """
-    if status_monitor.get_status(terminal_id) == TerminalStatus.ERROR:
+    failed_turn = status_monitor.get_status(terminal_id) == TerminalStatus.ERROR
+    if failed_turn:
+        if not (allow_failed_turn is True and _runs_after_failed_turn(provider, metadata)):
+            raise ProviderExitedInputBlockedError(
+                f"Terminal {terminal_id} provider is in ERROR state "
+                "(provider process may have exited). Refusing to deliver input."
+            )
+    elif passed_error and not _cli_in_foreground(provider, metadata):
         raise ProviderExitedInputBlockedError(
-            f"Terminal {terminal_id} provider is in ERROR state "
-            "(provider process may have exited). Refusing to deliver input."
+            f"Terminal {terminal_id} left ERROR, but its foreground process could not be "
+            "confirmed as the provider's CLI. Refusing to deliver input."
         )
+    if failed_turn or passed_error:
+        # The CLI's own name was just read; another read could only accept more names.
+        return failed_turn
     _refuse_if_pane_back_at_shell(terminal_id, provider, metadata)
+    return False
 
 
 def _refuse_if_pane_back_at_shell(
@@ -8244,15 +8313,20 @@ class DispatchBoundarySamples:
         return self.before_preparation if self.before_write is not None else None
 
 
-def _mark_dispatched(provider: BaseProvider, redelivery: bool) -> None:
+def _mark_dispatched(
+    provider: BaseProvider, redelivery: bool, after_failed_turn: bool = False
+) -> None:
     """Tell ``provider`` that CAO sends it input.
 
     :param provider: The terminal's provider.
     :param redelivery: The input re-sends the dispatch that CAO still waits on, so it starts
         no new logical turn.
+    :param after_failed_turn: The guard let the input through after a failed turn.
     """
     if redelivery:
         provider.mark_redelivery_received()
+    elif after_failed_turn:
+        provider.mark_failed_turn_retry()
     else:
         provider.mark_input_received()
 
@@ -8269,6 +8343,8 @@ def dispatch_input(
     refuse_if_waiting: bool = False,
     typed_text: str | None = None,
     published: Sequence[tuple[str, str]] | None = None,
+    *,
+    allow_failed_turn: bool = False,
 ) -> int:
     """Send input to terminal via tmux paste buffer and return its dispatch boundary.
 
@@ -8317,9 +8393,18 @@ def dispatch_input(
     ``refuse_if_waiting`` refuses the input while the agent waits for an answer: by
     its status or, where the backend supplies that, by a dialog on the screen.
 
+    A terminal in ERROR refuses the input. ``allow_failed_turn`` makes one exception:
+    the provider reported a failed turn and still runs (``_runs_after_failed_turn``,
+    #2132). One caller sets it: ``api.main.send_terminal_input``, for a request with
+    ``allow_failed_turn=true`` and neither a sender nor an orchestration type, which
+    the web dashboard sends. A send that CAO or an agent makes must not: a task typed
+    again after its turn failed would run twice. So it has no effect with an
+    orchestration type and excludes ``redelivery``.
+
     Raises:
-        TerminalRowMissingError: The terminal has no metadata row. It is both
-            a ``ValueError`` and an ``InputNotSentError``.
+        TerminalRowMissingError: The terminal has no metadata row, or ``redelivery``
+            and ``allow_failed_turn`` are both set. It is both a ``ValueError`` and
+            an ``InputNotSentError``.
         TerminalInputBlockedError: The terminal refused input (a prompt, a
             pending identity check, or a provider that exited).
         TerminalNotFoundError: The backend could not resolve the pane.
@@ -8330,9 +8415,14 @@ def dispatch_input(
         Exception: Any other failure in or after the send call, when some or
             all of the text may have reached the terminal.
     """
+    if orchestration_type is not None:
+        allow_failed_turn = False
+    passed_error = False
     # Set just before the backend's send call: a failure before it typed nothing.
     sending = False
     try:
+        if redelivery and allow_failed_turn:
+            raise ValueError("A redelivery cannot be allowed after a failed turn")
         metadata = get_terminal_metadata(terminal_id)
         if not metadata:
             raise TerminalRowMissingError(f"Terminal '{terminal_id}' not found")
@@ -8364,11 +8454,15 @@ def dispatch_input(
             # tells the deferred-init path this is a dead worker to tear down,
             # not a prompt to leave for the operator (#1018 review).
             if current_status == TerminalStatus.ERROR:
-                raise ProviderExitedInputBlockedError(
-                    f"Terminal {terminal_id} provider is in ERROR state "
-                    "(provider process may have exited). Refusing to deliver input.",
-                    reason=TerminalInputBlockedReason.PROVIDER_ERROR,
+                passed_error = allow_failed_turn is True and _runs_after_failed_turn(
+                    provider, metadata
                 )
+                if not passed_error:
+                    raise ProviderExitedInputBlockedError(
+                        f"Terminal {terminal_id} provider is in ERROR state "
+                        "(provider process may have exited). Refusing to deliver input.",
+                        reason=TerminalInputBlockedReason.PROVIDER_ERROR,
+                    )
 
             # Any orchestration type is machine-originated input (#896): an inbox
             # delivery is just as much so as an assign, and the dialog cannot
@@ -8477,7 +8571,9 @@ def dispatch_input(
         # lookup is the slow step; the cost is that a refused send has
         # consumed the terminal's one-time memory block (#1018 review, P3-3).
         # A refusal here raises before any of that bookkeeping runs.
-        _refuse_if_provider_gone(terminal_id, provider, metadata)
+        after_failed_turn = _refuse_if_provider_gone(
+            terminal_id, provider, metadata, allow_failed_turn, passed_error
+        )
 
         # Check how many Enter keys the provider needs after paste
         enter_count = provider.paste_enter_count if provider else 1
@@ -8491,10 +8587,14 @@ def dispatch_input(
         # A provider that assumes PROCESSING on dispatch is marked first: a poll right after
         # notify_input_sent re-checks that PROCESSING with the provider, which must already
         # wait for this message's turn, not read the last turn's answer as COMPLETED.
+        # After a failed turn every provider is handled so: a caller that waits for this
+        # message would take the last turn's ERROR, still cached, as its failure (#2132).
         mark_first = False
-        if provider is not None and provider.assume_processing_on_dispatch is True:
+        if provider is not None and (
+            provider.assume_processing_on_dispatch is True or after_failed_turn is True
+        ):
             mark_first = True
-            _mark_dispatched(provider, redelivery)
+            _mark_dispatched(provider, redelivery, after_failed_turn is True)
             status_monitor.notify_input_sent(terminal_id, assume_processing=True)
         else:
             status_monitor.notify_input_sent(terminal_id)

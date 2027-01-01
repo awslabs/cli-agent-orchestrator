@@ -67,6 +67,11 @@ padding were omitted. Drafts were inserted with `tmux paste-buffer -p`.
 When text is in the composer, the shortcuts hint disappears. The footer can
 then be empty or show only the right-aligned model name.
 
+`agy_composer_mode_hint.txt` is not one of these captures. It is copied from the
+pane text published in issue #2203 (`agy` 1.6.6, Linux), with the 40-column rules
+shown there. After a finished turn, `agy` left a grey mode hint in its empty
+composer, above the shortcuts footer. Without colours, the hint looks like a draft.
+
 ## Qwen Code composer (issue #1494)
 
 The six Ask-permissions fixtures came from Qwen Code 0.28.0 on Linux x86-64,
@@ -123,6 +128,36 @@ directory suffix with `sample` to preserve column widths.
   MSG1 in the default box and band respectively. In `17_working`, the
   interrupt hint `⟦esc⟧` above the box is visible while the status row still
   shows `π`. The hint disappears after the reply in `17_empty`.
+
+## Cursor CLI composer (issue #1494)
+
+The `cursor_cli_composer_*.txt` files are `tmux capture-pane -p` snapshots of
+Cursor CLI 2026.12.23-045d656, taken on macOS with tmux 3.8a on 2026-12-29. The
+CLI ran as `cursor-agent --force --approve-mcps`. The pane was 110x40, except
+for `narrow` (34x40). Rows above the last `Cursor Agent` banner and blank rows
+at the end are omitted, folder paths are replaced, and one row of `slash_picker`
+that named a local skill now reads `/sample-skill`.
+
+Drafts were inserted with `tmux paste-buffer -p -r`, or typed with `send-keys`
+for `draft`, `slash_picker` and `model_picker`. Enter was sent only to open the list in `model_picker`.
+
+| File | Shows |
+|------|-------|
+| `empty` | a new session with the `Plan, search, build anything` placeholder |
+| `draft`, `multiline`, `wrapped`, `narrow` | one line; four lines with an indented and a blank one; one line over three rows; a folder row that wraps |
+| `transcript_only`, `transcript_and_draft` | a finished turn, then the same message pasted again |
+| `collapsed`, `collapsed_with_text` | 35 pasted lines shown as `[Pasted text #1 +35 lines]`, then with text after them |
+| `clipped` | 12 pasted lines, of which Cursor shows the last six |
+| `blank_tail` | one line of text and eight newlines: a bare `→`, with the text hidden above |
+| `working`, `working_with_draft` | a running turn, first with an empty box and then with a draft in it |
+| `slash_picker`, `model_picker` | `/mod` typed; the `/model` list, with the box still visible |
+| `trust_dialog` | `Workspace Trust Required`, before the box exists |
+
+- A draft in the box hides `ctrl+c to stop` during a turn. Only the spinner row,
+  which has a one-space indent, then shows that Cursor is working.
+- Cursor counts lines, not newlines: 35 lines without a final newline read `+35`.
+- No approval dialog was captured, because `--force` approves every tool call.
+  The test for a dialog above the box edits a capture.
 
 ## Status-area fixtures (PR #975, P2-1)
 

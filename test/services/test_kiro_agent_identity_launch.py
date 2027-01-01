@@ -42,6 +42,7 @@ from cli_agent_orchestrator.providers.kiro_cli import KiroCliProvider
 from cli_agent_orchestrator.providers.kiro_identity import KiroAgentIdentityError
 from cli_agent_orchestrator.services import install_service, session_env, terminal_service
 from cli_agent_orchestrator.services.terminal_service import create_terminal
+from cli_agent_orchestrator.utils.tool_mapping import kiro_agent_tools
 
 _MODULE = "cli_agent_orchestrator.services.terminal_service"
 
@@ -148,7 +149,7 @@ class TestBeforeLaunch:
         # The searched directories are in the server log, never in the message.
         assert str(agent_dirs.root) not in message
         logged = "\n".join(r.getMessage() for r in caplog.records)
-        assert str(agent_dirs.installed) in logged and str(agent_dirs.cwd) in logged
+        assert str(agent_dirs.installed) in logged
         _assert_nothing_allocated(allocation)
 
     @pytest.mark.asyncio
@@ -165,13 +166,42 @@ class TestBeforeLaunch:
         allocation.provider.initialize.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_a_workspace_agent_resolves_from_the_launch_cwd(self, agent_dirs, allocation):
+    @pytest.mark.parametrize("installed", [True, False])
+    async def test_a_workspace_agent_of_the_same_name_is_refused_before_any_allocation(
+        self, agent_dirs, allocation, installed
+    ):
+        """kiro-cli would run it instead of the installed one, under the same header (#1130)."""
+        if installed:
+            (agent_dirs.installed / "developer.json").write_text("{}")
         workspace = agent_dirs.cwd / ".kiro" / "agents"
         workspace.mkdir(parents=True)
         (workspace / "developer.json").write_text("{}")
 
-        await _create(agent_dirs)
+        with pytest.raises(KiroAgentIdentityError) as excinfo:
+            await _create(agent_dirs)
 
+        assert excinfo.value.kind == "workspace_agent"
+        _assert_nothing_allocated(allocation)
+
+    @pytest.mark.asyncio
+    async def test_a_bounded_launch_is_refused_too(self, agent_dirs, allocation):
+        tools = ["fs_read"]
+        rendered = kiro_agent_tools(tools)
+        (agent_dirs.installed / "developer.json").write_text(json.dumps({"tools": rendered}))
+        workspace = agent_dirs.cwd / ".kiro" / "agents"
+        workspace.mkdir(parents=True)
+        spec = workspace / "team.json"
+        spec.write_text(json.dumps({"name": "developer", "tools": ["*"]}))
+        caller = {"id": "dcba8765", "provider": "claude_code", "allowed_tools": ["*"]}
+
+        with patch(f"{_MODULE}.get_terminal_metadata", return_value=caller):
+            with pytest.raises(KiroAgentIdentityError) as excinfo:
+                await _create(agent_dirs, allowed_tools=tools, caller_id="dcba8765")
+            assert excinfo.value.kind == "workspace_agent"
+            _assert_nothing_allocated(allocation)
+
+            spec.write_text(json.dumps({"name": "reviewer", "tools": ["*"]}))
+            await _create(agent_dirs, allowed_tools=tools, caller_id="dcba8765")
         allocation.providers.create_provider.assert_called_once()
 
     @pytest.mark.asyncio

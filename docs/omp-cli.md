@@ -119,6 +119,73 @@ row). OMP reports `idle` once more as it accepts the paste, the tail of the
 previous screen can still look ready, and an earlier turn's `done` or `error`
 is no verdict for the new one.
 
+A retry from the web dashboard after a failed turn needs OMP 18.8.7 or later with
+`terminal.programStatus` on (the default), because CAO relies on OMP's own reports.
+
+After a failed turn, OMP reports `error` and still runs. CAO then types a
+message from the web dashboard if all of the conditions below hold. The dashboard
+asks for this with `allow_failed_turn=true` on `POST /terminals/<terminal-id>/input`,
+and nothing else in CAO sets it. The parameter is for a person's direct send: an
+agent-side caller must not set it. CAO cannot check that: any client with write
+scope can set it. With an `orchestration_type` or a `sender_id` it has no effect.
+
+- The latest report is `error` with `app=omp`, and CAO received it after it
+  finished starting the CLI, or after the last `cao-server` restart.
+- CAO has not seen the pane back at its shell since that report. CAO looks for the
+  shell only when new output arrives or while the status is `PROCESSING`. If the CLI
+  exits and a new process named `omp` takes the pane before such a
+  check, the old report still counts, and the text goes to that process, never to
+  the shell.
+- tmux names the pane's foreground process exactly `omp`. An npm install may show
+  as `bun`. CAO refuses that name, because `bun` is a general runtime.
+
+If OMP sends no `working`, `error` or `blocked` report within 15 seconds of that
+message (a slash command, a swallowed paste, a slow start), the next status read
+gives `ERROR`. Another message sent within those 15 seconds restarts the wait.
+After that `ERROR`:
+
+- The next `done` report lifts the `ERROR`. An `idle` report lifts it only if OMP
+  already sent an `idle` since the message. OMP sends the first one as it accepts the
+  message, and the turn can start right after it. Several `idle` reports that CAO
+  reads in one chunk of output count as one.
+- If you then start a turn by hand in the pane, the status depends on the message. If
+  OMP sent an `idle` since the message, the turn's own `idle` lifts the `ERROR`, and the
+  status reads `COMPLETED` while the turn runs. If OMP never accepted the message, the
+  status stays `ERROR` until the turn ends or asks something.
+- A `working` report does not lift the `ERROR`. The status stays `ERROR` until the
+  turn ends or asks something.
+- CAO types nothing more until OMP sends a new `error` report or leaves `ERROR`.
+
+Known limit: CAO assumes that OMP sends one `idle` for each message it accepts, and it
+ignores only the first `idle` after the latest message. If you send a second message
+within the 15 seconds and OMP accepts both only after the wait, the second `idle` lifts
+the `ERROR`. The status then reads `COMPLETED` while the turn runs, and CAO can type
+an inbox message into that turn. The same happens if OMP sends two `idle` reports for
+one message.
+
+If a late `working` report arrives before any status read gave `ERROR`, the status
+stays `PROCESSING` until the turn ends or asks something.
+
+CAO knows when it read a report, but not when OMP wrote the report. An `error` report
+from the failed turn can therefore reach CAO after CAO sent the new message. That
+old report ends the 15-second wait. The status can then read `ERROR`, or `COMPLETED`
+if an `idle` report follows, before the new turn starts.
+
+A send whose write to tmux fails also uses up the exception for that failed turn.
+
+All other text sends are refused in `ERROR`. Special keys, such as those from
+`POST /terminals/<terminal-id>/key`, are still sent in `ERROR`. CAO refuses them only
+when the pane is back at its launch shell.
+
+- `assign`, `handoff` and CAO's own `/exit` are refused.
+- A queued inbox message waits while the terminal reads `ERROR`. If the turn fails
+  after the inbox read the status and before it types, the message is marked
+  `FAILED` and is not sent again.
+- `cao worker send`, the terminal UI, the `answer_user_prompt` MCP tool and an API
+  request without `allow_failed_turn=true` are refused.
+- `cao session send` checks the status itself and sends only to a terminal in
+  `IDLE` or `COMPLETED`.
+
 OMP writes these reports from 18.8.7, while `terminal.programStatus` is on (the
 default; CAO keeps the user's setting). Without them, CAO decides from the
 screen markers below. A spinner status row then stays live until a later `π`

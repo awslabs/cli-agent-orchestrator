@@ -1261,8 +1261,9 @@ export const api = {
   // Both wait out the server, which can hold text or a key back for up to 90 s
   // after someone typed in the terminal (herdr-app). A page that gives up first
   // can't say whether the text arrived.
+  /** Text that a person typed. Only this function sets allow_failed_turn; no automation may call it. */
   sendInput: (id: string, message: string, refuseIfWaiting = false) =>
-    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}`, { method: 'POST', timeoutMs: 95_000 }),
+    fetchJSON<{ success: boolean }>(`/terminals/${id}/input?message=${encodeURIComponent(message)}${refuseIfWaiting ? '&refuse_if_waiting=true' : ''}&allow_failed_turn=true`, { method: 'POST', timeoutMs: 95_000 }),
   /** Press one key by its tmux name, such as `Escape`, `Up` or `C-c`. */
   sendKey: (id: string, key: string) =>
     fetchJSON<{ success: boolean }>(`/terminals/${encodeURIComponent(id)}/key?key=${encodeURIComponent(key)}`, { method: 'POST', timeoutMs: 95_000 }),

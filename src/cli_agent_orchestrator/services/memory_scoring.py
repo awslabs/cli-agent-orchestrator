@@ -90,6 +90,8 @@ def score_memory(
     """
     if now is None:
         now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     if updated_at.tzinfo is None:
         updated_at = updated_at.replace(tzinfo=timezone.utc)
 
@@ -99,7 +101,8 @@ def score_memory(
     n = max(0, int(access_count))
     usage = min(1.0, math.log1p(n) / math.log1p(USAGE_NORMALISER))
 
-    bm25 = max(0.0, min(1.0, float(bm25_norm)))
+    raw_bm25 = float(bm25_norm)
+    bm25 = 0.0 if math.isnan(raw_bm25) else max(0.0, min(1.0, raw_bm25))
 
     return W_BM25 * bm25 + W_RECENCY * recency + W_USAGE * usage
 
