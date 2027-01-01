@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from cli_agent_orchestrator.models.agent_profile import AgentProfile
 
 from cli_agent_orchestrator.agent_plugins.mcp_delivery import with_plugin_mcp as _with_plugin_mcp
-from cli_agent_orchestrator.backends.base import TerminalReplyTimeoutError
+from cli_agent_orchestrator.backends.base import InputNotSentError, TerminalReplyTimeoutError
 from cli_agent_orchestrator.backends.registry import get_backend
 from cli_agent_orchestrator.constants import CAO_HOME_DIR
 from cli_agent_orchestrator.models.provider_context import (
@@ -998,7 +998,8 @@ class ClaudeCodeProvider(BaseProvider):
         :param payload: The complete task including any initial memory.
         :param pre_write_hook: Sample output immediately before the first possible byte.
         :param connection: A socket already connected by the dispatching caller.
-        :raises SocketPreWriteError: No write was attempted.
+        :raises SocketPreWriteError: The socket was unavailable before the write.
+        :raises InputNotSentError: The frame cannot be encoded as UTF-8.
         :raises OSError: Delivery is uncertain once sendall starts.
         """
         with contextlib.ExitStack() as resources:
@@ -1010,7 +1011,10 @@ class ClaudeCodeProvider(BaseProvider):
                 "message": {"role": "user", "content": payload},
                 "priority": "next",
             }
-            data = (json.dumps(frame, ensure_ascii=False) + "\n").encode()
+            try:
+                data = (json.dumps(frame, ensure_ascii=False) + "\n").encode()
+            except UnicodeEncodeError as exc:
+                raise InputNotSentError("Claude Code inbox message is not valid UTF-8") from exc
             if pre_write_hook is not None:
                 pre_write_hook()
             sock.sendall(data)

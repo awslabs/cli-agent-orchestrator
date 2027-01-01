@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 import pyte
 import pytest
 
+from cli_agent_orchestrator.backends.base import InputNotSentError
 from cli_agent_orchestrator.models.agent_profile import (
     AgentProfile,
     ContainerConfig,
@@ -1701,12 +1702,14 @@ def test_socket_programming_errors_do_not_trigger_paste(failure):
             hook.side_effect = OSError("sampling failed")
         elif failure == "connect":
             sock.connect.side_effect = ValueError("invalid address")
-        expected = {"encoding": UnicodeEncodeError, "hook": OSError, "connect": ValueError}
+        expected = {"encoding": InputNotSentError, "hook": OSError, "connect": ValueError}
         with pytest.raises(expected[failure]) as caught:
             provider.send_orchestrated_via_socket(
                 "\ud800" if failure == "encoding" else "task", hook
             )
         assert type(caught.value) is expected[failure]
+        if failure == "encoding":
+            hook.assert_not_called()
         sock.sendall.assert_not_called()
 
 

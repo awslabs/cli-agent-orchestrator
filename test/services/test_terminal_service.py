@@ -97,6 +97,23 @@ def test_socket_dispatch_and_manual_answer(socket_dispatch, kind):
     sock.sendall.assert_called_once()
 
 
+def test_socket_rejects_unencodable_input_before_write(socket_dispatch):
+    """Report a lone surrogate as unsent without implying the terminal is missing.
+
+    :param socket_dispatch: Claude provider with a connected socket and a paste backend.
+    """
+    provider, sock, backend = socket_dispatch
+    with pytest.raises(InputNotSentError) as error:
+        service.dispatch_input(
+            "worker", "\ud800", orchestration_type=OrchestrationType.ASSIGN, frozen_memory=""
+        )
+    assert type(error.value) is InputNotSentError
+    assert isinstance(error.value.__cause__, UnicodeEncodeError)
+    assert not provider.last_dispatch_used_socket
+    sock.sendall.assert_not_called()
+    backend.send_keys.assert_not_called()
+
+
 def test_socket_fallback_retains_memory_and_protects_draft(socket_dispatch):
     """The operator's draft blocks fallback and the retry still receives the memory once."""
     provider, sock, backend = socket_dispatch
