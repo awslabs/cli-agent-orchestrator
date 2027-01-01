@@ -5,15 +5,17 @@ import json
 import multiprocessing
 import os
 import sqlite3
+import traceback
 from contextlib import closing
 from pathlib import Path
 from test.clients.test_journal_task_backlog_ownership import register_test_ownership
 from test.clients.test_schema_upgrade_from_releases import release_db  # noqa: F401
-from test.clients.test_schema_upgrade_from_releases import APPROVED_AT, PLAN_ID
+from test.clients.test_schema_upgrade_from_releases import APPROVED_AT, PLAN_ID, SCHEMAS
 from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
+from sqlalchemy.exc import OperationalError
 
 from cli_agent_orchestrator.cli.commands.db import db
 from cli_agent_orchestrator.clients import database
@@ -285,6 +287,63 @@ def test_backup_includes_a_write_between_snapshot_and_upgrade(release_db, monkey
         assert copy.execute("SELECT id FROM cao_events").fetchall() == [("in-between",)]
 
 
+@pytest.mark.parametrize("case", ["shared", "separate-backup", "low-before", "low-after"])
+def test_upgrade_checks_space_with_credit_only_for_its_own_backup(release_db, monkeypatch, case):
+    with closing_transaction(sqlite3.connect(release_db)) as connection:
+        connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
+    before = release_db.read_bytes()
+    backup_dir = release_db.parent / "backups"
+    backup_dir.mkdir()
+    separate = case == "separate-backup"
+    original_stat = Path.stat
+
+    def stat(path, **kwargs):
+        actual = original_stat(path, **kwargs)
+        if separate and (path == backup_dir or path.parent == backup_dir):
+            return SimpleNamespace(st_dev=-1, st_mode=actual.st_mode, st_blocks=actual.st_blocks)
+        return actual
+
+    def disk_usage(directory):
+        allocations = sum(original_stat(path).st_blocks * 512 for path in backup_dir.glob("*.db"))
+        size = release_db.stat().st_size
+        if separate:
+            budget = size - allocations if directory == backup_dir else 5 * size
+        else:
+            budget = 6 * size - allocations
+        if (not allocations and case == "low-before") or (allocations and case == "low-after"):
+            budget -= 1
+        return SimpleNamespace(free=budget)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(migrations, "_sqlite_temp_directory", lambda: release_db.parent)
+    monkeypatch.setattr(migrations.shutil, "disk_usage", disk_usage)
+    register_test_ownership(monkeypatch)
+    if case.startswith("low-"):
+        error = (
+            migrations.SchemaBackupError
+            if case == "low-before"
+            else migrations.MigrationFailedError
+        )
+        with pytest.raises(error, match="Insufficient free space"):
+            database.init_db(caller="server")
+        if case == "low-before":
+            assert release_db.read_bytes() == before and not list(backup_dir.iterdir())
+        else:
+            with closing(sqlite3.connect(release_db)) as connection:
+                assert migrations.applied_schema_version(connection) == 1
+        return
+    database.init_db(caller="server")
+    assert len(list(backup_dir.glob("*.db"))) == 1
+    with closing(sqlite3.connect(release_db)) as connection:
+        assert migrations.applied_schema_version(connection) == 2
+
+
+def test_upgrade_guide_uses_version_two_space_rule_for_both_steps():
+    guide = (Path(__file__).parents[2] / "docs/updating.md").read_text()
+    assert "applies to both migration steps and covers temporary files" in guide
+    assert "version 1 upgrade requires twice" not in guide
+
+
 def test_sqlite_temp_directory_uses_sqlite_order(tmp_path, monkeypatch):
     preferred = tmp_path / "sqlite"
     secondary = tmp_path / "tmp"
@@ -417,3 +476,23 @@ def test_needs_you_reconciles_on_restart_and_can_retry(release_db, monkeypatch, 
         conn.execute("UPDATE installation SET mode='shared'")
     with pytest.raises(migrations.MigrationFailedError, match="Shared use is unavailable"):
         database.init_db(caller="server")
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED])
+def test_needs_you_startup_repair_preserves_retryable_sqlite_cause(release_db, monkeypatch, code):
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
+    original = sqlite3.OperationalError("database is locked")
+    original.sqlite_errorcode = code
+
+    def blocked(_):
+        raise OperationalError("probe statement", ("marker-value",), original)
+
+    monkeypatch.setattr(database, "_repair_plan_records", blocked)
+    with pytest.raises(
+        migrations.SchemaRetryableError, match="Stop other database writers and retry"
+    ) as refusal:
+        database.init_db(caller="server")
+    assert refusal.value.__cause__ is original
+    rendered = "".join(traceback.format_exception(refusal.value))
+    assert "probe statement" not in rendered and "marker-value" not in rendered

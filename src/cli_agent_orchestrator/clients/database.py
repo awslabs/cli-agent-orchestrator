@@ -2957,6 +2957,8 @@ def _repair_plan_records(conn: sqlite3.Connection) -> None:
 def _repair_needs_you_after_upgrade(path: Path) -> None:
     from cli_agent_orchestrator.clients.schema_migrations import (
         MigrationFailedError,
+        SchemaRetryableError,
+        _sqlite_cause,
         connect_checked,
     )
 
@@ -2965,6 +2967,15 @@ def _repair_needs_you_after_upgrade(path: Path) -> None:
             conn.execute("BEGIN IMMEDIATE")
             _repair_plan_records(conn)
     except Exception as error:
+        cause = _sqlite_cause(error)
+        if cause is not None and getattr(cause, "sqlite_errorcode", 0) & 0xFF in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            reason = getattr(cause, "sqlite_errorname", type(cause).__name__)
+            raise SchemaRetryableError(
+                f"Needs-you startup repair failed ({reason}). Stop other database writers and retry."
+            ) from cause
         reason = getattr(error, "sqlite_errorname", type(error).__name__)
         raise MigrationFailedError(
             f"Needs-you startup repair failed ({reason}). Correct the problem and restart."

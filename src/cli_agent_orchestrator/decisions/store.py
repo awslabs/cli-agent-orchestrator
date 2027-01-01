@@ -56,7 +56,6 @@ def read_decider_status(
     old one is never migrated. Only labels are selected: no hash, message size or profile.
     """
     from cli_agent_orchestrator import constants
-    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
 
     current = database.as_utc(now) or datetime.now(timezone.utc)
     since = current - timedelta(hours=STATUS_WINDOW_HOURS)
@@ -69,9 +68,9 @@ def read_decider_status(
     path = database_file if database_file is not None else constants.DATABASE_FILE
     deciders: dict[str, dict[str, Any]] = {}
     try:
-        # isolation_level=None: autocommit, so the explicit BEGIN below starts the only
-        # transaction on this connection; nothing it does is a write.
-        with closing(connect_checked(path, mode="ro", isolation_level=None)) as db:
+        with closing(
+            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, isolation_level=None)
+        ) as db:
             # One read transaction, so `last` and `counts` come from the same snapshot.
             db.execute("BEGIN")
             for name, point, outcome, reason, decision_status, created_at in db.execute(
@@ -100,7 +99,7 @@ def read_decider_status(
                 counts = deciders.setdefault(name, {"last": None, "counts": {}})["counts"]
                 label = _count_label(reason, decision_status)
                 counts[label] = counts.get(label, 0) + count
-    except (sqlite3.Error, OSError, RuntimeError):
+    except (sqlite3.Error, OSError):
         # Missing, locked, foreign or pre-decision databases report as unavailable.
         return result
     result.update(available=True, deciders=deciders)

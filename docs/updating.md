@@ -67,9 +67,9 @@ the database. An unrecorded existing database is backed up before the 2.5
 baseline is verified and stamped; future pending upgrades are backed up before
 their first migration. Backups are consistent SQLite snapshots in
 `CAO_HOME_DIR/db/backups/`, with no automatic rotation. CAO refuses an upgrade
-if it cannot make and verify a backup. The version 1 upgrade requires twice
-the database size free. The [version 2 space check](#first-start-with-database-schema-version-2)
-also covers temporary files. A live file copy can omit transactions or WAL data.
+if it cannot make and verify a backup. The [version 2 space check](#first-start-with-database-schema-version-2)
+applies to both migration steps and covers temporary files. A live file copy can omit
+transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. After a newer binary upgrades the
@@ -221,9 +221,12 @@ supports local use only.
 If `db/backups/` is a symbolic link, replace the link with a real folder, then start again.
 
 Have six times the database size free if the database, backup and SQLite temp
-files share a volume. On separate volumes, have three times the size free on the
-database volume and four times free on the SQLite temporary volume. If SQLite
-cannot find a usable temporary directory, set `SQLITE_TMPDIR` to one and retry.
+files share a volume. If SQLite temporary files are on a separate volume, have
+four times the size free there and twice the size free for the database. The volume containing
+`db/backups/` also needs space for one copy of the database.
+If the database and SQLite temporary files share a volume, allow five times the
+size for them together plus the space for the backup. If SQLite cannot find a
+usable temporary directory, set `SQLITE_TMPDIR` to one and retry.
 If the version 2 transaction fails, correct the reported problem and retry the
 current database. An interrupted transaction is rolled back by SQLite.
 
