@@ -18,6 +18,7 @@ from cli_agent_orchestrator.providers.opencode_cli import (
     OpenCodeCliProvider,
 )
 from cli_agent_orchestrator.utils.opencode_cli import detect_opencode_major
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason, start_failure_of
 
 
 def provider(major=2):
@@ -181,9 +182,13 @@ async def test_initialization_probes_v2_and_vetoes_exited_ready_frame():
     ):
         backend.return_value.get_pane_current_command.return_value = "bash"
         backend.return_value.get_history.return_value = "ctrl+p menu"
-        with pytest.raises(ProviderExitedError, match="failed during initialization"):
+        with pytest.raises(ProviderExitedError, match="failed during initialization") as raised:
             await p.initialize()
         assert not p._initialized
+        # its POST /sessions reason: the CLI did not start (Copilot 5116296663's sweep)
+        assert start_failure_of(raised.value) == StartFailure(
+            StartReason.PROVIDER_FAILED, provider="opencode_cli"
+        )
         assert (
             "opencode mini --standalone --agent developer"
             in backend.return_value.send_keys.call_args.args[2]

@@ -667,9 +667,15 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   started) and `unknown`. The provider reasons add `X-CAO-Start-Provider: <provider type>` when
   the raise site knows it, and `provider_not_ready` adds
   `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`: `true` when that provider's readiness
-  wait is `provider_init_timeout` (or a profile's override, or a floor raised to it), `false`
-  when it is a fixed number of seconds the setting does not change. The headers carry only
-  these declared values, never exception text. A keyed replay's `424` (a create whose first try
+  wait is `provider_init_timeout` (or a profile's override of it; a wait of
+  `max(floor, provider_init_timeout)` only while the setting is at least the floor), `false`
+  when it is a fixed number of seconds the setting does not change (a floor above the setting
+  included). With `true`, `X-CAO-Start-Init-Timeout-Seconds: <n>` is the value that wait read,
+  and `X-CAO-Start-Init-Timeout-Setting: server|profile` says where it came from: CAO's
+  `provider_init_timeout`, or the started profile's own. `cursor_cli`, `kiro_cli` and `omp`
+  read only CAO's, so they say `server` whatever the profile sets. A CLI that exited back to the
+  shell during startup (Codex, OpenCode) or whose own config refused it (Codex) is
+  `provider_failed`. The headers carry only these declared values, never exception text. A keyed replay's `424` (a create whose first try
   failed to initialize) says the first try's reason; the `424` of
   `POST /sessions/{session_name}/terminals` (and `:operator`) says it too. Other statuses send
   none of these headers. New codes can be added: a client treats one it does not know as

@@ -816,7 +816,8 @@ class AntigravityCliProvider(BaseProvider):
         # unloadable profile falls back to the 180s default here;
         # _build_agy_command above already raised its own ProviderError on a
         # genuine load failure before this point.
-        init_timeout = self.get_init_timeout(self._try_load_profile())
+        profile = self._try_load_profile()
+        init_timeout = self.get_init_timeout(profile)
         default_ready_timeout = READY_TIMEOUT_FLOOR_S
 
         # Accept the workspace-trust dialog if agy shows one (first launch in an
@@ -834,7 +835,10 @@ class AntigravityCliProvider(BaseProvider):
             raise provider_not_ready_error(
                 f"Antigravity CLI initialization timed out after {ready_timeout} seconds",
                 provider="antigravity_cli",
-                follows_init_timeout=True,
+                # below the floor the wait was the floor: the setting did not set it (F5)
+                follows_init_timeout=init_timeout >= default_ready_timeout,
+                init_timeout=init_timeout,
+                init_timeout_setting=self.init_timeout_setting_of(profile),
             )
 
         self._initialized = True

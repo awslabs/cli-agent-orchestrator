@@ -2270,7 +2270,8 @@ class KimiCliProvider(BaseProvider):
         # ClaudeCodeProvider. Best-effort: a missing/unloadable profile falls
         # back to the server default here; _build_kimi_command below still
         # raises its own ProviderError on a genuine load failure.
-        init_timeout = self.get_init_timeout(self._try_load_profile())
+        profile = self._try_load_profile()
+        init_timeout = self.get_init_timeout(profile)
         # The readiness wait (dialog handler + wait_until_status) keeps its
         # existing 120s floor above the server's provider_init_timeout default
         # (60s) -- first-run setup / concurrent launches routinely exceed 60s.
@@ -2327,7 +2328,10 @@ class KimiCliProvider(BaseProvider):
             raise provider_not_ready_error(
                 f"Kimi CLI initialization timed out after {ready_timeout} seconds",
                 provider="kimi_cli",
-                follows_init_timeout=True,
+                # below the floor the wait was the floor: the setting did not set it (F5)
+                follows_init_timeout=init_timeout >= READY_TIMEOUT_FLOOR_S,
+                init_timeout=init_timeout,
+                init_timeout_setting=self.init_timeout_setting_of(profile),
             )
 
         if self._dialect is KimiDialect.CODE and self._kimi_swarm_requested:

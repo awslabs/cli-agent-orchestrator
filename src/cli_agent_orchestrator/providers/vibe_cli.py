@@ -299,14 +299,22 @@ class VibeCliProvider(BaseProvider):
                 f"Vibe initialization timed out after {timeout}s",
                 provider="vibe",
                 follows_init_timeout=True,
+                init_timeout=timeout,
+                init_timeout_setting=self.init_timeout_setting_of(profile),
             )
         if self._expected_mcp_servers:
             missing = await self._wait_for_mcp_servers(
                 mcp_baseline, max(0.0, deadline - time.monotonic())
             )
             if missing:
-                raise TimeoutError(
-                    f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}"
+                # the same deadline as the readiness wait (Copilot 5116296680: it was a bare
+                # TimeoutError, so a client read it as unknown)
+                raise provider_not_ready_error(
+                    f"Vibe MCP servers failed to register after {timeout}s: {', '.join(missing)}",
+                    provider="vibe",
+                    follows_init_timeout=True,
+                    init_timeout=timeout,
+                    init_timeout_setting=self.init_timeout_setting_of(profile),
                 )
         if self._plugin_mcp_servers:
             missing = await asyncio.to_thread(

@@ -29,6 +29,7 @@ import pytest
 from cli_agent_orchestrator.models.terminal import TerminalStatus
 from cli_agent_orchestrator.providers.base import ProviderExitedError
 from cli_agent_orchestrator.providers.codex import CodexProvider
+from cli_agent_orchestrator.utils.start_failure import StartFailure, StartReason, start_failure_of
 
 BANNER = "  >_ OpenAI Codex (v0.162.1)\n"
 # The composer Codex drew before the account read failed. The startup handler
@@ -90,9 +91,13 @@ class TestCodexExitDuringInitialize:
 
         provider = CodexProvider("1e293d67", "test-session", "window-0", None)
 
-        with pytest.raises(ProviderExitedError, match="exited"):
+        with pytest.raises(ProviderExitedError, match="exited") as raised:
             await provider.initialize()
 
+        # Copilot 5116296663: codex did not start, and POST /sessions says so
+        assert start_failure_of(raised.value) == StartFailure(
+            StartReason.PROVIDER_FAILED, provider="codex"
+        )
         assert provider._initialized is False
         # Only the warm-up echo and the codex launch were typed; no task text.
         assert backend.send_keys.call_count == 2

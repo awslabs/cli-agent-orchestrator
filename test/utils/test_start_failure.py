@@ -48,6 +48,46 @@ def test_the_headers_carry_only_the_declared_fields():
     ).as_headers() == {"X-CAO-Start-Reason": "provider_failed"}
 
 
+def test_a_wait_that_follows_the_setting_names_its_value_and_setting():
+    """pr-review F4 on c2aa71df: the value the wait read, and whether it was the server's or the
+    profile's, so a client names the setting to raise."""
+    exc = provider_not_ready_error(
+        "x",
+        provider="kiro_cli",
+        follows_init_timeout=True,
+        init_timeout=60.0,
+        init_timeout_setting="server",
+    )
+    assert start_failure_of(exc).as_headers() == {
+        "X-CAO-Start-Reason": "provider_not_ready",
+        "X-CAO-Start-Provider": "kiro_cli",
+        "X-CAO-Start-Init-Timeout-Follows-Setting": "true",
+        "X-CAO-Start-Init-Timeout-Seconds": "60",
+        "X-CAO-Start-Init-Timeout-Setting": "server",
+    }
+    # a fixed wait names neither: the setting is not what to raise
+    fixed = provider_not_ready_error(
+        "x",
+        provider="hermes",
+        follows_init_timeout=False,
+        init_timeout=60,
+        init_timeout_setting="server",
+    )
+    assert start_failure_of(fixed).as_fields() == {
+        "reason": "provider_not_ready",
+        "provider": "hermes",
+        "init_timeout_follows_setting": False,
+    }
+
+
+def test_the_init_timeout_headers_carry_only_a_whole_number_and_a_known_setting():
+    for seconds in (0, -5, True):
+        failure = StartFailure(StartReason.PROVIDER_NOT_READY, init_timeout_seconds=seconds)
+        assert "X-CAO-Start-Init-Timeout-Seconds" not in failure.as_headers()
+    odd = StartFailure(StartReason.PROVIDER_NOT_READY, init_timeout_setting="x\r\nA: b")  # type: ignore[arg-type]
+    assert "X-CAO-Start-Init-Timeout-Setting" not in odd.as_headers()
+
+
 @pytest.mark.parametrize(
     "exc, kind",
     [

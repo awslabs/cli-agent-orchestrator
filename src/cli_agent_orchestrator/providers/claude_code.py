@@ -2110,6 +2110,8 @@ class ClaudeCodeProvider(BaseProvider):
                     f"Claude Code initialization timed out after {init_timeout}s",
                     provider="claude_code",
                     follows_init_timeout=True,
+                    init_timeout=init_timeout,
+                    init_timeout_setting=self.init_timeout_setting_of(profile),
                 )
             # #1277: the supervisor is up and running a turn somebody started in
             # its pane. Failing init here tore its session down, workers and all.

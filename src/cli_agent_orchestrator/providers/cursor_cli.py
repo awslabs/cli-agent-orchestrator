@@ -632,6 +632,9 @@ class CursorCliProvider(BaseProvider):
                 "Cursor CLI initialization timed out after 30 seconds",
                 provider="cursor_cli",
                 follows_init_timeout=True,
+                # the server's setting: cursor_cli does not read a profile's override (F4)
+                init_timeout=init_timeout,
+                init_timeout_setting="server",
             )
 
         self._initialized = True

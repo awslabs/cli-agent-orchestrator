@@ -887,6 +887,9 @@ class KiroCliProvider(BaseProvider):
                 f"(engine={self._engine.value}, profile={self._agent_profile!r})",
                 provider="kiro_cli",
                 follows_init_timeout=True,
+                # the server's setting: kiro_cli does not read a profile's override (F4)
+                init_timeout=init_timeout,
+                init_timeout_setting="server",
             )
 
         # Step 4: the prompt being ready does not mean the requested agent is

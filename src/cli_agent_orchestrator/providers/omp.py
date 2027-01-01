@@ -208,6 +208,9 @@ class OmpProvider(BaseProvider):
                 f"OMP initialization timed out after {init_timeout}s",
                 provider="omp",
                 follows_init_timeout=True,
+                # the server's setting: omp does not read a profile's override (F4)
+                init_timeout=init_timeout,
+                init_timeout_setting="server",
             )
 
         self._initialized = True

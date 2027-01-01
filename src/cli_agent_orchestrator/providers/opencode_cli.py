@@ -349,7 +349,8 @@ class OpenCodeCliProvider(BaseProvider):
             raise ProviderExitedError(
                 "OpenCode failed during initialization. Check the executable on PATH, "
                 "agent installation, model credentials and configuration. Pane tail: "
-                + " | ".join(clean.splitlines()[-8:])
+                + " | ".join(clean.splitlines()[-8:]),
+                provider="opencode_cli",
             )
 
     def _startup_timeout(self) -> TimeoutError:

@@ -443,7 +443,8 @@ class QwenCliProvider(BaseProvider):
         # OpenAI-compatible credentials in the environment qwen skips the auth
         # dialog and lands directly on the input prompt, but a fresh install may
         # still show a theme picker or a folder-trust gate that blocks IDLE.
-        ready_timeout = max(READY_TIMEOUT_S, self.get_init_timeout(self._launch_profile))
+        init_timeout = self.get_init_timeout(self._launch_profile)
+        ready_timeout = max(READY_TIMEOUT_S, init_timeout)
         await self._handle_startup_dialog(outer_timeout=ready_timeout)
 
         # qwen startup + first MCP connection (cao-mcp-server is fetched via uvx
@@ -456,7 +457,10 @@ class QwenCliProvider(BaseProvider):
             raise provider_not_ready_error(
                 f"Qwen Code initialization timed out after {ready_timeout:g} seconds",
                 provider="qwen_cli",
-                follows_init_timeout=True,
+                # below the floor the wait was the floor: the setting did not set it (F5)
+                follows_init_timeout=init_timeout >= READY_TIMEOUT_S,
+                init_timeout=init_timeout,
+                init_timeout_setting=self.init_timeout_setting_of(self._launch_profile),
             )
 
         self._initialized = True

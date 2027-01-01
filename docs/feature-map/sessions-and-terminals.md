@@ -30,7 +30,10 @@ Code citations in this entry were checked against commit
   `provider_failed`,
   `provider_not_ready`, `shell_not_ready`, `unknown`), with
   `X-CAO-Start-Provider` and, for `provider_not_ready`,
-  `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`. The body is unchanged (FastAPI's
+  `X-CAO-Start-Init-Timeout-Follows-Setting: true|false`, and with `true`
+  `X-CAO-Start-Init-Timeout-Seconds` (the value the wait read) and
+  `X-CAO-Start-Init-Timeout-Setting: server|profile` (whose value it was). A CLI that exited
+  during startup (`ProviderExitedError`) is `provider_failed`. The body is unchanged (FastAPI's
   `HTTPException` `{"detail": ...}`; the 424 keeps `terminal_id`). The raise site's exception
   class declares the reason (`declare(...)` on a builtin exception, or a `start_failure()`
   method); the API never reads the text, and the exception's type and text are unchanged. See
@@ -221,5 +224,13 @@ follow up
   raising `provider_init_timeout` was expected to help.
   **Cause:** That provider's readiness wait is a fixed number of seconds in the provider
   (Copilot 60 s, Hermes and OpenCode 120 s, `mock_cli` 15 s), which the setting does not change.
-  The raise site says so (`provider_not_ready_error(..., follows_init_timeout=False)`).
+  The raise site says so (`provider_not_ready_error(..., follows_init_timeout=False)`). A wait of
+  `max(floor, provider_init_timeout)` (Kimi and MiniMax 120 s, Qwen and Antigravity 180 s) says
+  `false` too while the setting is below the floor.
   **Fix:** Check that the CLI starts by itself, or choose another provider.
+- **Symptom:** a profile's own `provider_init_timeout` was raised, and `kiro_cli` (or
+  `cursor_cli`, `omp`) still times out at CAO's value.
+  **Cause:** those providers read only CAO's `provider_init_timeout`; their failure says
+  `X-CAO-Start-Init-Timeout-Setting: server` and the value they read.
+  **Fix:** raise CAO's setting (`CAO_PROVIDER_INIT_TIMEOUT`), as the header says.
+  `test/providers/test_start_failure_raise_sites.py` ties each raise site's setting to its source.
