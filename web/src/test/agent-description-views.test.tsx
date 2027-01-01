@@ -73,6 +73,22 @@ for (const view of ['Home', 'Agents']) {
     }
     const enter = (field: HTMLElement) => fireEvent.keyDown(field, { key: 'Enter' })
 
+    it('asks for the retry after a failed turn, in the request itself (#2132)', async () => {
+      const fetched = vi.fn(async (_url: string) => new Response(JSON.stringify({ success: true })))
+      vi.stubGlobal('fetch', fetched)
+      try {
+        const [field] = await open()
+        fireEvent.change(field, { target: { value: 'retry' } })
+        enter(field)
+        await waitFor(() => expect(field).toHaveValue(''))
+        expect(fetched.mock.calls.map(call => call[0]).filter(url => url.includes('/input'))).toEqual([
+          '/terminals/abcd1234/input?message=retry&refuse_if_waiting=true&allow_failed_turn=true',
+        ])
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
     it('sends once on a double Enter, says so, and keeps what is typed meanwhile', async () => {
       const { send, finish } = held()
       const [field] = await open()
