@@ -4227,7 +4227,8 @@ def update_terminal_initial_delivery(
             if _replace_unchanged_initial_delivery(db, terminal_id, row[0], row[1], value):
                 if damaged:
                     logger.warning(
-                        "Initial delivery of terminal %s replaced: its stored record was unreadable",
+                        "Initial delivery of terminal %s replaced: its stored record was damaged "
+                        "(not readable as a JSON object)",
                         terminal_id,
                     )
                 return True
