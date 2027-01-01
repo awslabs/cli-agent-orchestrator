@@ -59,6 +59,7 @@ def make_window(pane=None):
         window.panes = [pane]
     return window
 
+
 def object_does_not_exist(message="Could not find object"):
     from libtmux.exc import ObjectDoesNotExist
 
@@ -68,7 +69,6 @@ def object_does_not_exist(message="Could not find object"):
 def listing_race_errors():
     """Concurrent tmux listing races reported in issue #1305."""
     return [object_does_not_exist("Could not find object"), IndexError("list index out of range")]
-
 
 
 # ── upstream behavior this module wraps ──────────────────────────────
@@ -116,7 +116,9 @@ class TestReadListing:
         assert TmuxClient._read_listing("list-panes", read) == "ok"
         assert read.call_count == 2
 
-    @pytest.mark.parametrize("error", listing_race_errors(), ids=["object-does-not-exist", "index-error"])
+    @pytest.mark.parametrize(
+        "error", listing_race_errors(), ids=["object-does-not-exist", "index-error"]
+    )
     def test_retries_once_and_succeeds_for_listing_race_errors(self, error):
         read = MagicMock(side_effect=[error, "ok"])
 
@@ -288,7 +290,9 @@ class TestCreateSessionHalfState:
             "=ses",
         ]
 
-    @pytest.mark.parametrize("error", listing_race_errors(), ids=["object-does-not-exist", "index-error"])
+    @pytest.mark.parametrize(
+        "error", listing_race_errors(), ids=["object-does-not-exist", "index-error"]
+    )
     def test_listing_race_in_new_session_removes_the_partial_session(self, tmux, tmp_path, error):
         """Concurrent creation can surface as ObjectDoesNotExist/IndexError (issue #1305)."""
         tmux.server.new_session.side_effect = error
