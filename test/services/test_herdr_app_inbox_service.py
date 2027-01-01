@@ -155,7 +155,7 @@ class TestSettleRetry:
     async def end_waits(svc, waits):
         [retry] = svc._settling.values()
         waits[1].set()  # a replaced wait ends too: it must not deliver
-        await retry
+        await asyncio.wait_for(retry, 60)
         await svc.drain()
 
     def test_delivers_again_after_the_flush_wait(self, env, waits):
