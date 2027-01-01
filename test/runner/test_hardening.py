@@ -108,7 +108,7 @@ def _cleanup_held(h: RunnerHub):
 
     def held(runner_id, op, args):
         if op == "cleanup_terminal_exact":
-            release.wait()
+            assert release.wait(60)
         return real_call(runner_id, op, args)
 
     h.call = held
@@ -543,14 +543,15 @@ class TestTerminalGuard:
 
         guard = {"session_name": "s1", "window_name": "w", "expected_terminal_id": "aaaaaaaa"}
         sender = threading.Thread(
-            target=runner.dispatch, args=("send_keys", {**guard, "keys": "x"})
+            target=runner.dispatch, args=("send_keys", {**guard, "keys": "x"}), daemon=True
         )
         sender.start()
         try:
             assert sending.wait(5)  # the send is inside the backend call
             runner.dispatch("kill_window", dict(guard))
         finally:
-            sender.join()
+            sender.join(60)
+        assert not sender.is_alive()
         assert events == ["send-start", "send-end", "kill"]
 
     def test_a_slow_window_does_not_starve_the_runner(self, make_hub, runners, tmp_path):
@@ -674,7 +675,7 @@ class TestTerminalGuard:
         class Slow(FakeLocalBackend):
             def create_session(self, *args, **kwargs):
                 inside.set()
-                gate.wait()
+                assert gate.wait(60)
                 return super().create_session(*args, **kwargs)
 
         runner = Runner("ws://unused", TOKEN, "a", backend=Slow(), tmp_dir=str(tmp_path))
@@ -695,7 +696,7 @@ class TestTerminalGuard:
                 assert await asyncio.to_thread(inside.wait, 5)
                 task.cancel()  # the connection dropped
                 with pytest.raises(asyncio.CancelledError):
-                    await task
+                    await asyncio.wait_for(task, 60)
                 with runner._lock:
                     seen["during"] = sorted(runner._creating)
             finally:
