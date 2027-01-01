@@ -27,6 +27,8 @@ backfill for `backlog_items`.
 
 ## Tables
 
+Backlog references that use the workplace name store its `slug`. Version 2 also adds a separate `name` column to the workplace.
+
 | Table | Organisation | Owner | Key changes | Reason |
 |---|---|---|---|---|
 | `backlog_acceptances` | yes | from `backlog_workplaces` | yes | Who accepted an item. The key holds the workplace name, which a person chooses |
@@ -38,7 +40,7 @@ backfill for `backlog_items`.
 | `backlog_group_approvals` | yes | from `backlog_workplaces` | yes | Approved groups of items. The key holds the workplace name |
 | `backlog_history` | yes | from `backlog_workplaces` | no | Events of a workplace, with a running number and a random id |
 | `backlog_holds` | yes | from `backlog_workplaces` | yes | Items on hold: for a person, another item or something on GitHub. The key holds the workplace name |
-| `backlog_items` | yes | from `backlog_workplaces` | yes | The items. The ownership upgrade fills `tenant_id` from the workplace and leaves the unused `owner_id` untouched. The key holds the workplace slug |
+| `backlog_items` | yes | from `backlog_workplaces` | yes | The key holds the workplace slug. Version 2 fills `tenant_id` from the workplace and leaves the unused `owner_id` untouched |
 | `backlog_projection` | yes | from `backlog_workplaces` | yes | Computed state of an item. The key holds the workplace name |
 | `backlog_request_outcomes` | yes | from `backlog_workplaces` | yes | Answers to requests. The key holds the workplace name |
 | `backlog_requests` | yes | from `backlog_workplaces` | yes | Requests to change a backlog. A unique rule holds the workplace name |
@@ -48,8 +50,8 @@ backfill for `backlog_items`.
 | `backlog_wake_items` | yes | from `backlog_workplaces` | yes | Items named in a wake-up. The key holds the workplace name |
 | `backlog_wake_workplace` | yes | from `backlog_workplaces` | yes | Wake-up state of a workplace. The key is the workplace name |
 | `backlog_wakes` | yes | from `backlog_workplaces` | yes | Record of wake-ups for an agent, also of dry runs that sent nothing. The key holds the workplace name |
-| `backlog_workplaces` | yes | own | yes | A person chooses the short name that is the key. Has `tenant_id` and `owner_id`, which nothing fills |
-| `cao_events` | yes | own | no | Event journal. Has `tenant_id` and `owner_id`, always empty. `store.gap` and `store.pruned` rows are about the installation and belong to nobody |
+| `backlog_workplaces` | yes | own | yes | A person chooses the workplace slug. Version 2 fills `tenant_id` and `owner_principal_id` and keeps the slug as the key |
+| `cao_events` | yes | own | no | Event journal. Version 2 fills `tenant_id` and `owner_principal_id` for ordinary events. `store.gap` and `store.pruned` rows belong to the installation and stay unowned |
 | `cao_schema_migration_backups` | no | none | no | Where the schema runner put the backup it took before each upgrade |
 | `cao_schema_migrations` | no | none | no | Which schema versions were applied to the database, and when |
 | `decision_records` | yes | own | no | Model and routing decisions; they outlive the terminal |
@@ -79,7 +81,7 @@ backfill for `backlog_items`.
 | `task_assignment_acceptances` | yes | from `tasks` | no | Who accepted a report |
 | `task_baselines` | yes | from `tasks` | no | State of the checked files when a task was assigned |
 | `task_events` | yes | from `tasks` | no | History of a task |
-| `tasks` | yes | own | no | Has `tenant_id` and `owner_id`, which nothing fills. `owner` is the calling agent's label, not a person |
+| `tasks` | yes | own | no | Version 2 fills `tenant_id` and `owner_principal_id`. `owner` is the calling agent's label |
 | `tenant` | no | none | no | The organisation record itself, identified by its own id. The upgrade seeds the local tenant. |
 | `terminals` | yes | own | no | Running agents |
 | `vault_exclusion` | not decided | not decided | not decided | Notes that a person removed. The key holds vault, scope and note key. Open: does a vault belong to a person or to the installation? |
