@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -1306,13 +1307,44 @@ def last_create_was_replay() -> bool:
     return _last_create_was_replay.get()
 
 
+# Slash command token: "/" followed by an ASCII letter and zero or more command
+# name characters (letters, digits, "_", "-", ":", "."). Deliberately excludes
+# "/" so Unix file paths like "/usr/bin/foo" or "/etc/hosts" and "// comments"
+# stay ordinary prompts rather than CLI commands.
+_SLASH_COMMAND_TOKEN_RE = re.compile(r"/[A-Za-z][A-Za-z0-9_.:-]*")
+
+
+def _is_cli_command_input(message: str) -> bool:
+    """Return True when ``message`` is a CLI slash command or ``!`` shell line.
+
+    Coding-agent CLIs only recognize a slash command (``/clear``, ``/new``,
+    ``/compact``, ``/exit``, ``/quit``, ``/mcp``, skill names like
+    ``/my-skill`` or ``/plugin:cmd``) or a ``!`` shell-escape line
+    (``!git status``, ``! ls``) when it sits at the start of the input.
+    Prepending ``<cao-memory>`` turns those inputs into ordinary text.
+    """
+    stripped = message.strip()
+    if not stripped or "\x00" in stripped:
+        return False
+    if stripped.startswith("!"):
+        return True
+    if stripped.startswith("/"):
+        first_token = stripped.split(None, 1)[0]
+        return _SLASH_COMMAND_TOKEN_RE.fullmatch(first_token) is not None
+    return False
+
+
 def inject_memory_context(
     first_message: str, terminal_id: str, frozen_memory: str | None = None
 ) -> str:
     """Prepend <cao-memory> context block to the first user message.
 
     Tracks which terminals have already been injected so that only the very
-    first user message after init receives the memory block.
+    first ordinary user message after init receives the memory block. CLI slash
+    commands (e.g. ``/clear``, ``/compact``, ``/exit``) and ``!`` shell lines
+    are returned unchanged without marking the terminal as injected, holding
+    memory injection (and any pending worker briefing) for the next plain
+    message.
 
     Calls the configured memory backend, which returns a formatted
     <cao-memory>...</cao-memory> block (or empty string if no memories exist).
@@ -1327,6 +1359,9 @@ def inject_memory_context(
     nothing about workflows: the parameter is named for its content, not its
     origin.
     """
+    if _is_cli_command_input(first_message):
+        return first_message
+
     with _memory_injected_lock:
         if terminal_id in _memory_injected_terminals:
             return first_message
@@ -8310,6 +8345,7 @@ def dispatch_input(
 
         provider = provider_manager.get_provider(terminal_id)
         orchestration_value = _orchestration_value(orchestration_type)
+        current_status: Optional[TerminalStatus] = None
 
         if provider or refuse_if_waiting:
             current_status = status_monitor.get_status(terminal_id)
@@ -8402,16 +8438,17 @@ def dispatch_input(
                     dialog_unreported_by_status=True,
                 )
 
-        # Inject memory context into the very first user message after init.
-        # Phase 1 wires injection inline for every provider. The Kiro
-        # AgentSpawn hook will replace this path once the plugin
-        # migration PR lands; until then, inline injection is the only
-        # delivery path.
+        # Inject memory context into the very first ordinary user message after
+        # init. Skip while the terminal is WAITING_USER_ANSWER so an answer to a
+        # prompt (e.g. "2" or "y" via /input, /answer, answer_user_prompt, or
+        # AG-UI approval delivery) is sent verbatim and the one-time memory
+        # block is held for the next ordinary message (#2258).
         # Keep the original message for the PostSendMessageEvent so
         # plugins/webhooks see what the caller sent — not the
         # internal <cao-memory> block that we paste into the TUI.
         original_message = message
-        message = inject_memory_context(message, terminal_id, frozen_memory)
+        if current_status != TerminalStatus.WAITING_USER_ANSWER:
+            message = inject_memory_context(message, terminal_id, frozen_memory)
         if typed_text is not None:
             # The injection only prepends, so what it added is all but the message.
             message = message[: len(message) - len(original_message)] + typed_text
