@@ -510,7 +510,11 @@ characters, and an optional key of the Start's `idempotency_key` pattern, else
 plugin RPC read method `profiles.start_timeout` (params `name`, `idempotency_key`; refused the same
 way). The Hermes page asks it right before each Start with the dialog's key, and the Start with
 that key and profile waits exactly N (the backend keeps the reported N for 10 minutes, 100 keys at
-most), so the page never gives up while the backend still waits for CAO. When the lookup fails,
+most), so the page never gives up while the backend still waits for CAO. Over REST the page also
+sends N with its Start, as `POST /api/sessions?start_timeout_seconds=N`: that Start waits N even
+when the backend no longer has the lookup (restarted, evicted, expired), and never what CAO would
+say now (an N that is not a whole number from 1 to five days plus 15 s is `400 invalid_request`;
+an older backend ignores it). On the RPC door a Start is bounded by its `expires_at` instead. When the lookup fails,
 the page does not send the Start and shows the error in the Start dialog, where Start can be
 pressed again.
 

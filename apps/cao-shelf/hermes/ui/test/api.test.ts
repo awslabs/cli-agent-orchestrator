@@ -102,7 +102,7 @@ describe('makeApi', () => {
       if (path.includes('/start-timeout')) return lookup()
       return Promise.resolve({})
     })
-    return { rest, seen, starts: () => seen.filter(c => c.path === '/sessions') }
+    return { rest, seen, starts: () => seen.filter(c => c.path.split('?')[0] === '/sessions') }
   }
 
   it("start asks the profile's Start wait with the dialog's key, then sends POST /sessions", async () => {
@@ -111,8 +111,20 @@ describe('makeApi', () => {
     await api.start({ idempotency_key: 'k e/y', agent_profile: 'my dev', working_directory: '/tmp' })
     expect(seen.map(c => `${c.o?.method || 'GET'} ${c.path}`)).toEqual([
       'GET /profiles/my%20dev/start-timeout?idempotency_key=k%20e%2Fy',
-      'POST /sessions',
+      'POST /sessions?start_timeout_seconds=445',
     ])
+  })
+
+  it('Copilot 5097499269: the Start carries the wait the page was told; an older backend (no lookup) is sent none', async () => {
+    for (const told of [445, 1275]) {
+      const { rest, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: told }))
+      await makeApi(rest).start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+      expect(starts().map(c => c.path)).toEqual([`/sessions?start_timeout_seconds=${told}`])
+      expect(starts()[0].o?.timeoutMs).toBe((told + START_TIMEOUT_MARGIN_SECONDS) * 1000)
+    }
+    const { rest, starts } = startRest(() => Promise.reject(new Error('404: Not Found')))
+    await makeApi(rest).start({ idempotency_key: 'k', agent_profile: 'dev', working_directory: '/tmp' })
+    expect(starts().map(c => c.path)).toEqual(['/sessions'])
   })
 
   it('start waits longer than the backend: the reported wait plus the margin, and only the Start sets a timeout', async () => {
@@ -125,7 +137,7 @@ describe('makeApi', () => {
       const pageWaitMs = starts()[0].o?.timeoutMs ?? 0
       expect(pageWaitMs).toBe((backendWait + START_TIMEOUT_MARGIN_SECONDS) * 1000)
       expect(pageWaitMs).toBeGreaterThan(backendWait * 1000)
-      expect(seen.filter(c => c.path !== '/sessions').map(c => c.o?.timeoutMs).filter(t => t !== undefined)).toEqual([])
+      expect(seen.filter(c => c.path.split('?')[0] !== '/sessions').map(c => c.o?.timeoutMs).filter(t => t !== undefined)).toEqual([])
     }
     // /profiles no longer sizes a Start: its server-wide number is ignored
     const { rest, starts } = startRest(() => Promise.resolve({ start_timeout_seconds: 1275 }))

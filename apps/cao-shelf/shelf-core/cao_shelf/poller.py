@@ -77,6 +77,7 @@ class _State:
     backend: Optional[str] = None
     init_timeout: Optional[int] = None  # CAO's provider_init_timeout from /health, when it says
     start_allowance: Optional[int] = None  # CAO's start_allowance_seconds from /health, likewise
+    health_read: bool = False  # a health read has been answered (not only tried)
     health_at: float = -1e18
     listed: List[str] = field(default_factory=list)
     hidden: int = 0
@@ -195,6 +196,14 @@ class Poller:
         with self._lock:
             return self._st.start_allowance
 
+    def health_lacks_start_allowance(self) -> bool:
+        """True when a health read was answered and said no ``start_allowance_seconds`` (a CAO
+        of 2.8.0 or earlier). False while none was answered (none yet, or only refusals such as
+        an HTTP 500): then it is not known whether CAO has the per-profile route (Copilot
+        5097499237)."""
+        with self._lock:
+            return self._st.health_read and self._st.start_allowance is None
+
     # ------------------------------------------------------------------ activity
     def active(self) -> bool:
         return self._clock() - self._last_touch <= ACTIVE_WINDOW
@@ -286,6 +295,7 @@ class Poller:
                 st.backend = backend if isinstance(backend, str) else None
                 st.init_timeout = _init_timeout(info.get("provider_init_timeout"))
                 st.start_allowance = start_allowance_value(info.get("start_allowance_seconds"))
+                st.health_read = True
                 st.health_at = now
             except ShelfError as err:
                 if err.code in TRANSPORT_CODES:

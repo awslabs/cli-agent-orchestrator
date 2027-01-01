@@ -284,7 +284,7 @@ describe('starts: Start anyway over REST', () => {
   function overRest(readAt: () => number) {
     const rest = vi.fn(async (path: string) => {
       if (isWaitPath(path)) return START_WAIT
-      if (path === '/sessions') {
+      if (path.split('?')[0] === '/sessions') {
         now += 5000 // the backend answers once it is done: before the page's deadline
         throw new Error(`502: ${JSON.stringify(unknown)}`)
       }
@@ -331,7 +331,7 @@ describe('starts: Start anyway over REST', () => {
   it('a REST answer whose CAO is down offers nothing; main\'s backend (no served_at) keeps the way out', async () => {
     const down = vi.fn(async (path: string) => {
       if (isWaitPath(path)) return START_WAIT
-      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      if (path.split('?')[0] === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return { ...fresh(backend - 500), cao: { reachable: false }, served_at: backend }
     })
     const m = onMachine(makeApi(down), 'local')
@@ -344,7 +344,7 @@ describe('starts: Start anyway over REST', () => {
     clearStarts()
     const main = onMachine(makeApi(async (path: string) => {
       if (isWaitPath(path)) return START_WAIT
-      if (path === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
+      if (path.split('?')[0] === '/sessions') throw new Error(`502: ${JSON.stringify(unknown)}`)
       return fresh(backend + 60_000)
     }), 'local')
     await main.start({} as never).catch(() => null)

@@ -471,15 +471,18 @@ function makeApi(rest, gate) {
     // sent with that backend's fixed wait.
     start: async (body) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`;
+      let told = true;
       const seconds = await req(path).then(startWaitOf, (e) => {
-        if (routeMissing(e)) return OLDER_BACKEND_START_WAIT_SECONDS;
-        throw e;
+        if (!routeMissing(e)) throw e;
+        told = false;
+        return OLDER_BACKEND_START_WAIT_SECONDS;
       });
       const timeoutMs = startTimeoutMs(seconds);
+      const startPath = told ? `/sessions?start_timeout_seconds=${seconds}` : "/sessions";
       const send = () => {
         REST_DEADLINES.set(body, performance.now() + timeoutMs);
       };
-      return call(rest, "/sessions", { method: "POST", body, timeoutMs }, gate, send).then(
+      return call(rest, startPath, { method: "POST", body, timeoutMs }, gate, send).then(
         (r) => {
           REST_DEADLINES.delete(body);
           return r;

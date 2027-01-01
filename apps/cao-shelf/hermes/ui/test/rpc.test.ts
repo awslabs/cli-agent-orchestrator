@@ -299,7 +299,7 @@ describe('withRestFallback', () => {
         expect(await d.api.start(START)).toEqual({ session: 'cao-x', conductor_id: 'c1' })
         expect(d.request).toHaveBeenCalledTimes(1) // the shelf only: the write was not sent to the gateway
         // the Start's wait is asked of the door the Start goes to, right before it
-        expect(d.restCalls.map(c => c.path)).toEqual(['/shelf', '/profiles/dev/start-timeout?idempotency_key=k', '/sessions'])
+        expect(d.restCalls.map(c => c.path)).toEqual(['/shelf', '/profiles/dev/start-timeout?idempotency_key=k', `/sessions?start_timeout_seconds=${START_WAIT_S}`])
         expect(d.restCalls[2].body).toBe(START)
         expect(d.restCalls[2].body).not.toHaveProperty('expires_at')
         // the refusal is asked again only by a read of the gateway, as before
@@ -308,7 +308,7 @@ describe('withRestFallback', () => {
         expect(d.request).toHaveBeenCalledTimes(2)
         await d.api.start(START)
         expect(d.request).toHaveBeenCalledTimes(2)
-        expect(d.restCalls.filter(c => c.path === '/sessions').every(c => c.body === START)).toBe(true)
+        expect(d.restCalls.filter(c => c.path.split('?')[0] === '/sessions').every(c => c.body === START)).toBe(true)
       })
     }
 
@@ -1052,7 +1052,7 @@ describe('#2048: the Start wait lookup on the machine the Start goes to', () => 
     const api = withRestFallback(makeRpcApi(request, 'default', () => 0), rest, () => true)
     await api.shelf(null).catch(() => null)
     await api.start(BODY)
-    expect(restCalls.filter(p => p !== '/shelf')).toEqual([`/profiles/dev/start-timeout?idempotency_key=${BODY.idempotency_key}`, '/sessions'])
+    expect(restCalls.filter(p => p !== '/shelf')).toEqual([`/profiles/dev/start-timeout?idempotency_key=${BODY.idempotency_key}`, `/sessions?start_timeout_seconds=${START_WAIT_S}`])
     expect(request.mock.calls.map(c => (c as unknown[])[0])).not.toContain(`${RPC_PREFIX}profiles.start_timeout`)
   })
 })

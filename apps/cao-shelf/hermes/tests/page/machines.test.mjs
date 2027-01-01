@@ -154,7 +154,9 @@ async function mount(args) {
   let page = null
   plugin.register({
     rest: (path, opts = {}) => {
-      rest.push({ path, method: opts.method || 'GET', body: opts.body })
+      // a write is recorded by its route; its query (a Start's told wait) is kept as `query`
+      const [route, query] = (opts.method || 'GET') === 'GET' ? [path, undefined] : path.split('?')
+      rest.push({ path: route, query, method: opts.method || 'GET', body: opts.body })
       const handler = restRoutes[`${opts.method || 'GET'} ${path}`] ??
         restRoutes[`${opts.method || 'GET'} ${path.split('?')[0]}`] ??
         (/^\/profiles\/[^/]+\/start-timeout\?/.test(path) && (opts.method || 'GET') === 'GET' ? () => START_WAIT : undefined)

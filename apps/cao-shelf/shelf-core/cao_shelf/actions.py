@@ -38,6 +38,7 @@ from typing import (
 from . import prompts, tiering
 from .cao import (
     CONNECT_TIMEOUT,
+    MAX_START_ALLOWANCE,
     READ_TIMEOUT,
     CaoClient,
     RequestExpired,
@@ -532,6 +533,20 @@ def check_start_timeout_request(agent_profile: Any, idempotency_key: Any) -> Non
         isinstance(idempotency_key, str) and re.fullmatch(IDEMPOTENCY_KEY_PATTERN, idempotency_key)
     ):
         raise ShelfError("invalid_request", "idempotency_key is not valid")
+
+
+def check_told_wait(raw: Any) -> Optional[int]:
+    """The Start wait a page sends with its REST Start (``start_timeout_seconds``, the number its
+    wait lookup answered), or None when it sends none. A whole number of seconds up to CAO's
+    largest allowance plus ``START_SETUP_MARGIN``; anything else is ``invalid_request``."""
+    if raw is None:
+        return None
+    text = str(raw)
+    if not re.fullmatch(r"[1-9][0-9]{0,6}", text) or int(text) > (
+        MAX_START_ALLOWANCE + START_SETUP_MARGIN
+    ):
+        raise ShelfError("invalid_request", "start_timeout_seconds is not valid")
+    return int(text)
 
 
 class Actions:
@@ -1067,15 +1082,23 @@ class Actions:
         return (allowance or FALLBACK_START_ALLOWANCE) + START_SETUP_MARGIN
 
     def _profile_start_timeout(self, agent_profile: str, writer: Optional[CaoWriter] = None) -> int:
-        """The Start wait of ``agent_profile``."""
-        if self._poller.start_allowance() is None:
-            # a CAO whose /health does not say it (2.8.0 or earlier, or none read yet) has no
-            # per-profile route either: the fixed fallback
+        """The Start wait of ``agent_profile``.
+
+        Only a CAO known to be older gets the fixed fallback (Copilot 5097499237): one whose
+        answered /health has no ``start_allowance_seconds`` (2.8.0 or earlier, which has no
+        per-profile route either), or one whose per-profile route is not there (a 404) while no
+        /health read has said it (none answered yet, or only refused, say with an HTTP 500). A
+        current CAO's profile allowance is read whenever its /health was not read."""
+        if self._poller.health_lacks_start_allowance():
             return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN
         reader = writer if writer is not None else self._writer()
-        return reader.profile_allowance(agent_profile, START_ALLOWANCE_READ_TIMEOUT) + (
-            START_SETUP_MARGIN
-        )
+        try:
+            allowance = reader.profile_allowance(agent_profile, START_ALLOWANCE_READ_TIMEOUT)
+        except ShelfError as err:
+            if err.code == "not_found" and self._poller.start_allowance() is None:
+                return FALLBACK_START_ALLOWANCE + START_SETUP_MARGIN  # an older CAO: no route
+            raise
+        return allowance + START_SETUP_MARGIN
 
     def _start_wait(
         self, idempotency_key: str, agent_profile: str, writer: Optional[CaoWriter] = None
@@ -1091,9 +1114,13 @@ class Actions:
         return self._profile_start_timeout(agent_profile, writer)
 
     # ---------------------------------------------------------------------------------- start
-    def start(self, body: Any, *, expiry: Optional[float] = None) -> Dict[str, Any]:
+    def start(
+        self, body: Any, *, expiry: Optional[float] = None, told_wait: Optional[int] = None
+    ) -> Dict[str, Any]:
         """Create one session; the same key and request again get the first answer. ``expiry``:
-        see ``_room``."""
+        see ``_room``. ``told_wait`` (``check_told_wait``): the Start wait the page was told
+        and holds for; the Start waits exactly that, whatever this backend remembers or CAO
+        says now (Copilot 5097499269: a restart, eviction or expiry loses the memo)."""
         req = validate_object(body, START)
         _text_ok(req.get("name"), req["agent_profile"], req["working_directory"])
         provider = req.get("provider") or None
@@ -1122,7 +1149,9 @@ class Actions:
         # the writer first: building it resolves ``localhost``, and the room is what is left after
         writer = self._writer_until(expiry)
         read_timeout = START_READ_TIMEOUT
-        if self._options.start_wait_from_cao:
+        if self._options.start_wait_from_cao and told_wait is not None:
+            read_timeout = float(told_wait)
+        elif self._options.start_wait_from_cao:
             # outside the try below: a failed allowance read is an error of its own, and the
             # Start was not sent
             read_timeout = float(

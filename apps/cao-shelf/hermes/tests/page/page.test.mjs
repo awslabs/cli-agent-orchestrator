@@ -53,7 +53,9 @@ async function mount(routes, { clock = true } = {}) {
     (clock && method === 'GET' && path.startsWith('/shelf') && r && typeof r === 'object' ? { ...r, served_at: backendNow() } : r)
   plugin.register({
     rest: (path, opts = {}) => {
-      calls.push({ path, method: opts.method || 'GET', body: opts.body, timeoutMs: opts.timeoutMs })
+      // a write is recorded by its route; its query (a Start's told wait) is kept as `query`
+      const [route, query] = (opts.method || 'GET') === 'GET' ? [path, undefined] : path.split('?')
+      calls.push({ path: route, query, method: opts.method || 'GET', body: opts.body, timeoutMs: opts.timeoutMs })
       // the shelf poll sends ?since=<revision>; a route is keyed by its path without the query.
       // A Start asks its wait first; unless a test routes it, it is the backend's 445 s.
       const routeKey = `${opts.method || 'GET'} ${path.split('?')[0]}`
@@ -358,6 +360,8 @@ test("start: the wait is asked with the dialog's key right before each Start, an
   assert.deepEqual(lookups.map(c => c.path), [`/profiles/dev/start-timeout?idempotency_key=${encodeURIComponent(key)}`])
   assert.ok(calls.indexOf(lookups[0]) < calls.indexOf(sent('/sessions')[0]), 'the lookup comes first')
   assert.equal(sent('/sessions')[0].timeoutMs, (1275 + 15) * 1000)
+  // Copilot 5097499269: the wait it was told goes with the Start, for a backend that lost the lookup
+  assert.equal(sent('/sessions')[0].query, 'start_timeout_seconds=1275')
 })
 
 test('start: one click on Start sends one wait lookup and one Start (Copilot 5116296635)', async () => {

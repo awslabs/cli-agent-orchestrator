@@ -1127,6 +1127,9 @@ class _Cao:
                     self._send({"id": TID, "status": "idle", "caller_id": None})
                 elif self.path.startswith("/sessions"):
                     self._send([])
+                elif self.path.endswith("/start-allowance"):
+                    # a CAO of 2.8.0 or earlier (its /health has no allowance): no such route
+                    self.send_error(404)
                 else:
                     self._send({})
 

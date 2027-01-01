@@ -223,7 +223,7 @@ class _FakeActions:
     def answer(self, terminal_id, body):
         return self._record("answer", body)
 
-    def start(self, body):
+    def start(self, body, told_wait=None):
         return self._record("start", body)
 
     def stop_plan(self, body):
@@ -296,8 +296,8 @@ class _Recorder:
         self._calls = calls
 
     def __getattr__(self, method):
-        def call(*args):
-            self._calls.append((self._part, method, args))
+        def call(*args, **kwargs):
+            self._calls.append((self._part, method, args) + ((kwargs,) if kwargs else ()))
             return {"part": self._part, "method": method}
 
         return call
@@ -391,7 +391,12 @@ def test_all_history_with_cao_down_is_an_empty_document(client):
         ("PUT", "/config", ("config", "update", ({"k": "v"},))),
         ("POST", "/sessions/payments-fix/ask", ("actions", "ask", ("payments-fix", {"k": "v"}))),
         ("POST", "/terminals/t1/answer", ("actions", "answer", ("t1", {"k": "v"}))),
-        ("POST", "/sessions", ("actions", "start", ({"k": "v"},))),
+        ("POST", "/sessions", ("actions", "start", ({"k": "v"},), {"told_wait": None})),
+        (
+            "POST",
+            "/sessions?start_timeout_seconds=445",
+            ("actions", "start", ({"k": "v"},), {"told_wait": 445}),
+        ),
         ("POST", "/stop/plan", ("actions", "stop_plan", ({"k": "v"},))),
         ("POST", "/stop/execute", ("actions", "stop_execute", ({"k": "v"},))),
     ],
@@ -599,8 +604,9 @@ def test_a_start_cao_did_not_answer_is_result_unknown_still_starting(client, mon
     assert error["code"] == "result_unknown" and error["retryable"] is False
     assert error["message"] == START_UNKNOWN_MESSAGE
     assert error["detail"] == {"reason": "still_starting"}
-    # no health read said CAO's allowance (an older CAO): the fixed fallback, 430 + 15
-    assert writer.read_timeouts == [445.0] and writer.allowance_reads == []
+    # no health read yet: not known to be an older CAO, so the profile's allowance is read
+    # (Copilot 5097499237), 430 + 15
+    assert writer.read_timeouts == [445.0] and writer.allowance_reads == ["analysis_supervisor"]
 
 
 def test_the_runtime_turns_on_the_hermes_host_options(client):
@@ -642,6 +648,31 @@ def test_a_profile_start_wait_is_caos_allowance_and_the_start_waits_it(client, m
     assert bad.status_code == 400 and bad.json()["error"]["code"] == "invalid_request"
     bad_key = client.get("/api/plugins/cao-shelf/profiles/dev/start-timeout?idempotency_key=x")
     assert bad_key.status_code == 400 and bad_key.json()["error"]["code"] == "invalid_request"
+
+
+def test_a_start_that_carries_its_told_wait_waits_it_after_the_lookup_was_lost(client, monkeypatch):
+    """Copilot 5097499269: the page sends the wait it was told with its Start. A backend that
+    lost the lookup (a restart, an eviction, an expiry) waits that, not what CAO says now, and
+    does not read CAO's allowance again. A told wait that is not a believable number is refused
+    before anything is sent."""
+    from cao_shelf.errors import ShelfError
+
+    _, _, poller, actions = plugin_api.runtime()
+    writer = _StubWriter(ShelfError("cao_timeout", "CAO did not answer in time"), allowance=1260)
+    monkeypatch.setattr(actions, "_writer", lambda: writer)
+    monkeypatch.setattr(poller, "start_allowance", lambda: 430)
+    body = {"idempotency_key": "t" * 32, "agent_profile": "slow-one", "working_directory": "/w"}
+    # no lookup was remembered for this key: the told 445 s is the wait, not CAO's 1275 s
+    client.post("/api/plugins/cao-shelf/sessions?start_timeout_seconds=445", json=body)
+    assert writer.read_timeouts == [445.0] and writer.allowance_reads == []
+    for bad in ("0", "-1", "4.5", "x", "99999999", "0445", str(5 * 86400 + 16)):
+        response = client.post(
+            f"/api/plugins/cao-shelf/sessions?start_timeout_seconds={bad}",
+            json={**body, "idempotency_key": "u" * 32},
+        )
+        assert response.status_code == 400, bad
+        assert response.json()["error"]["code"] == "invalid_request"
+    assert writer.read_timeouts == [445.0]  # none of those was sent
 
 
 def test_a_failed_allowance_read_is_an_error_not_the_server_wait(client, monkeypatch):

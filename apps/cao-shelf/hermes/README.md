@@ -31,7 +31,9 @@ it in the terminal; **Show prompt** still shows the form, and the backend refuse
 
 Right before each Start the page asks `/profiles/{name}/start-timeout` with the dialog's
 `idempotency_key`; the backend answers CAO's own allowance for that profile plus 15 s (445 s at
-CAO's default `provider_init_timeout`) and its Start with that key waits exactly that. The page
+CAO's default `provider_init_timeout`) and its Start with that key waits exactly that. Over REST
+the Start also carries that wait (`POST /sessions?start_timeout_seconds=N`), so a backend that lost
+the lookup, say after a restart, still waits what the page was told. The page
 waits 15 s longer, through the host's per-request `timeoutMs`, so it never gives up first. When
 the lookup fails, the Start is not sent and the error shows in the Start dialog. Every other
 request keeps the Hermes default of 30 s.

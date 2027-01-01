@@ -47,7 +47,12 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from cao_shelf import served  # noqa: E402
-from cao_shelf.actions import Actions, CaoWriter, check_start_timeout_request  # noqa: E402
+from cao_shelf.actions import (  # noqa: E402
+    Actions,
+    CaoWriter,
+    check_start_timeout_request,
+    check_told_wait,
+)
 from cao_shelf.cao import CaoClient  # noqa: E402
 from cao_shelf.config import ConfigStore  # noqa: E402
 from cao_shelf.errors import ShelfError  # noqa: E402
@@ -393,7 +398,11 @@ async def answer(terminal_id: str, request: Request) -> Any:
 
 @router.post("/sessions", status_code=201)
 async def start(request: Request) -> Any:
-    return await _write(request, lambda body: runtime()[3].start(body))
+    # the wait the page was told (its lookup), carried with the Start (Copilot 5097499269)
+    told = request.query_params.get("start_timeout_seconds")
+    return await _write(
+        request, lambda body: runtime()[3].start(body, told_wait=check_told_wait(told))
+    )
 
 
 @router.post("/stop/plan")

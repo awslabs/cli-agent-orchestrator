@@ -230,16 +230,21 @@ export function makeApi(rest: PluginRest, gate?: RestGate): ShelfApi {
     // sent with that backend's fixed wait.
     start: async (body: StartRequest) => {
       const path = `/profiles/${enc(body.agent_profile)}/start-timeout?idempotency_key=${enc(body.idempotency_key)}`
+      let told = true
       const seconds = await req<{ start_timeout_seconds?: unknown }>(path).then(startWaitOf, (e: unknown) => {
-        if (routeMissing(e)) return OLDER_BACKEND_START_WAIT_SECONDS
-        throw e
+        if (!routeMissing(e)) throw e
+        told = false
+        return OLDER_BACKEND_START_WAIT_SECONDS
       })
       const timeoutMs = startTimeoutMs(seconds)
+      // The wait it was told goes with the Start, so the backend waits exactly that even when it
+      // lost the lookup (a restart, say) or CAO's allowance changed since (Copilot 5097499269)
+      const startPath = told ? `/sessions?start_timeout_seconds=${seconds}` : '/sessions'
       // its deadline counts from the POST's own send, with the wait it is sent with
       const send = () => { REST_DEADLINES.set(body, performance.now() + timeoutMs) }
       // An answer of its backend (a success, its envelope, a 4xx) means it is done with the Start:
       // the deadline is kept only for a failure with no answer
-      return call<StartResponse>(rest, '/sessions', { method: 'POST', body, timeoutMs }, gate, send).then(
+      return call<StartResponse>(rest, startPath, { method: 'POST', body, timeoutMs }, gate, send).then(
         r => { REST_DEADLINES.delete(body); return r },
         (e: unknown) => {
           const failure = startFailure(e)

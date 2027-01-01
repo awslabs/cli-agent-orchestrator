@@ -240,6 +240,62 @@ def test_an_older_cao_gets_the_fixed_fallback_and_no_allowance_read(tmp_path: Pa
     assert rig.actions.profiles()["start_timeout_seconds"] == 445
 
 
+def _health_refused(tmp_path: Path, **health: Any) -> ActionsRig:
+    """A CAO whose every /health read so far answered HTTP 500 (the poller still reads it)."""
+    r = ActionsRig(tmp_path, "busy", options=HERMES_OPTIONS)
+    r.cao.health_extra = dict(health)
+    real = r.cao._route
+
+    def route(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if method == "GET" and path == "/health":
+            return 500, {"detail": "boom"}
+        return real(method, path, query, body)
+
+    r.cao._route = route  # type: ignore[method-assign]
+    return r.warm()
+
+
+def test_a_refused_health_read_does_not_make_a_current_cao_old(tmp_path: Path) -> None:
+    """Copilot 5097499237: /health answered 500, so its allowance is not known, but the CAO is
+    current. The Start reads the profile's own allowance (1260 + 15), not the 445 s fallback."""
+    rig = _health_refused(tmp_path, start_allowance_seconds=430)
+    assert rig.poller.start_allowance() is None
+    assert rig.poller.health_lacks_start_allowance() is False
+    rig.cao.start_allowances["developer"] = 1260
+    seen = _spy(rig)
+    rig.actions.start(_body())
+    assert [url for _, url, _ in seen if "/start-allowance" in url] == [ALLOWANCE_URL]
+    assert [t for m, _, t in seen if m == "POST"] == [1275.0]
+
+
+def test_a_refused_health_read_of_an_older_cao_gets_the_fallback(tmp_path: Path) -> None:
+    """The same, on a CAO without the per-profile route (its 404): the fixed fallback."""
+    from cao_shelf.actions import FALLBACK_START_ALLOWANCE
+
+    rig = _health_refused(tmp_path)
+    seen = _spy(rig)
+    rig.actions.start(_body())
+    assert [url for _, url, _ in seen if "/start-allowance" in url] == [ALLOWANCE_URL]
+    assert [t for m, _, t in seen if m == "POST"] == [FALLBACK_START_ALLOWANCE + 15.0]
+
+
+def test_a_404_from_a_cao_that_said_its_allowance_is_an_error(tmp_path: Path) -> None:
+    """A CAO whose /health said its allowance has the route: a 404 there is not "older"."""
+    rig = _rig(tmp_path, HERMES_OPTIONS, start_allowance_seconds=430)
+    real = rig.cao._route
+
+    def route(method: str, path: str, query: Dict[str, str], body: Any) -> Any:
+        if path.endswith("/start-allowance"):
+            return 404, {"detail": "Not Found"}
+        return real(method, path, query, body)
+
+    rig.cao._route = route  # type: ignore[method-assign]
+    with pytest.raises(ShelfError) as exc:
+        rig.actions.start(_body())
+    assert exc.value.code == "not_found"
+    assert rig.cao.count("POST", "/sessions") == 0
+
+
 @pytest.mark.parametrize("raw", [True, "430", 0, -5, 430.5, 5 * 86400 + 1, None, [430]])
 def test_a_bad_allowance_is_not_believed(tmp_path: Path, raw: Any) -> None:
     rig = _rig(tmp_path, HERMES_OPTIONS, start_allowance_seconds=raw)
