@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 MAX_FILES = 500
 MAX_FILE_BYTES = 128 * 1024
 SIMILARITY_THRESHOLD = 0.85
-_TOKENS = re.compile(r"[a-z0-9]+")
+_ASCII = re.compile(r"[a-z0-9]+")
 _SECTION = re.compile(r"^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\s*$", re.MULTILINE)
 _TARGET_SCOPES = frozenset({"global", "project", "federated"})
 
@@ -45,11 +45,31 @@ class ClaudeImportReport(ImportReport):
 
 
 def _tokens(body: str) -> set[str]:
-    return set(_TOKENS.findall(body.lower()))
+    # Words in any script. "\w" would cut Hindi, Tamil and Thai words at their
+    # combining marks. U+FE00 to U+FE0F are marks too, but they follow emoji.
+    return set(
+        "".join(
+            (
+                c
+                if c.isalnum()
+                or (unicodedata.category(c) in ("Mn", "Mc") and not "\ufe00" <= c <= "\ufe0f")
+                else " "
+            )
+            for c in body.lower()
+        ).split()
+    )
+
+
+def _overlap(left: set[str], right: set[str]) -> bool:
+    return bool(left and right) and len(left & right) / len(left | right) >= SIMILARITY_THRESHOLD
 
 
 def _similar(left: set[str], right: set[str]) -> bool:
-    return bool(left and right) and len(left & right) / len(left | right) >= SIMILARITY_THRESHOLD
+    # English letters and digits must match on their own too. Without a word in them,
+    # a rule in Russian and its opposite, one word longer, would count as similar.
+    return _overlap(left, right) and _overlap(
+        set(_ASCII.findall(" ".join(left))), set(_ASCII.findall(" ".join(right)))
+    )
 
 
 def _latest_body(text: str) -> str:
