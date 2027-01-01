@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set, Tuple
 
 from cli_agent_orchestrator.backends.base import (
-    AgentWorksError,
     HistoryUnavailableError,
     InputNotSentError,
     TerminalBackend,
@@ -872,11 +871,11 @@ class HerdrAppBackend(TerminalBackend):
             result = self._read_history(address, lines)
             # Other reasons for only the screen can last as long as the program runs (it takes
             # no mouse wheel, say), so an answer is still taken from it there.
-            if answer_wanted.get() and (result.get("how"), result.get("why")) == (
-                "screen",
-                "working",
-            ):
-                raise AgentWorksError()
+            works = result.get("how") == "screen" and result.get("why") == "working"
+            if works and answer_wanted.get() and not only_looking.get():
+                raise HistoryUnavailableError(
+                    "The agent is working, so CAO can read only its screen"
+                )
         return str(result.get("text", ""))
 
     def history_unavailable(self, terminal_id: str, wanted: bool = False) -> bool:

@@ -651,8 +651,7 @@ See [Skills](skills.md) for discovery, installation, and catalog behavior.
   and `GET /sessions/{session_name}`. `mode=full` then returns only its screen, under
   a first line that says so, also while another read or input is under way.
   `mode=last` and `/answer-options` answer `503`, because a screen is not the agent's
-  answer: ask again later. On this backend, `mode=last` also answers `503` while a
-  full-screen agent is working, because only its screen can be read then. `/input`, `/key` and `/answer` are refused with `409`.
+  answer: ask again later. `/input`, `/key` and `/answer` are refused with `409`.
   See [Herdr app](herdr-app.md).
 - `GET /terminals/{terminal_id}/answer-options` lists the quick replies CAO can
   send for the prompt a terminal is waiting on. It takes a read, write or admin

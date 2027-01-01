@@ -69,7 +69,7 @@ from pydantic import (
 )
 
 from cli_agent_orchestrator.backends import TerminalBackendError, TerminalNotFoundError
-from cli_agent_orchestrator.backends.base import AgentWorksError, only_looking
+from cli_agent_orchestrator.backends.base import only_looking
 from cli_agent_orchestrator.backends.herdr_app_backend import HerdrAppBackend
 from cli_agent_orchestrator.backends.herdr_backend import HerdrBackend
 from cli_agent_orchestrator.backends.registry import get_backend
@@ -7018,8 +7018,6 @@ async def get_terminal_output(
             try:
                 output = await asyncio.to_thread(terminal_service.get_output, terminal_id, mode)
                 break
-            except AgentWorksError:
-                raise  # that can take long
             except HistoryUnavailableError:
                 if mode == OutputMode.FULL:
                     output = await asyncio.to_thread(
@@ -7030,8 +7028,6 @@ async def get_terminal_output(
                     raise
             await asyncio.sleep(0.5)
         return TerminalOutputResponse(output=output, mode=mode)
-    except AgentWorksError as e:
-        raise HTTPException(status_code=503, detail=f"{e}. Try again when it has finished.")
     except HistoryUnavailableError:
         # A screen is not the agent's answer, so the caller asks again.
         raise HTTPException(status_code=503, detail=_ANSWER_UNREAD)

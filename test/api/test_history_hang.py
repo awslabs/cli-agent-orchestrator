@@ -21,6 +21,7 @@ from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.models.delegation import EdgeSource, EdgeState
 from cli_agent_orchestrator.models.inbox import MessageStatus
 from cli_agent_orchestrator.providers.manager import provider_manager
+from cli_agent_orchestrator.services import agent_step
 from cli_agent_orchestrator.services import delegation_callback_service as delegation
 from cli_agent_orchestrator.services import terminal_service
 from cli_agent_orchestrator.services.inbox_service import InboxService, inbox_service
@@ -154,20 +155,12 @@ class TestOutput:
         assert status == 503 or answers[0].json()["output"] == ANSWER
 
     @pytest.mark.parametrize("why", ["working", "blocked", "error", None])
-    def test_the_screen_of_an_agent_that_works_is_no_answer(self, cao, monkeypatch, why):
-        """The core gives only the screen then. In the other cases that can last for good."""
+    def test_who_asks_gets_what_the_screen_of_a_working_agent_shows(self, cao, monkeypatch, why):
+        """``cao session status`` shows it all day. The core gives only the screen then."""
         monkeypatch.setattr(HangingCore, "SCREEN", "⏺ the end of a longer answer")
         cao.core.only_screen[cao.addresses[A]] = why
-        monkeypatch.setattr(main, "_LAST_ANSWER_WAIT_S", float("inf"))  # it doesn't wait for it
-        answer = in_time(lambda: cao.client.get(f"/terminals/{A}/output?mode=last"))
-        if why == "working":
-            assert answer.status_code == 503
-            assert answer.json()["detail"] == (
-                "The agent is working, so CAO can read only its screen. "
-                "Try again when it has finished."
-            )
-        else:
-            assert answer.json()["output"] == "the end of a longer answer"
+        answer = cao.client.get(f"/terminals/{A}/output?mode=last")
+        assert (answer.status_code, answer.json()["output"]) == (200, "the end of a longer answer")
         assert cao.client.get(f"/terminals/{A}/output").json()["output"] == cao.core.SCREEN
         assert registry.get_backend().history_unavailable(A) is False, "that is no hang"
 
@@ -343,6 +336,7 @@ class TestAWaitingCaller:
     @pytest.fixture(autouse=True)
     def done(self, cao, extracts, monkeypatch):
         monkeypatch.setattr(status_monitor, "started_on_last_input", lambda _id: True)
+        monkeypatch.setattr(delegation, "_deliver", lambda *_args: None)  # a background thread
         database.create_delegation_edge(B, A, EdgeSource.ASSIGN)
         database.arm_typed_edges()
         with database.SessionLocal() as db:
@@ -438,6 +432,35 @@ class TestAWaitingCaller:
         delegation.handle_worker_ended(A, "ended")
         (notice,) = self.told()
         assert notice.endswith("---\n(last response could not be read)")
+
+
+@pytest.mark.parametrize("why, reads", [("working", 2), (None, 1)])
+def test_a_step_takes_no_answer_from_the_screen_of_a_working_agent(
+    cao, extracts, monkeypatch, why, reads
+):
+    """It would store it as the finished answer. The agent works again, so the step waits."""
+    cao.core.only_screen[cao.addresses[A]] = why
+    monkeypatch.setattr(agent_step, "_UNREAD_ANSWER_RETRY", 0.0)
+    monkeypatch.setattr(agent_step, "_validate_reused_terminal", AsyncMock())
+    monkeypatch.setattr(agent_step, "wait_until_status", AsyncMock(return_value=True))
+    monkeypatch.setattr(agent_step, "_wait_for_completion", AsyncMock(return_value=0.0))
+    monkeypatch.setattr(terminal_service, "send_input", MagicMock())
+    real, asked = terminal_service.get_output, []
+
+    def get_output(*args):
+        asked.append(args)
+        if len(asked) == 2:
+            del cao.core.only_screen[cao.addresses[A]]  # it has finished
+        return real(*args)
+
+    monkeypatch.setattr(terminal_service, "get_output", get_output)
+    result = asyncio.run(
+        agent_step.run_agent_step(
+            "claude_code", "dev", "the task", reuse_terminal_id=A, teardown=False
+        )
+    )
+    assert len(asked) == reads
+    assert result.last_message == (ANSWER if why else "a wrong answer from the screen")
 
 
 class TestStatus:

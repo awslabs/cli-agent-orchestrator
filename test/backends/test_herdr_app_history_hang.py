@@ -159,6 +159,12 @@ def test_the_screen_is_read_without_scrolling(core, marked):
     assert core.calls_to("terminal.read")[-1]["lines"] == 0
 
 
+def test_an_ordinary_read_of_a_working_agent_gives_its_screen(core, backend):
+    """Only an answer may not come from it. CAO also reads before it types, for one."""
+    core.only_screen[core.a] = "working"
+    assert backend.get_history(*A) == core.SCREEN
+
+
 def test_another_terminal_does_not_wait_for_the_stuck_read(core, backend):
     core.timeout_scale = 100.0  # the stuck read ends only when the test lets it
     core.hang(core.a)
