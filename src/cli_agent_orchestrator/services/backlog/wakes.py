@@ -214,6 +214,21 @@ def _stuck(check: dict, pull_requests: dict[tuple[str, int], GitHubPullRequest])
     return any(results) if operator == "all" else all(results)
 
 
+# A fix-CI item under one of these rules tells the conductor about the failure, or a worker is on it.
+_HANDLING = ("eligible", "attempt_reserved", "attempt_active", "attempt_external")
+
+
+def _fixes_ci(check: dict) -> set[tuple[str, int]]:
+    """The pull requests whose CI the check asks a worker to fix."""
+    if tasks.derived_check(check) is None:
+        return set()
+    return {
+        (leaf["repo"], leaf["pr"])
+        for leaf in facts.github_leaves(check)
+        if leaf["kind"] == CI_GREEN
+    }
+
+
 def returned_work(
     connection: sqlite3.Connection, slug: str, now: int
 ) -> dict[tuple[str, str], str]:
@@ -225,24 +240,34 @@ def returned_work(
     pass any more. Any other blocker keeps it quiet, and so does a hold, unless it waits for
     that same pull request and not for the user.
 
+    A failed check that a fix-CI item handles is that item's to tell, so the other items that wait
+    for the same pull request don't tell it again.
+
     The episode is made from the event, so the same event has the same count whenever it's read:
     after a rerun, a gap in the readings or a restart.
     """
     rows = connection.execute(
-        """SELECT p.item_id, p.hold_ids, i.check_spec
+        f"""SELECT p.item_id, p.rule, p.hold_ids, i.check_spec
            FROM backlog_projection p JOIN backlog_items i
              ON i.workplace=p.workplace AND i.item_id=p.item_id
            WHERE p.workplace=? AND i.approved_at IS NOT NULL AND i.check_spec IS NOT NULL
              AND i.park_reason IS NULL AND p.dependency_ids='[]'
-             AND p.rule IN ('github_pending','ci_repo_wide','attempt_delivered','active_hold')""",
-        (slug,),
+             AND p.rule IN ('github_pending','ci_repo_wide','attempt_delivered','active_hold',
+                            {",".join("?" for _ in _HANDLING)})""",
+        (slug, *_HANDLING),
     ).fetchall()
     pull_requests = facts.github_prs(store.load_sources(connection, slug), now) if rows else {}
     found = {}
+    handled: set[tuple[str, int]] = set()
+    others = []
     for row in rows:
+        if row["rule"] in _HANDLING:
+            handled |= _fixes_ci(json.loads(row["check_spec"]))
+            continue
         holds = store.hold_rows(connection, slug, tuple(json.loads(row["hold_ids"]))).values()
         check = json.loads(row["check_spec"])
         stuck = _stuck(check, pull_requests)
+        fixes = _fixes_ci(check)
         for leaf in facts.github_leaves(check):
             repo, number = leaf["repo"], leaf["pr"]
             pr = pull_requests.get((repo, number))
@@ -271,6 +296,16 @@ def returned_work(
             for why, what in events:
                 episode = str(uuid5(NAMESPACE_URL, f"{repo}#{number} {why} {what}"))
                 found[row["item_id"], episode] = f"{repo}#{number}, {why}"
+                if why != "a check failed":
+                    continue
+                if (repo, number) in fixes:
+                    # Its worker has delivered and the check still fails, so this item tells it.
+                    handled.add((repo, number))
+                else:
+                    others.append(((repo, number), (row["item_id"], episode)))
+    for pull_request, event in others:
+        if pull_request in handled:
+            found.pop(event, None)
     return found
 
 

@@ -257,6 +257,60 @@ def test_a_fix_ci_item_still_wakes_as_ready_work_and_only_as_that(dry, tmp_path,
         assert [entry["decision"] for entry in preview(api)["items"]] == ["spacing"]
 
 
+FIX_CI = {"any": [CI, {"all": [ARTIFACT, CI]}]}
+
+
+def test_a_failure_that_a_fix_ci_item_handles_is_told_by_that_item_only(dry, tmp_path, clock):
+    """One item waits for the merge, and another one asks a worker to fix its CI."""
+    database, _ = dry
+    with client() as api:
+        bound_world(api, tmp_path, clock)
+        approved_check(api, "merge", pr_check())
+        approved_check(api, "fix", FIX_CI)
+        read(api, clock, 0, pr(ci="pending"))
+        read(api, clock, 300, pr(ci="red"))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["fix"]]
+        assert set(decisions(api)) == {"fix"}
+        # A worker is on it. Once it has delivered and the check still fails, one item says so.
+        deliver(api, database, tmp_path, "fix")
+        read(api, clock, 300, pr(ci="red"))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["fix"], ["fix"]]
+        # Green ends the fix-CI item. The review is the other one's to tell.
+        read(api, clock, 300, asked(clock, ci="green", head=NEXT))
+        assert last_woken(database) == ["merge"]
+
+
+def test_a_restart_tells_nothing_again(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        world(api, tmp_path, clock)
+        read(api, clock, 300, pr(ci="red"))
+    with client() as api:
+        read(api, clock, 1_800, pr(ci="red"))
+        assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize("blocked", ["park", "hold", "unapproved", "another"])
+def test_a_fix_ci_item_that_cannot_run_hides_nothing(dry, tmp_path, clock, blocked):
+    database, _ = dry
+    with client() as api:
+        start(api, tmp_path, clock)
+        approved_check(api, "merge", pr_check())
+        if blocked == "unapproved":
+            submit(api, "add", key="fix", title="Fix", check=FIX_CI)
+        elif blocked == "another":
+            other = pr_check(6, kind="ci_green@1")
+            approved_check(api, "fix", {"any": [other, {"all": [ARTIFACT, other]}]})
+        else:
+            approved_check(api, "fix", FIX_CI)
+        if blocked == "park":
+            submit(api, "park", key="fix", reason="later")
+        if blocked == "hold":
+            submit(api, "hold", key="fix", who="user", on="none", ask="Wait")
+        read(api, clock, 0, pr(ci="red"), pr(6, ci="pending"))
+        assert last_woken(database) == ["merge"]
+
+
 @pytest.mark.parametrize(
     ("who", "ref", "wakes"),
     [

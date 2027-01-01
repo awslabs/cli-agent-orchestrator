@@ -1044,8 +1044,11 @@ CAO knows only what your feeder files:
 - When the readings stop, the item reads `unknown / source_unavailable` and nothing wakes for it.
   The same event isn't told again when they come back.
 
-An item with a worker artifact in its check that becomes `ready` when CI fails is woken as ready
-work, as before.
+A fix-CI item, which becomes `ready` when CI fails, is woken as ready work, as before. While it's
+`ready` or a worker is on it, or when its worker has delivered and the check still fails, only that
+item tells the failure. Other items that wait for the same pull request stay quiet about it. If the
+fix-CI item is parked, on hold or without approval, they tell it. Two items without a worker
+artifact that wait for the same pull request each get their wake, usually in the same note.
 
 ### Handing work to the conductor
 
