@@ -214,8 +214,12 @@ def _stuck(check: dict, pull_requests: dict[tuple[str, int], GitHubPullRequest])
     return any(results) if operator == "all" else all(results)
 
 
+# An item under one of these rules can come back. With a live attempt or any other blocker it can't.
+_WAITING = ("github_pending", "ci_repo_wide", "attempt_delivered", "active_hold")
 # A fix-CI item under one of these rules tells the conductor about the failure, or a worker is on it.
 _HANDLING = ("eligible", "attempt_reserved", "attempt_active", "attempt_external")
+CHANGES_REQUESTED = "changes requested"
+CHECK_FAILED = "a check failed"
 
 
 def _fixes_ci(check: dict) -> set[tuple[str, int]]:
@@ -229,83 +233,120 @@ def _fixes_ci(check: dict) -> set[tuple[str, int]]:
     }
 
 
+def _events(pr: GitHubPullRequest) -> list[tuple[str, str]]:
+    """What gives the workplace the next step on an open pull request: why, and what makes it one.
+
+    Nothing does when somebody else has to fix it.
+    """
+    found = []
+    if pr.state == "open" and pr.ours is not False:
+        if pr.changes_requested_at is not None:
+            found.append((CHANGES_REQUESTED, str(pr.changes_requested_at)))
+        if pr.ci == "red":
+            found.append((CHECK_FAILED, pr.head))
+    return found
+
+
+def _checked_events(
+    check: dict, pull_requests: dict[tuple[str, int], GitHubPullRequest]
+) -> dict[tuple[str, int], list[tuple[str, str]]]:
+    """The events of each pull request that the item's own check still needs."""
+    stuck = _stuck(check, pull_requests)
+    found: dict[tuple[str, int], list[tuple[str, str]]] = {}
+    for leaf in facts.github_leaves(check):
+        name = leaf["repo"], leaf["pr"]
+        pr = pull_requests.get(name)
+        if pr is None or evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
+            continue
+        found[name] = _events(pr)
+        if stuck and _ended(leaf, pr):
+            closed = pr.state == "closed"
+            why = "closed without a merge" if closed else "merged, but the check doesn't pass"
+            found[name].append((why, pr.head))
+    return found
+
+
 def returned_work(
     connection: sqlite3.Connection, slug: str, now: int
 ) -> dict[tuple[str, str], str]:
     """What came back to the workplace: why, by item and episode.
 
-    An approved item that only waits for its pull request, or whose worker has delivered, comes back
-    when that pull request is open and a check of its own failed, or a request for changes stands on
-    its newest commit. It also comes back when the pull request ended and the item's check can't
-    pass any more. Any other blocker keeps it quiet, and so does a hold, unless it waits for
-    that same pull request and not for the user.
+    An approved item comes back with a pull request that its check names, or that it only waits for
+    with a hold. ``_events`` says when, and a pull request that ended comes back when the item's
+    check can't pass any more. A blocker keeps the item quiet, and so does a hold, unless it waits
+    for that pull request and not for the user.
 
-    A failed check that a fix-CI item handles is that item's to tell, so the other items that wait
-    for the same pull request don't tell it again.
+    Where several items know of one event, a fix-CI item that can act tells a failed check, and the
+    items whose check waits for the pull request tell the rest. A hold alone comes last, and only if
+    no other open item has the pull request in its check: that item's own blockers count then.
 
     The episode is made from the event, so the same event has the same count whenever it's read:
     after a rerun, a gap in the readings or a restart.
     """
-    rows = connection.execute(
-        f"""SELECT p.item_id, p.rule, p.hold_ids, i.check_spec
+    pull_requests = facts.github_prs(store.load_sources(connection, slug), now)
+    if not pull_requests:
+        return {}
+    named: set[tuple[str, int]] = set()
+    handled: set[tuple[str, int]] = set()
+    # By event: the items that could tell it, by what they know it from.
+    tellers: dict[tuple[tuple[str, int], str, str], dict[str, list[tuple[int, str, str]]]] = {}
+
+    def tell(name: tuple[str, int], event: tuple[str, str], source: str, at: int, row: Any) -> None:
+        known = tellers.setdefault((name, *event), {})
+        known.setdefault(source, []).append((at, row["item_key"], row["item_id"]))
+
+    for row in connection.execute(
+        """SELECT p.item_id, p.rule, p.hold_ids, p.dependency_ids, i.item_key, i.check_spec,
+                  i.approved_at, i.park_reason
            FROM backlog_projection p JOIN backlog_items i
              ON i.workplace=p.workplace AND i.item_id=p.item_id
-           WHERE p.workplace=? AND i.approved_at IS NOT NULL AND i.check_spec IS NOT NULL
-             AND i.park_reason IS NULL AND p.dependency_ids='[]'
-             AND p.rule IN ('github_pending','ci_repo_wide','attempt_delivered','active_hold',
-                            {",".join("?" for _ in _HANDLING)})""",
-        (slug, *_HANDLING),
-    ).fetchall()
-    pull_requests = facts.github_prs(store.load_sources(connection, slug), now) if rows else {}
-    found = {}
-    handled: set[tuple[str, int]] = set()
-    others = []
-    for row in rows:
+           WHERE p.workplace=? AND p.state NOT IN ('done','cancelled')
+             AND i.check_spec IS NOT NULL""",
+        (slug,),
+    ).fetchall():
+        check = json.loads(row["check_spec"])
+        fixes = _fixes_ci(check)
+        checked = {(leaf["repo"], leaf["pr"]) for leaf in facts.github_leaves(check)}
+        named |= checked - fixes
         if row["rule"] in _HANDLING:
-            handled |= _fixes_ci(json.loads(row["check_spec"]))
+            handled |= fixes
+        if (
+            row["rule"] not in _WAITING
+            or row["approved_at"] is None
+            or row["park_reason"] is not None
+            or row["dependency_ids"] != "[]"
+        ):
             continue
         holds = store.hold_rows(connection, slug, tuple(json.loads(row["hold_ids"]))).values()
-        check = json.loads(row["check_spec"])
-        stuck = _stuck(check, pull_requests)
-        fixes = _fixes_ci(check)
-        for leaf in facts.github_leaves(check):
-            repo, number = leaf["repo"], leaf["pr"]
-            pr = pull_requests.get((repo, number))
-            if pr is None:
-                continue
-            if evaluate_facts(leaf, facts.github_observation(leaf, pr)) == "pass":
-                continue
-            waits = [(hold["who"], parse_github_wait(hold["ref"])) for hold in holds]
-            if any(
-                who == "user" or wait is None or wait[:3] != ("pr", repo, number)
-                for who, wait in waits
-            ):
-                continue
-            events = []
-            if stuck and _ended(leaf, pr):
-                why = (
-                    "closed without a merge"
-                    if pr.state == "closed"
-                    else "merged, but the check doesn't pass"
-                )
-                events.append((why, pr.head))
-            if pr.state == "open" and pr.changes_requested_at is not None:
-                events.append(("changes requested", str(pr.changes_requested_at)))
-            if pr.state == "open" and pr.ci == "red":
-                events.append(("a check failed", pr.head))
-            for why, what in events:
-                episode = str(uuid5(NAMESPACE_URL, f"{repo}#{number} {why} {what}"))
-                found[row["item_id"], episode] = f"{repo}#{number}, {why}"
-                if why != "a check failed":
-                    continue
-                if (repo, number) in fixes:
-                    # Its worker has delivered and the check still fails, so this item tells it.
-                    handled.add((repo, number))
-                else:
-                    others.append(((repo, number), (row["item_id"], episode)))
-    for pull_request, event in others:
-        if pull_request in handled:
-            found.pop(event, None)
+        waits = [(hold, parse_github_wait(hold["ref"])) for hold in holds]
+        if any(hold["who"] == "user" or wait is None or wait[0] != "pr" for hold, wait in waits):
+            continue
+        for name, events in _checked_events(check, pull_requests).items():
+            if all(wait is not None and wait[1:3] == name for _, wait in waits):
+                for event in events:
+                    tell(name, event, "fix" if name in fixes else "check", 0, row)
+        if any(wait is None or wait[3] not in ("merged", "review") for _, wait in waits):
+            continue
+        for hold, wait in waits:
+            if wait is not None and wait[1:3] not in checked and wait[1:3] in pull_requests:
+                for event in _events(pull_requests[wait[1:3]]):
+                    tell(wait[1:3], event, "hold", hold["created_at"], row)
+
+    found = {}
+    for (name, why, what), known in tellers.items():
+        if why == CHECK_FAILED and name in handled:
+            continue
+        order = ["fix", "check"] if why == CHECK_FAILED else ["check", "fix"]
+        order += ["hold"] if name not in named else []
+        source = next((source for source in order if source in known), None)
+        if source is None:
+            continue
+        # Each item whose check waits for the pull request tells it. Of the others, one is enough.
+        told = known[source] if source == "check" else [min(known[source])]
+        label = f"{name[0]}#{name[1]}"
+        episode = str(uuid5(NAMESPACE_URL, f"{label} {why} {what}"))
+        for _, _, item_id in told:
+            found[item_id, episode] = f"{label}, {why}"
     return found
 
 

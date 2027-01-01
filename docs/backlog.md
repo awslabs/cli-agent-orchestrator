@@ -256,6 +256,7 @@ The server rejects unknown fields and requires strict JSON types.
 | `ci` | Optional PR field for the stated head. Omitting it leaves the CI facts unavailable, so an item that still needs them reads `unknown / source_unavailable` |
 | `review_at`, `comment_at` | Optional PR fields for the last outside review or comment, in epoch milliseconds or null. Issues only have `comment_at`. Exclude bots and the workplace's own account |
 | `changes_requested_at` | Optional PR field: when the newest request for changes that still stands on the stated head was made, in epoch milliseconds or null. Leave it out once a newer commit or the reviewer answered it, and when you can't tell. A wake needs it to know that [a review came back](#work-that-comes-back) |
+| `ours` | Optional PR field: `false` when somebody else has to fix this PR, such as one of another project that you only wait for. Then a failed check or a request for changes there wakes nobody. Leaving it out counts as `true` |
 
 Omit either list if you read none of its entries. A full record replaces both
 lists. When the contents are unchanged, send `unchanged_since` with the
@@ -295,9 +296,9 @@ before approving the item, then use `cao backlog accept` to finish by hand.
 
 On a binary that predates GitHub checks, open items using either check read
 `unknown / invalid_check`, and pending fact requests are rejected as
-`invalid_intent`. A binary that doesn't know `changes_requested_at` rejects a
-record that has it, so update CAO before the feeder. If you go back to such a binary, stop sending the
-field. The facts stored before stay readable for it. A binary that predates GitHub waits rejects queued GitHub
+`invalid_intent`. A binary that doesn't know `changes_requested_at` and
+`ours` rejects a record that has one of them, so update CAO before the feeder. If you go back to
+such a binary, stop sending them. The facts stored before stay readable for it. A binary that predates GitHub waits rejects queued GitHub
 holds as `invalid_intent`. It keeps already applied holds until their return
 time or a release. Holds on `user` still require a release.
 
@@ -1013,12 +1014,20 @@ and comes back starts a new episode with a count of zero.
 An approved item that waits for its pull request isn't `ready`, and most of the time the next
 step is someone else's. CAO wakes the conductor when the next step is yours:
 
-| The last reading of a pull request in the item's check says | The note says |
+| The last reading of the item's pull request says | The note says |
 |---|---|
 | It is open and `ci` is `red`: a check fails on this pull request and not everywhere | `a check failed` |
 | It is open and `changes_requested_at` has a time: a request for changes stands on the newest commit | `changes requested` |
 | It is closed without a merge | `closed without a merge` |
 | It is merged, but into another branch than the check names, or with CI that isn't green or still running | `merged, but the check doesn't pass` |
+
+The item's pull request is one that its check names, or one that it waits for with a hold on
+`pr:owner/name:N:merged` or `pr:owner/name:N:review`. So an item whose check is a file comes back
+too, if it's held until its pull request merges. For a pull request that only a hold names, the
+first two rows apply. A hold on `:merged` ends when it closes, and the item is `ready` then.
+
+A hold can also wait for a pull request that somebody else has to fix. CAO can't see that, so the
+feeder says it with `"ours": false`. Without it, the pull request counts as yours.
 
 The last two wake only when they keep the whole check from passing. In an `any` of two pull
 requests, a closed one is quiet while the other can still pass.
@@ -1026,12 +1035,14 @@ requests, a closed one is quiet while the other can still pass.
 The item keeps its state and rule, such as `waiting / github_pending`. An item whose worker has
 delivered counts too. An item that waits for a dependency, is parked, has a worker on it or
 has no approval stays quiet. So does an item with a hold, unless each of its holds waits for that
-same pull request (`pr:owner/name:N:...`) and for somebody other than `user`.
+same pull request (`pr:owner/name:N:...`) and for somebody other than `user`. An item that only its
+holds connect to pull requests may wait for several of them. Any hold that names no pull request,
+such as `--on none`, keeps the item quiet.
 
 Each event wakes once. A failed check is the same event while the head commit is the same, also
 after a rerun, and so is a closed or merged pull request. A request for changes is the same event
-while its time is the same. A new commit that fails and a new request are new events. While the event stands, a reminder follows
-every 24 hours. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
+while its time is the same. A new commit that fails and a new request are new events. While the
+event stands, a reminder follows every 24 hours. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
 limits do. An item that came back for two reasons gets a wake for each.
 
 CAO knows only what your feeder files:
@@ -1040,14 +1051,17 @@ CAO knows only what your feeder files:
   no review wakes the conductor. `review_at` says that somebody reviewed, not what they asked for.
 - `red_shared`, `pending` and `incomplete` don't wake while the pull request is open, nor does a
   comment.
-- When the readings stop, the item reads `unknown / source_unavailable` and nothing wakes for it.
-  The same event isn't told again when they come back.
+- When the readings stop, nothing wakes for the pull request, and an item whose check needs them
+  reads `unknown / source_unavailable`. The same event isn't told again when they come back.
 
 A fix-CI item, which becomes `ready` when CI fails, is woken as ready work, as before. While it's
 `ready` or a worker is on it, or when its worker has delivered and the check still fails, only that
 item tells the failure. Other items that wait for the same pull request stay quiet about it. If the
-fix-CI item is parked, on hold or without approval, they tell it. Two items without a worker
-artifact that wait for the same pull request each get their wake, usually in the same note.
+fix-CI item is parked, on hold or without approval, they tell it. The other events are told by the
+item that waits for the pull request in its check, not by the fix-CI item as well. Items that only
+have a hold on the pull request tell an event only if no other open item names it in its check, and
+then only the one with the oldest hold does. Two items whose checks wait for the same merge each get
+their wake, usually in the same note.
 
 ### Handing work to the conductor
 

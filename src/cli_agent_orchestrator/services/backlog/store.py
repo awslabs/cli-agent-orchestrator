@@ -170,20 +170,13 @@ def _live_attempts(
     }
 
 
-def _github_facts(raw: str, requested: str | None) -> GitHubFacts:
-    """The stored facts, with the requests for changes that are kept apart from them."""
+def _github_facts(raw: str, newer: str | None) -> GitHubFacts:
+    """The stored facts, with the newer fields that are kept apart from them."""
     found = GitHubFacts.model_validate_json(raw)
-    times = json.loads(requested) if requested is not None else {}
-    if not times:
+    fields = json.loads(newer) if newer is not None else {}
+    if not fields:
         return found
-    prs = [
-        (
-            pr.model_copy(update={"changes_requested_at": times[str(pr.pr)]})
-            if str(pr.pr) in times
-            else pr
-        )
-        for pr in found.prs
-    ]
+    prs = [pr.model_copy(update=fields.get(str(pr.pr), {})) for pr in found.prs]
     return found.model_copy(update={"prs": prs})
 
 
@@ -197,20 +190,20 @@ def load_sources(connection: sqlite3.Connection, slug: str) -> dict[str, Source]
         facts_at,
         confirmed_at,
         raw,
-        requested,
+        newer,
     ) in connection.execute(
         """SELECT s.source_key,s.generation,s.health,s.observed_at,
-                  g.facts_generation,g.confirmed_generation,g.facts,c.requested_at
+                  g.facts_generation,g.confirmed_generation,g.facts,c.facts
            FROM backlog_sources s LEFT JOIN backlog_github_facts g
              ON g.workplace=s.workplace AND g.source_key=s.source_key
-           LEFT JOIN backlog_github_change_requests c
+           LEFT JOIN backlog_github_newer_facts c
              ON c.workplace=g.workplace AND c.source_key=g.source_key
                AND c.facts_generation=g.facts_generation
            WHERE s.workplace=?""",
         (slug,),
     ):
         github = (
-            GitHubRecord(facts_at, confirmed_at, _github_facts(raw, requested))
+            GitHubRecord(facts_at, confirmed_at, _github_facts(raw, newer))
             if raw is not None
             else None
         )

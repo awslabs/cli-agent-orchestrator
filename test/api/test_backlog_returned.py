@@ -372,6 +372,141 @@ def test_blocked_and_unapproved_items_stay_quiet(dry, tmp_path, clock):
         assert ledger(database) == []
 
 
+# ------------------------------------------------------------------ a pull request named by a hold
+
+
+def publishing(api, tmp_path, clock, *holds, key="publish"):
+    """A publish item: its check is a file, and only its hold names the pull request."""
+    start(api, tmp_path, clock)
+    publish(api, key, *holds)
+    read(api, clock, 0, pr(ci="pending"), pr(6, ci="pending"))
+
+
+def publish(api, key, *holds):
+    approved_check(api, key, {"kind": "artifact_present@1", "path": f"{key}.json"})
+    for who, ref in holds or [("maintainers", "pr:owner/repo:5:merged")]:
+        submit(api, "hold", key=key, who=who, on=ref, ask="Merge it")
+
+
+@pytest.mark.parametrize("event", ["merged", "review"])
+@pytest.mark.parametrize("why", ["a check failed", "changes requested"])
+def test_a_publish_item_comes_back_with_the_pull_request_it_waits_for(
+    dry, tmp_path, clock, why, event
+):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock, ("maintainers", f"pr:owner/repo:5:{event}"))
+        assert ledger(database) == []
+        clock[0] += 300_000
+        back = pr(ci="red") if why == "a check failed" else pr(changes_requested_at=clock[0])
+        read(api, clock, 0, back, pr(6))
+        assert last_woken(database) == ["publish"]
+        (entry,) = preview(api)["items"]
+        assert entry["returned"] == f"owner/repo#5, {why}"
+        assert outcome(api, "publish")[:2] == ("waiting", "active_hold")
+        for _ in range(4):
+            read(api, clock, 1_800, back, pr(6))
+        assert len(ledger(database)) == 1
+        read(api, clock, DAY, back, pr(6))
+        assert len(ledger(database)) == 2
+
+
+@pytest.mark.parametrize(
+    "holds",
+    [
+        [("somebody", "issue:owner/repo:7:comment")],
+        [("somebody", "pr:owner/repo:5:comment")],
+        [("user", "pr:owner/repo:5:merged")],
+        [("maintainers", "pr:owner/repo:5:merged"), ("user", "none")],
+        [("maintainers", "pr:owner/repo:5:merged"), ("worker", "none")],
+        [("maintainers", "pr:owner/repo:6:merged")],
+    ],
+)
+def test_other_holds_keep_a_publish_item_quiet(dry, tmp_path, clock, holds):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock, *holds)
+        read(api, clock, 300, asked(clock, ci="red"), pr(6, ci="pending"))
+        assert ledger(database) == []
+
+
+@pytest.mark.parametrize("ci", ["red_shared", "pending", "incomplete", "green", None])
+def test_a_publish_item_is_quiet_while_somebody_else_has_the_next_step(dry, tmp_path, clock, ci):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        read(api, clock, 300, pr(comment_at=clock[0], **({"ci": ci} if ci else {})))
+        assert ledger(database) == []
+
+
+def test_a_publish_item_that_waits_for_two_pull_requests_hears_of_each(dry, tmp_path, clock):
+    database, _ = dry
+    both = [("maintainers", f"pr:owner/repo:{number}:merged") for number in (5, 6)]
+    with client() as api:
+        publishing(api, tmp_path, clock, *both)
+        read(api, clock, 300, pr(ci="pending"), pr(6, ci="red"))
+        (entry,) = preview(api)["items"]
+        assert entry["returned"] == "owner/repo#6, a check failed"
+        assert len(ledger(database)) == 1
+
+
+@pytest.mark.parametrize("by", ["hold", "check"])
+def test_a_pull_request_of_somebody_else_asks_for_nothing(dry, tmp_path, clock, by):
+    """CAO can't see that from a hold or a check. The reader can, and says so with ``ours``."""
+    database, _ = dry
+    with client() as api:
+        if by == "hold":
+            publishing(api, tmp_path, clock)
+        else:
+            world(api, tmp_path, clock)
+        read(api, clock, 300, asked(clock, ci="red", ours=False))
+        assert ledger(database) == []
+        read(api, clock, 300, asked(clock, ci="red", ours=True))
+        assert len(ledger(database)) == 1
+
+
+def test_an_event_has_one_teller(dry, tmp_path, clock):
+    """The item that names the pull request in its check, or else the item that held for it first."""
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock, key="z-first")
+        clock[0] += 1_000
+        publish(api, "a-later")
+        read(api, clock, 1, pr(ci="red"))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["z-first"]]
+        approved_check(api, "merge", pr_check())
+        read(api, clock, 1_800, pr(ci="red", head=NEXT))
+        assert last_woken(database) == ["merge"]
+        assert set(decisions(api)) == {"z-first", "a-later", "merge"}
+        # Its own hold on the user keeps the pull request quiet. The others don't go round it.
+        submit(api, "hold", key="merge", who="user", on="none", ask="Wait")
+        before = len(ledger(database))
+        read(api, clock, 1_800, asked(clock, ci="red", head=NEXT))
+        assert len(ledger(database)) == before
+
+
+def test_a_fix_ci_item_and_a_publish_item_tell_each_event_once(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        approved_check(api, "fix", FIX_CI)
+        approved_check(api, "merge", pr_check())
+        read(api, clock, 300, pr(ci="red"))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["fix"]]
+        read(api, clock, 1_800, asked(clock, ci="pending", head=NEXT))
+        assert [woken(database, row[0]) for row in ledger(database)] == [["fix"], ["merge"]]
+
+
+def test_a_blocked_fix_ci_item_leaves_the_failure_to_the_publish_item(dry, tmp_path, clock):
+    database, _ = dry
+    with client() as api:
+        publishing(api, tmp_path, clock)
+        approved_check(api, "fix", FIX_CI)
+        submit(api, "park", key="fix", reason="later")
+        read(api, clock, 300, pr(ci="red"))
+        assert last_woken(database) == ["publish"]
+
+
 # ------------------------------------------------------------------ nothing is forgotten
 
 
@@ -598,17 +733,23 @@ def test_stored_facts_stay_readable_for_2_8_0(dry, tmp_path, clock):
         world(api, tmp_path, clock)
         returned = asked(clock, ci="green")
         clock[0] += 300_000
-        file(api, clock[0], facts={"prs": [returned, pr(6, ci="red")], "issues": [issue(7)]})
+        others = [pr(6, ci="red", ours=True), pr(8, ours=False)]
+        file(api, clock[0], facts={"prs": [returned, *others], "issues": [issue(7)]})
         refresh(api)
         _, raw = stored(database)
         old = _Facts280.model_validate_json(raw)
-        assert [(entry.pr, entry.ci) for entry in old.prs] == [(5, "green"), (6, "red")]
+        assert [(entry.pr, entry.ci) for entry in old.prs] == [
+            (5, "green"),
+            (6, "red"),
+            (8, None),
+        ]
         # This version still has the request, also in the next refresh and after a confirmation.
         file(api, clock[0] + 1, unchanged_since=clock[0])
         refresh(api)
         shown = read_github(api)["repos"]["owner/repo"]["facts"]["prs"]
         assert shown[0]["changes_requested_at"] == returned["changes_requested_at"]
         assert "changes_requested_at" not in shown[1]
+        assert [entry.get("ours") for entry in shown] == [None, True, False]
         assert last_woken(database) == ["one"]
 
 

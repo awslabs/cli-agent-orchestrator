@@ -81,11 +81,10 @@ DDL = (
         PRIMARY KEY (workplace, source_key),
         FOREIGN KEY (workplace, source_key) REFERENCES backlog_sources (workplace, source_key)
     )""",
-    # When a reviewer asked for changes, by pull request number, for the facts of one generation.
-    # It's apart from them because 2.8.0 refuses stored facts with a field it doesn't know.
-    """CREATE TABLE IF NOT EXISTS backlog_github_change_requests (
+    # The fields that 2.8.0 doesn't know, by pull request number, for the facts of one generation.
+    """CREATE TABLE IF NOT EXISTS backlog_github_newer_facts (
         workplace TEXT NOT NULL, source_key TEXT NOT NULL, facts_generation INTEGER NOT NULL,
-        requested_at TEXT NOT NULL,
+        facts TEXT NOT NULL,
         PRIMARY KEY (workplace, source_key),
         FOREIGN KEY (workplace, source_key) REFERENCES backlog_sources (workplace, source_key)
     )""",
