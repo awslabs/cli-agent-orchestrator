@@ -478,12 +478,15 @@ async def test_a_missing_agent_file_refuses_with_the_v3_install_remedy(agents, r
 
 
 @pytest.mark.asyncio
-async def test_a_create_that_passes_every_check_reaches_allocation(agents, repo):
+async def test_a_create_that_passes_every_check_reaches_allocation(agents, repo, monkeypatch):
     (agents / "reviewer.json").write_text(_universal("reviewer"))
+    v2_check = Mock()
+    monkeypatch.setattr(terminal_service, "require_kiro_agent_resolves", v2_check)
     seen: dict = {}
     with pytest.raises(Allocated):
         await _create(PROFILE, repo, seen=seen)
     assert seen["session"] is True
+    v2_check.assert_not_called()  # the v3 check has covered it
 
 
 @pytest.mark.asyncio

@@ -1204,9 +1204,9 @@ def hermetic_kiro_agent_store(_empty_home, tmp_path_factory, monkeypatch):
     """An empty Kiro agent store, so the developer's real agents are never read (#1074).
 
     ``create_terminal`` refuses a Kiro launch whose agent no agent directory
-    defines, and it searches ``~/.kiro/agents``, ``$KIRO_HOME/agents``, the
-    ``cao install`` directory (fixed from the real home at import) and the launch
-    cwd's ``.kiro/agents``. All four are empty here, so a contributor who ran
+    defines, or that the launch cwd or a parent defines itself (#1130). It searches
+    ``~/.kiro/agents``, ``$KIRO_HOME/agents`` and the ``cao install`` directory
+    (fixed from the real home at import). All are empty here, so a contributor who ran
     ``cao install developer`` for Kiro sees what CI sees. HOME and the cwd are an
     empty directory shared by the session (see ``_empty_home``); a test that
     writes under ``~`` sets its own HOME. Returns the ``cao install`` directory,
