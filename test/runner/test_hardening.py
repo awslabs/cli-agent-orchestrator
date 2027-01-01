@@ -94,6 +94,24 @@ def _row(terminal_id, session="s1", window="w", runner_id=None):
     )
 
 
+def _hold_cleanup(h: RunnerHub) -> threading.Event:
+    """Keep the hub's reaps from reaching a runner until the returned event is set.
+
+    A reap runs on its own thread and a quick runner answers at once, so a test
+    that looks at the state before the reap must hold it.
+    """
+    release = threading.Event()
+    real_call = h.call
+
+    def held(runner_id, op, args):
+        if op == "cleanup_terminal_exact":
+            release.wait(30)
+        return real_call(runner_id, op, args)
+
+    h.call = held
+    return release
+
+
 # --- A1: durable placement --------------------------------------------------
 
 
@@ -289,9 +307,11 @@ class TestPlacementReconciliation:
 
         a.local.restore_session_env = refuse
         a.local.kill_session = lambda session: False  # the runner's own undo is not confirmed
+        release = _hold_cleanup(h)
         with pytest.raises(Exception, match="another value"):
             backend.create_session("s1", "w", "eeeeeeee")
         assert a.runner._terminals == {("s1", "w"): "eeeeeeee"}  # still reported
+        release.set()
         # No row for it on the server: the hub reaps it as unowned.
         wait_for(lambda: a.local.windows == {}, timeout=10)
         wait_for(lambda: not h.is_reaping("eeeeeeee"))
@@ -491,10 +511,12 @@ class TestTerminalGuard:
 
     def test_a_window_op_never_overlaps_a_kill_of_the_same_window(self, tmp_path):
         events = []
+        sending = threading.Event()
 
         class Slow(FakeLocalBackend):
             def send_keys(self, session, window, keys, **kwargs):
                 events.append("send-start")
+                sending.set()
                 time.sleep(0.4)
                 super().send_keys(session, window, keys, **kwargs)
                 events.append("send-end")
@@ -512,7 +534,7 @@ class TestTerminalGuard:
             target=runner.dispatch, args=("send_keys", {**guard, "keys": "x"})
         )
         sender.start()
-        time.sleep(0.1)  # the send is inside the backend call
+        assert sending.wait(5)  # the send is inside the backend call
         runner.dispatch("kill_window", dict(guard))
         sender.join(5)
         assert events == ["send-start", "send-end", "kill"]
@@ -587,8 +609,9 @@ class TestTerminalGuard:
         h = make_hub()
         backend = RemoteBackend(hub=h)
         h.start()
-        runners(h, "a", tmp_path / "a")
+        a = runners(h, "a", tmp_path / "a")
         wait_for(lambda: "a" in h.connected_runners())
+        release = _hold_cleanup(h)
         real_call = h.call
 
         def racing(runner_id, op, args):
@@ -603,6 +626,10 @@ class TestTerminalGuard:
             backend.create_session("s1", "w", "aaaaaaaa")
         assert h.route("s1", "w") == ("a", "bbbbbbbb")  # the report wins
         assert h.is_reaping("aaaaaaaa")
+        release.set()
+        wait_for(lambda: not h.is_reaping("aaaaaaaa"))
+        assert a.local.windows == {}  # the unconfirmed pane is gone
+        assert h.route("s1", "w") == ("a", "bbbbbbbb")
 
     def test_a_pipe_is_never_opened_for_a_displaced_route(self, make_hub):
         h = make_hub()
@@ -627,10 +654,11 @@ class TestTerminalGuard:
     def test_a_dropped_connection_never_clears_a_create_still_running(self, tmp_path):
         import asyncio
 
-        gate = threading.Event()
+        inside, gate = threading.Event(), threading.Event()
 
         class Slow(FakeLocalBackend):
             def create_session(self, *args, **kwargs):
+                inside.set()
                 gate.wait(5)
                 return super().create_session(*args, **kwargs)
 
@@ -647,7 +675,8 @@ class TestTerminalGuard:
                 '{"session_name": "s1", "window_name": "w", "terminal_id": "aaaaaaaa"}}'
             )
             task = asyncio.ensure_future(runner._serve_call(WS(), frame))
-            await asyncio.sleep(0.1)  # the worker thread is inside the create
+            # The worker thread is inside the create.
+            assert await asyncio.to_thread(inside.wait, 5)
             task.cancel()  # the connection dropped
             await asyncio.sleep(0.05)
             with runner._lock:
@@ -1243,7 +1272,7 @@ class TestReachability:
         assert "bbbbbbbb" not in monitor._unreachable
 
     def test_an_expired_runner_stops_keeping_its_session_alive(self, make_hub, runners, tmp_path):
-        h = make_hub(expiry=0.3)
+        h = make_hub()
         backend = RemoteBackend(hub=h)
         backend._tmp_dir = str(tmp_path / "srv")
         os.makedirs(backend._tmp_dir)
@@ -1254,7 +1283,8 @@ class TestReachability:
         a.stop()
         wait_for(lambda: "a" not in h.connected_runners())
         assert backend.session_exists("s1") is True  # unreachable, not absent
-        time.sleep(0.4)
+        with h._lock:
+            h._members["a"].last_seen -= h.expiry + 1  # silent for too long
         # No placement ran in between; the route read itself expires "a".
         assert h.session_runners("s1") == []
         assert h.is_reaping("aaaaaaaa")
