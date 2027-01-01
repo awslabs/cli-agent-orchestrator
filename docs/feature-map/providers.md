@@ -7,7 +7,11 @@ never came", so this file is mostly about which signals to trust.
 
 Unless noted, code citations were checked against `5a417bb55c4c32a1c7cc0255d20d274252603283`.
 The `providers/claude_code.py` line numbers refer to PR #1822. The OpenCode startup
-facts refer to `c864393fa465da00f31bd4b2c9d77874b8714907`.
+facts refer to `c864393fa465da00f31bd4b2c9d77874b8714907`. The Vibe facts refer to
+Mistral Vibe 3.2.0 and `7bd7e684e1766916e21403cea4794bdc1d20d348`, except those on
+dispatch status, `mode=full` and `mode=last`, which refer to
+`c3e0a7ece847e46e948aa577f8c950b0cfa96b61`. The failed-turn facts under `omp` and
+`vibe` refer to PR #2171.
 
 ## What exists
 
@@ -278,6 +282,12 @@ status, while `GET /sessions/{session_name}/terminals` reads cached status.
   [inbox recovery](../omp-cli.md#inbox-recovery) checks the current band or
   box and retries Enter only for a matching, complete draft. Replay the
   captures with `uv run pytest test/providers/test_omp_composer.py`.
+- **`error` can mean a failed turn while OMP still runs.** CAO then types a person's
+  direct send from the web dashboard, and refuses other text. The rule is the same as
+  for Vibe: see "`error` does not always mean that the CLI is gone" under
+  [vibe](#vibe). For OMP, the foreground process must be named exactly `omp`. If OMP
+  reports no turn within 15 seconds of that send, the status reads `error` again and
+  CAO refuses the next message ([omp-cli.md](../omp-cli.md)).
 
 ## cursor_cli
 
@@ -301,6 +311,18 @@ status, while `GET /sessions/{session_name}/terminals` reads cached status.
 - After a restart, status can stay unknown if the retained log tail has no
   status report. The [Vibe guide](../vibe-cli.md#known-limitations) covers recovery
   and its model-side tool-call timeout.
+- **`error` does not always mean that the CLI is gone.** After a failed turn, CAO still
+  types a person's direct send from the web dashboard, and refuses all other text. An
+  agent must not set `allow_failed_turn`. When the pane runs another process, the server
+  log names it. See [Vibe status](../vibe-cli.md#status) for the conditions.
+- **A message that starts no turn reads `error` after 15 seconds.** That is not a failed
+  turn, so CAO refuses the next message too. Submit the message in the tmux pane
+  ([Vibe status](../vibe-cli.md#status)).
+- `mode=full` returns CAO's buffer of raw output, and captures the pane only when that
+  buffer is empty. `mode=last` never reads the pane: it fails with HTTP 500 when the
+  journal has no answer, cannot be read or holds a record that Vibe 3.2.0 does not
+  write. A hook retry ("Requested turn revision") also shows in
+  `logs/terminal/<terminal-id>.log`.
 
 ## Other providers
 

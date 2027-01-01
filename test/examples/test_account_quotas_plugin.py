@@ -16,6 +16,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
+from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.utils import agent_profiles
 
 PLUGIN = Path(__file__).parents[2] / "examples/integrations/plugins/cao-account-quotas"
 PROVIDERS = {
@@ -157,7 +159,9 @@ async def test_claude_code(server, fake):
     )
     # During "wait", the shell runs a trap at once. A program in the foreground would delay it.
     on_stop = "trap 'echo stopped >> \"$0.log\"; exit' TERM"
-    program = fake("claude", on_stop, "/bin/sleep 60 &", *answers, "wait")
+    program = fake(
+        "claude", 'printf "%s\\n" "$@" > "$0.args"', on_stop, "/bin/sleep 60 &", *answers, "wait"
+    )
     account = (await call(server))["claude_code"]
     age = datetime.now(timezone.utc) - datetime.fromisoformat(account.pop("read_at"))
     assert timedelta(0) <= age < timedelta(minutes=1)
@@ -172,6 +176,18 @@ async def test_claude_code(server, fake):
         "held_resets": None,
         "error": None,
     }
+    assert Path(f"{program}.args").read_text().splitlines() == [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "",
+    ]
     log = Path(f"{program}.log").read_text()
     # Without this option, the answer takes longer with each session of the last seven days.
     assert '"skip_behaviors": true' in log
@@ -224,8 +240,10 @@ async def test_antigravity_cli(server, fake):
 
 
 @pytest.mark.asyncio
-async def test_copilot_cli(server, fake):
+async def test_copilot_cli(server, fake, tmp_path, monkeypatch):
     """One default-account request keeps finite limits, even zero, alongside an uncapped one."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "other"))
     weekly = PREMIUM | {"windowDuration": "P1W", "resetsAt": "2030-01-01T05:00:00.123Z"}
     monthly = PREMIUM | {"windowDuration": "P1M", "percentRemaining": 42.76}
     meters = [UNLIMITED, weekly, PREMIUM | {"id": "chat"}, monthly]
@@ -240,7 +258,13 @@ async def test_copilot_cli(server, fake):
     ]
     assert (account["error"], account["held_resets"]) == (None, None)
     args = Path(f"{program}.args").read_text().splitlines()
-    assert args == ["--headless", "--no-auto-update", "--stdio"]
+    assert args == [
+        "--headless",
+        "--no-auto-update",
+        "--stdio",
+        "--config-dir",
+        str(tmp_path / ".copilot"),
+    ]
     header, body = Path(f"{program}.log").read_bytes().split(b"\r\n\r\n", 1)
     assert header == f"Content-Length: {len(body)}".encode()
     assert json.loads(body) == {
@@ -400,6 +424,8 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         ("agy", agy(status="ERROR"), "agy refused the request"),
         ("copilot", ["exit"], "the program ended without an answer"),
         ("copilot", ["printf private", "exit"], INVALID_REPLY),
+        ("copilot", ["/usr/bin/head -c 4194305 /dev/zero; printf '\\r\\n\\r\\n'"], INVALID_REPLY),
+        ("copilot", ["printf 'Content-Length: 1\\r\\n\\r\\n{'"], INVALID_REPLY),
         ("copilot", ["printf 'Content-Length: 8\\r\\n\\r\\n'", "exit"], INVALID_REPLY),
         ("copilot", copilot(["private"]), INVALID_REPLY),
         (
@@ -419,7 +445,17 @@ async def test_broken_account_does_not_stop_the_others(server, fake):
         (
             "copilot",
             copilot(monthly_snapshot(remainingPercentage="private")),
-            "unknown form of the answer: CopilotMeter.percentRemaining",
+            "unknown form of the answer: CopilotSnapshot.remainingPercentage",
+        ),
+        (
+            "copilot",
+            copilot(monthly_snapshot(isUnlimitedEntitlement="private")),
+            "unknown form of the answer: CopilotSnapshot.isUnlimitedEntitlement",
+        ),
+        (
+            "copilot",
+            copilot(monthly_snapshot(resetDate=123)),
+            "unknown form of the answer: CopilotSnapshot.resetDate",
         ),
     ],
 )
@@ -432,11 +468,16 @@ async def test_problem(server, fake, program, steps, error):
 
 
 @pytest.mark.parametrize(
-    "name, steps", [("claude", claude(SESSION)), ("copilot", copilot(monthly_snapshot()))]
+    "name, steps, error",
+    [
+        ("claude", claude(SESSION), None),
+        ("copilot", copilot(monthly_snapshot()), None),
+        ("copilot", copilot({"meters": [UNLIMITED]}), NOTICE),
+    ],
 )
 @pytest.mark.asyncio
-async def test_success_and_failure_share_cache_lifetime(server, fake, monkeypatch, name, steps):
-    """Keep errors and readings for five minutes and share one refresh across callers."""
+async def test_cache_lifetime(server, fake, monkeypatch, name, steps, error):
+    """Retry failures after one minute and share valid or unlimited readings for five."""
     clock = Mock(wraps=datetime)
     clock.now.return_value = NOW
     monkeypatch.setattr("cao_account_quotas.plugin.datetime", clock)
@@ -446,19 +487,22 @@ async def test_success_and_failure_share_cache_lifetime(server, fake, monkeypatc
     failed = (await call(server))[provider]
     assert failed["error"] == not_installed
     program = fake(name, 'echo start >> "$0.starts"', *steps)
-    clock.now.return_value += timedelta(minutes=4, seconds=59)
-    assert (await call(server))[provider] == failed
+    for seconds in (59, 60):
+        clock.now.return_value = NOW + timedelta(seconds=seconds)
+        assert (await call(server))[provider] == failed
 
-    clock.now.return_value += timedelta(seconds=2)
+    clock.now.return_value += timedelta(seconds=1)
     calls = await asyncio.gather(call(server), call(server))
     first = calls[0][provider]
-    assert first["error"] is None
+    assert first["error"] == error
     assert calls[1][provider] == first
     assert Path(f"{program}.starts").read_text() == "start\n"
     program.unlink()
-    clock.now.return_value += timedelta(minutes=4, seconds=59)
-    assert (await call(server))[provider] == first
-    clock.now.return_value += timedelta(seconds=2)
+    refreshed = clock.now.return_value
+    for seconds in (299, 300):
+        clock.now.return_value = refreshed + timedelta(seconds=seconds)
+        assert (await call(server))[provider] == first
+    clock.now.return_value += timedelta(seconds=1)
     assert (await call(server))[provider]["error"] == not_installed
 
 
@@ -510,6 +554,23 @@ NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 RANK = "rank_profiles_by_quota"
 
 
+def test_window_minutes(monkeypatch):
+    """Compare named windows and positive durations in the same unit."""
+    monkeypatch.syspath_prepend(str(PLUGIN))
+    from cao_account_quotas.ranking import _window_minutes
+
+    for minutes, labels in (
+        (300, ["5h", "300 min", "5 h"]),
+        (1440, ["day", "daily", "1 day"]),
+        (10080, ["week", "weekly", "7 days"]),
+        (43200, ["month", "monthly"]),
+        (30, ["0.5 h", "30.0 min"]),
+        (None, ["? min", "unknown", "0 day", "-1 min", "inf h", "2 weeks"]),
+    ):
+        for label in labels:
+            assert _window_minutes(label) == minutes
+
+
 def test_quota_ranking(monkeypatch):
     """Rank by the last reset of the best eligible group and explain every blocked group."""
     monkeypatch.syspath_prepend(str(PLUGIN))
@@ -543,6 +604,14 @@ def test_quota_ranking(monkeypatch):
         "reset": [quota("week", "all", 0, NOW)],
         "general": [quota("week", "all", 10, after(30)), b],
         "equal": [quota("week", "all", 70, after(144))],
+        "weekly": [short, quota("week", "all", 12)],
+        "unknown": [short, quota("unknown", "all", 40)],
+        "unclear": [
+            quota("? min", "all", 15, after(3)),
+            quota("day", "all", 50),
+            quota("5h", "all", 20),
+        ],
+        "same": [short, quota("300 min", "all", 40)],
     }
     accounts = {
         name: Account(provider=name, quotas=qs, read_at=NOW) for name, qs in windows.items()
@@ -550,14 +619,16 @@ def test_quota_ranking(monkeypatch):
     accounts["unlimited"] = Account(provider="unlimited", error=NOTICE, read_at=NOW)
     accounts["error"] = Account(provider="error", error="refused", read_at=NOW)
     rows = rank_profiles([(name, name) for name in accounts], accounts, 10, NOW)
-    positive = ["groups", "mixed", "long", "idle", "two", "equal", "general", "slow"]
-    zero = ["full", "past", "reset", "unlimited"]
+    positive = ["same", "groups", "mixed", "long", "idle", "two", "equal", "general", "slow"]
+    zero = ["full", "past", "reset", "weekly", "unknown", "unclear", "unlimited"]
     assert [r.profile for r in rows if r.suggested] == positive + zero
     assert [r.profile for r in rows if not r.suggested] == ["low", "both", "blocked", "error"]
     reasons = {r.profile: r.reason for r in rows}
     assert "0.486%/h" in reasons["two"] and "35%" in reasons["two"] and "72 h" in reasons["two"]
     assert "0.66%/h" in reasons["long"]
     assert "week" in reasons["idle"] and "0.5%/h" in reasons["idle"]
+    assert reasons["weekly"] == "all (week) has 12% left, no known reset (0%/h)"
+    assert reasons["unclear"] == "all (5h) has 20% left, no known reset (0%/h)"
     assert "0.00463%/h" in reasons["slow"]
     assert all(word in reasons["low"] for word in ("5h", "4%", "10%"))
     assert "fable" in reasons["mixed"] and "0%" in reasons["mixed"]
@@ -588,14 +659,33 @@ def test_ranking_ties(balances):
     ] + [(i, False) for i, n in enumerate(balances) if n < 10]
 
 
+def test_profiles_ignore_external_store(tmp_path, monkeypatch, request):
+    """The profiles fixture must hide both default and configured directories."""
+    (tmp_path / "outside.md").write_text("---\nprovider: codex\n---\nSynthetic worker.")
+    settings = tmp_path / "external.json"
+    settings.write_text(json.dumps({"agents": {"extra_dirs": [str(tmp_path)]}}))
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(settings_service, "_DEFAULTS", {"codex": str(tmp_path)})
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", tmp_path)
+    assert agent_profiles.resolve_provider("outside", "") == "codex"
+    request.getfixturevalue("profiles")
+    assert agent_profiles.resolve_provider("outside", "") == ""
+
+
 @pytest.fixture
 def profiles(tmp_path, monkeypatch):
     """Install synthetic profiles in a temporary CAO store."""
     store = tmp_path / "agent-store"
     store.mkdir()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
-    monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", store)
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", store)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
+    defaults = {
+        "kiro_cli": str(tmp_path / "kiro"),
+        "claude_code": str(store),
+        "codex": str(store),
+        "cao_installed": str(tmp_path / "agent-context"),
+    }
+    monkeypatch.setattr(settings_service, "_DEFAULTS", defaults)
     for name, fields in {
         "first": "provider: claude_code",
         "second": "provider: codex",
@@ -635,6 +725,26 @@ async def test_rank_profiles_by_quota(server, profiles, fake):
     assert "private" not in str(rows)
     assert rows[-1]["provider"] == "kiro_cli" and "unknown" in rows[-1]["reason"]
     assert not Path(f"{unused}.log").exists()
+
+
+@pytest.mark.asyncio
+async def test_provider_locks_are_independent(server, profiles, fake):
+    """Rank a Codex profile while Claude is still waiting for a reply."""
+    program = fake("claude", ': > "$0.started"')
+    fake("codex", *codex(rateLimits={"primary": WINDOW}))
+    async with Client(server) as client:
+        slow = asyncio.create_task(client.call_tool(RANK, {"profiles": ["first"]}))
+        try:
+            async with asyncio.timeout(5):
+                while not Path(f"{program}.started").exists():
+                    await asyncio.sleep(0.01)
+                result = await client.call_tool(RANK, {"profiles": ["second"]})
+                assert result.structured_content["result"][0]["suggested"]
+                assert not slow.done()
+        finally:
+            slow.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await slow
 
 
 @pytest.mark.asyncio
