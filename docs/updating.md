@@ -172,8 +172,13 @@ retry the upgrade. SQLite can use temporary files on a different filesystem
 from the database and its backup. For memory exhaustion, free memory before
 retrying. If SQLite cannot open or write the database, correct its access or
 permissions first. Retry messages include the SQLite error name when available.
-If the upgrade to version 1 fails, fix the reported problem and retry first.
-The error dates the backup when available. It lacks everything written after it.
+If the upgrade to version 1 (the 2.5 baseline) fails, fix the reported problem and
+retry first. If retrying fails, stop all CAO processes and report the error.
+Keep the current database and its journal files. If you need to return to the
+previous release, follow the restore steps above with the pre-upgrade backup in
+`CAO_HOME_DIR/db/backups/`. Match the UTC timestamp in the error to the filename
+or check the recorded backup path with `cao db status`.
+The backup lacks everything written after it.
 
 If a legacy schema step fails on a routine restart after the baseline was
 already applied, the failed step may be partly applied, and earlier legacy steps

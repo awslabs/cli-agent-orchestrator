@@ -1071,9 +1071,42 @@ def test_failed_fresh_migration_names_recovery_without_none(schema_db, monkeypat
     monkeypatch.setattr(migrations, "MIGRATIONS", (broken,))
     with pytest.raises(migrations.MigrationFailedError) as failure:
         database_module.init_db()
-    assert "retry first" in str(failure.value)
-    assert "docs/updating.md" in str(failure.value)
+    assert "retry first; if it fails again, report this (see docs/updating.md)" in str(
+        failure.value
+    )
     assert "backup" not in str(failure.value)
+
+
+def test_failed_later_step_on_fresh_database_names_no_backup(schema_db, monkeypatch):
+    _install_numbered_step(monkeypatch, lambda connection: 1 / 0)
+    with pytest.raises(migrations.MigrationFailedError) as failure:
+        database_module.init_db(caller="server")
+    assert "retry first; if it fails again, report this" in str(failure.value)
+    assert "backup" not in str(failure.value)
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_failed_baseline_checks_the_recorded_backup(schema_db, monkeypatch, exists):
+    """A recorded backup without a date in its name, and one that is gone."""
+    backup = schema_db.with_name("kept-copy.db")
+    if exists:
+        backup.touch()
+    with closing_transaction(sqlite3.connect(schema_db)) as connection:
+        connection.executescript((SCHEMAS / "v2.7.0.sql").read_text())
+        connection.execute(migrations.CREATE_RECORD)
+        connection.execute(
+            "INSERT INTO cao_schema_migrations VALUES "
+            "(1, 'baseline_2_5', 'started', 'test', 'now', NULL, ?)",
+            (str(backup),),
+        )
+    broken = replace(migrations.MIGRATIONS[0], apply=lambda connection: 1 / 0)
+    monkeypatch.setattr(migrations, "MIGRATIONS", (broken,))
+    with pytest.raises(migrations.MigrationFailedError, match="retry first") as failure:
+        database_module.init_db()
+    message = str(failure.value)
+    assert (f"restore {backup} to return to the previous release" in message) is exists
+    assert ("the backup lacks everything written after it" in message) is exists
+    assert (f"the recorded backup {backup} is missing" in message) is not exists
 
 
 def test_started_nonrerunnable_step_is_refused(schema_db, monkeypatch):
@@ -1149,7 +1182,10 @@ def test_started_baseline_reuses_backup(schema_db, monkeypatch):
     with pytest.raises(migrations.MigrationFailedError, match=warning) as failure:
         database_module.init_db()
     assert "lacks everything written after it" in str(failure.value)
-    assert "restore" not in str(failure.value)
+    assert (
+        f"if it fails again, restore {backup} to return to the previous release "
+        "(see docs/updating.md)"
+    ) in str(failure.value)
 
     monkeypatch.setattr(migrations, "MIGRATIONS", (original,))
     database_module.init_db()
