@@ -996,10 +996,12 @@ Each item with an open or suspended ready episode, an active hold, or a pull req
 
 An item that passes every gate reads `would_wake`. CAO picks up to `max_items`
 of them, highest priority first, then longest ready, then by key. An item that has had
-`max_per_episode` wakes gets reminders for as long as it stays ready. At most one wake in 24 hours has
-reminders. It's due 24 hours after an item's last wake, and it names all items that had their wakes, also
-more than `max_items` and also one that was told an hour ago. They come after the other items. What doesn't fit the line comes first the
-next day. Two
+`max_per_episode` wakes gets reminders for as long as it stays ready. As a rule, one wake in
+24 hours has them. It's due 24 hours after an item's last wake and names the items that had their
+wakes, also more than `max_items` and also one that was told an hour ago. They come after the other
+items, as far as the line has room, and the longest unnamed comes first. So many new items can keep
+a reminder out. When a pull request with an old event gets a new one on that day, a second wake with
+reminders can follow soon. Two
 workplace gates can hold back the whole wake: `conductor_unbound` (only for
 `on`) and `conductor_spacing`, when the last wake for the workplace was less
 than `min_interval_seconds` ago. [Messages](#waking-an-idle-conductor) have three
@@ -1028,8 +1030,10 @@ The item's pull request is one that its check names, or one that it waits for wi
 `pr:owner/name:N:merged` or `pr:owner/name:N:review`. So an item whose check is a file comes back
 too, if it's held until its pull request merges. For a pull request that only a hold names, the
 first two rows apply, and it comes back when the pull request is closed without a merge. A hold on
-`:merged` ends then and the item is `ready`, but it's told as that one event and not again as ready
-work. A hold on `:review` doesn't end, also not by a merge: release it, or ask for something else.
+`:merged` ends then. If that makes the item `ready`, it's told as that one event and not again as
+ready work. If another hold still keeps it, the close isn't told, and the item wakes as ordinary
+ready work when the last hold ends. A hold on `:review` doesn't end, also not by a merge: release it,
+or ask for something else.
 
 A hold can also wait for a pull request that somebody else has to fix. CAO can't see that, so the
 feeder says it with `"ours": false`. Then its failed checks and requests for changes are quiet. When
@@ -1052,10 +1056,10 @@ such as `--on none`, keeps the item quiet.
 Each event wakes once. A failed check is the same event while the head commit is the same, also
 after a rerun, and so is a closed or merged pull request. A request for changes is the same event
 while its time is the same. A new commit that fails and a new request are new events. While the
-event stands, it's in the daily reminder. A [message](#waking-an-idle-conductor) that ends as
+event stands, [reminders](#the-wake-rule) follow. A [message](#waking-an-idle-conductor) that ends as
 `failed`, `orphaned` or `lost` didn't tell the event: CAO tries again after `spacing_seconds`, up to
-three times in all, and then the reminder follows. Gates 1, 3 and 6 don't apply, because nothing is started. The other gates and
-limits do. An item that came back for two reasons gets a wake for each.
+three times in all, and then the reminders follow. Gates 1, 3 and 6 don't apply, because nothing is
+started. The other gates and limits do. An item that came back for two reasons gets a wake for each.
 A message that still waits in the inbox is taken back when one of the events it names is over.
 
 CAO knows only what your feeder files:
@@ -1065,7 +1069,9 @@ CAO knows only what your feeder files:
 - `red_shared`, `pending` and `incomplete` don't wake while the pull request is open, nor does a
   comment.
 - When the readings stop, nothing wakes for the pull request, and an item whose check needs them
-  reads `unknown / source_unavailable`. The same event isn't told again when they come back.
+  reads `unknown / source_unavailable`. The same event isn't told again when they come back. An item
+  that became `ready` by a close keeps its reminders. If two of its pull requests closed at once,
+  the note can then name one of them for both.
 
 A fix-CI item, which becomes `ready` when CI fails, is woken as ready work, as before. While it's
 `ready` or a worker is on it, or when its worker has delivered and the check still fails, only that
@@ -1146,7 +1152,7 @@ The hook never keeps a conductor from stopping for long:
   already a continued one, the hook does nothing.
 - One conductor launch gets at most one note per `min_interval_seconds`. An item
   comes back only after `spacing_seconds`, and after `max_per_episode` times
-  in a ready episode only once every 24 hours. The limits are stored, so they hold over a restart.
+  in a ready episode only as a [reminder](#the-wake-rule). The limits are stored, so they hold over a restart.
 - It gives up after 3 seconds, and every path of the program exits 0. When the
   server is down, slow or has nothing, the conductor stops as usual.
 
@@ -1271,7 +1277,7 @@ offered the same items. If you later bind the old launch again, its failed messa
 don't count for it either.
 
 An item that reached `max_per_episode`, or that came back and had three failed messages, is sent
-again to the same launch only as the reminder every 24 hours, because a failed message may have
+again to the same launch only as a [reminder](#the-wake-rule), because a failed message may have
 been typed. A ready one shows as [`late`](#late-items). If no item is below its limit or due for a reminder, no
 try goes out.
 Then start the conductor again and bind the new launch, or start the items yourself.
