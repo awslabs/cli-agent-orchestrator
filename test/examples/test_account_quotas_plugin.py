@@ -1,9 +1,11 @@
 """The cao-account-quotas example plugin, called through MCP, with fake programs on the PATH."""
 
 import asyncio
+import fcntl
 import json
 import os
 import shlex
+import stat
 import tomllib
 from datetime import datetime, timedelta, timezone
 from importlib.metadata import EntryPoint
@@ -15,6 +17,7 @@ from fastmcp import Client, FastMCP
 from hypothesis import given
 from hypothesis import strategies as st
 
+from cli_agent_orchestrator import constants
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.utils import agent_profiles
@@ -552,6 +555,142 @@ async def test_program_gets_no_session_variable(server, fake, monkeypatch, cli):
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 RANK = "rank_profiles_by_quota"
+OFFSET = "2030-01-01T01:00:00+01:00"
+LIMITS = [quota("5h", "all", 25, OFFSET)]
+READING = dict(provider="codex", read_at=OFFSET, quotas=LIMITS, held_resets=0, error=None)
+
+
+@pytest.fixture(scope="module")
+def history():
+    """Load the example without installing it."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(PLUGIN))
+        from cao_account_quotas import history
+
+    return history
+
+
+def test_private_history(history, tmp_path, monkeypatch):
+    """Resolve CAO's home at call time and protect both new and existing files."""
+    monkeypatch.setattr(constants, "CAO_HOME_DIR", tmp_path / "cao-home")
+    path = constants.CAO_HOME_DIR / "account-quotas" / "readings.jsonl"
+    assert history.history_path() == path
+    failed = history.Account(provider="codex", read_at=NOW, error="private")
+    history.append([failed])
+    assert history.load_all() == () and not path.parent.exists()
+    valid = history.Account(**READING)
+    notice = history.Account(provider="copilot_cli", read_at=NOW, error=NOTICE)
+    lines = "".join(r.model_dump_json() + "\n" for r in (valid, notice))
+    lock = Mock(wraps=fcntl.flock)
+    monkeypatch.setattr(fcntl, "flock", lock)
+    for count in (1, 2):
+        history.append(iter([valid, failed, notice]))
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert path.read_text() == lines * count
+        assert history.load_all() == (valid, notice) * count
+        path.chmod(0o644)
+        path.parent.chmod(0o755)
+    assert [c.args[1] for c in lock.call_args_list] == [fcntl.LOCK_EX, fcntl.LOCK_SH] * 2
+
+
+def test_history_rejects_unsafe_paths(history, tmp_path):
+    """Neither reading nor appending may follow a link or accept a directory."""
+    target = tmp_path / "target"
+    target.touch()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    alias = tmp_path / "alias"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    for path in (link, folder, fifo, alias / "target"):
+        with pytest.raises(OSError):
+            history.load_all(path)
+        with pytest.raises(OSError):
+            history.append([history.Account(**READING)], path)
+    assert not target.read_bytes()
+
+
+def test_history_freshness(history, tmp_path):
+    """Check the last valid line per provider before filtering by age."""
+    path = tmp_path / "readings"
+    first = history.Account(**READING)
+    notice = history.Account(provider="copilot_cli", read_at=NOW, error=NOTICE)
+    history.append([first, notice], path)
+    for seconds in (0, 299, 300, 301, -1):
+        stamp = NOW - timedelta(seconds=seconds)
+        last = first.model_copy(update={"read_at": stamp, "held_resets": 2})
+        history.append([last], path)
+        expected = {"copilot_cli": notice}
+        if seconds in (0, 299, 300):
+            expected["codex"] = last
+        assert history.load_fresh(timedelta(minutes=5), NOW, path) == expected
+
+
+def test_history_torn_tail(history, tmp_path):
+    """A partial final line hides neither the previous reading nor the next append."""
+    path = tmp_path / "readings"
+    first = history.Account(**READING)
+    history.append([first], path)
+    with path.open("ab") as stream:
+        stream.write(b'{"provider":')
+    assert history.load_fresh(timedelta(0), NOW, path) == {"codex": first}
+    last = first.model_copy(update={"held_resets": 1})
+    history.append([last], path)
+    assert b'{"provider":\n{' in path.read_bytes()
+    assert history.load_all(path) == (first, last)
+
+
+def test_history_damage(history, tmp_path):
+    """Reject malformed or inconsistent records without disclosing them or losing neighbors."""
+    valid = json.dumps(READING).encode()
+
+    def variants(record, **invalid):
+        """Change one field at a time so no other defect can mask it."""
+        yield record | {"extra": None}
+        for key in record:
+            yield {k: v for k, v in record.items() if k != key}
+            for value in invalid[key]:
+                yield record | {key: value}
+
+    dates = [0, "2030-01-01", datetime.min.replace(tzinfo=timezone(timedelta(hours=1))).isoformat()]
+    labels = ["", "\n", "\x00", "\ud800"]
+    windows = variants(
+        LIMITS[0], window=labels, models=labels, percent_left=[-1, 101, True, "1"], resets_at=dates
+    )
+    records = variants(
+        READING,
+        provider=["private"],
+        read_at=dates,
+        quotas=[[], *([w] for w in windows)],
+        held_resets=[True, -1, 1.0, "1"],
+        error=["private", NOTICE],
+    )
+    bad = [b"[]", b"[" * 10000, valid.replace(b"all", b"a\xff"), b'{"held_resets":NaN,' + valid[1:]]
+    bad.extend(valid.replace(b"25", n) for n in (b"NaN", b"Infinity", b"-Infinity", b"1e999"))
+    bad.extend(json.dumps(r).encode() for r in records)
+    bad.append(json.dumps(READING | {"quotas": [], "error": NOTICE}).encode())
+    bad.append(json.dumps(READING | {"held_resets": None, "error": NOTICE}).encode())
+    for line in bad:
+        with pytest.raises(ValueError, match="^invalid stored reading$"):
+            history.from_json(line)
+    path = tmp_path / "readings"
+    path.write_bytes(b"\n".join([valid, *bad, valid]))
+    first, last = history.load_all(path)
+    assert first == last == history.Account(**READING)
+    assert first.read_at.tzinfo is first.quotas[0].resets_at.tzinfo is timezone.utc
+
+
+@given(value=st.one_of(st.integers(0, 100), st.floats(0, 100)))
+def test_history_percentages(history, value):
+    """Every valid JSON number survives a round trip with an unknown reset."""
+    data = READING | {"quotas": [quota("week", "all", value)]}
+    account = history.from_json(json.dumps(data).encode())
+    assert account.quotas[0].percent_left == value
+    assert history.from_json(account.model_dump_json().encode()) == account
 
 
 def test_window_minutes(monkeypatch):
