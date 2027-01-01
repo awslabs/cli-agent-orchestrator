@@ -1519,10 +1519,8 @@ def applied_schema_version(connection: sqlite3.Connection) -> int:
                 "Cannot read applied schema version: invalid migration state"
             )
         applied = _check_record_rows(rows)
-    elif HEAD < 2:
-        applied = 0  # A database that predates numbered migrations has no history table.
     else:
-        raise sqlite3.DatabaseError("Cannot read applied schema version: missing migration history")
+        applied = 1  # Legacy and scratch databases may have no migration history.
     if applied < 2 and has_table(connection, "installation"):
         raise sqlite3.DatabaseError("Cannot read applied schema version for an owned database")
     return applied

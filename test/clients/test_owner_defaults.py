@@ -129,6 +129,22 @@ def test_late_tables_and_index_match_applied_version(release_db, owned, foreign_
         _installed(release_db)
 
 
+def test_scratch_database_without_history_creates_legacy_mentions(release_db, monkeypatch):
+    register_test_ownership(monkeypatch)
+    with database.engine.begin() as connection:
+        connection.exec_driver_sql("CREATE TABLE scratch_notes (id INTEGER PRIMARY KEY)")
+        memory_entities.ensure_tables(connection)
+        connection.exec_driver_sql(
+            "INSERT INTO memory_mentions VALUES ('global', '', 'note', 'host:test', 'tag', 'active')"
+        )
+    with closing(sqlite3.connect(release_db)) as connection:
+        assert migrations.applied_schema_version(connection) == 1
+        assert not _defaults(connection, "memory_mentions")
+        assert connection.execute("SELECT entity_id FROM memory_mentions").fetchall() == [
+            ("host:test",)
+        ]
+
+
 @pytest.mark.parametrize("damaged", ["missing", "unreadable"])
 @pytest.mark.parametrize("table", ["cao_events", "memory_mentions", "backlog_workplaces"])
 def test_late_creation_refuses_when_applied_version_is_unknown(
@@ -142,7 +158,8 @@ def test_late_creation_refuses_when_applied_version_is_unknown(
         if damaged == "unreadable":
             connection.execute("CREATE TABLE cao_schema_migrations (unknown TEXT)")
 
-    with pytest.raises((sqlite3.DatabaseError, migrations.SchemaError), match="version"):
+    reason = "for an owned database" if damaged == "missing" else "version"
+    with pytest.raises((sqlite3.DatabaseError, migrations.SchemaError), match=reason):
         if table == "memory_mentions":
             with database.engine.begin() as connection:
                 memory_entities.ensure_tables(connection)
