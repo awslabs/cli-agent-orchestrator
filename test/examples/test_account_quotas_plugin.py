@@ -16,6 +16,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from cli_agent_orchestrator.plugins.registry import register_mcp_server_surfaces
+from cli_agent_orchestrator.services import settings_service
+from cli_agent_orchestrator.utils import agent_profiles
 
 PLUGIN = Path(__file__).parents[2] / "examples/integrations/plugins/cao-account-quotas"
 PROVIDERS = {
@@ -510,6 +512,23 @@ NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
 RANK = "rank_profiles_by_quota"
 
 
+def test_window_minutes(monkeypatch):
+    """Compare named windows and positive durations in the same unit."""
+    monkeypatch.syspath_prepend(str(PLUGIN))
+    from cao_account_quotas.ranking import _window_minutes
+
+    for minutes, labels in (
+        (300, ["5h", "300 min", "5 h"]),
+        (1440, ["day", "daily", "1 day"]),
+        (10080, ["week", "weekly", "7 days"]),
+        (43200, ["month", "monthly"]),
+        (30, ["0.5 h", "30.0 min"]),
+        (None, ["? min", "unknown", "0 day", "-1 min", "inf h", "2 weeks"]),
+    ):
+        for label in labels:
+            assert _window_minutes(label) == minutes
+
+
 def test_quota_ranking(monkeypatch):
     """Rank by the last reset of the best eligible group and explain every blocked group."""
     monkeypatch.syspath_prepend(str(PLUGIN))
@@ -543,6 +562,14 @@ def test_quota_ranking(monkeypatch):
         "reset": [quota("week", "all", 0, NOW)],
         "general": [quota("week", "all", 10, after(30)), b],
         "equal": [quota("week", "all", 70, after(144))],
+        "weekly": [short, quota("week", "all", 12)],
+        "unknown": [short, quota("unknown", "all", 40)],
+        "unclear": [
+            quota("? min", "all", 15, after(3)),
+            quota("day", "all", 50),
+            quota("5h", "all", 20),
+        ],
+        "same": [short, quota("300 min", "all", 40)],
     }
     accounts = {
         name: Account(provider=name, quotas=qs, read_at=NOW) for name, qs in windows.items()
@@ -550,14 +577,16 @@ def test_quota_ranking(monkeypatch):
     accounts["unlimited"] = Account(provider="unlimited", error=NOTICE, read_at=NOW)
     accounts["error"] = Account(provider="error", error="refused", read_at=NOW)
     rows = rank_profiles([(name, name) for name in accounts], accounts, 10, NOW)
-    positive = ["groups", "mixed", "long", "idle", "two", "equal", "general", "slow"]
-    zero = ["full", "past", "reset", "unlimited"]
+    positive = ["same", "groups", "mixed", "long", "idle", "two", "equal", "general", "slow"]
+    zero = ["full", "past", "reset", "weekly", "unknown", "unclear", "unlimited"]
     assert [r.profile for r in rows if r.suggested] == positive + zero
     assert [r.profile for r in rows if not r.suggested] == ["low", "both", "blocked", "error"]
     reasons = {r.profile: r.reason for r in rows}
     assert "0.486%/h" in reasons["two"] and "35%" in reasons["two"] and "72 h" in reasons["two"]
     assert "0.66%/h" in reasons["long"]
     assert "week" in reasons["idle"] and "0.5%/h" in reasons["idle"]
+    assert reasons["weekly"] == "all (week) has 12% left, no known reset (0%/h)"
+    assert reasons["unclear"] == "all (5h) has 20% left, no known reset (0%/h)"
     assert "0.00463%/h" in reasons["slow"]
     assert all(word in reasons["low"] for word in ("5h", "4%", "10%"))
     assert "fable" in reasons["mixed"] and "0%" in reasons["mixed"]
@@ -588,14 +617,33 @@ def test_ranking_ties(balances):
     ] + [(i, False) for i, n in enumerate(balances) if n < 10]
 
 
+def test_profiles_ignore_external_store(tmp_path, monkeypatch, request):
+    """The profiles fixture must hide both default and configured directories."""
+    (tmp_path / "outside.md").write_text("---\nprovider: codex\n---\nSynthetic worker.")
+    settings = tmp_path / "external.json"
+    settings.write_text(json.dumps({"agents": {"extra_dirs": [str(tmp_path)]}}))
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(settings_service, "_DEFAULTS", {"codex": str(tmp_path)})
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", tmp_path)
+    assert agent_profiles.resolve_provider("outside", "") == "codex"
+    request.getfixturevalue("profiles")
+    assert agent_profiles.resolve_provider("outside", "") == ""
+
+
 @pytest.fixture
 def profiles(tmp_path, monkeypatch):
     """Install synthetic profiles in a temporary CAO store."""
     store = tmp_path / "agent-store"
     store.mkdir()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("CAO_HOME_DIR", str(tmp_path))
-    monkeypatch.setattr("cli_agent_orchestrator.utils.agent_profiles.LOCAL_AGENT_STORE_DIR", store)
+    monkeypatch.setattr(agent_profiles, "LOCAL_AGENT_STORE_DIR", store)
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", tmp_path / "settings.json")
+    defaults = {
+        "kiro_cli": str(tmp_path / "kiro"),
+        "claude_code": str(store),
+        "codex": str(store),
+        "cao_installed": str(tmp_path / "agent-context"),
+    }
+    monkeypatch.setattr(settings_service, "_DEFAULTS", defaults)
     for name, fields in {
         "first": "provider: claude_code",
         "second": "provider: codex",

@@ -41,7 +41,7 @@ The tool reads only the accounts these profiles need. A model group has room if 
 
 Windows that cover `all` models decide whether the account has room. Without them, one model group with room is enough. The reason names every group below the minimum. A window that has already reset counts as full.
 
-For each group with room, the tool takes the window that resets last. It divides the percentage left in that window by the hours until reset. The `all` group sets the rate if present. Otherwise the tool uses the highest rate among groups with room. An unlimited allowance or a group with no known future reset has a rate of zero.
+For each group with room, the tool takes the window that resets last. It divides the percentage left in that window by the hours until reset. The `all` group sets the rate if present. Otherwise the tool uses the highest rate among groups with room. An unlimited allowance or a group with no known future reset has a rate of zero. If another window has no reset time, the group also gets a rate of zero when that window is longer or either length is unknown.
 
 Suggestions come first, highest rate first. Ties keep your order. The other profiles follow in your order. If CAO finds no provider, the entry has `provider: null`. If the quota is unknown, the reason says why. Neither case gets a suggestion.
 
