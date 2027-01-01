@@ -14,6 +14,7 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
+from test.fixtures.database_file import legacy_schema  # noqa: F401
 from typing import List
 
 import pytest
@@ -70,7 +71,7 @@ class _Store:
 
 @pytest.fixture
 def store(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, legacy_schema
 ) -> _Store:
     """Point database singletons and approval settings at a throwaway directory."""
     path = tmp_path / "cao.db"

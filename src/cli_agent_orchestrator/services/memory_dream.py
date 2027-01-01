@@ -150,6 +150,8 @@ def snapshot_scope(
     sort_by: str = "recency",
 ) -> Snapshot:
     """Read only the chosen scope's native notes and rows through SQLite mode=ro."""
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
+
     if scope not in {"global", "project"} or (scope == "project" and not scope_id):
         raise ValueError("dream supports a resolved global or project scope")
     if staging_root.is_symlink():
@@ -173,9 +175,7 @@ def snapshot_scope(
         base_dir=candidate / "memory", db_engine=create_engine(f"sqlite:///{database}")
     )
     records: list[dict] = []
-    with closing_transaction(
-        sqlite3.connect(f"{source_database.resolve().as_uri()}?mode=ro", uri=True)
-    ) as reader:
+    with closing_transaction(connect_checked(source_database, mode="ro")) as reader:
         reader.row_factory = sqlite3.Row
         for table in ("memory_metadata", "memory_relationships"):
             if table == "memory_metadata":

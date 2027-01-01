@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from test.api.test_lifespan_inbox import _patched_lifespan
 from test.clients.test_owner_columns import migrate as add_owners
 from test.clients.test_owner_keys import _baseline_db, _ddl_rules
@@ -59,9 +60,9 @@ def _apply(connection):
     return tenant, owner
 
 
-def register_test_ownership(monkeypatch, apply=_apply):
-    step = migrations.Migration(2, "test_ownership", apply, True, False)
-    monkeypatch.setattr(migrations, "MIGRATIONS", (*migrations.MIGRATIONS, step))
+def register_test_ownership(monkeypatch, apply=None):
+    step = migrations.OWNERSHIP if apply is None else replace(migrations.OWNERSHIP, apply=apply)
+    monkeypatch.setattr(migrations, "MIGRATIONS", (migrations.MIGRATIONS[0], step))
     monkeypatch.setattr(migrations, "HEAD", 2)
 
 

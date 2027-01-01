@@ -147,7 +147,42 @@ def _apply_baseline(connection: sqlite3.Connection) -> None:
     _verify_manifest(connection)
 
 
-MIGRATIONS = (Migration(1, "baseline_2_5", _apply_baseline, False, True),)
+def _check_local_installation(connection: sqlite3.Connection) -> None:
+    if not connection.execute(
+        "SELECT 1 FROM installation AS i "
+        "JOIN tenant AS t ON t.id=i.local_tenant_id "
+        "JOIN principal AS p ON p.id=i.local_principal_id "
+        "JOIN membership AS m ON m.tenant_id=t.id AND m.principal_id=p.id "
+        "WHERE i.mode='local' AND t.kind='local' AND t.status='active' "
+        "AND p.status='active' AND m.role='admin' AND m.status='active' "
+        "AND (SELECT count(*) FROM principal)=1"
+    ).fetchone():
+        raise MigrationFailedError(
+            "CAO requires one active local owner. Shared use is unavailable."
+        )
+
+
+def _apply_ownership(connection: sqlite3.Connection) -> None:
+    before = _foreign_key_violations(connection)
+    create_tenant_tables(connection)
+    seed_local_identity(connection)
+    add_owner_columns(connection)
+    rebuild_owner_keys(connection)
+    backfill_journal_task_backlog_ownership(connection)
+    _check_local_installation(connection)
+    _check_new_foreign_key_violations(connection, before, "apply ownership")
+    if before:
+        counts: Counter[str] = Counter()
+        for (table, *_), count in before.items():
+            counts[table] += count
+        logger.warning(
+            "Existing foreign-key violations before ownership upgrade: %s",
+            ", ".join(f"{table} ({count})" for table, count in sorted(counts.items())),
+        )
+
+
+OWNERSHIP = Migration(2, "local_ownership", _apply_ownership, True, False)
+MIGRATIONS = (Migration(1, "baseline_2_5", _apply_baseline, False, True), OWNERSHIP)
 HEAD = MIGRATIONS[-1].version
 
 
@@ -1331,7 +1366,55 @@ def _baseline_retry_advice(backup_path: str | None) -> str:
     return f"retry first; the backup is from {stamp:%Y-%m-%d %H:%M:%S} UTC and lacks everything written after it"
 
 
-def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
+def _sqlite_temp_directory() -> Path:
+    candidates = (
+        os.getenv("SQLITE_TMPDIR"),
+        os.getenv("TMPDIR"),
+        "/var/tmp",
+        "/usr/tmp",
+        "/tmp",
+        ".",
+    )
+    for candidate in candidates:
+        try:
+            if candidate and Path(candidate).is_dir() and os.access(candidate, os.W_OK | os.X_OK):
+                return Path(candidate).resolve()
+        except OSError:
+            continue
+    raise SchemaBackupError("No usable SQLite temporary directory. Set SQLITE_TMPDIR and retry.")
+
+
+def _check_ownership_space(connection: sqlite3.Connection, path: Path) -> None:
+    size = (
+        connection.execute("PRAGMA page_count").fetchone()[0]
+        * connection.execute("PRAGMA page_size").fetchone()[0]
+    )
+    temporary = _sqlite_temp_directory()
+    requirements = (
+        ((path.parent, 6),)
+        if path.parent.stat().st_dev == temporary.stat().st_dev
+        else ((path.parent, 3), (temporary, 4))
+    )
+    for directory, multiplier in requirements:
+        needed = multiplier * size
+        if shutil.disk_usage(directory).free < needed:
+            raise SchemaBackupError(
+                f"Insufficient free space for schema version 2 in {directory}. "
+                f"Need {needed} bytes free. Free space there and retry."
+            )
+
+
+def _backup_is_readable(path: str) -> bool:
+    try:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as copy:
+            return bool(copy.execute("PRAGMA quick_check").fetchone() == ("ok",))
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def _backup(
+    source: sqlite3.Connection, path: Path, from_version: int, *, check_space: bool = True
+) -> Path:
     backup_dir = path.parent / "backups"
     destination = backup_dir / (
         f"{path.stem}.v{from_version}-to-v{HEAD}."
@@ -1339,7 +1422,7 @@ def _backup(source: sqlite3.Connection, path: Path, from_version: int) -> Path:
     )
     try:
         size = path.stat().st_size
-        if shutil.disk_usage(path.parent).free < 2 * size:
+        if check_space and shutil.disk_usage(path.parent).free < 2 * size:
             raise SchemaBackupError(
                 f"Insufficient free space for schema backup of {path}: need at least "
                 f"{2 * size} bytes; clear space, including old backups in {backup_dir}, and retry"
@@ -1418,27 +1501,34 @@ def _migration_skip_active() -> bool:
     )
 
 
-def require_writable(connection: sqlite3.Connection, path: Path) -> None:
+def require_writable(connection: sqlite3.Connection, path: Path) -> int:
     try:
-        _require_writable(connection, path)
+        applied = _require_writable(connection, path)
+        if applied >= OWNERSHIP.version and OWNERSHIP in MIGRATIONS:
+            connection.execute("PRAGMA foreign_keys = ON")
+            if not connection.execute("PRAGMA foreign_keys").fetchone()[0]:
+                raise MigrationFailedError(
+                    "Cannot enable SQLite foreign keys on a runtime connection"
+                )
+        return applied
     except sqlite3.DatabaseError as error:
         raise _schema_read_error(error, path) from error
 
 
-def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
+def _require_writable(connection: sqlite3.Connection, path: Path) -> int:
     if _migration_skip_active():
-        return
+        return 0
     record = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (RECORD_TABLE,)
     ).fetchone()
     if record is None:
-        return
+        return 0
     rows = connection.execute(
         "SELECT version, name, state, cao_version, backup_path "
         "FROM cao_schema_migrations ORDER BY version"
     ).fetchall()
     try:
-        _check_record_rows(rows)
+        return _check_record_rows(rows)
     except SchemaError as error:
         if isinstance(error, MigrationInterruptedError):
             with _migration_lock_holder(path) as holder:
@@ -1456,11 +1546,9 @@ def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
                     "FROM cao_schema_migrations ORDER BY version"
                 ).fetchall()
                 try:
-                    _check_record_rows(rows)
+                    return _check_record_rows(rows)
                 except SchemaError as updated_error:
                     error = updated_error
-                else:
-                    return
         if isinstance(error, SchemaTooNewError) and not isinstance(error, SchemaHistoryGapError):
             recorded = max((row[0] for row in rows), default=0)
             writer = next((row[3] for row in rows if row[0] == recorded), "unknown")
@@ -1472,15 +1560,15 @@ def _require_writable(connection: sqlite3.Connection, path: Path) -> None:
         raise type(error)(f"{path}: {error}") from error
 
 
-def require_writable_path(path: Path | None = None) -> None:
+def require_writable_path(path: Path | None = None) -> int:
     if _migration_skip_active():
-        return
+        return 0
     path = Path(path if path is not None else constants.DATABASE_FILE)
     if not path.is_file():
-        return
+        return 0
     try:
         with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as connection:
-            require_writable(connection, path)
+            return require_writable(connection, path)
     except sqlite3.DatabaseError as error:
         raise _schema_read_error(error, path) from error
 
@@ -1615,6 +1703,10 @@ def _classify(connection: sqlite3.Connection) -> tuple[int, bool, str | None]:
                 backup
                 and Path(backup[0]).is_file()
                 and backup[1] == _change_counter(constants.DATABASE_FILE)
+                and (
+                    OWNERSHIP not in MIGRATIONS
+                    or connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal"
+                )
             ):
                 pending_backup = backup[0]
     return applied, False, pending_backup
@@ -1680,20 +1772,40 @@ def migrate(*, caller: str = "cli") -> None:
         except sqlite3.DatabaseError as error:
             raise _schema_read_error(error, path) from error
         with closing(connection), connection:
+            try:
+                connection.execute("PRAGMA foreign_keys = OFF")
+                data_version = connection.execute("PRAGMA data_version").fetchone()[0]
+            except sqlite3.DatabaseError as error:
+                raise _schema_read_error(error, path) from error
             current, fresh, pending_backup = _classify_safe(connection, path)
             steps = [step for step in MIGRATIONS if step.version > current]
             if caller != "server" and any(step.version > 1 for step in steps):
                 _check_server()
+            if OWNERSHIP in steps:
+                _check_ownership_space(connection, path)
+                # A started legacy baseline can have committed writes since its snapshot.
+                if pending_backup and (current == 0 or not _backup_is_readable(pending_backup)):
+                    pending_backup = None
             backup_path = pending_backup
             if not fresh and steps and backup_path is None:
                 _lock_phase(lock_descriptor, "backing up")
                 try:
-                    backup_path = str(_backup(connection, path, current))
+                    backup_path = str(
+                        _backup(connection, path, current, check_space=False)
+                        if OWNERSHIP in steps
+                        else _backup(connection, path, current)
+                    )
                 except SchemaBackupError:
                     raise
                 except Exception as error:
                     raise SchemaBackupError(f"Cannot back up database: {error}") from error
-                counter = _change_counter(path)
+                counter: int | None = _change_counter(path)
+                if OWNERSHIP in steps and (
+                    connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+                    or connection.execute("PRAGMA data_version").fetchone()[0] != data_version
+                ):
+                    # This snapshot is useful for recovery but cannot be matched by the file header.
+                    counter = None
                 connection.execute("BEGIN IMMEDIATE")
                 try:
                     connection.execute(
@@ -1715,7 +1827,7 @@ def migrate(*, caller: str = "cli") -> None:
                         "INSERT OR REPLACE INTO cao_schema_migration_backups "
                         "(target_version, from_version, backup_path, change_counter) "
                         "VALUES (?, ?, ?, ?)",
-                        (HEAD, current, backup_path, counter + 1),
+                        (HEAD, current, backup_path, None if counter is None else counter + 1),
                     )
                     connection.execute("COMMIT")
                 except BaseException:
@@ -1726,8 +1838,34 @@ def migrate(*, caller: str = "cli") -> None:
             for step in steps:
                 _lock_phase(lock_descriptor, f"applying v{step.version}")
                 try:
+                    repair_baseline = False
+                    if step == OWNERSHIP and current == 1:
+                        try:
+                            _verify_manifest(connection)
+                        except ValueError:
+                            repair_baseline = True
+                            try:
+                                _apply_baseline(connection)
+                            except ValueError as error:
+                                raise LegacyMigratorError(
+                                    str(error), step="verify version 1"
+                                ) from error
+                    if step == OWNERSHIP and (current != 1 or repair_baseline):
+                        _check_ownership_space(connection, path)
                     if step.transactional:
                         connection.execute("BEGIN IMMEDIATE")
+                    if (
+                        step == OWNERSHIP
+                        and current == 1
+                        and not repair_baseline
+                        and connection.execute("PRAGMA data_version").fetchone()[0] != data_version
+                    ):
+                        # A writer slipped in after the snapshot. Copy again with writers excluded.
+                        _check_ownership_space(connection, path)
+                        with closing(
+                            sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+                        ) as source:
+                            backup_path = str(_backup(source, path, current, check_space=False))
                     connection.execute(
                         "INSERT OR REPLACE INTO cao_schema_migrations "
                         "(version, name, state, cao_version, started_at, applied_at, backup_path) "
@@ -1768,10 +1906,27 @@ def migrate(*, caller: str = "cli") -> None:
                         error, path, detail, redacted=failure is not error
                     )
                     if retry_refusal is not None:
+                        if (
+                            step == OWNERSHIP
+                            and getattr(_sqlite_cause(error), "sqlite_errorcode", 0) & 0xFF
+                            == sqlite3.SQLITE_FULL
+                        ):
+                            try:
+                                temporary = _sqlite_temp_directory()
+                            except SchemaBackupError:
+                                temporary = None
+                            if temporary is not None:
+                                retry_refusal.args = (
+                                    f"{retry_refusal}. SQLite temporary files use {temporary}",
+                                )
                         raise retry_refusal from failure
                     advice = f"restore {backup_path or 'a known-good backup'}"
-                    if step.version == 1:
+                    if step.version == 1 or (
+                        repair_baseline and isinstance(error, LegacyMigratorError)
+                    ):
                         advice = _baseline_retry_advice(backup_path)
+                    elif step == OWNERSHIP:
+                        advice = "the version 2 transaction was rolled back. Correct the problem and retry"
                     raise MigrationFailedError(
                         f"Migration {step.version} ({step.name}) failed: {detail}; {advice} "
                         f"(see docs/updating.md); database: {path}"
@@ -1809,6 +1964,13 @@ def migrate(*, caller: str = "cli") -> None:
                         "run before this one; if this release applied the baseline, do not downgrade. "
                         f"Report this (see docs/updating.md); database: {path}"
                     ) from failure
-            from cli_agent_orchestrator.clients.database import _restrict_db_file_permissions
+            from cli_agent_orchestrator.clients.database import (
+                _repair_needs_you_after_upgrade,
+                _restrict_db_file_permissions,
+            )
+
+            if OWNERSHIP in MIGRATIONS and (current >= OWNERSHIP.version or OWNERSHIP in steps):
+                _check_local_installation(connection)
+                _repair_needs_you_after_upgrade(path)
 
             _restrict_db_file_permissions()

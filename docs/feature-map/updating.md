@@ -11,6 +11,11 @@ On startup, numbered database upgrades name SQLite errors when available.
 They give specific steps for disk space, memory exhaustion, and database access
 failures. See [database recovery](../updating.md#database-upgrades-backups-and-recovery).
 
+The first start with schema version 2 checks space for SQLite temporary files,
+backs up an existing database, and upgrades it for local use. To go back, stop
+CAO and restore the matching snapshot before opening it with an older release.
+Follow the [restore steps](../updating.md#go-back-after-upgrading-to-version-2).
+
 ## How a user reaches it
 
 Run `cao update` from a uv tool install. A local directory, wheel or editable

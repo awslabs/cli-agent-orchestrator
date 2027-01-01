@@ -66,10 +66,10 @@ On startup, CAO checks its numbered schema-migration record before modifying
 the database. An unrecorded existing database is backed up before the 2.5
 baseline is verified and stamped; future pending upgrades are backed up before
 their first migration. Backups are consistent SQLite snapshots in
-`CAO_HOME_DIR/db/backups/`, one per upgrade, with no automatic rotation. CAO
-refuses an upgrade if it cannot make and verify a backup, or if available space
-is less than twice the database file's size. Never use a live file copy as a
-backup: it can omit transactions or WAL data.
+`CAO_HOME_DIR/db/backups/`, with no automatic rotation. CAO refuses an upgrade
+if it cannot make and verify a backup. The version 1 upgrade requires twice
+the database size free. The [version 2 space check](#first-start-with-database-schema-version-2)
+also covers temporary files. A live file copy can omit transactions or WAL data.
 
 Other database-writing entry points check the record before writing, including
 the CLI, gateway and local memory paths. After a newer binary upgrades the
@@ -205,6 +205,35 @@ Review the recovered data before replacing the original database; move its
 `-journal`, `-wal` and `-shm` sidecars aside first.
 
 ## Restarting the server
+
+### First start with database schema version 2
+
+Before the first start, stop the server and every older CAO process that uses its
+database, including CLI jobs. Start the new server. The first start takes longer
+because CAO backs up an existing database in `db/backups/` and upgrades it to
+version 2. The database path, files and settings stay the same. This release
+supports local use only.
+
+Have six times the database size free if the database, backup and SQLite temp
+files share a volume. On separate volumes, have three times the size free on the
+database volume and four times free on the SQLite temporary volume. If SQLite
+cannot find a usable temporary directory, set `SQLITE_TMPDIR` to one and retry.
+If the version 2 transaction fails, correct the reported problem and retry the
+current database. An interrupted transaction is rolled back by SQLite.
+
+### Go back after upgrading to version 2
+
+1. Stop the server and all CAO processes that use the database.
+2. With the new CLI, use `cao db status` and `cao db backups` to find the snapshot
+   from before the upgrade. Choose the snapshot from the release you want to
+   return to. It contains data only up to its timestamp.
+3. Move `CAO_HOME_DIR/db/cli-agent-orchestrator.db` and any matching `-journal`,
+   `-wal` and `-shm` files to a safe location. Copy the chosen snapshot to
+   `CAO_HOME_DIR/db/cli-agent-orchestrator.db`. Keep the snapshot and moved files.
+4. Reinstall and start the matching older release after the copy is in place.
+   CAO 2.7 has no schema version check and can change a version 2 database.
+
+### Normal restart
 
 Restart any running `cao-server` so it picks up the new version:
 

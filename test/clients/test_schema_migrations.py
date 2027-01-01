@@ -916,6 +916,9 @@ def test_memory_uniqueness_duplicate_is_repairable_on_restart(schema_db, caplog)
 
 @pytest.fixture
 def schema_db(tmp_path, monkeypatch):
+    from test.fixtures.database_file import use_legacy_schema
+
+    use_legacy_schema(monkeypatch)
     path = tmp_path / "test.db"
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
     monkeypatch.setattr(database_module, "engine", engine)

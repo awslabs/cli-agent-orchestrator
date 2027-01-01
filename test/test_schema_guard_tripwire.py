@@ -6,7 +6,6 @@ import pytest
 
 ALLOWED = {
     "clients/schema_migrations.py",
-    "decisions/store.py",
     # Opens only its own staging snapshot copies; `cao memory dream` checks the
     # live database's schema before it runs.
     "services/memory_dream.py",

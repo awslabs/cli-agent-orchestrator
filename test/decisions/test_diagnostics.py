@@ -584,8 +584,7 @@ def test_status_reads_last_and_counts_in_one_transaction(setup_engine, monkeypat
 
     monkeypatch.setattr(store_module.sqlite3, "connect", spy)
     store_module.read_decider_status(path, now=NOW)
-    assert calls[0] == "BEGIN"
-    assert calls.count("SELECT") == 2
+    assert calls[calls.index("BEGIN") :] == ["BEGIN", "SELECT", "SELECT"]
 
 
 def test_status_counts_label_interrupted_separately_from_an_answer(setup_engine):

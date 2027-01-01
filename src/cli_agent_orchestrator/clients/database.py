@@ -3,9 +3,11 @@
 import json as _json
 import logging
 import os
+import sqlite3
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from threading import Lock
 from typing import (
     TYPE_CHECKING,
@@ -2137,10 +2139,14 @@ def _migrate_ephemeral_memory_family() -> None:
 
 
 def _migrate_event_store() -> None:
-    """Add the independent global journal after the legacy migration chain."""
+    """Add the independent global journal when enabled on the baseline."""
+    from cli_agent_orchestrator.clients.schema_migrations import connect_checked
     from cli_agent_orchestrator.services.event_store import migrate
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
-    migrate()
+    if get_event_settings()["enabled"]:
+        with closing_transaction(connect_checked()) as conn:
+            migrate(conn)
 
 
 def _event(kind: str, *, payload: Dict[str, Any], subject_type: str, subject_id: str) -> None:
@@ -2895,6 +2901,11 @@ def _migrate_workflow_plan_request() -> None:
 
 def _ensure_needs_you_record_schema(conn: Any) -> None:
     """Create ``needs_you_record`` and its open-item partial unique index if missing."""
+    from cli_agent_orchestrator import constants
+    from cli_agent_orchestrator.clients.schema_migrations import require_writable
+
+    if require_writable(conn, constants.DATABASE_FILE) >= 2:
+        return
     # Value lists stay in code: SQLite cannot alter CHECK without rebuild; later slices add more.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS needs_you_record ("
@@ -2917,12 +2928,54 @@ def _ensure_needs_you_record_schema(conn: Any) -> None:
     )
 
 
+def _repair_plan_records(conn: sqlite3.Connection) -> None:
+    from cli_agent_orchestrator.services import event_store
+    from cli_agent_orchestrator.services.needs_you_record import (
+        backfill_plan_records,
+        reconcile_plan_approvals,
+    )
+    from cli_agent_orchestrator.services.settings_service import get_event_settings
+
+    journal = get_event_settings()["enabled"] is True
+    if journal:
+        event_store.migrate(conn)
+    existing = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
+        )
+    }
+    if "workflow_plan_request" in existing:
+        backfill_plan_records(
+            conn, approvals_table="workflow_plan_approval" in existing, journal=journal
+        )
+    if "workflow_plan_approval" in existing:
+        reconcile_plan_approvals(conn, journal=journal)
+
+
+def _repair_needs_you_after_upgrade(path: Path) -> None:
+    from cli_agent_orchestrator.clients.schema_migrations import (
+        MigrationFailedError,
+        connect_checked,
+    )
+
+    try:
+        with closing_transaction(connect_checked(path)) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _repair_plan_records(conn)
+    except Exception as error:
+        reason = getattr(error, "sqlite_errorname", type(error).__name__)
+        raise MigrationFailedError(
+            f"Needs-you startup repair failed ({reason}). Correct the problem and restart."
+        ) from None
+
+
 def _migrate_needs_you_record() -> None:
     """Create ``needs_you_record``, backfill plan requests, and reconcile approvals (issue #1768).
 
-    Runs on every ``init_db``. Idempotent, zero-arg, self-connecting; failures are logged at
-    WARNING with the exception type only and never propagated, matching
-    ``_migrate_workflow_plan_request``. Backfill inserts at most one row per
+    Runs on the version 1 baseline. Failures propagate on startup and are otherwise logged at
+    WARNING with the exception type only. Backfill inserts at most one row per
     ``workflow_plan_request`` that has no ``needs_you_record`` row at all (open or closed) and was
     not already approved when first requested, then reconciles open rows against
     ``workflow_plan_approval`` in the same transaction so approved plans land closed and reruns
@@ -2935,32 +2988,11 @@ def _migrate_needs_you_record() -> None:
     import sqlite3
 
     from cli_agent_orchestrator.constants import DATABASE_FILE
-    from cli_agent_orchestrator.services import event_store
-    from cli_agent_orchestrator.services.needs_you_record import (
-        backfill_plan_records,
-        reconcile_plan_approvals,
-    )
-    from cli_agent_orchestrator.services.settings_service import get_event_settings
 
     try:
-        journal = get_event_settings()["enabled"] is True
         with closing_transaction(sqlite3.connect(str(DATABASE_FILE))) as conn:
             _ensure_needs_you_record_schema(conn)
-            if journal:
-                event_store.migrate(conn)
-            existing = {
-                row[0]
-                for row in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table' "
-                    "AND name IN ('workflow_plan_request', 'workflow_plan_approval')"
-                )
-            }
-            if "workflow_plan_request" in existing:
-                backfill_plan_records(
-                    conn, approvals_table="workflow_plan_approval" in existing, journal=journal
-                )
-            if "workflow_plan_approval" in existing:
-                reconcile_plan_approvals(conn, journal=journal)
+            _repair_plan_records(conn)
     except Exception as e:  # noqa: BLE001 — raised only under the migration runner
         if _RUNNING_LEGACY_MIGRATION.get():
             raise

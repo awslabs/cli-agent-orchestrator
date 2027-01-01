@@ -333,8 +333,7 @@ def _connect() -> sqlite3.Connection:
 
     path = str(DATABASE_FILE)  # read at call time, never cached (BR-5)
     needs_migration = path not in _MIGRATED_PATHS
-    if needs_migration:
-        require_writable_path()
+    if needs_migration and require_writable_path() < 2:
         _migrate_workflow_run()
         _migrate_workflow_run_step()
     # The caller owns the connection and closes it (closing_transaction); until it is
@@ -1502,9 +1501,9 @@ def _connect_event() -> sqlite3.Connection:
 
     path = str(DATABASE_FILE)
     if path not in _event_migrated_paths:
-        require_writable_path()
-        _migrate_workflow_run_event()
-        _migrate_workflow_run_seq()
+        if require_writable_path() < 2:
+            _migrate_workflow_run_event()
+            _migrate_workflow_run_seq()
         _event_migrated_paths.add(path)
     # The caller owns the connection and closes it (closing_transaction).
     return connect_checked(path)
@@ -1915,14 +1914,14 @@ def delete_run(run_id: str) -> None:
     """
     from cli_agent_orchestrator.clients.schema_migrations import require_writable_path
 
-    require_writable_path()
-    from cli_agent_orchestrator.clients.database import (
-        _migrate_workflow_run,
-        _migrate_workflow_run_step,
-    )
+    if require_writable_path() < 2:
+        from cli_agent_orchestrator.clients.database import (
+            _migrate_workflow_run,
+            _migrate_workflow_run_step,
+        )
 
-    _migrate_workflow_run()
-    _migrate_workflow_run_step()
+        _migrate_workflow_run()
+        _migrate_workflow_run_step()
     with closing_transaction(_connect_event()) as conn:
         # The event delete goes through the shared helper (DRY, one definition of
         # "clear a run's events"); the connection is threaded in so all four
