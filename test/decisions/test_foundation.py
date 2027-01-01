@@ -329,19 +329,19 @@ def test_tier_reader_unreadable_and_invalid_root():
     assert load_model_tiers({"model_tiers": []}) == {}
 
 
-def test_create_all_adds_decision_table_to_existing_database(tmp_path):
+def test_baseline_adds_decision_table_to_existing_database(tmp_path):
     from sqlalchemy import text
 
     from cli_agent_orchestrator.clients import database
 
-    # init_db's create_all creates the table on old databases; no separate migrator is needed.
+    # The baseline creates the table on old databases; no separate migrator is needed.
     assert database.DecisionRecordModel.__table__ in database.Base.metadata.sorted_tables
     db = create_engine("sqlite:///" + str(tmp_path / "old.db"))
     with db.begin() as conn:
         conn.execute(text("CREATE TABLE old_data (value TEXT)"))
         conn.execute(text("INSERT INTO old_data VALUES ('preserved')"))
-    database.Base.metadata.create_all(bind=db)
-    database.Base.metadata.create_all(bind=db)
+    database.create_legacy_orm_tables(db)
+    database.create_legacy_orm_tables(db)
     with db.begin() as conn:
         assert conn.execute(text("SELECT value FROM old_data")).scalar() == "preserved"
     assert "decision_records" in inspect(db).get_table_names()

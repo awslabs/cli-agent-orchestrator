@@ -1258,9 +1258,7 @@ def _row(db: Any, name: str) -> Optional[dict[str, Any]]:
     row = db.get(database.EphemeralAgentModel, name)
     if row is None:
         return None
-    result = {c.name: getattr(row, c.name) for c in database.EphemeralAgentModel.__table__.columns}
-    result["effective_tools"] = json.loads(result["effective_tools"])
-    return result
+    return database.ephemeral_agent_dict(row)
 
 
 def _change(

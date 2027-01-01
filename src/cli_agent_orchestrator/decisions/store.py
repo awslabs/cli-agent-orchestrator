@@ -177,10 +177,7 @@ class DecisionStore:
 
     @staticmethod
     def _dict(row: Any) -> dict[str, Any]:
-        data = {
-            column.name: getattr(row, column.name)
-            for column in database.DecisionRecordModel.__table__.columns
-        }
+        data = database.model_public_fields(row)
         if data["probabilities"] is not None:
             data["probabilities"] = json.loads(data["probabilities"])
         for key in _LIST_COLUMNS:

@@ -62,6 +62,38 @@ def test_upgrade_and_restart_keep_matching_defaults(release_db, release, monkeyp
     assert _installed(release_db) == identity
 
 
+def test_orm_creates_and_reads_rows_before_and_after_the_upgrade(release_db, monkeypatch):
+    def add_alias(name):
+        with database.SessionLocal.begin() as session:
+            session.add(database.ProjectAliasModel(alias=name, project_id="project", kind="manual"))
+        with database.SessionLocal() as session:
+            row = session.get(database.ProjectAliasModel, name)
+            assert row.project_id == "project"
+
+    database.init_db()
+    with closing(sqlite3.connect(release_db)) as connection:
+        assert migrations.has_column(connection, "tasks", "owner_id")
+        assert not migrations.has_column(connection, "project_aliases", "tenant_id")
+    add_alias("before")
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
+    add_alias("after")
+    identity = _installed(release_db)
+    with database.SessionLocal() as session:
+        for name in ("before", "after"):
+            row = session.get(database.ProjectAliasModel, name)
+            assert (row.tenant_id, row.owner_principal_id) == identity
+
+
+def test_restart_refuses_an_owned_table_with_a_missing_owner_column(release_db, monkeypatch):
+    register_test_ownership(monkeypatch)
+    database.init_db(caller="server")
+    with closing_transaction(sqlite3.connect(release_db)) as connection:
+        connection.execute("ALTER TABLE terminals DROP COLUMN owner_principal_id")
+    with pytest.raises(migrations.MigrationFailedError, match=r"terminals\.owner_principal_id"):
+        database.init_db(caller="server")
+
+
 def test_copy_keeps_defaults_and_reupgraded_backup_gets_new_ones(release_db, tmp_path, monkeypatch):
     database.init_db()
     register_test_ownership(monkeypatch)

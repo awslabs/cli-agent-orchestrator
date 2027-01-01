@@ -10,7 +10,9 @@ from test.services.test_backlog import enqueue
 from test.services.test_memory_dream import _write
 
 import pytest
+from click.testing import CliRunner
 
+from cli_agent_orchestrator.cli.commands import memory as memory_cli
 from cli_agent_orchestrator.clients import database
 from cli_agent_orchestrator.clients import schema_migrations as migrations
 from cli_agent_orchestrator.models.workflow import ScriptSpec
@@ -194,6 +196,9 @@ def test_receipt_and_scratch_copy(shape, tmp_path, monkeypatch):
     service = MemoryService(base_dir=tmp_path / "memory", db_engine=database.engine)
     _write(service, "existing-note", "A note for the scratch copy")
     _write(service, "related-note", "A second note")
+    monkeypatch.setattr(memory_cli, "_get_memory_service", lambda: service)
+    listed = CliRunner().invoke(memory_cli.list_memories, ["--scope", "global"])
+    assert listed.exit_code == 0 and "existing-note" in listed.output
     with closing_transaction(sqlite3.connect(path)) as connection:
         connection.execute(
             "INSERT INTO memory_relationships (id,scope,scope_id,source_key,target_key,type,origin,status) "

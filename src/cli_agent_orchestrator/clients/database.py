@@ -7,6 +7,7 @@ import sqlite3
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from importlib.resources import files
 from pathlib import Path
 from threading import Lock
 from typing import (
@@ -29,6 +30,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    FetchedValue,
     Float,
     Index,
     Integer,
@@ -41,12 +43,13 @@ from sqlalchemy import (
     event,
     exists,
     func,
+    inspect,
     literal_column,
     or_,
     text,
 )
 from sqlalchemy.exc import StatementError
-from sqlalchemy.orm import Session, aliased, declarative_base, sessionmaker
+from sqlalchemy.orm import Mapped, Session, aliased, declarative_base, mapped_column, sessionmaker
 from sqlalchemy.sql.expression import cast as sql_cast
 from sqlalchemy.types import TypeDecorator
 
@@ -94,6 +97,32 @@ _RUNNING_LEGACY_MIGRATION: ContextVar[bool] = ContextVar("running_legacy_migrati
 Base: Any = declarative_base()
 
 
+class TenantColumns:
+    # Legacy and scratch databases can omit the columns. On version 2 the database
+    # supplies its own defaults, without asking SQLite to return them on INSERT.
+    tenant_id: Mapped[str | None] = mapped_column(
+        Text, deferred=True, server_default=FetchedValue()
+    )
+    __mapper_args__ = {"eager_defaults": False}
+
+
+class OwnerColumns(TenantColumns):
+    owner_principal_id: Mapped[str | None] = mapped_column(
+        Text, deferred=True, server_default=FetchedValue()
+    )
+
+
+_OWNERSHIP_COLUMNS = frozenset(("tenant_id", "owner_principal_id"))
+
+
+def model_public_fields(row: Any) -> Dict[str, Any]:
+    return {
+        column.name: getattr(row, column.name)
+        for column in row.__table__.columns
+        if column.name not in _OWNERSHIP_COLUMNS
+    }
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -121,7 +150,7 @@ class UTCDateTime(TypeDecorator):
         return as_utc(value)
 
 
-class SessionIncarnationModel(Base):
+class SessionIncarnationModel(OwnerColumns, Base):
     """Current logical lifetime of a reusable session name.
 
     Keep the pointer after teardown so retries cannot claim historical terminal
@@ -153,7 +182,7 @@ def _add_session_incarnation(db: Session, name: str, incarnation_id: str) -> Non
         db.add(SessionIncarnationModel(session_name=name, incarnation_id=incarnation_id))
 
 
-class EphemeralAgentModel(Base):
+class EphemeralAgentModel(OwnerColumns, Base):
     """Server-owned ephemeral registry with guarded lifecycle transitions."""
 
     __tablename__ = "ephemeral_agents"
@@ -185,14 +214,13 @@ def get_ephemeral_agent(name: str) -> Optional[Dict[str, Any]]:
     """Read registry facts without creating, claiming or modifying a row."""
     with SessionLocal() as db:
         row = db.query(EphemeralAgentModel).filter(EphemeralAgentModel.name == name).first()
-        if row is None:
-            return None
-        result = {
-            column.name: getattr(row, column.name)
-            for column in EphemeralAgentModel.__table__.columns
-        }
-        result["effective_tools"] = _json.loads(result["effective_tools"])
-        return result
+        return ephemeral_agent_dict(row) if row is not None else None
+
+
+def ephemeral_agent_dict(row: EphemeralAgentModel) -> Dict[str, Any]:
+    result = model_public_fields(row)
+    result["effective_tools"] = _json.loads(result["effective_tools"])
+    return result
 
 
 def _is_ephemeral_terminal(db: Any, terminal_id: str) -> bool:
@@ -228,7 +256,7 @@ def _ephemeral_terminal_ids(db: Any, terminal_query: Any) -> set[str]:
     }
 
 
-class TerminalModel(Base):
+class TerminalModel(OwnerColumns, Base):
     """SQLAlchemy model for terminal metadata only."""
 
     __tablename__ = "terminals"
@@ -364,7 +392,7 @@ class TerminalModel(Base):
     # terminal's spawn parent; it is not worth its price as a sort key.
 
 
-class MemoryBriefingRecordModel(Base):
+class MemoryBriefingRecordModel(OwnerColumns, Base):
     """Content-free assignment audit that survives worker teardown."""
 
     __tablename__ = "memory_briefing_records"
@@ -374,7 +402,7 @@ class MemoryBriefingRecordModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
-class MemoryWriteEventModel(Base):
+class MemoryWriteEventModel(OwnerColumns, Base):
     """Content-free, source-terminal-bound store event or failed receipt marker."""
 
     __tablename__ = "memory_write_events"
@@ -388,7 +416,7 @@ class MemoryWriteEventModel(Base):
     created_at = Column(UTCDateTime, nullable=False, default=_utcnow)
 
 
-class MemoryUsageEventModel(Base):
+class MemoryUsageEventModel(OwnerColumns, Base):
     """One content-free receipt that an agent used memory, or a count of lost receipts.
 
     Written and pruned only by ``services/memory_usage_receipt.py``, over its own
@@ -417,7 +445,7 @@ class MemoryUsageEventModel(Base):
     )
 
 
-class MemoryUsageNoteModel(Base):
+class MemoryUsageNoteModel(TenantColumns, Base):
     """A note named by one ``memory_usage_events`` row. ``key`` is blank once forgotten."""
 
     __tablename__ = "memory_usage_notes"
@@ -433,7 +461,7 @@ class MemoryUsageNoteModel(Base):
     __table_args__ = (Index("ix_memory_usage_notes_key", "key", "scope"),)
 
 
-class KeptTerminalModel(Base):
+class KeptTerminalModel(TenantColumns, Base):
     """A finished child terminal CAO is keeping instead of tearing down (#1225).
 
     Only written while ``terminal.keep_finished.enabled`` is on, so with the setting
@@ -492,7 +520,7 @@ def _with_kept_until(terminal_query: Any) -> List[Tuple[Any, Optional[datetime]]
     return [(row[0], as_utc(row[1])) for row in rows]
 
 
-class InboxModel(Base):
+class InboxModel(OwnerColumns, Base):
     """SQLAlchemy model for inbox messages."""
 
     __tablename__ = "inbox"
@@ -510,7 +538,7 @@ class InboxModel(Base):
     is_system_notice = Column(Integer, nullable=False, default=0, server_default="0")
 
 
-class DelegationEdgeModel(Base):
+class DelegationEdgeModel(OwnerColumns, Base):
     """A caller -> worker delegation that expects a callback (assign-callback-guarantee)."""
 
     __tablename__ = "delegation_edges"
@@ -529,7 +557,7 @@ class DelegationEdgeModel(Base):
     receipt_after_id = Column(Integer, nullable=False, default=0, server_default="0")
 
 
-class DecisionRecordModel(Base):
+class DecisionRecordModel(OwnerColumns, Base):
     """Content-free decision records retained independently of terminals."""
 
     __tablename__ = "decision_records"
@@ -633,7 +661,7 @@ LAUNCH_END_REASONS = (
 )
 
 
-class LaunchRecordModel(Base):
+class LaunchRecordModel(OwnerColumns, Base):
     """Content-free per-launch record, kept after teardown (issue #1082).
 
     One row per launch: never prompts, briefs, messages or output -- only
@@ -677,7 +705,7 @@ class LaunchRecordModel(Base):
     )
 
 
-class LaunchStatusEventModel(Base):
+class LaunchStatusEventModel(OwnerColumns, Base):
     """Status transitions for a launch, used to compute busy time (issue #1082).
 
     Content-free: just the status label and when it was observed. tmux
@@ -718,7 +746,7 @@ SPAWN_PRIMITIVES = (
 )
 
 
-class SpawnEdgeModel(Base):
+class SpawnEdgeModel(TenantColumns, Base):
     """Data Foundation P0: one lineage edge per launch, keyed on ``launch_records.id``.
 
     Content-free like ``launch_records``: ids, labels and trace ids only. UNIQUE
@@ -830,14 +858,11 @@ def list_spawn_edges(terminal_id: Optional[str] = None) -> List[Dict[str, Any]]:
         if terminal_id is not None:
             query = query.filter(SpawnEdgeModel.terminal_id == terminal_id)
         rows = query.order_by(SpawnEdgeModel.id.asc()).all()
-        return [
-            {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
-            for row in rows
-        ]
+        return [_spawn_edge_dict(row) for row in rows]
 
 
 def _spawn_edge_dict(row: SpawnEdgeModel) -> Dict[str, Any]:
-    return {column.name: getattr(row, column.name) for column in SpawnEdgeModel.__table__.columns}
+    return model_public_fields(row)
 
 
 #: The most values one ``IN (...)`` list of the lineage reads holds. SQLite before
@@ -1363,9 +1388,7 @@ def link_launch_outcome(record_id: int, success: bool, reporter_id: str) -> bool
 
 
 def _launch_record_dict(row: LaunchRecordModel) -> Dict[str, Any]:
-    result = {
-        column.name: getattr(row, column.name) for column in LaunchRecordModel.__table__.columns
-    }
+    result = model_public_fields(row)
     if result["record_ids"]:
         result["record_ids"] = _json.loads(result["record_ids"])
     return result
@@ -1479,7 +1502,7 @@ def compute_busy_seconds(record_id: int) -> float:
     return total.total_seconds()
 
 
-class MemoryMetadataModel(Base):
+class MemoryMetadataModel(OwnerColumns, Base):
     """SQLAlchemy model for memory metadata (Phase 2 U1).
 
     SQLite is the source of truth for metadata queries; wiki markdown
@@ -1680,7 +1703,7 @@ class VaultRecallCounterModel(Base):
 RELATIONSHIP_SCOPE_ID_SENTINEL = ""
 
 
-class MemoryRelationshipModel(Base):
+class MemoryRelationshipModel(OwnerColumns, Base):
     """SQLAlchemy model for a typed, durable memory relationship edge (issue #511).
 
     The authoritative relationship store that replaces the lossy
@@ -1755,7 +1778,7 @@ class MemoryRelationshipModel(Base):
     )
 
 
-class ProjectAliasModel(Base):
+class ProjectAliasModel(OwnerColumns, Base):
     """SQLAlchemy model for project identity aliases (Phase 2.5 U6).
 
     Maps historical/alternate project identifiers (cwd hashes, manual labels)
@@ -1775,7 +1798,7 @@ class ProjectAliasModel(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
-class WorkflowOutcomeModel(Base):
+class WorkflowOutcomeModel(OwnerColumns, Base):
     """SQLAlchemy model for workflow outcome records (self-learning Phase 1).
 
     One row per reported outcome of a unit of agent work (a workflow step,
@@ -1798,7 +1821,7 @@ class WorkflowOutcomeModel(Base):
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 
-class FlowModel(Base):
+class FlowModel(OwnerColumns, Base):
     """SQLAlchemy model for flow metadata."""
 
     __tablename__ = "flows"
@@ -1814,7 +1837,7 @@ class FlowModel(Base):
     enabled = Column(Boolean, default=True)
 
 
-class HandoffResultModel(Base):
+class HandoffResultModel(OwnerColumns, Base):
     """Durable record of a handoff step result (issue #447).
 
     The caller generates a ``job_id`` and passes it to ``POST /terminals/run-step``;
@@ -1853,7 +1876,7 @@ class HandoffResultModel(Base):
     updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
-class IdempotencyKeyModel(Base):
+class IdempotencyKeyModel(OwnerColumns, Base):
     """Maps a caller-supplied idempotency key to the terminal it created.
 
     Review on PR #634, issue #616: a caller that retries the same logical
@@ -1952,7 +1975,25 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def _create_orm_tables() -> None:
-    Base.metadata.create_all(bind=engine)
+    create_legacy_orm_tables(engine)
+
+
+def create_legacy_orm_tables(target_engine: Any) -> None:
+    """Create missing version 1 tables from their fixed definitions."""
+    schema = (
+        files("cli_agent_orchestrator.clients")
+        .joinpath("schema_v1.sql")
+        .read_text(encoding="utf-8")
+    )
+    with target_engine.begin() as connection:
+        inspector = inspect(connection)
+        # Each block starts with CREATE TABLE, followed by that table's indexes.
+        # Legacy repairs handle tables that already exist, including their indexes.
+        for block in schema.strip().split("\n\n"):
+            table = block.split(maxsplit=3)[2]
+            if not inspector.has_table(table):
+                for statement in block.removesuffix(";").split(";\n"):
+                    connection.exec_driver_sql(statement)
 
 
 def _apply_legacy_schema() -> None:

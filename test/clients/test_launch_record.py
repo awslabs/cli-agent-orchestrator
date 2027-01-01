@@ -130,11 +130,11 @@ def test_schema_shape_and_no_content_columns(fresh_db):
 
 def test_init_db_creates_tables_on_an_existing_database(tmp_path, monkeypatch):
     """Migration probe: a database that predates the two tables (with data in
-    it) gets them from ``init_db``'s ``create_all``, with the surrogate key;
+    it) gets them from the version 1 baseline, with the surrogate key;
     reruns are idempotent and existing rows survive."""
     db_path = tmp_path / "existing.db"
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
-    Base.metadata.create_all(bind=engine)
+    db_mod.create_legacy_orm_tables(engine)
     with closing_transaction(sqlite3.connect(str(db_path))) as conn:
         conn.execute("DROP TABLE launch_records")
         conn.execute("DROP TABLE launch_status_events")

@@ -163,6 +163,27 @@ def _check_local_installation(connection: sqlite3.Connection) -> None:
         )
 
 
+def _check_mapped_owners(connection: sqlite3.Connection) -> None:
+    from cli_agent_orchestrator.clients.database import _OWNERSHIP_COLUMNS, Base
+
+    missing: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        expected = _OWNERSHIP_COLUMNS.intersection(table.c.keys())
+        if expected:
+            actual = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM pragma_table_info(?, 'main')", (table.name,)
+                )
+            }
+            missing.extend(f"{table.name}.{name}" for name in sorted(expected - actual))
+    if missing:
+        raise MigrationFailedError(
+            f"Version 2 is missing ownership columns: {', '.join(missing)}. "
+            "Keep the current database and report this (see docs/updating.md)."
+        )
+
+
 def _apply_ownership(connection: sqlite3.Connection) -> None:
     before = _foreign_key_violations(connection)
     create_tenant_tables(connection)
@@ -2036,6 +2057,7 @@ def migrate(*, caller: str = "cli") -> None:
 
             if OWNERSHIP in MIGRATIONS and (current >= OWNERSHIP.version or OWNERSHIP in steps):
                 _check_local_installation(connection)
+                _check_mapped_owners(connection)
                 _repair_needs_you_after_upgrade(path)
 
             _restrict_db_file_permissions()

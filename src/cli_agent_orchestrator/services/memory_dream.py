@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from sqlalchemy import create_engine
 
-from cli_agent_orchestrator.clients.database import Base
+from cli_agent_orchestrator.clients.database import create_legacy_orm_tables
 from cli_agent_orchestrator.services import settings_service
 from cli_agent_orchestrator.services.memory_eval_scoring import score_recall
 from cli_agent_orchestrator.services.memory_service import MemoryService
@@ -169,7 +169,7 @@ def snapshot_scope(
     candidate.mkdir()
     database = candidate / "db.sqlite"
     engine = create_engine(f"sqlite:///{database}")
-    Base.metadata.create_all(engine)
+    create_legacy_orm_tables(engine)
     engine.dispose()
     target_service = MemoryService(
         base_dir=candidate / "memory", db_engine=create_engine(f"sqlite:///{database}")
@@ -211,7 +211,7 @@ def snapshot_scope(
                         output.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copyfile(path, output)
                         record["file_path"] = str(output)
-                    # The scratch database uses the current ORM definitions.
+                    # The scratch database uses the version 1 definitions.
                     columns = tuple(
                         key for key in record if key not in ("tenant_id", "owner_principal_id")
                     )

@@ -209,7 +209,7 @@ def test_create_all_failure_names_legacy_step(schema_db, monkeypatch):
     def fail_create_all(*args, **kwargs):
         raise sqlite3.OperationalError("injected create_all failure")
 
-    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    monkeypatch.setattr(database_module, "create_legacy_orm_tables", fail_create_all)
     with pytest.raises(migrations.SchemaRetryableError, match=r"legacy step: _create_orm_tables: "):
         database_module.init_db()
 
@@ -1910,7 +1910,7 @@ def test_baseline_reports_only_the_original_statement_error(
     def fail_create_all(*args, **kwargs):
         raise OperationalError(statement, (parameter,), original) from original
 
-    monkeypatch.setattr(database_module.Base.metadata, "create_all", fail_create_all)
+    monkeypatch.setattr(database_module, "create_legacy_orm_tables", fail_create_all)
     error_type = migrations.SchemaRetryableError if retryable else migrations.MigrationFailedError
     with pytest.raises(error_type) as refusal:
         database_module.init_db()
