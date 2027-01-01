@@ -67,7 +67,7 @@ _RESYNC_RETRY_DELAY = 1.0
 # from CAO_HOME_DIR/tmp. Others read or probe the server host (kiro's
 # capability probe, opencode/copilot agent dirs, provider homes outside tmp)
 # and are refused until they are taught otherwise.
-DEFAULT_REMOTE_PROVIDERS = frozenset({"claude_code", "mock_cli"})
+DEFAULT_REMOTE_PROVIDERS = frozenset({"claude_code", "codex", "mock_cli"})
 
 _UNSUPPORTED = (
     "is not supported by the remote terminal backend: the terminal runs on a "

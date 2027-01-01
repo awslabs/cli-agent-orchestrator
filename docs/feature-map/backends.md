@@ -247,7 +247,7 @@ Tests: `test/backends/` (for example `test_herdr_backend.py`,
   protocol 2` (`runner/agent.py:286-290`). On Kubernetes this shows up as the runner pods
   crash-looping while the server stays healthy. Roll out server and runner images
   together ([remote-runners.md](../remote-runners.md#restart-and-reconnect)).
-- **`terminal.remote_providers` can only narrow `claude_code,mock_cli`.** A provider
+- **`terminal.remote_providers` can only narrow `claude_code,codex,mock_cli`.** A provider
   outside that default is logged as an error and ignored, not enabled
   (`backends/factory.py:111-122`).
 - **On `remote`, a workplace conductor gets no Stop hook.** The hook runs beside the
