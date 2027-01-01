@@ -29,18 +29,18 @@ def settings_file(tmp_path):
     """Patch SETTINGS_FILE and CAO_HOME_DIR to use a temp directory.
 
     Also resets get_server_settings()'s module-global cache
-    (_server_settings_cache/_server_settings_mtime_ns), which is keyed only
-    on SETTINGS_FILE's st_mtime_ns. Without this reset, back-to-back tests
-    that each write their own tmp_path/settings.json can collide on a
-    coarse-clock filesystem (two writes to DIFFERENT files landing on the
-    same st_mtime_ns tick) and a test would silently read the PRIOR test's
-    cached settings instead of its own -- flaky (~3-4 failures per run on
-    WSL2), not reproducible on every host, and each failing test passes in
-    isolation, which is exactly what a stale-cache bug looks like.
+    (_server_settings_cache/_server_settings_signature). It used to be keyed
+    only on SETTINGS_FILE's st_mtime_ns, so back-to-back tests that each wrote
+    their own tmp_path/settings.json could collide on a coarse-clock filesystem
+    (two writes to DIFFERENT files landing on the same st_mtime_ns tick) and a
+    test would silently read the PRIOR test's cached settings -- flaky (~3-4
+    failures per run on WSL2). The cache now keys on the path and its stat
+    signature (see TestGetServerSettingsCacheSignature); the reset stays so each
+    test's first read is its own.
     """
     fake_settings = tmp_path / "settings.json"
     settings_service._server_settings_cache = None
-    settings_service._server_settings_mtime_ns = -1
+    settings_service._server_settings_signature = None
     with (
         patch(
             "cli_agent_orchestrator.services.settings_service.SETTINGS_FILE",
@@ -53,7 +53,7 @@ def settings_file(tmp_path):
     ):
         yield fake_settings
     settings_service._server_settings_cache = None
-    settings_service._server_settings_mtime_ns = -1
+    settings_service._server_settings_signature = None
 
 
 class TestLoad:
@@ -674,6 +674,74 @@ class TestGetServerSettings:
         monkeypatch.setenv("CAO_STATE_BUFFER_MAX", "0")
         result = get_server_settings()
         assert result["state_buffer_max"] == 32768
+
+
+class TestGetServerSettingsCacheSignature:
+    """Regression for #2265: the cache was keyed on ``st_mtime_ns`` alone.
+
+    A write that lands on the same coarse timestamp tick as the write before it
+    keeps ``st_mtime_ns`` unchanged, so the cache served the first write. WSL2's
+    ext4 gave 32 distinct mtimes over 2000 back-to-back writes. ``os.utime``
+    pins the second write's mtime here, which is what a same-tick write looks like.
+    """
+
+    def test_replaced_file_with_the_same_mtime_is_read_again(self, settings_file):
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        first = settings_file.stat()
+        assert get_server_settings()["provider_init_timeout"] == 90
+
+        # A new inode, the way locked_atomic_write replaces settings.json.
+        replacement = settings_file.with_name("settings.json.new")
+        replacement.write_text(json.dumps({"server": {"provider_init_timeout": 240}}))
+        os.utime(replacement, ns=(first.st_atime_ns, first.st_mtime_ns))
+        os.replace(replacement, settings_file)
+        assert settings_file.stat().st_mtime_ns == first.st_mtime_ns
+
+        assert get_server_settings()["provider_init_timeout"] == 240
+
+    def test_recent_rewrite_of_the_same_size_is_read_again(self, settings_file):
+        """Same inode, same size, same mtime: only the two-second rule catches it."""
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        first = settings_file.stat()
+        assert get_server_settings()["provider_init_timeout"] == 90
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 91}}))
+        os.utime(settings_file, ns=(first.st_atime_ns, first.st_mtime_ns))
+        after = settings_file.stat()
+        assert (after.st_ino, after.st_size) == (first.st_ino, first.st_size)
+
+        assert get_server_settings()["provider_init_timeout"] == 91
+
+    def test_an_older_file_is_read_once(self, settings_file):
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        old_ns = settings_file.stat().st_mtime_ns - 10_000_000_000
+        os.utime(settings_file, ns=(old_ns, old_ns))
+
+        with patch.object(settings_service, "_load", wraps=settings_service._load) as load:
+            assert get_server_settings()["provider_init_timeout"] == 90
+            assert get_server_settings()["provider_init_timeout"] == 90
+        assert load.call_count == 1
+
+    def test_another_settings_file_is_not_served_from_the_cache(self, settings_file, tmp_path):
+        from cli_agent_orchestrator.services.settings_service import get_server_settings
+
+        settings_file.write_text(json.dumps({"server": {"provider_init_timeout": 90}}))
+        old_ns = settings_file.stat().st_mtime_ns - 10_000_000_000
+        os.utime(settings_file, ns=(old_ns, old_ns))
+        assert get_server_settings()["provider_init_timeout"] == 90
+
+        other = tmp_path / "other" / "settings.json"
+        other.parent.mkdir()
+        other.write_text(json.dumps({"server": {"provider_init_timeout": 120}}))
+        os.utime(other, ns=(old_ns, old_ns))
+        with patch.object(settings_service, "SETTINGS_FILE", other):
+            assert get_server_settings()["provider_init_timeout"] == 120
 
 
 # ===========================================================================

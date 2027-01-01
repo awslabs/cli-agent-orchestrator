@@ -692,7 +692,10 @@ def get_event_settings() -> Dict[str, Any]:
 
 
 _server_settings_cache: Optional[Dict[str, Any]] = None
-_server_settings_mtime_ns: int = -1
+# What the cache was read from: the path and its stat signature, as in
+# is_tasks_enabled. st_mtime_ns alone misses a rewrite that lands on the
+# same coarse timestamp tick as the write before it.
+_server_settings_signature: Optional[Tuple[Any, ...]] = None
 
 
 def get_server_settings() -> Dict[str, Any]:
@@ -730,13 +733,29 @@ def get_server_settings() -> Dict[str, Any]:
           }
         }
     """
-    global _server_settings_cache, _server_settings_mtime_ns
-    # Cache: only re-read when the file has changed
+    global _server_settings_cache, _server_settings_signature
+    # Cache: only re-read when the file has changed. A file written in the last
+    # two seconds is always re-read, because a second write inside the same
+    # timestamp tick can leave every stat field but the content unchanged.
+    recent = False
     try:
-        mtime_ns = SETTINGS_FILE.stat().st_mtime_ns if SETTINGS_FILE.exists() else -1
+        stat = SETTINGS_FILE.stat()
+        signature: Tuple[Any, ...] = (
+            SETTINGS_FILE,
+            stat.st_dev,
+            stat.st_ino,
+            stat.st_size,
+            stat.st_mtime_ns,
+            stat.st_ctime_ns,
+        )
+        recent = abs(time.time_ns() - stat.st_mtime_ns) <= 2_000_000_000
     except OSError:
-        mtime_ns = -1
-    if _server_settings_cache is not None and mtime_ns == _server_settings_mtime_ns:
+        signature = (SETTINGS_FILE, None)
+    if (
+        _server_settings_cache is not None
+        and not recent
+        and signature == _server_settings_signature
+    ):
         return dict(_server_settings_cache)
 
     settings = _load()
@@ -787,7 +806,7 @@ def get_server_settings() -> Dict[str, Any]:
             else:
                 result[key] = value
     _server_settings_cache = result
-    _server_settings_mtime_ns = mtime_ns
+    _server_settings_signature = signature
     return dict(result)
 
 
