@@ -64,20 +64,39 @@ alone, and an open item is still found by reading the table.
 
 Both events use `subject_type` `needs_you`, with `subject_id` the record's row id as a string and
 `correlation_id` the item's id, so `GET /journal?correlation_id=<plan id>` returns every record
-for one plan. The payload holds metadata only, never a prompt, answer, plan title, workflow name
-or other free text:
+for one plan, and a terminal id every wait of that terminal. The payload holds metadata only,
+never a prompt, answer, plan title, workflow name or other free text:
 
-- `needs_you.opened`: `kind` (today always `plan_approval`), `item_id` (the plan id), `raised_at`
-  (the row's stored raise time), and `source`: `refusal` when a refused start opened it, or
-  `backfill` when a database start-up step opened it for an older plan request. A backfilled
-  `raised_at` is the first refusal, which can be much earlier than the event's `ts`.
-- `needs_you.closed`: `kind`, `item_id`, `closed_at` (the approval time), `outcome` (`approved`)
-  and `closed_via` (`approve`). Approving a plan does not write the record, so the row, and this
-  event, are written at the next refusal or the next database start-up step. That step runs at
-  server start and in commands such as `cao init`, `cao task` and `cao schedule`. `closed_at` is
-  the real approval time and the event's `ts` is when the row was closed. The process that closes
-  the row uses its own `events.enabled` to decide whether to write an event, so a command run
-  with events off can close a row with no `needs_you.closed` event.
+- `needs_you.opened`: `kind` (`plan_approval` or `worker_question`), `item_id` (the plan id or the
+  terminal id), `raised_at` (the row's stored raise time), and `source`: `refusal` when a refused
+  start opened it, `backfill` when a database start-up step opened it for an older plan request,
+  or `status` when a terminal started waiting for an answer. A backfilled `raised_at` is the first
+  refusal, which can be much earlier than the event's `ts`.
+- `needs_you.closed`: `kind`, `item_id`, `closed_at`, `outcome` and `closed_via`, as in the table
+  below.
+
+| `kind` | `outcome` | `closed_via` | When |
+|---|---|---|---|
+| `plan_approval` | `approved` | `approve` | The plan was approved; `closed_at` is the approval time. |
+| `worker_question` | `answered` | `answer` | The wait ended after CAO typed into the terminal during it: the web UI's answer buttons, `answer_user_prompt`, an AG-UI approval, `/input`, `/key`, or an inbox message. Text counts. A key counts unless it only moves the cursor (`Up`, `Down`, `Left`, `Right`, `Tab`, `BTab`), clears the line (`C-u`) or interrupts (`C-c`, `C-d`). Input that CAO held back or refused, such as an inbox message that waits while a person types, is not a send. |
+| `worker_question` | `answered` | `terminal` | The wait ended and CAO had typed no such input. Usually someone typed in the terminal, or in the web UI's live terminal. A provider that accepts its own start-up dialog while it starts (a trust or consent prompt) reads the same. |
+| `worker_question` | `ended` | `error` | The terminal went to `error`. Not an answer. |
+| `worker_question` | `ended` | `delete` | The terminal was deleted. Not an answer. |
+
+For a question, `raised_at` and `closed_at` are when CAO saw the status change, so an answer typed
+in the terminal is dated a little late. A status of `unknown` proves nothing and leaves the row
+open.
+One row is one unbroken wait: if an answer leads straight to another question, with no other status
+in between, both are in one row. A dialog that the terminal's status does not report, and that only
+the native-status pane check finds, opens no row. Every backend reaches the record the same way,
+through the status row it writes: tmux, Herdr and Herdr app.
+
+For a plan, `closed_at` can be much earlier than the event. Approving a plan does not write the
+record, so the row, and this event, are written at the next refusal or the next database start-up
+step. That step runs at server start and in commands such as `cao init`, `cao task` and
+`cao schedule`. `closed_at` is the real approval time and the event's `ts` is when the row was
+closed. The process that closes the row uses its own `events.enabled` to decide whether to write an
+event, so a command run with events off can close a row with no `needs_you.closed` event.
 
 Rows that existed before recording was on get no `needs_you.opened`; their later close is still
 recorded. The events do not name who answered.
@@ -115,7 +134,8 @@ needed for stronger guarantees.
 Events written in the caller's own transaction (`append_transactional`) are the
 exception: a failed event write rolls back the state change it belongs to. The
 backlog history mirror rolls back its history row and the surrounding write. The
-needs-you journal rolls back its record rows; the plan request upsert stays.
+needs-you journal rolls back its record rows; the plan request upsert and the terminal's status row
+stay.
 
 ## Extensions
 

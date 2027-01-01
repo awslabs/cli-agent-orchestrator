@@ -477,18 +477,18 @@ def test_closed_sets_pinned_and_invalid_values_refused_by_service(
 ) -> None:
     from cli_agent_orchestrator.services import needs_you_record
 
-    assert needs_you_record.VALID_KINDS == frozenset({"plan_approval"})
-    assert needs_you_record.VALID_OUTCOMES == frozenset({"approved"})
+    assert needs_you_record.VALID_KINDS == frozenset({"plan_approval", "worker_question"})
+    assert needs_you_record.VALID_OUTCOMES == frozenset({"approved", "answered", "ended"})
 
     for kind in needs_you_record.VALID_KINDS:
         assert needs_you_record.validate_kind(kind) == kind
     for outcome in needs_you_record.VALID_OUTCOMES:
         assert needs_you_record.validate_outcome(outcome) == outcome
 
-    for bad_kind in ("", "worker_question", "other", "PLAN_APPROVAL"):
+    for bad_kind in ("", "backlog_item", "other", "PLAN_APPROVAL"):
         with pytest.raises(ValueError, match="Invalid needs_you_record kind"):
             needs_you_record.validate_kind(bad_kind)
-    for bad_outcome in ("", "dismissed", "answered", "APPROVED", "closed"):
+    for bad_outcome in ("", "dismissed", "ANSWERED", "APPROVED", "closed"):
         with pytest.raises(ValueError, match="Invalid needs_you_record outcome"):
             needs_you_record.validate_outcome(bad_outcome)
 

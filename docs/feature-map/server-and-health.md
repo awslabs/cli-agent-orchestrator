@@ -66,16 +66,21 @@ first.
   backlog's own read routes accept. The needs-you record
   doesn't have them. Tests: `test/api/test_backlog_needs_you_feed.py`.
 - **The needs-you record** (issue #1768): the `needs_you_record` table keeps when each refused
-  plan was raised and when it was approved, with no prompt or answer text. A refusal opens a row;
-  the next refusal or server start closes rows whose plan is approved. With events enabled, the
-  same transaction appends `needs_you.opened` or `needs_you.closed` to `cao_events`
-  ([event-store.md](../event-store.md#needs-you-events)); with events disabled, the table is
-  written exactly as before and `cao_events` is not touched. The table is the state; the events
-  are a copy that retention can prune. Drive: refuse a script plan, then
+  plan and each wait for an answer from a worker was raised, when it closed and how, with no
+  prompt or answer text. A refusal opens a `plan_approval` row; the next refusal or server start
+  closes rows whose plan is approved. A terminal that starts waiting for an answer opens a
+  `worker_question` row; it closes as `answered` when the wait ends (`closed_via` `answer` if CAO
+  typed into the terminal during it, else `terminal`), or as `ended` on an error or a delete. With
+  events enabled, the same transaction appends `needs_you.opened` or `needs_you.closed` to
+  `cao_events` ([event-store.md](../event-store.md#needs-you-events)); with events disabled, the
+  table is written the same way and `cao_events` is not touched. The table is the state; the
+  events are a copy that retention can prune. Drive: refuse a script plan, or answer a waiting
+  agent, then
   `curl -s 'localhost:9889/journal?kind=needs_you.*'` and
-  `sqlite3 <home>/db/cli-agent-orchestrator.db "select id, subject_id, raised_at, closed_at, outcome
-  from needs_you_record order by id"`. Tests: `test/services/test_needs_you_record.py`,
-  `test/services/test_needs_you_journal.py`.
+  `sqlite3 <home>/db/cli-agent-orchestrator.db "select id, kind, subject_id, raised_at, closed_at,
+  outcome, closed_via from needs_you_record order by id"`. Tests:
+  `test/services/test_needs_you_record.py`, `test/services/test_needs_you_journal.py`,
+  `test/services/test_needs_you_questions.py`.
 - Settings and env vars: [configuration.md](../configuration.md). API reference:
   [api.md](../api.md).
 - Opt-in task records add `/tasks`, task-local history, and gated MCP tools;
@@ -295,6 +300,27 @@ port 9889 at the socket boundary;
   `ts`. Likewise a `needs_you.opened` with `source` `backfill` carries the first refusal in
   `raised_at` (`services/needs_you_record.py`, `services/plan_requests.py`,
   [event-store.md](../event-store.md#needs-you-events)).
+- **`closed_via` `terminal` doesn't prove that a person typed.** It means that the wait ended and
+  CAO had typed no answer through `terminal_service.dispatch_input` or `send_special_key`, the two
+  functions that note a send (`services/needs_you_record.py` `note_send`). A prompt that timed
+  out, or a status misread for a moment, reads the same. So does an answer sent through CAO just
+  before a server restart, because the note of the send is in memory. So does a start-up dialog
+  that a provider answers by itself in `initialize` (Claude Code, Codex, Copilot, Kimi, Kiro,
+  Qwen, Antigravity): it types through the backend directly, so it is not noted, and that row says
+  `terminal` although CAO answered. Input that CAO holds or refuses (the inbox waiting while a
+  person types, a pane-check hold, a bare shell) types nothing and leaves no note.
+- **A dialog that status doesn't report has no `worker_question` row.** Only a status of
+  `waiting_user_answer` opens a row. A dialog that the native-status pane check finds while the
+  status reads something else (`services/terminal_service.py` `_check_pane_for_unreported_dialog`)
+  holds machine input, and the row stays unwritten.
+- **An open `worker_question` row isn't in `/needs-you`.** The record keeps a question open through
+  `unknown`; the list shows only what reads `waiting_user_answer` now. It closes at the next status
+  that shows the wait ended (`services/needs_you_record.py` `record_question_status`). On Herdr app
+  that can take a while: an agent answered while the event stream was down is not read again until
+  its status next changes (`services/herdr_app_inbox_service.py` `load_snapshot`).
+- **Two questions, one `worker_question` row.** A row is one unbroken wait. If an answer leads
+  straight to the next question, no other status is recorded in between, so the second question has
+  the first one's `raised_at` (`clients/database.py` `get_waiting_since` has the same limit).
 - **No `needs_you.*` event for an item doesn't mean nothing waited.** Rows written while events were
   disabled get no `needs_you.opened`, and pruned events are gone; read `needs_you_record`
   (`services/event_store.py` `sweep`, [event-store.md](../event-store.md#needs-you-events)).

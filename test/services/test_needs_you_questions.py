@@ -1,0 +1,810 @@
+"""Worker questions in the ``needs_you_record`` table (issue #1768, step 3).
+
+A terminal that starts waiting for an answer opens a ``worker_question`` row, and the first
+recorded status that shows it stopped waiting closes it. All backends record their status changes
+through ``database.record_launch_status_event``, so most tests drive that function.
+"""
+
+import asyncio
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Dict, List
+from unittest.mock import MagicMock
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from cli_agent_orchestrator import constants
+from cli_agent_orchestrator.backends.base import InputNotSentError
+from cli_agent_orchestrator.clients import database
+from cli_agent_orchestrator.models.inbox import OrchestrationType
+from cli_agent_orchestrator.models.terminal import (
+    ProviderExitedInputBlockedError,
+    TerminalInputBlockedError,
+    TerminalInputBlockedReason,
+    TerminalStatus,
+)
+from cli_agent_orchestrator.services import (
+    event_store,
+    herdr_app_inbox_service,
+    needs_you_record,
+    settings_service,
+    status_monitor,
+    terminal_service,
+)
+from cli_agent_orchestrator.services.herdr_inbox_service import HerdrInboxService
+from cli_agent_orchestrator.utils.sqlite_connection import closing_transaction
+
+TID = "aaaa1111"
+OTHER = "bbbb2222"
+WAITING = "waiting_user_answer"
+T0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+
+
+def _at(seconds: int) -> datetime:
+    return T0 + timedelta(seconds=seconds)
+
+
+class _Store:
+    def __init__(self, path: Path, settings_file: Path) -> None:
+        self.path = path
+        self.settings_file = settings_file
+
+    def journal(self, enabled: bool) -> None:
+        self.settings_file.write_text(json.dumps({"events": {"enabled": enabled}}))
+
+    def sql(self, statement: str, *args: Any) -> List[tuple]:
+        with closing_transaction(sqlite3.connect(str(self.path))) as conn:
+            return conn.execute(statement, args).fetchall()
+
+    def rows(self) -> List[tuple]:
+        return self.sql(
+            "SELECT subject_id, raised_at, closed_at, outcome, closed_via, closed_by "
+            "FROM needs_you_record WHERE kind = 'worker_question' ORDER BY id"
+        )
+
+    def events(self) -> List[Dict[str, Any]]:
+        return [
+            {"event": kind, "subject": subject, "item": item, **json.loads(payload)}
+            for kind, subject, item, payload in self.sql(
+                "SELECT kind, subject_id, correlation_id, payload FROM cao_events "
+                "WHERE kind LIKE 'needs_you.%' ORDER BY seq"
+            )
+        ]
+
+
+@pytest.fixture
+def store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> _Store:
+    path = tmp_path / "cao.db"
+    engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+    request.addfinalizer(engine.dispose)
+    monkeypatch.setattr(constants, "DATABASE_FILE", path)
+    monkeypatch.setattr(database, "DATABASE_FILE", path, raising=False)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(event_store, "DATABASE_FILE", path, raising=False)
+    settings_file = tmp_path / "settings.json"
+    monkeypatch.setattr(settings_service, "SETTINGS_FILE", settings_file)
+    monkeypatch.delenv("CAO_EVENTS_ENABLED", raising=False)
+    # Sends noted by another test must not label this one's answers.
+    monkeypatch.setattr(needs_you_record, "_sends", {}, raising=False)
+    handle = _Store(path, settings_file)
+    handle.journal(True)
+    database.init_db()
+    for terminal_id in (TID, OTHER):
+        database.create_terminal(terminal_id, "cao-demo", f"w-{terminal_id}", "kiro_cli")
+    return handle
+
+
+def _status(status: str, seconds: int, terminal_id: str = TID) -> None:
+    database.record_launch_status_event(terminal_id, status, _at(seconds))
+
+
+def _drain() -> None:
+    status_monitor._status_event_executor().submit(lambda: None).result(timeout=10)
+
+
+def _iso(seconds: int) -> str:
+    return _at(seconds).isoformat()
+
+
+# --- open and close ---------------------------------------------------------
+
+
+def test_a_question_opens_one_row_and_an_answer_in_the_terminal_closes_it(store: _Store) -> None:
+    _status("processing", 0)
+    assert store.rows() == []
+    _status(WAITING, 10)
+    assert store.rows() == [(TID, _iso(10), None, None, None, None)]
+    _status("processing", 70)
+    assert store.rows() == [(TID, _iso(10), _iso(70), "answered", "terminal", None)]
+
+
+@pytest.mark.parametrize("after", ["processing", "idle", "completed"])
+def test_every_status_that_shows_the_wait_ended_closes_the_row(store: _Store, after: str) -> None:
+    _status(WAITING, 10)
+    _status(after, 20)
+    assert [row[2:5] for row in store.rows()] == [(_iso(20), "answered", "terminal")]
+
+
+def test_an_error_ends_the_question_without_counting_as_an_answer(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status("error", 20)
+    assert [row[2:5] for row in store.rows()] == [(_iso(20), "ended", "error")]
+
+
+def test_unknown_proves_nothing_so_the_question_stays_open(store: _Store) -> None:
+    """A restart can read ``unknown`` first; the pane may still show the same prompt."""
+    _status(WAITING, 10)
+    _status("unknown", 20)
+    _status(WAITING, 30)
+    assert store.rows() == [(TID, _iso(10), None, None, None, None)]
+
+
+def test_a_repeated_waiting_reading_keeps_the_first_raise_time(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status(WAITING, 500)
+    assert store.rows() == [(TID, _iso(10), None, None, None, None)]
+    assert len(store.events()) == 1
+
+
+def test_a_second_question_gets_its_own_row(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status("processing", 20)
+    _status(WAITING, 30)
+    assert [row[1:4] for row in store.rows()] == [
+        (_iso(10), _iso(20), "answered"),
+        (_iso(30), None, None),
+    ]
+
+
+def test_terminals_do_not_close_each_others_questions(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status(WAITING, 11, OTHER)
+    _status("processing", 20, OTHER)
+    assert [(row[0], row[3]) for row in store.rows()] == [(TID, None), (OTHER, "answered")]
+
+
+def test_the_row_names_the_current_launch(store: _Store) -> None:
+    launch_id = database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    _status(WAITING, 10)
+    assert store.sql("SELECT launch_id FROM needs_you_record") == [(launch_id,)]
+
+
+def test_an_ended_launch_is_not_the_current_one(store: _Store) -> None:
+    database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    database.finalize_launch_records([TID], "deleted")
+    _status(WAITING, 10)
+    assert store.sql("SELECT launch_id FROM needs_you_record") == [(None,)]
+
+
+# --- how the answer came in -------------------------------------------------
+
+
+def test_input_sent_through_cao_during_the_wait_is_recorded_as_an_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    with needs_you_record.sending(TID):
+        # The agent can react before the send returns, so the note must already be there.
+        _status("processing", 16)
+    assert [row[2:5] for row in store.rows()] == [(_iso(16), "answered", "answer")]
+
+
+def test_input_sent_before_the_question_is_not_its_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(5))
+    with needs_you_record.sending(TID):
+        pass
+    _status(WAITING, 10)
+    _status("processing", 20)
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_a_failed_send_is_not_an_answer(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    with pytest.raises(RuntimeError):
+        with needs_you_record.sending(TID):
+            raise RuntimeError("tmux is gone")
+    _status("processing", 20)
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_a_failed_send_keeps_the_note_of_an_earlier_good_one(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    with needs_you_record.sending(TID):
+        pass
+    with pytest.raises(RuntimeError):
+        with needs_you_record.sending(TID):
+            raise RuntimeError("tmux is gone")
+    _status("processing", 20)
+    assert store.rows()[0][4] == "answer"
+
+
+@pytest.mark.parametrize(
+    "key, via",
+    [("Enter", "answer"), ("y", "answer"), ("Escape", "answer"), ("Down", "terminal")]
+    + [(key, "terminal") for key in ("Up", "Left", "Right", "Tab", "BTab", "C-u", "C-c", "C-d")],
+)
+def test_a_key_sent_by_cao_answers_unless_it_moves_the_cursor_or_interrupts(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, key: str, via: str
+) -> None:
+    backend = MagicMock()
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(terminal_service, "status_monitor", MagicMock())
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
+    _status(WAITING, 10)
+    assert terminal_service.send_special_key(TID, key) is True
+    backend.send_special_key.assert_called_once()
+    database.record_launch_status_event(TID, "processing")
+    assert store.rows()[0][4] == via
+
+
+def test_text_pasted_by_cao_is_an_answer(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    """MCP ``answer_user_prompt`` and AG-UI paste through ``dispatch_input``, not ``/answer``."""
+    seen: List[str] = []
+
+    def send_keys(*args: Any, **kwargs: Any) -> None:
+        # The agent moves on while the paste is still being submitted.
+        database.record_launch_status_event(TID, "processing")
+        seen.append("sent")
+
+    backend = MagicMock()
+    backend.send_keys.side_effect = send_keys
+    backend.supports_event_inbox.return_value = True
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(terminal_service, "status_monitor", MagicMock())
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda *a, **k: None)
+    _status(WAITING, 10)
+    terminal_service.dispatch_input(TID, "yes")
+    assert seen == ["sent"]
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+def test_a_send_that_marks_the_agent_working_first_is_still_an_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Vibe is marked PROCESSING, and the row closed, before any key is sent."""
+    monitor = status_monitor.StatusMonitor()
+    provider = MagicMock(
+        assume_processing_on_dispatch=True, paste_enter_count=1, paste_submit_delay=0
+    )
+    backend = MagicMock()
+    backend.supports_event_inbox.return_value = False
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(status_monitor, "get_backend", lambda: backend, raising=False)
+    monkeypatch.setattr(terminal_service, "status_monitor", monitor)
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(terminal_service, "_refuse_if_provider_gone", lambda *a, **k: None)
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda *a, **k: provider)
+    monitor._apply_detection(TID, TerminalStatus.WAITING_USER_ANSWER)
+    _drain()
+    closed_before_send: List[Any] = []
+    backend.send_keys.side_effect = lambda *a, **k: closed_before_send.append(store.rows()[0][3])
+    terminal_service.dispatch_input(TID, "yes")
+    _drain()
+    assert closed_before_send == ["answered"]
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+def test_a_failed_paste_is_not_an_answer(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MagicMock()
+    backend.send_keys.side_effect = RuntimeError("tmux is gone")
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(terminal_service, "status_monitor", MagicMock())
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda *a, **k: None)
+    _status(WAITING, 10)
+    with pytest.raises(RuntimeError):
+        terminal_service.dispatch_input(TID, "yes")
+    database.record_launch_status_event(TID, "processing")
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_a_failed_send_does_not_erase_a_send_that_overlapped_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    with pytest.raises(RuntimeError):
+        with needs_you_record.sending(TID):
+            with needs_you_record.sending(TID):
+                pass
+            raise RuntimeError("tmux is gone")
+    _status("processing", 20)
+    assert store.rows()[0][4] == "answer"
+
+
+def test_a_send_after_the_wait_ended_is_not_its_answer(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status row can be written late, after CAO already sent the next message."""
+    _status(WAITING, 10)
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(21))
+    with needs_you_record.sending(TID):
+        pass
+    _status("processing", 20)
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_only_a_few_sends_are_remembered_and_a_delete_forgets_them(store: _Store) -> None:
+    for _ in range(50):
+        with needs_you_record.sending(TID):
+            pass
+    assert len(needs_you_record._sends[TID]) == needs_you_record.SENDS_KEPT
+    database.delete_terminal(TID, end_reason="deleted")
+    assert TID not in needs_you_record._sends
+
+
+# --- teardown ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["one", "ids", "session"])
+def test_deleting_the_terminal_ends_its_open_question(store: _Store, how: str) -> None:
+    _status(WAITING, 10)
+    if how == "one":
+        database.delete_terminal(TID, end_reason="deleted")
+    elif how == "ids":
+        database.delete_terminals_by_ids([TID], end_reason="deleted")
+    else:
+        database.delete_terminals_by_session("cao-demo", end_reason="deleted")
+    (row,) = store.rows()
+    assert row[2] is not None and row[3:5] == ("ended", "delete")
+
+
+def test_a_late_status_write_cannot_reopen_a_deleted_terminal(store: _Store) -> None:
+    """tmux writes status rows from a queue, so one can land after the delete."""
+    database.delete_terminal(TID, end_reason="deleted")
+    _status(WAITING, 10)
+    assert store.rows() == []
+
+
+def test_startup_ends_questions_whose_terminal_is_gone_and_keeps_the_rest(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status(WAITING, 11, OTHER)
+    store.sql("DELETE FROM terminals WHERE id = ?", TID)  # the server died before closing the row
+    database.init_db()
+    database.init_db()
+    assert [(row[0], row[3], row[4]) for row in store.rows()] == [
+        (TID, "ended", "delete"),
+        (OTHER, None, None),
+    ]
+    assert [event["event"] for event in store.events()].count("needs_you.closed") == 1
+
+
+# --- journal and failures ---------------------------------------------------
+
+
+def test_each_open_and_close_adds_one_event_without_content(store: _Store) -> None:
+    _status(WAITING, 10)
+    _status("processing", 20)
+    assert store.events() == [
+        {
+            "event": "needs_you.opened",
+            "kind": "worker_question",
+            "subject": "1",
+            "item": TID,
+            "item_id": TID,
+            "raised_at": _iso(10),
+            "source": "status",
+        },
+        {
+            "event": "needs_you.closed",
+            "kind": "worker_question",
+            "subject": "1",
+            "item": TID,
+            "item_id": TID,
+            "closed_at": _iso(20),
+            "outcome": "answered",
+            "closed_via": "terminal",
+        },
+    ]
+
+
+def test_with_events_off_the_rows_are_the_same_and_no_event_is_written(store: _Store) -> None:
+    store.journal(False)
+    _status(WAITING, 10)
+    _status("processing", 20)
+    assert store.rows() == [(TID, _iso(10), _iso(20), "answered", "terminal", None)]
+    assert store.events() == []
+
+
+@pytest.mark.parametrize("blocked", ["needs_you.opened", "needs_you.closed"])
+def test_a_failed_event_undoes_the_row_change_and_keeps_the_status_row(
+    store: _Store, blocked: str
+) -> None:
+    if blocked == "needs_you.closed":
+        _status(WAITING, 10)
+    before = store.rows()
+    store.sql(
+        "CREATE TRIGGER block BEFORE INSERT ON cao_events WHEN NEW.kind = '" + blocked + "' "
+        "BEGIN SELECT RAISE(ABORT, 'unwritable'); END"
+    )
+    status = WAITING if blocked == "needs_you.opened" else "processing"
+    _status(status, 20)
+    assert store.rows() == before
+    newest = "SELECT status FROM launch_status_events ORDER BY id DESC LIMIT 1"
+    assert store.sql(newest) == [(status,)]
+    # The next reading that shows the wait is over closes the row that was left open.
+    store.sql("DROP TRIGGER block")
+    if blocked == "needs_you.closed":
+        _status("idle", 30)
+        assert store.rows()[0][2:4] == (_iso(30), "answered")
+
+
+def test_a_fault_is_logged_by_type_only(store: _Store, caplog: pytest.LogCaptureFixture) -> None:
+    store.sql(
+        "CREATE TRIGGER block BEFORE INSERT ON needs_you_record "
+        "BEGIN SELECT RAISE(ABORT, 'private detail'); END"
+    )
+    _status(WAITING, 10)
+    assert "Could not update needs_you_record for a status: IntegrityError" in caplog.text
+    assert "private detail" not in caplog.text
+
+
+def test_a_status_row_that_failed_to_write_skips_the_question(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a held lock the status write has already waited out the timeout once."""
+    store.sql(
+        "CREATE TRIGGER block BEFORE INSERT ON launch_status_events "
+        "BEGIN SELECT RAISE(ABORT, 'locked'); END"
+    )
+    _status(WAITING, 10)
+    assert store.rows() == []
+
+
+def test_a_failed_close_never_fails_the_delete(store: _Store) -> None:
+    _status(WAITING, 10)
+    store.sql(
+        "CREATE TRIGGER block BEFORE UPDATE ON needs_you_record "
+        "BEGIN SELECT RAISE(ABORT, 'unwritable'); END"
+    )
+    assert database.delete_terminal(TID, end_reason="deleted") is True
+    assert store.rows()[0][2] is None
+
+
+def test_plan_rows_are_left_alone(store: _Store) -> None:
+    """A plan row with the same subject text must not be closed by a terminal's status."""
+    store.sql(
+        "INSERT INTO needs_you_record (kind, subject_id, raised_at) VALUES (?, ?, ?)",
+        "plan_approval",
+        TID,
+        _iso(1),
+    )
+    _status(WAITING, 10)
+    _status("processing", 20)
+    database.delete_terminal(TID, end_reason="deleted")
+    open_rows = store.sql("SELECT kind FROM needs_you_record WHERE closed_at IS NULL")
+    assert open_rows == [("plan_approval",)]
+
+
+# --- input that CAO holds or refuses leaves no note -------------------------
+#
+# ``closed_via`` says "answer" when CAO typed into the terminal during the wait. A send that the
+# inbox holds, or that a guard refuses, types nothing, so the next answer in the pane must still
+# read "terminal". These tests run the real ``dispatch_input`` and ``send_special_key`` with the
+# pane replaced, and look at the note and at the row.
+
+
+@pytest.fixture
+def wired(store: _Store, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    backend = MagicMock()
+    backend.get_pane_current_command.return_value = "codex"
+    monitor = MagicMock()
+    monitor.get_status.return_value = TerminalStatus.IDLE
+    provider = MagicMock(
+        paste_enter_count=1,
+        paste_submit_delay=0,
+        assume_processing_on_dispatch=False,
+        shell_baseline="bash",
+        blocks_orchestrated_input_while_waiting_user_answer=True,
+    )
+    monkeypatch.setattr(terminal_service, "get_backend", lambda: backend)
+    monkeypatch.setattr(terminal_service, "status_monitor", monitor)
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: None)
+    monkeypatch.setattr(terminal_service.provider_manager, "get_provider", lambda *a, **k: provider)
+    monkeypatch.setattr(
+        terminal_service, "_check_pane_for_unreported_dialog", lambda *a, **k: _NO_HOLD
+    )
+    monkeypatch.setattr(needs_you_record, "_now", lambda: _at(15))
+    return SimpleNamespace(backend=backend, monitor=monitor, provider=provider)
+
+
+_NO_HOLD = terminal_service._NO_PANE_HOLD
+_HELD = terminal_service._PaneDialogCheck(held=True)
+
+
+def _refused_by_identity_gate(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = TerminalInputBlockedError(
+        "not verified", reason=TerminalInputBlockedReason.IDENTITY_PENDING
+    )
+    monkeypatch.setattr(terminal_service, "terminal_input_refusal", lambda *a, **k: refusal)
+
+
+def _status_read_as(status: TerminalStatus) -> Any:
+    def arrange(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+        wired.monitor.get_status.return_value = status
+
+    return arrange
+
+
+def _pane_check_holds(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        terminal_service, "_check_pane_for_unreported_dialog", lambda *a, **k: _HELD
+    )
+
+
+def _pane_is_the_shell_again(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    wired.backend.get_pane_current_command.return_value = "bash"
+
+
+def _status_turns_to_error_before_typing(
+    wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wired.monitor.get_status.side_effect = [TerminalStatus.IDLE, TerminalStatus.ERROR]
+
+
+# Each refusal of ``dispatch_input``: how to arrange it, the call that meets it, what is raised.
+_REFUSED_PASTES = [
+    pytest.param(
+        _refused_by_identity_gate, {}, TerminalInputBlockedError, id="identity-check-pending"
+    ),
+    pytest.param(
+        _status_read_as(TerminalStatus.ERROR),
+        {},
+        ProviderExitedInputBlockedError,
+        id="provider-in-error",
+    ),
+    pytest.param(
+        _status_read_as(TerminalStatus.WAITING_USER_ANSWER),
+        {"orchestration_type": OrchestrationType.SEND_MESSAGE},
+        TerminalInputBlockedError,
+        id="machine-input-into-a-prompt",
+    ),
+    pytest.param(
+        _status_read_as(TerminalStatus.WAITING_USER_ANSWER),
+        {"refuse_if_waiting": True},
+        TerminalInputBlockedError,
+        id="refuse-if-waiting",
+    ),
+    pytest.param(_pane_check_holds, {}, TerminalInputBlockedError, id="pane-check-hold"),
+    pytest.param(
+        _pane_is_the_shell_again, {}, ProviderExitedInputBlockedError, id="pane-back-at-shell"
+    ),
+    pytest.param(
+        _status_turns_to_error_before_typing,
+        {},
+        ProviderExitedInputBlockedError,
+        id="error-read-again-before-typing",
+    ),
+]
+
+
+@pytest.mark.parametrize("arrange, kwargs, error", _REFUSED_PASTES)
+def test_a_refused_paste_leaves_no_note_and_the_pane_answer_reads_terminal(
+    store: _Store,
+    wired: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    arrange: Any,
+    kwargs: Dict[str, Any],
+    error: type,
+) -> None:
+    arrange(wired, monkeypatch)
+    _status(WAITING, 10)
+    with pytest.raises(error):
+        terminal_service.dispatch_input(TID, "yes", **kwargs)
+    wired.backend.send_keys.assert_not_called()
+    assert needs_you_record._sends == {}
+    _status("processing", 20)  # the person answers in the pane
+    assert store.rows()[0][3:5] == ("answered", "terminal")
+
+
+def test_a_paste_into_a_terminal_with_no_row_leaves_no_note(wired: SimpleNamespace) -> None:
+    with pytest.raises(terminal_service.TerminalRowMissingError):
+        terminal_service.dispatch_input("ffff0000", "yes")
+    assert needs_you_record._sends == {}
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "arming the monitor",
+        "the provider's bookkeeping",
+        "the backend saying nothing was typed",
+        "the backend failing mid-send",
+    ],
+)
+def test_a_paste_that_fails_before_or_in_the_send_leaves_no_note(
+    store: _Store, wired: SimpleNamespace, fault: str
+) -> None:
+    boom = RuntimeError("tmux is gone")
+    if fault == "arming the monitor":
+        wired.monitor.notify_input_sent.side_effect = boom
+    elif fault == "the provider's bookkeeping":
+        wired.provider.record_dispatched_message.side_effect = boom
+    elif fault == "the backend saying nothing was typed":
+        wired.backend.send_keys.side_effect = InputNotSentError("not written")
+    else:
+        wired.backend.send_keys.side_effect = boom
+    _status(WAITING, 10)
+    with pytest.raises(Exception):
+        terminal_service.dispatch_input(TID, "yes")
+    assert needs_you_record._sends == {}
+    _status("processing", 20)
+    assert store.rows()[0][4] == "terminal"
+
+
+def test_a_failure_after_the_paste_was_sent_keeps_its_note(
+    store: _Store, wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The text is in the pane; what fails later (the touch, a plugin) does not unsend it."""
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(terminal_service, "update_last_active", fail)
+    _status(WAITING, 10)
+    with pytest.raises(RuntimeError):
+        terminal_service.dispatch_input(TID, "yes")
+    wired.backend.send_keys.assert_called_once()
+    assert len(needs_you_record._sends[TID]) == 1
+    _status("processing", 20)
+    assert store.rows()[0][4] == "answer"
+
+
+def test_a_paste_that_goes_through_leaves_one_note(store: _Store, wired: SimpleNamespace) -> None:
+    """The positive the refusal tests above are read against."""
+    _status(WAITING, 10)
+    terminal_service.dispatch_input(TID, "yes")
+    assert len(needs_you_record._sends[TID]) == 1
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+def _key_refused_by_identity_gate(wired: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    _refused_by_identity_gate(wired, monkeypatch)
+
+
+_REFUSED_KEYS = [
+    pytest.param(_key_refused_by_identity_gate, TerminalInputBlockedError, id="identity-check"),
+    pytest.param(_pane_is_the_shell_again, ProviderExitedInputBlockedError, id="pane-at-shell"),
+]
+
+
+@pytest.mark.parametrize("arrange, error", _REFUSED_KEYS)
+def test_a_refused_key_leaves_no_note_and_the_pane_answer_reads_terminal(
+    store: _Store,
+    wired: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    arrange: Any,
+    error: type,
+) -> None:
+    arrange(wired, monkeypatch)
+    _status(WAITING, 10)
+    with pytest.raises(error):
+        terminal_service.send_special_key(TID, "Enter")
+    wired.backend.send_special_key.assert_not_called()
+    assert needs_you_record._sends == {}
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "terminal")
+
+
+def test_a_key_for_a_terminal_with_no_row_leaves_no_note(wired: SimpleNamespace) -> None:
+    with pytest.raises(ValueError):
+        terminal_service.send_special_key("ffff0000", "Enter")
+    assert needs_you_record._sends == {}
+
+
+def test_a_key_the_backend_failed_to_send_leaves_no_note(
+    store: _Store, wired: SimpleNamespace
+) -> None:
+    wired.backend.send_special_key.side_effect = RuntimeError("tmux is gone")
+    _status(WAITING, 10)
+    with pytest.raises(RuntimeError):
+        terminal_service.send_special_key(TID, "Enter")
+    assert needs_you_record._sends == {}
+
+
+def test_a_key_that_goes_through_is_the_answer(store: _Store, wired: SimpleNamespace) -> None:
+    _status(WAITING, 10)
+    assert terminal_service.send_special_key(TID, "Enter") is True
+    _status("processing", 20)
+    assert store.rows()[0][3:5] == ("answered", "answer")
+
+
+# --- the writers on their own -----------------------------------------------
+
+
+def test_recording_unknown_directly_changes_nothing(store: _Store) -> None:
+    _status(WAITING, 10)
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        needs_you_record.record_question_status(
+            conn, TID, "unknown", observed_at=_iso(20), journal=True
+        )
+    assert store.rows() == [(TID, _iso(10), None, None, None, None)]
+
+
+def test_closing_a_row_that_another_writer_closed_first_does_nothing(store: _Store) -> None:
+    """A delete and a status write can both find the row open; only one of them closes it."""
+    _status(WAITING, 10)
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        questions = needs_you_record.open_questions(conn, [TID])
+    _status("processing", 20)
+    events = store.events()
+    with closing_transaction(sqlite3.connect(str(store.path))) as conn:
+        closed = needs_you_record.close_questions(
+            conn,
+            questions,
+            closed_at=_iso(30),
+            outcome="ended",
+            closed_via="delete",
+            journal=True,
+        )
+    assert closed == 0
+    assert store.rows()[0][2:5] == (_iso(20), "answered", "terminal")
+    assert store.events() == events
+
+
+# --- every backend's status changes reach the record ------------------------
+
+
+def test_a_tmux_terminal_opens_and_closes_the_row_through_the_monitor(store: _Store) -> None:
+    monitor = status_monitor.StatusMonitor()
+    monitor._apply_detection(TID, TerminalStatus.WAITING_USER_ANSWER)
+    _drain()
+    assert [row[2:4] for row in store.rows()] == [(None, None)]
+    monitor.notify_input_sent(TID)  # the next status is a new cycle, not a redraw
+    monitor._apply_detection(TID, TerminalStatus.PROCESSING)
+    _drain()
+    assert [row[3:5] for row in store.rows()] == [("answered", "terminal")]
+
+
+def test_a_herdr_tui_terminal_opens_and_closes_the_row(store: _Store) -> None:
+    service = HerdrInboxService(socket_path="/tmp/test.sock")
+    asyncio.run(service._record_agent_status(TID, "blocked", _at(10)))
+    assert store.rows() == [(TID, _iso(10), None, None, None, None)]
+    asyncio.run(service._record_agent_status(TID, "working", _at(20)))
+    assert store.rows() == [(TID, _iso(10), _iso(20), "answered", "terminal", None)]
+
+
+def test_a_herdr_app_terminal_opens_and_closes_the_row(store: _Store) -> None:
+    herdr_app_inbox_service._record_status(TID, TerminalStatus.WAITING_USER_ANSWER)
+    assert [row[2:4] for row in store.rows()] == [(None, None)]
+    herdr_app_inbox_service._record_status(TID, TerminalStatus.PROCESSING)
+    assert [row[3:5] for row in store.rows()] == [("answered", "terminal")]
+
+
+# --- teardown through the service -------------------------------------------
+
+
+def test_the_service_teardown_of_a_terminal_row_ends_its_question(store: _Store) -> None:
+    """Session teardown, the retention sweep and the stale-row purge all end in this function."""
+    _status(WAITING, 10)
+    assert terminal_service.delete_terminal_row(TID, None, end_reason="deleted") is True
+    (row,) = store.rows()
+    assert row[2] is not None and row[3:5] == ("ended", "delete")
+
+
+# --- which launch the row names ---------------------------------------------
+
+
+def test_the_row_names_the_newest_open_launch_of_the_terminal(store: _Store) -> None:
+    """The rule a change to how a terminal names its launch has to keep, or change on purpose."""
+    database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    newest = database.create_launch_record(TID, "cao-demo", "kiro_cli", None, None, None, None)
+    _status(WAITING, 10)
+    assert store.sql("SELECT launch_id FROM needs_you_record") == [(newest,)]
