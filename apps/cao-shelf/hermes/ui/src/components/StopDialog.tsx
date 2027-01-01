@@ -17,12 +17,12 @@ type Result = StopExecuteResponse['results'][number]
 
 /** A Stop whose plan is still being read (the page owner reads it, `owner.tsx`): says so, and
  *  Cancel ends the operation (nothing was stopped: a plan only reads). */
-export function StopPlanning({ session, onCancel }: { session: Session; onCancel: () => void }) {
+export function StopPlanning({ session, onCancel }: { session: Session | null; onCancel: () => void }) {
   return (
     <Dialog open={true} onOpenChange={(open: boolean) => { if (!open) onCancel() }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Stop session {session.name}?</DialogTitle>
+          <DialogTitle>{session ? `Stop session ${session.name}?` : 'Clean up stale sessions'}</DialogTitle>
           <DialogDescription>{MACHINE_TEXT.planning}</DialogDescription>
         </DialogHeader>
         <DialogFooter>

@@ -1,5 +1,5 @@
 import { Button, EmptyState } from '@hermes/plugin-sdk'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import type { ShelfApi } from 'shelf-core-ui/api'
 import type { PollTimer } from 'shelf-core-ui/hooks/useShelf'
 import { useShelfCore } from '../shared/useShelf'
@@ -10,7 +10,7 @@ import { ShelfContext } from '../context'
 import { type HostMachine, getHost, placeKey, retainRoute } from '../machines'
 import { useShelfNow } from '../clock'
 import { useNeedsNotice } from '../needs'
-import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useKeepDrafts, useOwner, usePanel } from '../owner'
+import { CaoScope, PanelScopeContext, SectionContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from '../owner'
 import { toRpcShelfError } from '../rpc'
 import { StartHold } from './StartHold'
 import { AllHistory } from './AllHistory'
@@ -26,12 +26,43 @@ export interface SectionSummary {
   said: string
 }
 
+/** The section's Clean up stale (Copilot 5097499118): the page owner's Stop operation, as a card's
+ *  Stop here, pinned to this section's adapter and route key, so the dialog outlives the section,
+ *  a read that removes the stopped sessions and a switch of page kind. */
+function SectionCleanup({ data, routeKey, label, api, off, refresh }: {
+  data: ShelfResponse
+  routeKey: string
+  label: string
+  api: ShelfApi
+  off: string | null
+  refresh: () => void
+}) {
+  const owner = usePageOwner()
+  const stale = (data.counts && data.counts.by_tier.stale) || 0
+  if (!owner || data.sessions.length === 0) return null
+  const busy = owner.stopping === 'planning' ? MACHINE_TEXT.stopPlanning : owner.stopping ? MACHINE_TEXT.stopBusy : null
+  const why = off ?? busy
+  return (
+    <Button
+      variant="destructiveOutline"
+      size="sm"
+      aria-haspopup="dialog"
+      onClick={() => owner.beginStop({ key: routeKey, label, api, session: null, refresh })}
+      disabled={Boolean(why) || stale === 0}
+      title={why ?? undefined}
+    >
+      {`Clean up stale (${stale})...`}
+    </Button>
+  )
+}
+
 /** The section's All history button and panel, read through the section's own adapter. */
-function SectionHistory({ data }: { data: ShelfResponse }) {
+function SectionHistory({ data, children }: { data: ShelfResponse; children?: ReactNode }) {
   const [open, toggle] = usePanel('all-history')
   return (
     <>
       <div className="flex items-center gap-2">
+        {children}
         <Button variant="outline" size="sm" aria-expanded={open} onClick={toggle}>
           {`All history${data.history_total == null ? '' : ` (${data.history_total} closed helpers)`}`}
         </Button>
@@ -173,7 +204,9 @@ export function MachineSection({ routeKey, machine, api, timer, onReason, onNoti
             />
           )}
           </CaoScope>
-          <SectionHistory data={cards} />
+          <SectionHistory data={cards}>
+            <SectionCleanup data={cards} routeKey={routeKey} label={label} api={api!} off={view.disabledReason} refresh={refresh} />
+          </SectionHistory>
         </ShelfContext.Provider>
         </PanelScopeContext.Provider>
         </StopScopeContext.Provider>

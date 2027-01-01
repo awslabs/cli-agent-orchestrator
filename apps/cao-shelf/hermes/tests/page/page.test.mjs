@@ -1910,6 +1910,27 @@ test('clean up stale: the footer button counts stale sessions; Select all ticks 
   assert.equal(dialog(), null)
 })
 
+test('Copilot 5097499156: without the door, a card Stop whose refresh removes the session keeps its results until Done', async () => {
+  let sessions = [session('pay'), session('other')]
+  const terminals = [{ id: 'c-pay', label: 'c', role: 'conductor', status: 'idle' }]
+  await mount({
+    'GET /shelf': () => shelf(UP, sessions),
+    'POST /stop/plan': () => ({ plan_id: 'p1', sessions: [{ name: 'pay', last_active: READ_AT, working: false, terminals }] }),
+    'POST /stop/execute': body => {
+      sessions = [session('other')] // the stopped session is gone from the next read
+      return { results: body.sessions.map(s => ({ name: s.name, outcome: 'stopped' })) }
+    }
+  })
+  await click(button('Stop...'))
+  await click(dialog().querySelector('ul.cs-list input[type=checkbox]'))
+  await click(button('Stop 1 session (1 terminal)'))
+  await flush()
+  assert.equal(card('pay'), null, "the refresh after the stop removed the session's card")
+  assert.equal(dialog().querySelector('ul[aria-label=Results]').textContent, 'pay: stopped', 'the results outlive the card')
+  await click(button('Done'))
+  assert.equal(dialog(), null)
+})
+
 test('clean up stale: off while nothing is stale', async () => {
   await mount({ 'GET /shelf': () => tiered([session('a')]) })
   assert.equal(button('Clean up stale (0)...').disabled, true)

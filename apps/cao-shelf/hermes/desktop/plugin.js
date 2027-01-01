@@ -1175,11 +1175,7 @@ function StopPlanning({ session, onCancel }) {
     if (!open) onCancel();
   }, children: /* @__PURE__ */ jsxs(DialogContent, { children: [
     /* @__PURE__ */ jsxs(DialogHeader, { children: [
-      /* @__PURE__ */ jsxs(DialogTitle, { children: [
-        "Stop session ",
-        session.name,
-        "?"
-      ] }),
+      /* @__PURE__ */ jsx(DialogTitle, { children: session ? `Stop session ${session.name}?` : "Clean up stale sessions" }),
       /* @__PURE__ */ jsx(DialogDescription, { children: MACHINE_TEXT.planning })
     ] }),
     /* @__PURE__ */ jsx(DialogFooter, { children: /* @__PURE__ */ jsx(Button, { variant: "outline", onClick: onCancel, children: "Cancel" }) })
@@ -1528,7 +1524,8 @@ function PageOwner({ children }) {
     if (current2.current) return false;
     const op = { ...req, id: ++ops.current, plan: null };
     setOp(op);
-    req.api.stopPlan({ scope: "named", sessions: [req.session.name] }).then((res) => {
+    if (req.inDialog) return true;
+    req.api.stopPlan(req.session ? { scope: "named", sessions: [req.session.name] } : { scope: "stale" }).then((res) => {
       if (current2.current?.id === op.id) setOp({ ...op, plan: res });
     }).catch((err) => {
       if (current2.current?.id !== op.id) return;
@@ -1547,7 +1544,7 @@ function PageOwner({ children }) {
     holding: holds > 0,
     hold,
     beginStop,
-    stopping: stop === null ? null : stop.plan === null ? "planning" : "open",
+    stopping: stop === null ? null : stop.plan === null && !stop.inDialog ? "planning" : "open",
     tiers,
     toggleTier,
     panels,
@@ -1576,12 +1573,12 @@ function PageOwner({ children }) {
   const stopNotice = useCallback((msg) => setNotice(stopLabel ? machineNotice(stopLabel, msg) : msg), [stopLabel]);
   return /* @__PURE__ */ jsxs(PageOwnerContext.Provider, { value, children: [
     children,
-    stop && !stop.plan ? /* @__PURE__ */ jsx(StopPlanning, { session: stop.session, onCancel: closeStop }, stop.id) : null,
-    stop && stop.plan && stopCtx ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: stopCtx, children: /* @__PURE__ */ jsx(
+    stop && !stop.plan && !stop.inDialog ? /* @__PURE__ */ jsx(StopPlanning, { session: stop.session, onCancel: closeStop }, stop.id) : null,
+    stop && (stop.plan || stop.inDialog) && stopCtx ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: stopCtx, children: /* @__PURE__ */ jsx(
       StopDialog,
       {
-        target: { scope: "named", name: stop.session.name },
-        plan: stop.plan,
+        target: stop.session ? { scope: "named", name: stop.session.name } : { scope: "stale" },
+        plan: stop.plan ?? void 0,
         off: reasonOf(reasons, stop.key, stop.gone),
         onClose: closeStop,
         onNotice: stopNotice
@@ -2168,7 +2165,7 @@ ${s.name}`);
   const askDescribed = askOff ? offNote : reasonId;
   const stop = () => {
     if (held) {
-      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api, session: s, gone: held.scope.gone, refresh });
+      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api, session: s, gone: held.scope.gone, refresh, inDialog: held.scope.inDialog });
       return;
     }
     setStopping(true);
@@ -2318,10 +2315,32 @@ function HonestLine({ data }) {
   ] });
 }
 const never = () => Promise.reject(new Error(MACHINE_TEXT.notConnected));
-function SectionHistory({ data }) {
+function SectionCleanup({ data, routeKey: routeKey2, label, api, off, refresh }) {
+  const owner = usePageOwner();
+  const stale = data.counts && data.counts.by_tier.stale || 0;
+  if (!owner || data.sessions.length === 0) return null;
+  const busy = owner.stopping === "planning" ? MACHINE_TEXT.stopPlanning : owner.stopping ? MACHINE_TEXT.stopBusy : null;
+  const why = off ?? busy;
+  return /* @__PURE__ */ jsx(
+    Button,
+    {
+      variant: "destructiveOutline",
+      size: "sm",
+      "aria-haspopup": "dialog",
+      onClick: () => owner.beginStop({ key: routeKey2, label, api, session: null, refresh }),
+      disabled: Boolean(why) || stale === 0,
+      title: why ?? void 0,
+      children: `Clean up stale (${stale})...`
+    }
+  );
+}
+function SectionHistory({ data, children }) {
   const [open, toggle] = usePanel("all-history");
   return /* @__PURE__ */ jsxs(Fragment, { children: [
-    /* @__PURE__ */ jsx("div", { className: "flex items-center gap-2", children: /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": open, onClick: toggle, children: `All history${data.history_total == null ? "" : ` (${data.history_total} closed helpers)`}` }) }),
+    /* @__PURE__ */ jsxs("div", { className: "flex items-center gap-2", children: [
+      children,
+      /* @__PURE__ */ jsx(Button, { variant: "outline", size: "sm", "aria-expanded": open, onClick: toggle, children: `All history${data.history_total == null ? "" : ` (${data.history_total} closed helpers)`}` })
+    ] }),
     open ? /* @__PURE__ */ jsx(AllHistory, {}, data.cao.base_url) : null
   ] });
 }
@@ -2404,7 +2423,7 @@ function MachineSection({ routeKey: routeKey2, machine, api, timer, onReason, on
           description: sessions.length > 0 ? MACHINE_TEXT.tiersHidden : void 0
         }
       ) }),
-      /* @__PURE__ */ jsx(SectionHistory, { data: cards })
+      /* @__PURE__ */ jsx(SectionHistory, { data: cards, children: /* @__PURE__ */ jsx(SectionCleanup, { data: cards, routeKey: routeKey2, label, api, off: view.disabledReason, refresh }) })
     ] }) }) }) }) : null
   ] });
 }
@@ -3177,18 +3196,16 @@ const hostTimer = {
   }
 };
 const ONE_PAGE = "\none-machine page";
-const STALE = { scope: "stale" };
 const REASON_ID = "cs-reason";
 const LOCAL = "\nthe page's machine";
 const READ_AT = /* @__PURE__ */ new WeakMap();
 const pinRefusal = (at) => () => at.connectionId === null || restTarget(getHost()).connectionId === null ? MACHINE_TEXT.routeUnknown : MACHINE_TEXT.routeMoved;
 function ShelfPage({ door, machines, others = [] }) {
   const owner = usePageOwner();
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, reasons } = useOwner();
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner();
   useStarts();
   const [startApi, setStartApi] = useState(null);
   const [settingsApi, setSettingsApi] = useState(null);
-  const [cleanup, setCleanup] = useState(null);
   const api = useMemo(() => makeApi(getCtx().rest), []);
   const offNow = useCallback(() => door && restDisconnected(getHost(), roster()), [door, roster]);
   const off = door && restDisconnected(getHost(), machines);
@@ -3235,7 +3252,7 @@ ${readProfile ?? ""}
   const panelScope = place ?? "";
   const stopKey = place ?? ONE_PAGE;
   const [historyOpen, toggleHistory] = usePanel("all-history", panelScope);
-  const stopScope = useMemo(() => door ? { key: stopKey, label: "", gone: MACHINE_TEXT.routeMoved } : null, [door, stopKey]);
+  const stopScope = useMemo(() => ({ key: stopKey, label: "", gone: MACHINE_TEXT.routeMoved, inDialog: !door }), [stopKey, door]);
   const sessions = useMemo(() => shelf && shelf.sessions || [], [shelf]);
   const needsYou = shelf && shelf.counts && shelf.counts.by_tier.needs_you || 0;
   const needsNotice = useNeedsNotice(shelf);
@@ -3255,11 +3272,9 @@ ${readProfile ?? ""}
   const startOff = heldReason(startAt.connectionId);
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading);
   useEffect(() => {
-    if (door) report(stopKey, routeReason);
-  }, [door, stopKey, routeReason, report]);
-  useEffect(() => () => {
-    if (door) report(stopKey, void 0);
-  }, [door, stopKey, report]);
+    report(stopKey, routeReason);
+  }, [stopKey, routeReason, report]);
+  useEffect(() => () => report(stopKey, void 0), [stopKey, report]);
   useEffect(() => {
     if (readRoute) report(readRoute, routeReason);
   }, [readRoute, routeReason, report]);
@@ -3300,7 +3315,7 @@ ${readProfile ?? ""}
     }
   );
   const staleCount = shelf && shelf.counts && shelf.counts.by_tier.stale || 0;
-  const busyStop = door ? owner?.stopping : null;
+  const busyStop = owner?.stopping;
   const cleanupOff = disabledReason ?? cardsOff ?? (busyStop === "planning" ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null);
   let body;
   if (!shelf && (loading || off)) {
@@ -3415,8 +3430,8 @@ ${readProfile ?? ""}
               variant: "destructiveOutline",
               size: "sm",
               "aria-haspopup": "dialog",
-              onClick: () => setCleanup({ api: cardApi, key: stopKey }),
-              disabled: Boolean(cleanupOff) || staleCount === 0 || cleanup !== null,
+              onClick: () => owner?.beginStop({ key: stopKey, label: "", api: cardApi, session: null, gone: MACHINE_TEXT.routeMoved, refresh, inDialog: true }),
+              disabled: Boolean(cleanupOff) || staleCount === 0,
               title: cleanupOff ?? void 0,
               "aria-describedby": disabledReason ? reasonId : void 0,
               children: `Clean up stale (${staleCount})...`
@@ -3429,19 +3444,7 @@ ${readProfile ?? ""}
       ) : null,
       historyOpen && shelf ? /* @__PURE__ */ jsx(AllHistory, {}, `${readScope}${cao.base_url}`) : null,
       settingsApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: settingsApi, disabledReason }, children: /* @__PURE__ */ jsx(Settings, { onClose: () => setSettingsApi(null) }) }) : null,
-      startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi, disabledReason }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null,
-      cleanup ? (
-        // with the adapter it opened with; with the door its Stop is off once that route is not
-        // this page's (the key's reason, as for a card's Stop the page owner holds)
-        /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: cleanup.api }, children: /* @__PURE__ */ jsx(
-          StopDialog,
-          {
-            target: STALE,
-            off: door ? reasonOf(reasons, cleanup.key, MACHINE_TEXT.routeMoved) : null,
-            onClose: () => setCleanup(null)
-          }
-        ) })
-      ) : null
+      startApi ? /* @__PURE__ */ jsx(ShelfContext.Provider, { value: { ...ctx, api: startApi, disabledReason }, children: /* @__PURE__ */ jsx(StartDialog, { onClose: () => setStartApi(null), onNotice: setNotice }) }) : null
     ] })
   ] }) });
 }

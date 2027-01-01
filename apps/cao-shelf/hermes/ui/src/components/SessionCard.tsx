@@ -15,10 +15,11 @@ import { StopDialog } from './StopDialog'
 
 /** One CAO session, laid out as the Kiro Crew card, without Remote control.
  *
- *  Where the page has the multi-machine door, the page owner holds the Stop from the moment it is
- *  pressed (its plan read too), so a poll, a roster change or a change of page kind that takes this
- *  card away does not take the operation or its answer with it; one Stop at a time. Without it the
- *  card opens its own Stop dialog. The History panel is held by the page owner too, so a poll that
+ *  The page owner holds the Stop from the moment it is pressed (its plan read too), so a poll, a
+ *  roster change or a change of page kind that takes this card away does not take the operation or
+ *  its answer with it; one Stop at a time. Both pages give their cards a Stop scope, also on a
+ *  Desktop without the multi-machine door (Copilot 5097499156); a card outside any page opens its
+ *  own Stop dialog. The History panel is held by the page owner too, so a poll that
  *  moves this card to another tier keeps it open. */
 export function SessionCard({ session: s }: { session: Session }) {
   const { api, now, disabledReason, reasonId, refresh } = useShelfCtx()
@@ -54,7 +55,7 @@ export function SessionCard({ session: s }: { session: Session }) {
 
   const stop = () => {
     if (held) {
-      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api, session: s, gone: held.scope.gone, refresh })
+      held.owner.beginStop({ key: held.scope.key, label: held.scope.label, api, session: s, gone: held.scope.gone, refresh, inDialog: held.scope.inDialog })
       return
     }
     // a Desktop without the multi-machine door: the card's own dialog

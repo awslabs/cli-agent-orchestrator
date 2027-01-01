@@ -10,7 +10,7 @@ import { useShelfCore } from './shared/useShelf'
 import { MACHINE_TEXT, machineView } from './shared/machines'
 import { MachinesPage, ReadingMachines } from './components/MachinesPage'
 import { usePageKind, useMachines } from './useMachines'
-import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, reasonOf, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
+import { CaoScope, PageOwner, PanelScopeContext, StopScopeContext, useKeepDrafts, useOwner, usePageOwner, usePanel } from './owner'
 import { useShelfNow } from './clock'
 import { type HostMachine, type RestTarget, getHost, placeKey, readKey, restDisconnected, restStillAt, restTarget } from './machines'
 import { restOnly } from './rpc'
@@ -23,7 +23,6 @@ import { ErrorNotice } from './components/kit'
 import { SessionCard } from './components/SessionCard'
 import { Settings } from './components/Settings'
 import { StartDialog } from './components/StartDialog'
-import { StopDialog } from './components/StopDialog'
 import { HonestLine, TierToggles } from './components/TierToggles'
 import { ShelfContext } from './context'
 import { type HermesPluginCtx, ctxSetInterval, getCtx, setCtx } from './ctx'
@@ -51,9 +50,6 @@ const hostTimer: PollTimer = {
  *  focused agent): no machine section has it, so after a switch to several its Stop is off. */
 const ONE_PAGE = '\none-machine page'
 
-/** Clean up stale's target: one object, so the dialog's plan is read once. */
-const STALE = { scope: 'stale' } as const
-
 /** The id of the banner that says why actions are off; the controls it turns off point at it. */
 const REASON_ID = 'cs-reason'
 
@@ -80,15 +76,11 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // the page owner's notice and tier choice: a result that comes after the page switched kind is
   // still shown, and the machines page shows the same tiers
   const owner = usePageOwner()
-  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster, reasons } = useOwner()
+  const { notice, announce: setNotice, tiers, toggleTier: toggle, report, roster } = useOwner()
   useStarts()
   // an open Start or Settings keeps the adapter it was opened with (pinned to its route)
   const [startApi, setStartApi] = useState<ShelfApi | null>(null)
   const [settingsApi, setSettingsApi] = useState<ShelfApi | null>(null)
-  // Clean up stale: the page's own Stop dialog. It keeps what it opened with (Copilot on f4a3beec):
-  // the cards' adapter (pinned to the read's route) and that route's Stop key, so after the focus
-  // and a read move to another profile it sends nothing there and its Stop is off
-  const [cleanup, setCleanup] = useState<{ api: ShelfApi; key: string } | null>(null)
 
   const api: ShelfApi = useMemo(() => makeApi(getCtx().rest), [])
   // Where REST goes is not connected (#2035): the roster says so, and the page shows this only
@@ -179,7 +171,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   const stopKey = place ?? ONE_PAGE
   const [historyOpen, toggleHistory] = usePanel('all-history', panelScope)
   // once REST goes elsewhere this page no longer shows that route: its open Stop is off, and says so
-  const stopScope = useMemo(() => (door ? { key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved } : null), [door, stopKey])
+  // the page owner holds every Stop, also on a Desktop without the door (Copilot 5097499156): a
+  // stop's refresh that removes the session does not unmount its dialog with the card
+  const stopScope = useMemo(() => ({ key: stopKey, label: '', gone: MACHINE_TEXT.routeMoved, inDialog: !door }), [stopKey, door])
 
   const sessions = useMemo(() => (shelf && shelf.sessions) || [], [shelf])
   const needsYou = (shelf && shelf.counts && shelf.counts.by_tier.needs_you) || 0
@@ -218,9 +212,9 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   // machine section: a Stop planned on the machines page is not on before this page has read CAO
   const routeReason = disabledReason ?? cardsOff ?? (shelf ? null : MACHINE_TEXT.reading)
   useEffect(() => {
-    if (door) report(stopKey, routeReason)
-  }, [door, stopKey, routeReason, report])
-  useEffect(() => () => { if (door) report(stopKey, undefined) }, [door, stopKey, report])
+    report(stopKey, routeReason)
+  }, [stopKey, routeReason, report])
+  useEffect(() => () => report(stopKey, undefined), [stopKey, report])
   // and under the key of its route once the roster names it: a Stop opened in that route's section
   // before a switch to one machine stays on here
   useEffect(() => {
@@ -265,7 +259,7 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
   )
   const staleCount = (shelf && shelf.counts && shelf.counts.by_tier.stale) || 0
   // one Stop at a time: while the page owner holds a card's Stop, Clean up stale waits too
-  const busyStop = door ? owner?.stopping : null
+  const busyStop = owner?.stopping
   const cleanupOff = disabledReason ?? cardsOff ?? (busyStop === 'planning' ? MACHINE_TEXT.stopPlanning : busyStop ? MACHINE_TEXT.stopBusy : null)
 
   let body
@@ -412,8 +406,8 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
                 variant="destructiveOutline"
                 size="sm"
                 aria-haspopup="dialog"
-                onClick={() => setCleanup({ api: cardApi, key: stopKey })}
-                disabled={Boolean(cleanupOff) || staleCount === 0 || cleanup !== null}
+                onClick={() => owner?.beginStop({ key: stopKey, label: '', api: cardApi, session: null, gone: MACHINE_TEXT.routeMoved, refresh, inDialog: true })}
+                disabled={Boolean(cleanupOff) || staleCount === 0}
                 title={cleanupOff ?? undefined}
                 aria-describedby={disabledReason ? reasonId : undefined}
               >
@@ -441,17 +435,6 @@ function ShelfPage({ door, machines, others = [] }: { door: boolean; machines: H
         {startApi ? (
           <ShelfContext.Provider value={{ ...ctx, api: startApi, disabledReason }}>
             <StartDialog onClose={() => setStartApi(null)} onNotice={setNotice} />
-          </ShelfContext.Provider>
-        ) : null}
-        {cleanup ? (
-          // with the adapter it opened with; with the door its Stop is off once that route is not
-          // this page's (the key's reason, as for a card's Stop the page owner holds)
-          <ShelfContext.Provider value={{ ...ctx, api: cleanup.api }}>
-            <StopDialog
-              target={STALE}
-              off={door ? reasonOf(reasons, cleanup.key, MACHINE_TEXT.routeMoved) : null}
-              onClose={() => setCleanup(null)}
-            />
           </ShelfContext.Provider>
         ) : null}
       </div>

@@ -518,7 +518,10 @@ installed).
 A stop removes the session in CAO. You cannot undo it.
 
 1. On the card, click **Stop...**. Or, under the cards, click **Clean up stale (*N*)...**
-   to stop stale sessions. It is off while nothing is stale.
+   to stop stale sessions. It is off while nothing is stale. With several machines, each
+   machine's section has its own **Clean up stale (*N*)...**, which plans and stops on that
+   machine only. One Stop runs at a time, and its dialog stays open, with its results, after
+   the stopped sessions leave the cards.
 2. The dialog makes the list (**Making the list...**). It names each session, how long it
    has been idle, and each terminal that will stop. Nothing is ticked at first.
 3. Tick the sessions to stop. In **Clean up stale sessions**, **Select all** ticks them all.

@@ -389,6 +389,40 @@ test('stop on machine B: the plan and the stop go to B only', async () => {
   assert.ok(text().includes('Build VM: Stopped 1 of 1 sessions'))
 })
 
+test('Copilot 5097499118: each machine has its own Clean up stale, planned and stopped on that machine, whose dialog outlives its read', async () => {
+  let old = true
+  const staleShelf = () => {
+    const data = shelf(up('2.b'), old ? [session('pay'), session('old', { tier: 'stale' })] : [session('pay')])
+    data.counts.by_tier = { needs_you: 0, live: 1, parked: 0, stale: old ? 1 : 0 }
+    return data
+  }
+  const plan = { plan_id: 'ps', sessions: [{ name: 'old', last_active: 't', working: false, terminals: [] }] }
+  const machines = twoMachines(
+    { 'stop.plan': () => assert.fail('A planned'), 'stop.execute': () => assert.fail('A stopped') },
+    {
+      shelf: staleShelf,
+      'stop.plan': () => plan,
+      'stop.execute': () => { old = false; return { results: [{ name: 'old', outcome: 'stopped' }] } }
+    }
+  )
+  await mount({ machines })
+  assert.equal(buttonIn(section('local'), 'Clean up stale (0)...').disabled, true, 'nothing stale on A')
+  await click(buttonIn(section('vm-1'), 'Clean up stale (1)...'))
+  assert.deepEqual(timed(actionsOn('vm-1')[0]).params, { expect_profile: 'default', body: { scope: 'stale' } })
+  assert.equal(dialog().querySelector('h2').textContent, 'Clean up stale sessions')
+  assert.equal(buttonIn(section('local'), 'Stop...').disabled, true, 'one Stop at a time')
+  await click(button('Select all'))
+  await click(stopButton())
+  await flush()
+  assert.deepEqual(actionsOn('vm-1').map(c => c.method), [`${RPC}stop.plan`, `${RPC}stop.execute`])
+  assert.deepEqual(actionsOn('local'), [])
+  assert.equal(buttonIn(section('vm-1'), 'Clean up stale (0)...').disabled, true, 'the read after the stop has no stale session')
+  assert.equal(dialog().querySelector('ul[aria-label=Results]').textContent, 'old: stopped')
+  assert.ok(text().includes('Build VM: Stopped 1 of 1 sessions'))
+  await click(button('Done'))
+  assert.equal(dialog(), null)
+})
+
 // ----------------------------------------------------------------------------------- start
 test('start: the Machine field defaults to the focused agent\'s machine, with that machine\'s profiles', async () => {
   const machines = twoMachines(

@@ -16,11 +16,17 @@ export interface StopRequest {
   key: string
   label: string
   api: ShelfApi
-  session: Session
+  /** The session a card's Stop is for; null for a machine's Clean up stale (Copilot 5097499118). */
+  session: Session | null
   /** Why its Stop is off once its route is not on the page (default: not reachable). */
   gone?: string
   /** Reads that route's shelf again (the dialog does after a stop). */
   refresh?: () => void
+  /** The dialog opens at once and reads its own plan ("Making the list..."), as the Kiro Crew
+   *  page's does: a page without the multi-machine door, whose kind cannot change, and the
+   *  one-machine page's Clean up stale. Still held here (Copilot 5097499156): the refresh after a
+   *  stop that removes the session's card does not unmount the dialog. */
+  inDialog?: boolean
 }
 
 /** The page's one Stop operation, from the moment Stop is pressed: its plan is null while it is
@@ -130,6 +136,8 @@ export interface StopScope {
   key: string
   label: string
   gone?: string
+  /** Its Stops open their dialog at once (`StopRequest.inDialog`). */
+  inDialog?: boolean
 }
 
 export const StopScopeContext = createContext<StopScope | null>(null)
@@ -352,7 +360,8 @@ export function PageOwner({ children }: { children: ReactNode }) {
     if (current.current) return false
     const op: StopOperation = { ...req, id: ++ops.current, plan: null }
     setOp(op)
-    req.api.stopPlan({ scope: 'named', sessions: [req.session.name] })
+    if (req.inDialog) return true
+    req.api.stopPlan(req.session ? { scope: 'named', sessions: [req.session.name] } : { scope: 'stale' })
       .then(res => {
         if (current.current?.id === op.id) setOp({ ...op, plan: res })
       })
@@ -374,7 +383,7 @@ export function PageOwner({ children }: { children: ReactNode }) {
     holding: holds > 0,
     hold,
     beginStop,
-    stopping: stop === null ? null : stop.plan === null ? 'planning' : 'open',
+    stopping: stop === null ? null : stop.plan === null && !stop.inDialog ? 'planning' : 'open',
     tiers,
     toggleTier,
     panels,
@@ -409,13 +418,13 @@ export function PageOwner({ children }: { children: ReactNode }) {
       {children}
       {/* a plan still being read: the operation shows, and Cancel ends it (its late answer is
           dropped by the operation id). It does not hold the page kind: the plan comes to the owner. */}
-      {stop && !stop.plan ? <StopPlanning key={stop.id} session={stop.session} onCancel={closeStop} /> : null}
-      {stop && stop.plan && stopCtx ? (
+      {stop && !stop.plan && !stop.inDialog ? <StopPlanning key={stop.id} session={stop.session} onCancel={closeStop} /> : null}
+      {stop && (stop.plan || stop.inDialog) && stopCtx ? (
         <ShelfContext.Provider value={stopCtx}>
           <StopDialog
             key={stop.id}
-            target={{ scope: 'named', name: stop.session.name }}
-            plan={stop.plan}
+            target={stop.session ? { scope: 'named', name: stop.session.name } : { scope: 'stale' }}
+            plan={stop.plan ?? undefined}
             off={reasonOf(reasons, stop.key, stop.gone)}
             onClose={closeStop}
             onNotice={stopNotice}
