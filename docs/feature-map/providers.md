@@ -55,6 +55,8 @@ Claude Code supports per-profile and server-default cache lifetime and
 compaction settings. Codex supports a compaction threshold. With neither a
 profile override nor a CAO default, the provider uses its own settings.
 [Profile and provider support](../agent-profile.md#cache-lifetime-and-compaction).
+An agent can set them up with `cao setup show lower-cost`
+([guide](../setup/lower-cost.md)).
 
 ## How a user reaches it
 
