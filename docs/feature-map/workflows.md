@@ -104,6 +104,14 @@ Line numbers refer to [`src/cli_agent_orchestrator/` at `734fd94`](https://githu
   `services/secret_gate.py`). A last line longer than that is dropped whole.
   **Fix:** print the result line last, and keep lines short. Put a large result in a file and
   print its path.
+- **Symptom:** a script or step prints a list of secret names, one per line, and its error or
+  answer shows only the start of the first name and one `[REDACTED:bearer_token]`.
+  **Cause:** a name of 16 or more characters after a line that ends in `token`, `bearer`,
+  `api_key`, `api-key` or `apikey`, in upper or lower case, reads as that keyword's value. If it
+  ends in a keyword too, so does the next line
+  (`_matches_from_later_lines` in `services/secret_gate.py`). When the text is cut inside such a
+  list, the rest of the list is dropped (`redactable_tail`).
+  **Fix:** put another word on each line, for example `name: <name> ok`.
 - **Symptom:** a step's live screen or transcript in the run view starts a line or more later
   than the terminal does. **Cause:** what CAO reads can start inside a credential, or just
   after a keyword such as `token:`. So it drops the first line, and more if a value may

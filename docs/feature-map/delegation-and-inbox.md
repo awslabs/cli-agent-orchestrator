@@ -120,7 +120,9 @@ CAO MCP tools.
   **Cause:** The screen reads as an open dialog that herdr did not report. The API does not
   show this hold; the server log has `Native-status pane check held input to <terminal>`, and
   one WARNING once it has lasted 10 minutes (`CAO_INBOX_HOLD_WARNING_MINUTES`).
-  While the hold is on, a failed pane read keeps it on.
+  While the hold is on, a failed pane read keeps it on. The herdr TUI schedules the
+  deferred-delivery pane read off its shared event loop; tmux and herdr-app already run
+  the whole delivery off-loop.
   **Fix:** Look at the pane and type into it to clear the dialog. CAO does not deliver a held
   message because time has passed. With no hold on, a pane that cannot be read does not stop a
   delivery ([inbox-delivery.md](../inbox-delivery.md#standard-delivery)).

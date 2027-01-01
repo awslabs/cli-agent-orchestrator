@@ -333,6 +333,23 @@ class HerdrInboxService:
             return
         loop.call_soon_threadsafe(event.set)
 
+    def schedule_pane_hold_check(self, terminal_id: str) -> None:
+        """Schedule a clear-pane read off the event loop, from any delivery thread."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        try:
+            running_loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is loop:
+            self._hold_checks.schedule(terminal_id)
+        else:
+            try:
+                loop.call_soon_threadsafe(self._hold_checks.schedule, terminal_id)
+            except RuntimeError:  # loop closed since the check above: nothing to schedule on
+                pass
+
     def unregister_terminal(self, terminal_id: str) -> None:
         """Remove a terminal from managed set.
 
