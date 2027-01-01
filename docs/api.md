@@ -830,11 +830,14 @@ that exists. A client that acts on a whole branch should refuse a truncated
 result rather than act on part of it. In-process callers use
 `lineage_service.walk_lineage`, which returns the same JSON.
 
-`truncated` `false` does not prove that a branch is whole. A walk down finds a
-launch only through that launch's own edge, so it cannot reach a launch with
-no edge, or anything below it. Retention now keeps an edge that a kept edge
-names as its parent, but some launches still have none: one recorded before
-`spawn_edges` existed, one whose edge insert failed, and one whose edge was
+`truncated` `false` does not prove that a branch is whole, for two reasons.
+Retention still removes an ended launch's edge once it is past
+`data_foundation.spawn_edges.retention_days` and no kept edge names it as the
+parent, so old ended launches drop out of a walk down. It keeps every edge
+between a live launch and its root, so a live descendant is still reached.
+And a walk down finds a launch only through that launch's own edge, so it
+cannot reach a launch with no edge, or anything below it: one recorded before
+`spawn_edges` existed, one whose edge insert failed, or one whose edge was
 pruned before this rule shipped.
 
 The walk reads one level at a time, so it is not one snapshot. A launch that
