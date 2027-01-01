@@ -901,11 +901,7 @@ def _check_new_foreign_key_violations(
 
 
 def rebuild_owner_keys(connection: sqlite3.Connection) -> None:
-    """Scope legacy names to the local identity using the migration's transaction.
-
-    Update the workplace INSERT in services/backlog/refresh.py when schema
-    version 2 activates this rebuild (#775).
-    """
+    """Scope legacy names to the local identity during the version 2 upgrade."""
     if not connection.in_transaction:
         raise MigrationFailedError("Cannot rebuild owner keys: an active transaction is required")
     if connection.execute("PRAGMA foreign_keys").fetchone()[0]:
